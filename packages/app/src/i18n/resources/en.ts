@@ -3951,6 +3951,16 @@ export const en = {
         systemPromptLabel: "System prompt",
         systemPromptPlaceholder: "Focus on layout, accessibility, and design tokens.",
         systemPromptHint: "Applies to new agents only",
+        systemPromptImport: "Import from file",
+        systemPromptImportTooLarge:
+          "This file is too large to import as a system prompt (max {{size}}).",
+        systemPromptImportInvalid: "This file could not be read as UTF-8 text.",
+        systemPromptImportEmpty: "This file is empty.",
+        systemPromptImportFailed: "Unable to import this file.",
+        systemPromptImportReplaceTitle: "Replace system prompt?",
+        systemPromptImportReplaceMessage:
+          "The imported text will replace the current system prompt.",
+        systemPromptImportReplaceConfirm: "Replace",
         notesLabel: "When to use",
         notesPlaceholder: "Use for UI work — components, layout and design tokens.",
         notesHint: "Tells agents when to pick this profile",

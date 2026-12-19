@@ -3819,6 +3819,16 @@ export const ja: TranslationResources = {
         systemPromptPlaceholder:
           "レイアウト、アクセシビリティ、デザイントークンに集中してください。",
         systemPromptHint: "新しいエージェントにのみ適用されます",
+        systemPromptImport: "ファイルからインポート",
+        systemPromptImportTooLarge:
+          "このファイルは大きすぎるため、システムプロンプトとしてインポートできません（最大 {{size}}）。",
+        systemPromptImportInvalid: "このファイルを UTF-8 テキストとして読み取れませんでした。",
+        systemPromptImportEmpty: "このファイルは空です。",
+        systemPromptImportFailed: "このファイルをインポートできませんでした。",
+        systemPromptImportReplaceTitle: "システムプロンプトを置き換えますか？",
+        systemPromptImportReplaceMessage:
+          "インポートしたテキストが現在のシステムプロンプトを置き換えます。",
+        systemPromptImportReplaceConfirm: "置き換える",
         notesLabel: "使用する場面",
         notesPlaceholder: "UI作業に使用 — コンポーネント、レイアウト、デザイントークンなど。",
         notesHint: "別のエージェントを起動するとき、このプロファイルを選ぶために使用されます。",

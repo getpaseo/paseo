@@ -120,6 +120,10 @@ export function selectedFileFromPickerAsset(input: {
   };
 }
 
+export function firstPickedFile(files: readonly SelectedFile[] | null): SelectedFile | null {
+  return files?.[0] ?? null;
+}
+
 export function useFilePicker() {
   const isPickingRef = useRef(false);
 
@@ -147,5 +151,9 @@ export function useFilePicker() {
     }
   }, []);
 
-  return { pickFiles };
+  const pickFile = useCallback(async (): Promise<SelectedFile | null> => {
+    return firstPickedFile(await pickFiles());
+  }, [pickFiles]);
+
+  return { pickFiles, pickFile };
 }

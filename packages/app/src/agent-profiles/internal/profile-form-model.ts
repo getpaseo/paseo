@@ -174,6 +174,66 @@ export interface AgentProfileFormModel {
   setSubmitError: (value: string | null) => void;
 }
 
+/**
+ * Client-side safety bound for importing a file into the system prompt. The
+ * protocol imposes no length cap on `systemPrompt`, and the 50 MiB picker
+ * limit is an attachment-upload cap, not a prompt cap. 256 KiB keeps a pasted
+ * file comfortably editable in the textarea and the profile payload small,
+ * while still covering any realistic hand-written prompt.
+ */
+export const SYSTEM_PROMPT_IMPORT_MAX_BYTES = 256 * 1024;
+
+export type SystemPromptImportDecodeResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: "too-large" | "invalid-utf8" | "empty" };
+
+/**
+ * Decode and validate bytes picked for the system-prompt import. Pure: the
+ * caller maps `reason` to localized copy. An empty file is rejected so an
+ * import can never silently clear the prompt; the user can clear it manually.
+ */
+export function decodeSystemPromptImport(
+  bytes: Uint8Array,
+  maxBytes: number = SYSTEM_PROMPT_IMPORT_MAX_BYTES,
+): SystemPromptImportDecodeResult {
+  if (bytes.length > maxBytes) {
+    return { ok: false, reason: "too-large" };
+  }
+  if (bytes.length === 0) {
+    return { ok: false, reason: "empty" };
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return { ok: false, reason: "invalid-utf8" };
+  }
+  if (text.length === 0) {
+    return { ok: false, reason: "empty" };
+  }
+  return { ok: true, text };
+}
+
+export type SystemPromptImportAction = "apply" | "confirm" | "noop";
+
+/**
+ * Decide what an import does to the current prompt. Exact raw equality is a
+ * no-op (no `setSystemPrompt` call, so the form is not marked dirty for
+ * nothing); a non-empty current prompt needs confirmation before replacement.
+ */
+export function resolveSystemPromptImport(
+  currentPrompt: string,
+  importedText: string,
+): SystemPromptImportAction {
+  if (importedText === currentPrompt) {
+    return "noop";
+  }
+  if (currentPrompt.trim().length > 0) {
+    return "confirm";
+  }
+  return "apply";
+}
+
 function findEntry(
   entries: readonly ProviderSnapshotEntry[],
   provider: string,

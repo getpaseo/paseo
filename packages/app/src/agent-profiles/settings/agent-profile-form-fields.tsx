@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useRef, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import Upload from "lucide-react-native/icons/upload";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type {
   AgentOptionControl,
@@ -15,6 +16,7 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
+import { Button } from "@/components/ui/button";
 import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -27,18 +29,25 @@ import {
   type SelectFieldOption,
 } from "@/components/ui/select-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { useToast } from "@/contexts/toast-context";
+import { useFilePicker } from "@/hooks/use-file-picker";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { ICON_SIZE } from "@/styles/theme";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
-import type {
-  AgentProfileFormModel,
-  AgentProfileFormOption,
-  AgentProfileFormState,
+import {
+  decodeSystemPromptImport,
+  resolveSystemPromptImport,
+  SYSTEM_PROMPT_IMPORT_MAX_BYTES,
+  type AgentProfileFormModel,
+  type AgentProfileFormOption,
+  type AgentProfileFormState,
 } from "../internal/profile-form-model";
 import { AgentProfileIconButton } from "./agent-profile-appearance-field";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedUpload = withUnistyles(Upload);
 
 const UNSET_VALUE = "";
 
@@ -220,6 +229,87 @@ function AgentProfileAdvancedFields({
     [state.controlsPending],
   );
 
+  const toast = useToast();
+  const { pickFile } = useFilePicker();
+  const systemPromptInputRef = useRef<EditingTextInputHandle>(null);
+  const [isImporting, setIsImporting] = useState(false);
+
+  const handleImportSystemPrompt = useCallback(async () => {
+    if (state.isSubmitting || isImporting) {
+      return;
+    }
+    setIsImporting(true);
+    try {
+      const file = await pickFile();
+      if (!file) {
+        return;
+      }
+      const decoded = decodeSystemPromptImport(await file.readBytes());
+      if (!decoded.ok) {
+        let message: string;
+        if (decoded.reason === "too-large") {
+          message = t("settings.host.agentProfiles.systemPromptImportTooLarge", {
+            size: `${Math.round(SYSTEM_PROMPT_IMPORT_MAX_BYTES / 1024)} KiB`,
+          });
+        } else if (decoded.reason === "empty") {
+          message = t("settings.host.agentProfiles.systemPromptImportEmpty");
+        } else {
+          message = t("settings.host.agentProfiles.systemPromptImportInvalid");
+        }
+        toast.error(message);
+        return;
+      }
+      const action = resolveSystemPromptImport(model.getState().systemPrompt, decoded.text);
+      if (action === "noop") {
+        return;
+      }
+      if (action === "confirm") {
+        const confirmed = await confirmDialog({
+          title: t("settings.host.agentProfiles.systemPromptImportReplaceTitle"),
+          message: t("settings.host.agentProfiles.systemPromptImportReplaceMessage"),
+          confirmLabel: t("settings.host.agentProfiles.systemPromptImportReplaceConfirm"),
+          cancelLabel: t("common.actions.cancel"),
+        });
+        if (!confirmed) {
+          return;
+        }
+      }
+      model.setSystemPrompt(decoded.text);
+      // The prompt input is uncontrolled (initialValue-seeded), so push the
+      // imported text into it explicitly, as the model-name field does.
+      systemPromptInputRef.current?.replaceText(decoded.text);
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : t("settings.host.agentProfiles.systemPromptImportFailed"),
+      );
+    } finally {
+      setIsImporting(false);
+    }
+  }, [isImporting, model, pickFile, state.isSubmitting, t, toast]);
+
+  const importButtonIcon = useMemo(
+    () => <ThemedUpload size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />,
+    [],
+  );
+  const systemPromptImportButton = useMemo(
+    () => (
+      <Button
+        variant="ghost"
+        size="sm"
+        leftIcon={importButtonIcon}
+        onPress={handleImportSystemPrompt}
+        disabled={state.isSubmitting || isImporting}
+        loading={isImporting}
+        testID="agent-profile-system-prompt-import"
+      >
+        {t("settings.host.agentProfiles.systemPromptImport")}
+      </Button>
+    ),
+    [handleImportSystemPrompt, importButtonIcon, isImporting, state.isSubmitting, t],
+  );
+
   return (
     <>
       {state.disclosure.showModeField ? (
@@ -250,9 +340,11 @@ function AgentProfileAdvancedFields({
       <Field
         label={t("settings.host.agentProfiles.systemPromptLabel")}
         hint={t("settings.host.agentProfiles.systemPromptHint")}
+        trailing={systemPromptImportButton}
         testID="agent-profile-system-prompt-field"
       >
         <FormTextInput
+          ref={systemPromptInputRef}
           initialValue={state.systemPrompt}
           onChangeText={model.setSystemPrompt}
           placeholder={t("settings.host.agentProfiles.systemPromptPlaceholder")}

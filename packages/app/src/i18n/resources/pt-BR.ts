@@ -3838,6 +3838,16 @@ export const ptBR: TranslationResources = {
         systemPromptLabel: "Prompt do sistema",
         systemPromptPlaceholder: "Foque em layout, acessibilidade e tokens de design.",
         systemPromptHint: "Aplica-se apenas a novos agentes",
+        systemPromptImport: "Importar de um arquivo",
+        systemPromptImportTooLarge:
+          "Este arquivo é grande demais para ser importado como prompt do sistema (máx. {{size}}).",
+        systemPromptImportInvalid: "Não foi possível ler este arquivo como texto UTF-8.",
+        systemPromptImportEmpty: "Este arquivo está vazio.",
+        systemPromptImportFailed: "Não foi possível importar este arquivo.",
+        systemPromptImportReplaceTitle: "Substituir o prompt do sistema?",
+        systemPromptImportReplaceMessage:
+          "O texto importado substituirá o prompt do sistema atual.",
+        systemPromptImportReplaceConfirm: "Substituir",
         notesLabel: "Quando usar",
         notesPlaceholder: "Use para trabalho de UI — componentes, layout e tokens de design.",
         notesHint: "Ajuda os agentes a escolher este perfil ao iniciar outro agente.",

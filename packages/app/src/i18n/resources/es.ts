@@ -3857,6 +3857,16 @@ export const es: TranslationResources = {
         systemPromptLabel: "Aviso del sistema",
         systemPromptPlaceholder: "Enfócate en el diseño, la accesibilidad y los tokens de diseño.",
         systemPromptHint: "Solo se aplica a agentes nuevos",
+        systemPromptImport: "Importar desde un archivo",
+        systemPromptImportTooLarge:
+          "Este archivo es demasiado grande para importarlo como aviso del sistema (máx. {{size}}).",
+        systemPromptImportInvalid: "No se pudo leer este archivo como texto UTF-8.",
+        systemPromptImportEmpty: "Este archivo está vacío.",
+        systemPromptImportFailed: "No se pudo importar este archivo.",
+        systemPromptImportReplaceTitle: "¿Reemplazar el aviso del sistema?",
+        systemPromptImportReplaceMessage:
+          "El texto importado reemplazará el aviso del sistema actual.",
+        systemPromptImportReplaceConfirm: "Reemplazar",
         notesLabel: "Cuándo usarlo",
         notesPlaceholder: "Úselo para trabajo de UI: componentes, diseño y tokens de diseño.",
         notesHint: "Ayuda a los agentes a elegir este perfil al iniciar otro agente.",
