@@ -157,7 +157,12 @@ export interface AcpToolCallContext extends AcpContext {
   mcpServerNames?: readonly string[];
   /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
   previous?: AcpToolCallSnapshot;
-  /** True when the incoming ACP update supplied a `content` array rather than reusing prior content. */
+  /**
+   * Set by the ACP runtime to `true` when the incoming update supplied a `content` field (either
+   * replacement blocks or explicit `null` to clear) and `false` when `content` was omitted and
+   * carried forward from earlier updates. Optional on the interface so standalone transformer tests
+   * constructing `{ sessionId }` remain compatible.
+   */
   contentUpdated?: boolean;
 }
 

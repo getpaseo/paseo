@@ -46,6 +46,7 @@ import type {
   AcpSessionObserverContext,
   AcpSessionObserverEvent,
   AcpStreamMessage,
+  AcpToolCallContext,
   AcpToolCallSnapshot,
   AcpToolCallTimelineResult,
   AcpTransformer,
@@ -2246,10 +2247,12 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallPresentation {
+  private presentToolCall(
+    update: ToolCall | ToolCallUpdate,
+  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const tool = this.toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
-    const context = {
+    const context: AcpToolCallContext = {
       sessionId: this.options.boundarySessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
@@ -2258,20 +2261,13 @@ class AcpRuntime {
     let presentation: AcpToolCallSnapshot = source;
     for (const transformer of this.transformers)
       presentation = transformer.toolCall?.(presentation, context) ?? presentation;
-    return { source, presentation };
+    return { source, presentation, context };
   }
 
   private transformToolCallTimeline(
     snapshot: AcpToolCallSnapshot,
-    previous: AcpToolCallSnapshot | undefined,
-    contentUpdated = false,
+    context: AcpToolCallContext,
   ): AcpToolCallTimelineResult | undefined {
-    const context = {
-      sessionId: this.options.boundarySessionId,
-      mcpServerNames: this.mcpServerNames,
-      previous,
-      contentUpdated,
-    };
     for (const transformer of this.transformers) {
       const transformed = transformer.toolCallTimeline?.(snapshot, context);
       if (transformed !== undefined) return transformed;
@@ -2301,7 +2297,7 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { source, presentation: snapshot } = this.presentToolCall(update);
+    const { source, presentation: snapshot, context } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
     if (!included) {
       this.toolCalls.set(snapshot.id, {
@@ -2312,11 +2308,7 @@ class AcpRuntime {
       });
       return;
     }
-    const replacement = this.transformToolCallTimeline(
-      snapshot,
-      current,
-      update.content !== undefined,
-    );
+    const replacement = this.transformToolCallTimeline(snapshot, context);
     if (replacement !== undefined) {
       this.applyToolCallReplacement(
         source,

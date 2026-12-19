@@ -2445,17 +2445,7 @@ lines.on("line", (line) => {
   });
 
   it("preserves model descriptions and _meta on discovered models for transformers", async () => {
-    const executable = await fakeAcp(`const readline = require("node:readline");
-const lines = readline.createInterface({ input: process.stdin });
-const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
-lines.on("line", (line) => {
-  const message = JSON.parse(line);
-  if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
-  else if (message.method === "session/new") send({
-    jsonrpc: "2.0",
-    id: message.id,
-    result: {
-      sessionId: "native-1",
+    const harness = connectorHarness({
       configOptions: [
         {
           id: "model",
@@ -2464,24 +2454,36 @@ lines.on("line", (line) => {
           type: "select",
           currentValue: "devstral-2",
           options: [
-            { value: "devstral-2", name: "Devstral 2", description: "mistral/devstral-2", _meta: { thinking_levels: ["low", "high"] } },
-            { group: "Small", options: [{ value: "devstral-small", name: "Devstral Small", _meta: { thinking_levels: ["off", "high"] } }] },
+            {
+              value: "devstral-2",
+              name: "Devstral 2",
+              description: "mistral/devstral-2",
+              _meta: { thinking_levels: ["low", "high"] },
+            },
+            {
+              group: "Small",
+              options: [
+                {
+                  value: "devstral-small",
+                  name: "Devstral Small",
+                  _meta: { thinking_levels: ["off", "high"] },
+                },
+              ],
+            },
           ],
         },
       ],
-    },
-  });
-});`);
+    });
     const registration = runAcpProvider({
       id: "meta-models",
       label: "Meta Models",
-      command: [process.execPath, executable],
+      connector: harness.connector,
     });
     const connection = await registration.connect({ versions: [1], capabilities: [] });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
     try {
-      await connection.send({ type: "catalog", requestId: "catalog-1", cwd: process.cwd() });
+      await connection.send({ type: "catalog", requestId: "catalog-1" });
       const event = await waitForEvent(
         events,
         (candidate) => candidate.type === "catalog" || candidate.type === "request.failed",
@@ -11775,8 +11777,8 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
     }
   });
 
-  it("sets context.contentUpdated only when the incoming ACP tool update supplies content", async () => {
-    const contentFlags: Array<boolean | undefined> = [];
+  it("sets context.contentUpdated only when the incoming ACP tool update supplies content or null", async () => {
+    const observations: Array<{ contentUpdated?: boolean; content: unknown }> = [];
     const harness = connectorHarness();
     const registration = runAcpProvider({
       id: "tool-content-flag",
@@ -11785,7 +11787,10 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
       transformers: [
         {
           toolCall(snapshot, context) {
-            contentFlags.push(context.contentUpdated);
+            observations.push({
+              contentUpdated: context.contentUpdated,
+              content: snapshot.content,
+            });
             return snapshot;
           },
         },
@@ -11829,7 +11834,7 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
           toolCallId: "bash-1",
           kind: "execute",
           status: "completed",
-          content: [{ type: "content", content: { type: "text", text: "done\n" } }],
+          content: null,
         },
       });
       await waitForEvent(
@@ -11839,7 +11844,20 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
           event.item.type === "tool_call" &&
           event.item.status === "completed",
       );
-      expect(contentFlags).toEqual([true, false, true]);
+      expect(observations).toEqual([
+        {
+          contentUpdated: true,
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          contentUpdated: false,
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          contentUpdated: true,
+          content: null,
+        },
+      ]);
     } finally {
       await connection.close();
     }

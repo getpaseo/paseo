@@ -61,7 +61,8 @@ export function mapToolCall(
   }
 
   let nextText = previousText;
-  if (context.contentUpdated) {
+  const hasContentUpdate = context.contentUpdated ?? context.previous === undefined;
+  if (hasContentUpdate) {
     const chunkText = extractTextContent(toolCall.content);
     if (chunkText !== undefined) {
       nextText = previousText === undefined ? chunkText : `${previousText}${chunkText}`;

@@ -3227,53 +3227,64 @@ describe("plugin provider launch and status", () => {
   });
 
   test("falls back to ~/.local/bin and %USERPROFILE%\\.local\\bin when PATH misses a default command", async () => {
-    const home = await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-"));
-    const emptyPathDir = join(home, "empty-path");
-    const localBinDir = join(home, ".local", "bin");
-    const commandName = "paseo-test-local-bin-cli";
-    const binFile = join(
-      localBinDir,
-      process.platform === "win32" ? `${commandName}.cmd` : commandName,
-    );
-    await makeDir(emptyPathDir, { recursive: true });
-    await makeDir(localBinDir, { recursive: true });
-    await writeFsFile(
-      binFile,
-      process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
-    );
-    if (process.platform !== "win32") await chmod(binFile, 0o755);
-
     const originalPath = process.env.PATH;
     const originalHome = process.env.HOME;
     const originalUserProfile = process.env.USERPROFILE;
-    process.env.PATH = emptyPathDir;
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-
-    const harness = createProviderHarness();
-    const registration: ProviderRegistration = { ...harness.registration, command: [commandName] };
+    const originalXdgBinHome = process.env.XDG_BIN_HOME;
     const logger = createTestLogger();
     const registry = new PluginAgentClientRegistry(logger);
-    registry.replace([registration]);
 
     try {
-      const definition = registry.definitions()[registration.id]!;
-      const defaultClient = definition.createClient(logger);
-      expect(await defaultClient.isAvailable()).toBe(true);
-      const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
-      expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+      const home = await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-"));
+      try {
+        const emptyPathDir = join(home, "empty-path");
+        const localBinDir = join(home, ".local", "bin");
+        const commandName = "paseo-test-local-bin-cli";
+        const binFile = join(
+          localBinDir,
+          process.platform === "win32" ? `${commandName}.cmd` : commandName,
+        );
+        await makeDir(emptyPathDir, { recursive: true });
+        await makeDir(localBinDir, { recursive: true });
+        await writeFsFile(
+          binFile,
+          process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
+        );
+        if (process.platform !== "win32") await chmod(binFile, 0o755);
 
-      // Explicit PATH override disables user-local bin fallback.
-      const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });
-      expect(await restrictedClient.isAvailable()).toBe(false);
+        process.env.PATH = emptyPathDir;
+        process.env.HOME = home;
+        process.env.USERPROFILE = home;
+        delete process.env.XDG_BIN_HOME;
+
+        const harness = createProviderHarness();
+        const registration: ProviderRegistration = {
+          ...harness.registration,
+          command: [commandName],
+        };
+        registry.replace([registration]);
+
+        const definition = registry.definitions()[registration.id]!;
+        const defaultClient = definition.createClient(logger);
+        expect(await defaultClient.isAvailable()).toBe(true);
+        const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
+        expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+
+        // Explicit PATH override disables user-local bin fallback.
+        const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });
+        expect(await restrictedClient.isAvailable()).toBe(false);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
     } finally {
       process.env.PATH = originalPath;
       if (originalHome === undefined) delete process.env.HOME;
       else process.env.HOME = originalHome;
       if (originalUserProfile === undefined) delete process.env.USERPROFILE;
       else process.env.USERPROFILE = originalUserProfile;
+      if (originalXdgBinHome === undefined) delete process.env.XDG_BIN_HOME;
+      else process.env.XDG_BIN_HOME = originalXdgBinHome;
       await registry.shutdown();
-      await rm(home, { recursive: true, force: true });
     }
   });
 

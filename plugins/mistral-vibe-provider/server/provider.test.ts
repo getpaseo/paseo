@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
@@ -13,6 +13,58 @@ afterEach(async () => {
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
+
+interface FakeVibeScriptOptions {
+  sessionId?: string;
+  modes?: unknown;
+  configOptions?: unknown;
+  logRequests?: boolean;
+  onSessionNewBody?: string;
+  onPromptBody?: string;
+}
+
+function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
+  const sessionId = options.sessionId ?? "vibe-session-1";
+  return `
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { createInterface } = require("node:readline");
+    const logFile = path.join(__dirname, "capture.ndjson");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const modes = ${JSON.stringify(options.modes ?? null)};
+    const configOptions = ${JSON.stringify(options.configOptions ?? [])};
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (${JSON.stringify(Boolean(options.logRequests))}) {
+        fs.appendFileSync(logFile, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+      }
+      if (message.method === "initialize") {
+        send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            protocolVersion: message.params.protocolVersion,
+            agentCapabilities: { loadSession: true },
+          },
+        });
+      } else if (message.method === "session/new") {
+        send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { sessionId: ${JSON.stringify(sessionId)}, modes, configOptions },
+        });
+        ${options.onSessionNewBody ?? 'send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "' + sessionId + '", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });'}
+      } else if (message.method === "session/prompt") {
+        const sessionId = message.params.sessionId;
+        ${options.onPromptBody ?? 'send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });'}
+      } else if (message.method === "session/set_config_option") {
+        throw new Error("Unexpected session/set_config_option during discovery");
+      } else if (message.method === "session/close") {
+        send({ jsonrpc: "2.0", id: message.id, result: {} });
+      }
+    });
+  `;
+}
 
 async function launchAgent(source: string): Promise<{
   directory: string;
@@ -32,18 +84,18 @@ async function launchAgent(source: string): Promise<{
   };
 }
 
-async function waitForEvent<Type extends ProviderEvent["type"]>(
-  events: readonly ProviderEvent[],
-  predicate: (event: ProviderEvent) => event is Extract<ProviderEvent, { type: Type }>,
-  timeoutMs = 5_000,
-): Promise<Extract<ProviderEvent, { type: Type }>> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const match = events.find(predicate);
-    if (match) return match;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`Timed out waiting for event. Saw: ${events.map((e) => e.type).join(", ")}`);
+function isCatalogEvent(
+  event: ProviderEvent,
+): event is Extract<ProviderEvent, { type: "catalog" }> {
+  return event.type === "catalog";
+}
+
+function isSessionReady(event: ProviderEvent): boolean {
+  return event.type === "session.ready";
+}
+
+function isTurnCompleted(event: ProviderEvent): boolean {
+  return event.type === "session.turn" && event.state === "completed";
 }
 
 describe("createMistralVibeProvider", () => {
@@ -57,7 +109,7 @@ describe("createMistralVibeProvider", () => {
     expect(provider.launchWrap).toBe(true);
   });
 
-  it("folds mode metadata fingerprint into the catalog cache key", async () => {
+  it("folds mode metadata into the catalog cache key", async () => {
     const { launch } = await launchAgent("");
     const options = { scope: "global" as const, force: false, launch };
     const bare = runAcpProvider({
@@ -72,92 +124,75 @@ describe("createMistralVibeProvider", () => {
     expect(await createMistralVibeProvider().getCatalogCacheKey!(options)).toBe(key);
   });
 
-  it("decorates modes, reads _meta.thinking_levels without cycling models, tags skills, and advertises elicitation", async () => {
-    const { directory, launch } = await launchAgent(
-      `
-      const fs = require("node:fs");
-      const { createInterface } = require("node:readline");
-      const logFile = require("node:path").join(__dirname, "capture.ndjson");
-      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-      const modes = {
-        currentModeId: "accept-edits",
-        availableModes: [
-          { id: "ask", name: "Ask", description: "Ask before running tools" },
-          { id: "accept-edits", name: "Accept Edits", description: "Approve file edits" },
-          { id: "smart-approve", name: "Smart Approve", description: "Classifier approval" },
-          { id: "auto-approve", name: "Auto Approve", description: "Approve all tools" },
+  it("decorates modes, reads _meta.thinking_levels without cycling models, waits for initial commands, and advertises elicitation", async () => {
+    const modes = {
+      currentModeId: "accept-edits",
+      availableModes: [
+        { id: "ask", name: "Ask", description: "Ask before running tools" },
+        { id: "accept-edits", name: "Accept Edits", description: "Approve file edits" },
+        { id: "smart-approve", name: "Smart Approve", description: "Classifier approval" },
+        { id: "auto-approve", name: "Auto Approve", description: "Approve all tools" },
+      ],
+    };
+    const configOptions = [
+      {
+        id: "mode",
+        name: "Session Mode",
+        category: "mode",
+        type: "select",
+        currentValue: "accept-edits",
+        options: modes.availableModes.map((mode) => ({
+          value: mode.id,
+          name: mode.name,
+          description: mode.description,
+        })),
+      },
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "devstral-2",
+        options: [
+          {
+            value: "devstral-2",
+            name: "Devstral 2",
+            description: "mistralai/devstral-2",
+            _meta: { thinking_levels: ["low", "high", "max"] },
+          },
+          {
+            value: "devstral-small",
+            name: "Devstral Small",
+            description: "mistralai/devstral-small",
+            _meta: { thinking_levels: ["off", "high"] },
+          },
+          {
+            value: "non-thinking",
+            name: "Plain",
+            _meta: { thinking_levels: [] },
+          },
         ],
-      };
-      const configOptions = [
-        {
-          id: "mode",
-          name: "Session Mode",
-          category: "mode",
-          type: "select",
-          currentValue: "accept-edits",
-          options: modes.availableModes.map((mode) => ({
-            value: mode.id,
-            name: mode.name,
-            description: mode.description,
-          })),
-        },
-        {
-          id: "model",
-          name: "Model",
-          category: "model",
-          type: "select",
-          currentValue: "devstral-2",
-          options: [
-            {
-              value: "devstral-2",
-              name: "Devstral 2",
-              description: "mistralai/devstral-2",
-              _meta: { thinking_levels: ["low", "high", "max"] },
-            },
-            {
-              value: "devstral-small",
-              name: "Devstral Small",
-              description: "mistralai/devstral-small",
-              _meta: { thinking_levels: ["off", "high"] },
-            },
-            {
-              value: "non-thinking",
-              name: "Plain",
-              _meta: { thinking_levels: [] },
-            },
-          ],
-        },
-        {
-          id: "thinking",
-          name: "Thinking",
-          category: "thought_level",
-          type: "select",
-          currentValue: "max",
-          options: [
-            { value: "low", name: "Low" },
-            { value: "high", name: "High" },
-            { value: "max", name: "Max" },
-          ],
-        },
-      ];
-      createInterface({ input: process.stdin }).on("line", (line) => {
-        const message = JSON.parse(line);
-        fs.appendFileSync(logFile, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
-        if (message.method === "initialize") {
-          send({
-            jsonrpc: "2.0",
-            id: message.id,
-            result: {
-              protocolVersion: message.params.protocolVersion,
-              agentCapabilities: { loadSession: true },
-            },
-          });
-        } else if (message.method === "session/new") {
-          send({
-            jsonrpc: "2.0",
-            id: message.id,
-            result: { sessionId: "vibe-session-1", modes, configOptions },
-          });
+      },
+      {
+        id: "thinking",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "max",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+          { value: "max", name: "Max" },
+        ],
+      },
+    ];
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({
+        sessionId: "vibe-session-1",
+        modes,
+        configOptions,
+        logRequests: true,
+        onSessionNewBody: `
           setTimeout(() => {
             send({
               jsonrpc: "2.0",
@@ -175,13 +210,8 @@ describe("createMistralVibeProvider", () => {
               },
             });
           }, 25);
-        } else if (message.method === "session/set_config_option") {
-          throw new Error("Discovery must not cycle config options");
-        } else if (message.method === "session/close") {
-          send({ jsonrpc: "2.0", id: message.id, result: {} });
-        }
-      });
-    `,
+        `,
+      }),
     );
 
     const provider = createMistralVibeProvider();
@@ -195,10 +225,8 @@ describe("createMistralVibeProvider", () => {
 
     try {
       await connection.send({ type: "catalog", requestId: "catalog-1", cwd: directory });
-      const catalogEvent = await waitForEvent(
-        events,
-        (event): event is Extract<ProviderEvent, { type: "catalog" }> => event.type === "catalog",
-      );
+      await expect.poll(() => events.find(isCatalogEvent), { timeout: 5_000 }).toBeDefined();
+      const catalogEvent = events.find(isCatalogEvent)!;
 
       expect(catalogEvent.catalog.modes).toEqual([
         {
@@ -282,11 +310,7 @@ describe("createMistralVibeProvider", () => {
         },
         history: "skip",
       });
-      await waitForEvent(
-        events,
-        (event): event is Extract<ProviderEvent, { type: "session.ready" }> =>
-          event.type === "session.ready",
-      );
+      await expect.poll(() => events.some(isSessionReady), { timeout: 5_000 }).toBe(true);
 
       const commandsIndex = events.findIndex((event) => event.type === "session.commands");
       const readyIndex = events.findIndex((event) => event.type === "session.ready");
@@ -303,7 +327,6 @@ describe("createMistralVibeProvider", () => {
         { name: "my-custom-skill", description: "Run custom skill", kind: "skill" },
       ]);
 
-      const { readFile } = await import("node:fs/promises");
       const captured = (await readFile(path.join(directory, "capture.ndjson"), "utf8"))
         .trim()
         .split("\n")
@@ -320,17 +343,14 @@ describe("createMistralVibeProvider", () => {
   });
 
   it("accumulates appended shell output chunks from vibe-acp without dropping earlier output", async () => {
-    const { directory, launch } = await launchAgent(`
-      const { createInterface } = require("node:readline");
-      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-      createInterface({ input: process.stdin }).on("line", (line) => {
-        const message = JSON.parse(line);
-        if (message.method === "initialize") {
-          send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
-        } else if (message.method === "session/new") {
-          send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "vibe-shell-1", modes: { currentModeId: "auto-approve", availableModes: [{ id: "auto-approve", name: "Auto Approve" }] } } });
-        } else if (message.method === "session/prompt") {
-          const sessionId = message.params.sessionId;
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({
+        sessionId: "vibe-shell-1",
+        modes: {
+          currentModeId: "auto-approve",
+          availableModes: [{ id: "auto-approve", name: "Auto Approve" }],
+        },
+        onPromptBody: `
           send({
             jsonrpc: "2.0",
             method: "session/update",
@@ -410,9 +430,9 @@ describe("createMistralVibeProvider", () => {
             },
           });
           send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
-        }
-      });
-    `);
+        `,
+      }),
+    );
 
     const provider = createMistralVibeProvider();
     const connection = await provider.connect({
@@ -431,11 +451,7 @@ describe("createMistralVibeProvider", () => {
         config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
         history: "skip",
       });
-      await waitForEvent(
-        events,
-        (event): event is Extract<ProviderEvent, { type: "session.ready" }> =>
-          event.type === "session.ready",
-      );
+      await expect.poll(() => events.some(isSessionReady), { timeout: 5_000 }).toBe(true);
 
       await connection.send({
         type: "session.prompt",
@@ -446,11 +462,7 @@ describe("createMistralVibeProvider", () => {
           input: { type: "message", content: [{ type: "text", text: "run shell" }] },
         },
       });
-      await waitForEvent(
-        events,
-        (event): event is Extract<ProviderEvent, { type: "session.turn" }> =>
-          event.type === "session.turn" && event.state === "completed",
-      );
+      await expect.poll(() => events.some(isTurnCompleted), { timeout: 5_000 }).toBe(true);
 
       const shellOutputs = events
         .filter(
