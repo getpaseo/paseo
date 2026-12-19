@@ -2081,6 +2081,110 @@ export default function contribute(server: { registerProvider(provider: Provider
     }
   });
 
+  async function createHeapProbePlugin(serverHeap?: unknown): Promise<string> {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
+    temporaryDirectories.push(directory);
+    await mkdir(path.join(directory, "shared"));
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify(
+        serverHeap === undefined ? { id: "heap-probe" } : { id: "heap-probe", serverHeap },
+      ),
+    );
+    await writeFile(
+      path.join(directory, "shared", "probe.ts"),
+      `import { z } from "zod";
+import { defineRpc } from "@getpaseo/plugin";
+export const probeRpc = defineRpc({
+  name: "probe",
+  input: z.object({}),
+  output: z.object({ execArgv: z.array(z.string()), heapSizeLimit: z.number() }),
+});`,
+    );
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `import { getHeapStatistics } from "node:v8";
+import { probeRpc } from "./shared/probe";
+export default function contribute(server: any) {
+  server.handle(probeRpc, async () => ({
+    execArgv: process.execArgv,
+    heapSizeLimit: getHeapStatistics().heap_size_limit,
+  }));
+  return () => undefined;
+}`,
+    );
+    return directory;
+  }
+
+  it("applies the manifest serverHeap limits to the forked server process", async () => {
+    const unlimited = createTestRuntime();
+    const limited = createTestRuntime();
+    try {
+      await unlimited.startPlugin("heap-probe", await createHeapProbePlugin());
+      await limited.startPlugin(
+        "heap-probe",
+        await createHeapProbePlugin({ maxSemiSpaceMb: 8, maxOldSpaceMb: 256 }),
+      );
+      const before = (await unlimited.invoke("heap-probe", "probe", {})) as {
+        execArgv: string[];
+        heapSizeLimit: number;
+      };
+      const after = (await limited.invoke("heap-probe", "probe", {})) as {
+        execArgv: string[];
+        heapSizeLimit: number;
+      };
+
+      expect(before.execArgv.filter((flag) => /semi-space|old-space/.test(flag))).toEqual([]);
+      expect(after.execArgv).toEqual(
+        expect.arrayContaining(["--max-semi-space-size=8", "--max-old-space-size=256"]),
+      );
+      // V8 sizes the heap from the flags: the old-space cap must show in the live limit.
+      expect(after.heapSizeLimit).toBeLessThan(before.heapSizeLimit);
+      expect(after.heapSizeLimit).toBeLessThan(300 * 1024 * 1024);
+    } finally {
+      await Promise.all([unlimited.stopAll(), limited.stopAll()]);
+    }
+  });
+
+  it("forks with today's arguments when the manifest sets no serverHeap", async () => {
+    const observed: string[][] = [];
+    const runtime = createTestRuntime({
+      spawnChild: (options) =>
+        spawnPluginChild((modulePath, args, forkOptions) => {
+          observed.push(forkOptions?.execArgv ?? []);
+          return fork(modulePath, args, forkOptions);
+        }, options),
+    });
+    try {
+      await runtime.startPlugin("heap-probe", await createHeapProbePlugin());
+      expect(observed).toHaveLength(1);
+      expect(observed[0]?.some((flag) => /semi-space|old-space/.test(flag))).toBe(false);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it.each([
+    [{ maxSemiSpaceMb: 0 }],
+    [{ maxSemiSpaceMb: 65 }],
+    [{ maxSemiSpaceMb: 8.5 }],
+    [{ maxSemiSpaceMb: "8" }],
+    [{ maxOldSpaceMb: 32 }],
+    [{ maxOldSpaceMb: 16385 }],
+    [{ execArgv: ["--inspect"] }],
+  ])("refuses to start a plugin whose serverHeap is %j", async (serverHeap) => {
+    const spawnChild = vi.fn();
+    const runtime = createTestRuntime({ spawnChild });
+    try {
+      await expect(
+        runtime.startPlugin("heap-probe", await createHeapProbePlugin(serverHeap)),
+      ).rejects.toThrow();
+      expect(spawnChild).not.toHaveBeenCalled();
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
   it("loads separate entries, exposes the client bundle, and invokes the server RPC", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);

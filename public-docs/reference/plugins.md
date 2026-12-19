@@ -89,6 +89,7 @@ The required root manifest is `paseo-plugin.json`:
 | `translations` | No       | Localized `name`, `description`, and `media` in other languages, read by the registry and ignored by Paseo. See [other languages](/docs/plugins/publishing#other-languages).    |
 | `requirements` | No       | Supported Paseo versions, described below.                                                                                                                                      |
 | `build`        | No       | Preparation commands, described in the CLI reference.                                                                                                                           |
+| `serverHeap`   | No       | Heap limits for the server subprocess, described below.                                                                                                                         |
 
 Paths are relative to `paseo-plugin.json`, use forward slashes, and cannot contain `..`
 segments. Registry listings for visual plugins require an interface image even though `media` is
@@ -103,6 +104,28 @@ Unknown top-level fields are ignored. Known fields still validate, and unknown k
 `requirements` are rejected so a misspelled constraint cannot silently skip a compatibility check.
 Manifests using `name`, `icon`, or `media` require Paseo 0.11.0 or later; older daemons reject
 these fields during installation.
+
+### Server heap limits {#server-heap}
+
+`serverHeap` caps the V8 heap of the subprocess that runs `index.server.ts`. Both keys are optional
+whole numbers in megabytes, and each maps to one V8 flag:
+
+| Key              | V8 flag                 | Range    |
+| ---------------- | ----------------------- | -------- |
+| `maxSemiSpaceMb` | `--max-semi-space-size` | 1–64     |
+| `maxOldSpaceMb`  | `--max-old-space-size`  | 64–16384 |
+
+```json
+{ "id": "my-plugin", "serverHeap": { "maxSemiSpaceMb": 8 } }
+```
+
+A long-lived, mostly idle server can set a small `maxSemiSpaceMb` to stop the young generation from
+growing between idle phases; a plugin that holds large data can raise `maxOldSpaceMb`. Without
+`serverHeap`, Paseo starts the subprocess with Node's defaults. Values outside the range, other
+keys, and non-numbers fail validation and the plugin does not start. A manifest cannot pass other
+Node or V8 arguments. Daemons that predate `serverHeap` ignore it, as with any unknown top-level
+field, so the plugin still runs there with default limits. The limits do not apply to built-in
+plugins, which run inside the daemon.
 
 ### Requirements
 
