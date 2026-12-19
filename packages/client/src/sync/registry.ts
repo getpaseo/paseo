@@ -171,16 +171,24 @@ interface OverlayBucket {
   unsubscribed: SyncSnapshot<unknown> | null;
 }
 
+/** One catch-up hold: the frames it retains and their serialized byte total. */
+interface PendingHold {
+  frames: SyncUpdatePayload<unknown>[];
+  bytes: number;
+}
+
 interface Entry extends Partition {
   listeners: Set<() => void>;
   snapshot: SyncSnapshot<unknown>;
   view: SyncView | null;
   sub: OwnedSubscription<SubscribedResponse> | null;
   unobserve: (() => void) | null;
-  /** Live frames held while a catch-up read runs; `null` when none runs. */
-  pending: SyncUpdatePayload<unknown>[] | null;
-  /** Serialized bytes held in `pending`; meaningful only while `pending` is non-null. */
-  pendingBytes: number;
+  /**
+   * Frames held while a catch-up read runs, plus their serialized bytes.
+   * `null` is exactly "no catch-up is running" (frames apply live) — there is
+   * no separate running flag to keep in sync with the buffer.
+   */
+  pending: PendingHold | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
   /** Monotonic counter incremented before every sync request sent for this entry. */
@@ -316,7 +324,6 @@ export class SyncedStoreRegistry {
     for (const entry of this.entries.values()) {
       entry.generation += 1;
       entry.pending = null;
-      entry.pendingBytes = 0;
       this.clearRetry(entry);
       if (entry.snapshot.status === "error" && !entry.sub) continue;
       this.setSnapshot(entry, { status: entry.view ? "stale" : "loading", loadingOlder: false });
@@ -386,7 +393,6 @@ export class SyncedStoreRegistry {
       sub: null,
       unobserve: null,
       pending: null,
-      pendingBytes: 0,
       generation: 0,
       syncRequestSeq: 0,
       backoffMs: this.backoff.initialMs,
@@ -463,22 +469,20 @@ export class SyncedStoreRegistry {
       requestSeq,
     );
     if (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq)) {
-      void this.catchUp(entry);
+      this.probeCatchUp(entry);
     }
   }
 
   private receiveFrame(entry: Entry, frame: SyncUpdatePayload<unknown>): void {
-    if (entry.pending) {
+    const hold = entry.pending;
+    if (hold !== null) {
       const bytes = pendingFrameBytes(frame);
-      if (
-        entry.pending.length >= MAX_PENDING_FRAMES ||
-        entry.pendingBytes + bytes > MAX_PENDING_BYTES
-      ) {
+      if (hold.frames.length >= MAX_PENDING_FRAMES || hold.bytes + bytes > MAX_PENDING_BYTES) {
         this.fail(entry, pendingHoldError());
         return;
       }
-      entry.pending.push(frame);
-      entry.pendingBytes += bytes;
+      hold.frames.push(frame);
+      hold.bytes += bytes;
       return;
     }
     const view = entry.view;
@@ -491,9 +495,8 @@ export class SyncedStoreRegistry {
         this.fail(entry, pendingHoldError());
         return;
       }
-      entry.pending = [frame];
-      entry.pendingBytes = bytes;
-      void this.catchUp(entry);
+      const opened = this.beginHold(entry, frame, bytes);
+      if (opened) void this.catchUp(entry, opened);
       return;
     }
     this.commit(
@@ -508,9 +511,36 @@ export class SyncedStoreRegistry {
   }
 
   /** Reads `after` pages until the host has nothing newer, then replays held live frames. */
-  private async catchUp(entry: Entry): Promise<void> {
-    if (!entry.pending) entry.pendingBytes = 0;
-    entry.pending ??= [];
+  /**
+   * Opens an empty hold if none is open and returns it; the caller that gets
+   * a hold back owns the catch-up run, later callers get `null` because one
+   * is already running. The non-null hold is the only "catch-up running"
+   * signal, so a late out-of-sync frame during a page keeps being held
+   * instead of starting a second read.
+   */
+  private beginHold(
+    entry: Entry,
+    first?: SyncUpdatePayload<unknown>,
+    bytes = 0,
+  ): PendingHold | null {
+    if (entry.pending !== null) return null;
+    const hold: PendingHold = { frames: first ? [first] : [], bytes };
+    entry.pending = hold;
+    return hold;
+  }
+
+  private probeCatchUp(entry: Entry): void {
+    const hold = this.beginHold(entry);
+    if (hold) void this.catchUp(entry, hold);
+  }
+
+  /**
+   * Reads `after` pages until the host has nothing newer, then replays held
+   * live frames. `hold` is the buffer opened by {@link beginHold}; frames
+   * arriving during the read keep landing in it.
+   */
+  private async catchUp(entry: Entry, hold: PendingHold): Promise<void> {
+    if (entry.pending !== hold) return;
     const generation = entry.generation;
     try {
       let view = entry.view;
@@ -523,9 +553,10 @@ export class SyncedStoreRegistry {
         view = fold(entry, view, payload);
         this.commit(entry, view, {}, requestSeq);
       } while (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq));
-      const held = entry.pending ?? [];
-      entry.pending = null;
-      entry.pendingBytes = 0;
+      // Fully caught up: close the hold (frames arriving from here apply
+      // live), then replay what was held through the live path.
+      const held = hold.frames;
+      if (entry.pending === hold) entry.pending = null;
       this.setSnapshot(entry, { status: "ready", error: null });
       for (const frame of held) {
         if (frame.epoch === view.cursor.epoch) this.receiveFrame(entry, frame);
@@ -556,7 +587,7 @@ export class SyncedStoreRegistry {
       if (!current || meta.epoch !== current.cursor.epoch || payload.snapshot === undefined) {
         // The history was replaced while the page was in flight; catch up instead.
         this.setSnapshot(entry, { loadingOlder: false });
-        if (current) void this.catchUp(entry);
+        if (current) this.probeCatchUp(entry);
         return;
       }
       this.commit(
@@ -604,7 +635,6 @@ export class SyncedStoreRegistry {
     entry.unobserve?.();
     entry.unobserve = null;
     entry.pending = null;
-    entry.pendingBytes = 0;
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -632,7 +662,6 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     entry.listeners.clear();
     entry.pending = null;
-    entry.pendingBytes = 0;
     this.clearRetry(entry);
     entry.unobserve?.();
     entry.unobserve = null;
@@ -735,8 +764,8 @@ export class SyncedStoreRegistry {
     active.committedAtSeq = entry.syncRequestSeq;
     // If a subscription is ready and no catch-up is running, send one cursor check so the overlay
     // settles even when the host coalesced or immediately dispatched the change.
-    if (entry.sub && entry.view && !entry.pending) {
-      void this.catchUp(entry);
+    if (entry.sub && entry.view) {
+      this.probeCatchUp(entry);
     }
   }
 

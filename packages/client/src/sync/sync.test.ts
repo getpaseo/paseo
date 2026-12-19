@@ -1,7 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SyncResponsePayload } from "@getpaseo/protocol/sync/descriptor";
+import {
+  defineSyncCollection,
+  type SyncCollectionDelta,
+  type SyncCollectionSnapshot,
+  type SyncResponsePayload,
+  type SyncUpdatePayload,
+} from "@getpaseo/protocol/sync/descriptor";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import { afterEach, describe, expect, test } from "vitest";
 // The daemon side of these proofs is the server's own sync code; the client never ships it.
@@ -692,12 +698,20 @@ describe("pending hold bound", () => {
     id: string;
     text?: string;
   }
-  interface FakeObserver {
-    snapshot: (payload: never) => void;
-    update: (message: never) => void;
-  }
+  type FakeSnapshot = SyncCollectionSnapshot<FakeItem, null>;
+  type FakeDelta = SyncCollectionDelta<FakeItem, null>;
+  type FakeResponse = SyncResponsePayload<FakeSnapshot, FakeDelta>;
 
-  function snapshotResponse(epoch: string, headSeq: number, items: FakeItem[]) {
+  // A real typed collection descriptor (not a cast): keep/index map onto the
+  // public SyncedStoreRegistry.store overload.
+  const TestItems = defineSyncCollection({
+    prefix: "test.items",
+    key: () => "k",
+    itemId: (item: FakeItem) => item.id,
+    compare: (a, b) => a.id.localeCompare(b.id),
+  });
+
+  function snapshotResponse(epoch: string, headSeq: number, items: FakeItem[]): FakeResponse {
     return {
       requestId: `r-${epoch}-${headSeq}`,
       subscriptionId: "sub-1",
@@ -710,10 +724,51 @@ describe("pending hold bound", () => {
     };
   }
 
+  function framedBytes(frame: SyncUpdatePayload<FakeDelta>): number {
+    return new TextEncoder().encode(JSON.stringify(frame)).length;
+  }
+
+  /**
+   * Builds `count` frames whose framed (UTF-8 JSON) sizes sum to exactly
+   * `totalBytes`: each frame is padded with a filler whose length is solved
+   * per-frame from the actual JSON, so digit growth in seq/id is accounted
+   * for rather than assumed away.
+   */
+  function framesSummingToBytes(count: number, totalBytes: number): SyncUpdatePayload<FakeDelta>[] {
+    const sizeOf = (frame: SyncUpdatePayload<FakeDelta>) => framedBytes(frame);
+    const make = (index: number, textLength: number): SyncUpdatePayload<FakeDelta> => ({
+      epoch: "e2",
+      prevSeq: index,
+      seq: index + 1,
+      event: {
+        upserts: [{ seq: index + 1, value: { id: String(index), text: "x".repeat(textLength) } }],
+        removals: [],
+        meta: null,
+      },
+    });
+    const frames: SyncUpdatePayload<FakeDelta>[] = [];
+    const share = Math.floor(totalBytes / count);
+    for (let index = 0; index < count; index += 1) {
+      const target = index === count - 1 ? totalBytes - share * (count - 1) : share;
+      let textLength = Math.max(0, target - sizeOf(make(index, 0)));
+      let frame = make(index, textLength);
+      // textLength solves the size exactly (ASCII filler); guard anyway.
+      textLength += target - sizeOf(frame);
+      frame = make(index, Math.max(0, textLength));
+      frames.push(frame);
+    }
+    return frames;
+  }
+
+  interface FakeObserver {
+    snapshot: (payload: FakeResponse & { subscriptionId: string }) => void;
+    update: (message: { type: "test.items.update"; payload: SyncUpdatePayload<FakeDelta> }) => void;
+  }
+
   function createFakeHost() {
     let observer: FakeObserver | null = null;
     let subscribeCount = 0;
-    const heldCatchUps: Array<(value: never) => void> = [];
+    const heldCatchUps: Array<{ resolve: (payload: FakeResponse) => void; held: boolean }> = [];
     const host = {
       request: (message: { subscribe?: unknown }) => {
         if (message.subscribe) {
@@ -724,20 +779,27 @@ describe("pending hold bound", () => {
               : snapshotResponse("e2", 100, [{ id: "base" }]),
           );
         }
-        return new Promise<never>((resolve) => {
-          heldCatchUps.push(resolve);
+        let release!: (payload: FakeResponse) => void;
+        const promise = new Promise<FakeResponse>((resolve) => {
+          release = resolve;
         });
+        heldCatchUps.push({ resolve: release, held: true });
+        return promise;
       },
-      observe: (request: (accept: (value: never) => void) => Promise<never>) => {
+      observe: (
+        request: (
+          accept: (value: FakeResponse & { subscriptionId: string }) => void,
+        ) => Promise<FakeResponse & { subscriptionId: string }>,
+      ) => {
         const sub = {
           subscriptionId: null as string | null,
           ready: Promise.resolve({ subscriptionId: "sub-1" }),
           subscribe: (obs: FakeObserver) => {
             observer = obs;
-            void request(((value: never) => {
+            void request((value) => {
               sub.subscriptionId = "sub-1";
               void value;
-            }) as never).then((payload) => obs.snapshot(payload));
+            }).then((payload) => obs.snapshot(payload));
             // Keep the raw observer callable after unobserve: the registry ignores
             // frames from a released sub, which is part of what these tests prove.
             return () => {};
@@ -757,19 +819,28 @@ describe("pending hold bound", () => {
           seq,
           event: { upserts: [{ seq, value }], removals: [], meta: null },
         },
-      } as never);
+      });
     };
     return {
       host,
       sendFrame,
       releaseCatchUp: () => {
-        const resolve = heldCatchUps.shift();
-        if (!resolve) throw new Error("No held catch-up request");
-        resolve(snapshotResponse("e2", 100, [{ id: "base" }]) as never);
+        const next = heldCatchUps.shift();
+        if (!next) throw new Error("No held catch-up request");
+        next.resolve(snapshotResponse("e2", 100, [{ id: "base" }]));
+      },
+      releaseCatchUpStale: () => {
+        const next = heldCatchUps.shift();
+        if (!next) throw new Error("No held catch-up request");
+        next.resolve({
+          ...snapshotResponse("e2", 100, [{ id: "base" }]),
+          sync: { mode: "snapshot", epoch: "e2", headSeq: 100, hasNewer: true },
+        });
       },
       get subscribeCount() {
         return subscribeCount;
       },
+      heldRequestCount: () => heldCatchUps.length,
       get observer() {
         return observer;
       },
@@ -779,27 +850,16 @@ describe("pending hold bound", () => {
   function startPendingStore() {
     const fake = createFakeHost();
     const registry = new SyncedStoreRegistry({
-      host: fake.host as never,
+      host: fake.host,
       backoff: { initialMs: 5, maxMs: 5 },
     });
-    const resource = {
-      kind: "collection",
-      prefix: "test.items",
-      requestType: "test.items.sync.request",
-      responseType: "test.items.sync.response",
-      updateType: "test.items.update",
-      itemId: (value: FakeItem) => value.id,
-      key: () => "k",
-    };
-    const store = registry.store(resource as never, {});
+    const store = registry.store(TestItems, {});
     cleanups.push(store.subscribe(() => {}));
     return { fake, store };
   }
 
-  const idsOf = (store: SyncStore<never>) =>
-    (store.getSnapshot().data as unknown as { items: FakeItem[] } | null)?.items.map(
-      (item) => item.id,
-    ) ?? [];
+  const idsOf = (store: SyncStore<{ items: FakeItem[] }>) =>
+    store.getSnapshot().data?.items.map((item) => item.id) ?? [];
 
   test("fails instead of holding live frames without bound while catch-up is in flight", async () => {
     const { fake, store } = startPendingStore();
@@ -808,11 +868,16 @@ describe("pending hold bound", () => {
 
     // One epoch-mismatched frame starts a catch-up whose request stays held.
     fake.sendFrame("e2", 100, 101, { id: "flood-0" });
-    for (let index = 1; index <= MAX_PENDING_FRAMES; index += 1) {
+    for (let index = 1; index < MAX_PENDING_FRAMES; index += 1) {
       fake.sendFrame("e2", 100 + index, 101 + index, { id: `flood-${index}` });
     }
+    // Exactly MAX_PENDING_FRAMES frames held: still inside the budget.
+    expect(store.getSnapshot().status).toBe("ready");
 
     // The (MAX_PENDING_FRAMES + 1)-th held frame exceeds the count budget: fail(), synchronously.
+    fake.sendFrame("e2", 100 + MAX_PENDING_FRAMES, 101 + MAX_PENDING_FRAMES, {
+      id: `flood-${MAX_PENDING_FRAMES}`,
+    });
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(idsOf(store as never)).toEqual(["seed"]);
@@ -828,36 +893,64 @@ describe("pending hold bound", () => {
   test("fails instead of holding pending bytes without bound while catch-up is in flight", async () => {
     const { fake, store } = startPendingStore();
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(idsOf(store)).toEqual(["seed"]);
 
-    fake.sendFrame("e2", 100, 101, { id: "big-0", text: "x".repeat(64 * 1024) });
-    for (let index = 1; index <= MAX_PENDING_BYTES / (64 * 1024); index += 1) {
-      fake.sendFrame("e2", 100 + index, 101 + index, {
-        id: `big-${index}`,
-        text: "x".repeat(64 * 1024),
-      });
-    }
+    // One frame larger than the whole byte budget: the seed is rejected
+    // before retention and before any catch-up starts, so nothing accumulates.
+    fake.sendFrame("e2", 100, 101, { id: "big-0", text: "x".repeat(MAX_PENDING_BYTES + 1) });
 
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
-    expect(idsOf(store as never)).toEqual(["seed"]);
+    expect(idsOf(store)).toEqual(["seed"]);
 
-    fake.releaseCatchUp();
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
-    expect(idsOf(store as never)).toEqual(["base"]);
+    expect(idsOf(store)).toEqual(["base"]);
   });
 
-  test("replays a below-budget hold in order once catch-up completes", async () => {
+  test("pins the exact byte boundary: exactly-at-budget holds, one byte over fails", async () => {
     const { fake, store } = startPendingStore();
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
 
-    fake.sendFrame("e2", 100, 101, { id: "flood-0" });
-    fake.sendFrame("e2", 101, 102, { id: "flood-1" });
-    fake.sendFrame("e2", 102, 103, { id: "flood-2" });
-    fake.releaseCatchUp();
+    // Frames whose serialized sizes sum to exactly MAX_PENDING_BYTES.
+    const frames = framesSummingToBytes(16, MAX_PENDING_BYTES);
+    expect(frames.reduce((sum, frame) => sum + framedBytes(frame), 0)).toBe(MAX_PENDING_BYTES);
+    for (const frame of frames) {
+      fake.sendFrame(frame.epoch, frame.prevSeq, frame.seq, frame.event.upserts[0].value);
+    }
+    // Total == budget exactly: held, no failure.
+    expect(store.getSnapshot().status).toBe("ready");
 
-    await expect
-      .poll(() => idsOf(store as never))
-      .toEqual(["base", "flood-0", "flood-1", "flood-2"]);
+    // One more byte of payload pushes the total over the budget.
+    fake.sendFrame("e2", 16, 17, { id: "over", text: "x" });
+    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().error?.message).toContain("pending");
+    expect(idsOf(store)).toEqual(["seed"]);
+
+    fake.releaseCatchUp();
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(idsOf(store)).toEqual(["base"]);
+  });
+
+  test("keeps holding while a follow-up page is stale (hasNewer) instead of going live", async () => {
+    const { fake, store } = startPendingStore();
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+
+    // Out-of-sync frame opens the hold; the catch-up request stays held.
+    fake.sendFrame("e2", 100, 101, { id: "held-0" });
+
+    // First page answers stale (hasNewer): the committed view is now e2@100,
+    // but the hold must stay open while the next page is read.
+    fake.releaseCatchUpStale();
+    await expect.poll(() => fake.heldRequestCount()).toBe(1);
+
+    // A frame arriving after the stale page committed must be HELD, not
+    // applied live: live-applying here would replay held-0 out of order.
+    fake.sendFrame("e2", 101, 102, { id: "held-1" });
+
+    // The follow-up page is requested only now (after the held insert), and
+    // completes the catch-up; both frames replay in order.
+    fake.releaseCatchUp();
+    await expect.poll(() => idsOf(store)).toEqual(["base", "held-0", "held-1"]);
     expect(store.getSnapshot().status).toBe("ready");
     expect(fake.subscribeCount).toBe(1);
   });
