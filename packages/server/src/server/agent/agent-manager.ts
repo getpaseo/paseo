@@ -24,7 +24,7 @@ import type {
   PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve, sep } from "node:path";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -68,6 +68,7 @@ import {
   type AgentRunResult,
   type AgentSession,
   type AgentSessionConfig,
+  type McpServerConfig,
   type SteerResult,
   type AgentStreamEvent,
   type AgentTimelineItem,
@@ -3792,6 +3793,87 @@ export class AgentManager {
   /** Whether the timeline holds the agent's history, so reads need no provider session. */
   async hasStoredHistory(agentId: string): Promise<boolean> {
     return (await this.timeline.describe({ agentId })) !== null;
+  }
+
+  /**
+   * Drops the MCP servers a removed plugin installed into saved agent configs: an entry belongs
+   * to the plugin when its command or an argument is a path inside its installation directory.
+   * Entries the user configured elsewhere stay; one failed write does not stop the others.
+   */
+  async removePluginMcpServers(installDirectory: string): Promise<void> {
+    const directory = resolve(installDirectory);
+    const isPluginPath = (value: string): boolean => {
+      if (!isAbsolute(value)) return false;
+      const candidate = resolve(value);
+      return candidate === directory || candidate.startsWith(`${directory}${sep}`);
+    };
+    const isPluginServer = (server: McpServerConfig): boolean =>
+      server.type === "stdio" &&
+      [server.command, ...(server.args ?? [])].some((value) => isPluginPath(value));
+    const withoutPluginServers = (servers: Record<string, McpServerConfig> | null | undefined) => {
+      const entries = Object.entries(servers ?? {});
+      const kept = entries.filter(([, server]) => !isPluginServer(server));
+      return {
+        changed: kept.length < entries.length,
+        servers: kept.length > 0 ? Object.fromEntries(kept) : undefined,
+      };
+    };
+    const registry = this.requireRegistry();
+    const serversOf = (metadata: { mcpServers?: unknown } | undefined) =>
+      metadata?.mcpServers as Record<string, McpServerConfig> | undefined;
+    const apply = (
+      config: { mcpServers?: Record<string, McpServerConfig> | null } | null | undefined,
+      metadata: { mcpServers?: unknown } | undefined,
+    ): boolean => {
+      const configServers = withoutPluginServers(config?.mcpServers ?? undefined);
+      const metadataServers = withoutPluginServers(serversOf(metadata));
+      if (config && configServers.changed) {
+        if (configServers.servers) config.mcpServers = configServers.servers;
+        else delete config.mcpServers;
+      }
+      if (metadata && metadataServers.changed) {
+        if (metadataServers.servers) metadata.mcpServers = metadataServers.servers;
+        else delete metadata.mcpServers;
+      }
+      return configServers.changed || metadataServers.changed;
+    };
+    const ids = new Set<string>();
+    const dirty = (
+      config: { mcpServers?: Record<string, McpServerConfig> | null } | null | undefined,
+      metadata: { mcpServers?: unknown } | undefined,
+    ) =>
+      withoutPluginServers(config?.mcpServers ?? undefined).changed ||
+      withoutPluginServers(serversOf(metadata)).changed;
+    for (const record of await registry.listAll()) {
+      if (dirty(record.config, record.persistence?.metadata)) ids.add(record.id);
+    }
+    for (const agent of this.agents.values()) {
+      if (dirty(agent.config, agent.persistence?.metadata)) ids.add(agent.id);
+    }
+    for (const agentId of ids) {
+      await this.runLifecycleMutation(agentId, async () => {
+        const live = this.agents.get(agentId);
+        if (live) apply(live.config, live.persistence?.metadata);
+        await registry
+          .modifyRecord(agentId, (current) => {
+            const config = current.config ? { ...current.config } : current.config;
+            const metadata = current.persistence?.metadata
+              ? { ...current.persistence.metadata }
+              : undefined;
+            const persistence =
+              current.persistence && metadata
+                ? { ...current.persistence, metadata }
+                : current.persistence;
+            return apply(config, metadata) ? { ...current, config, persistence } : null;
+          })
+          .catch((error) =>
+            this.logger.warn(
+              { err: error, agentId },
+              "Failed to drop a removed plugin's MCP servers from a saved session",
+            ),
+          );
+      });
+    }
   }
 
   /** Validates a reload's launch before it closes the running session. */

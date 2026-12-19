@@ -443,6 +443,14 @@ export class AgentStorage {
     await this.queueRecordWrite(record);
   }
 
+  async modifyRecord(
+    agentId: string,
+    mutate: (record: StoredAgentRecord) => StoredAgentRecord | null,
+  ): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (existing) => (existing ? mutate(existing) : null));
+  }
+
   private queueRecordWrite(record: StoredAgentRecord): Promise<void> {
     return this.queueRecordMutation(record.id, () => record);
   }

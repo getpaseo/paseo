@@ -95,6 +95,8 @@ interface PluginServiceDependencies {
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
+  /** Clears a removed plugin's MCP servers from saved agents; a failure must not fail the removal. */
+  onPluginRemoved?: (removal: { pluginId: string; installDirectory: string }) => Promise<void>;
   runtime?: PluginRuntimePort;
   managedSources?: ManagedPluginSources;
   builtinPlugins?: BuiltinPluginLoader;
@@ -789,7 +791,7 @@ export class PluginService {
   }
 
   async removePlugin(pluginId: string): Promise<void> {
-    this.requireSource(pluginId);
+    const removed = this.requireSource(pluginId);
     const operation = { kind: "remove", completion: this.removeSource(pluginId) } as const;
     this.pendingOperations.set(pluginId, operation);
     try {
@@ -805,6 +807,17 @@ export class PluginService {
       this.errors.delete(pluginId);
       this.notify(pluginId);
       await this.managedSources?.remove(pluginId);
+      try {
+        await this.dependencies.onPluginRemoved?.({
+          pluginId,
+          installDirectory: removed.path,
+        });
+      } catch (error) {
+        this.logger.warn(
+          { err: error, pluginId },
+          "Failed to remove a removed plugin's MCP servers from saved sessions",
+        );
+      }
       if (this.dependencies.settingsDirectory)
         await rm(path.join(this.dependencies.settingsDirectory, pluginId), {
           recursive: true,

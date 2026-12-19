@@ -86,6 +86,7 @@ import type {
   AgentTimelineItem,
   ImportProviderSessionInput,
   ImportProviderSessionContext,
+  McpServerConfig,
   ResolveAgentDefaultModeInput,
 } from "./agent-sdk-types.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -2898,6 +2899,116 @@ test("does not persist an initializing session after shutdown closes it", async 
       record: { lastStatus: "closed" },
     });
   } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("removes only the removed plugin's saved MCP servers", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-plugin-mcp-cleanup-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new McpCapableTestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const installDirectory = join(
+    workdir,
+    "plugins",
+    "context-mode",
+    "install-id",
+    "node_modules",
+    "context-mode",
+  );
+  const userServer: McpServerConfig = {
+    type: "stdio",
+    command: "/opt/user/bin/user-mcp",
+    args: ["--serve"],
+  };
+  const siblingServer: McpServerConfig = {
+    type: "stdio",
+    command: `${installDirectory}-legacy/bin/mcp.js`,
+  };
+  const pluginArgServer: McpServerConfig = {
+    type: "stdio",
+    command: "node",
+    args: [join(installDirectory, "cli.bundle.mjs")],
+  };
+  const pluginCommandServer: McpServerConfig = {
+    type: "stdio",
+    command: join(installDirectory, "bin", "mcp-server"),
+  };
+  const timestamp = "2026-12-14T00:00:00.000Z";
+  const storedRecord = (
+    id: string,
+    mcpServers: Record<string, McpServerConfig>,
+  ): StoredAgentRecord => ({
+    id,
+    provider: "codex",
+    cwd: workdir,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    labels: {},
+    metadata: {},
+    lastStatus: "closed",
+    config: { mcpServers },
+    persistence: { provider: "codex", sessionId: `session-${id}`, metadata: { mcpServers } },
+  });
+  const keep = { "user-mcp": userServer, sibling: siblingServer };
+  const withPlugin = "00000000-0000-4000-8000-0000000000a1";
+  const pluginOnly = "00000000-0000-4000-8000-0000000000a2";
+  let releaseHold = (): void => undefined;
+  const hold = new Promise<void>((resolve) => {
+    releaseHold = resolve;
+  });
+  let cleanup: Promise<void> = Promise.resolve();
+  try {
+    await storage.upsert(storedRecord(withPlugin, { plugin: pluginArgServer, ...keep }));
+    await storage.upsert(storedRecord(pluginOnly, { plugin: pluginCommandServer }));
+    await manager.resumeAgentFromPersistence(
+      {
+        provider: "codex",
+        sessionId: `session-${withPlugin}`,
+        metadata: { mcpServers: { plugin: pluginArgServer, ...keep } },
+      },
+      { cwd: workdir },
+      withPlugin,
+    );
+    (storage as unknown as { pendingWrites: Map<string, Promise<void>> }).pendingWrites.set(
+      withPlugin,
+      hold,
+    );
+    cleanup = manager.removePluginMcpServers(installDirectory);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await storage.setTitle(pluginOnly, "Renamed during cleanup");
+    releaseHold();
+    await cleanup;
+    await manager.closeAgent(withPlugin);
+    await storage.flush();
+
+    const first = await storage.get(withPlugin);
+    const second = await storage.get(pluginOnly);
+    expect({
+      loadedConfig: first?.config?.mcpServers,
+      loadedPersistence: first?.persistence?.metadata?.mcpServers,
+      renamedTitle: second?.title,
+      renamedConfig: second?.config?.mcpServers,
+      renamedMetadata: second?.persistence?.metadata,
+    }).toEqual({
+      loadedConfig: keep,
+      loadedPersistence: keep,
+      renamedTitle: "Renamed during cleanup",
+      renamedConfig: undefined,
+      renamedMetadata: {},
+    });
+
+    const reloaded = new AgentStorage(join(workdir, "agents"), logger);
+    await reloaded.initialize();
+    expect((await reloaded.get(withPlugin))?.config?.mcpServers).toEqual(keep);
+    expect((await reloaded.get(pluginOnly))?.config?.mcpServers).toBeUndefined();
+  } finally {
+    releaseHold();
+    await cleanup.catch(() => undefined);
+    await manager.closeAgent(withPlugin).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });
