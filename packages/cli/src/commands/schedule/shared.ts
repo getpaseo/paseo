@@ -250,6 +250,7 @@ function resolveRunOnCreate(
 }
 
 export interface ScheduleUpdateOptionsInput {
+  daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
   id: string;
   every?: string;
   cron?: string;
@@ -449,7 +450,7 @@ function buildNewAgentConfigPatch(
         message: "--cwd cannot be empty",
       } satisfies CommandError;
     }
-    patch.cwd = trimmed;
+    patch.cwd = resolveCallerPath(trimmed, options.daemonTarget);
   }
   if (options.archiveOnFinish !== undefined) {
     patch.archiveOnFinish = options.archiveOnFinish;
