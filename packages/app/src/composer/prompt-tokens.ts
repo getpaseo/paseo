@@ -37,7 +37,7 @@ const SLASH_NAME = /(?<=^|\s)\/([^\s/"']+)(?=\s)/g;
 const SAME_LINE_SPACE = /^[^\S\r\n]/;
 const ESCAPED_CHARACTER = /\\(.)/g;
 const CHARACTER_TO_ESCAPE = /[\\"]/g;
-const PATH_SEPARATORS = /[/\\]+/;
+const PATH_SEPARATOR = /\/+/;
 
 /**
  * Puts a token the user picked over `range` of `text`, with one space after it so the token is
@@ -76,7 +76,7 @@ function unescapePath(quoted: string): string {
 }
 
 function basename(path: string): string {
-  const segments = path.split(PATH_SEPARATORS).filter((segment) => segment.length > 0);
+  const segments = path.split(PATH_SEPARATOR).filter((segment) => segment.length > 0);
   return segments.at(-1) ?? path;
 }
 

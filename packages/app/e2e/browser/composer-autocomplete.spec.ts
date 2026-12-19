@@ -601,6 +601,15 @@ test.describe("Composer autocomplete", () => {
         ).toBeVisible({ timeout: 30_000 });
         await expectComposerText(page, "");
       });
+
+      await test.step("the host kept the same text", async () => {
+        await page.reload();
+        await expect(
+          page
+            .getByTestId("user-message")
+            .filter({ hasText: 'Read @"docs/release notes.md" then /review it' }),
+        ).toBeVisible({ timeout: 30_000 });
+      });
     } finally {
       await session.cleanup();
     }

@@ -73,6 +73,10 @@ describe("createPromptTokenizer: files", () => {
     expect(tokenize('@"src/components/"')[0]).toMatchObject({ label: "components" });
   });
 
+  it("labels a file by its last segment, where the daemon's paths use slashes only", () => {
+    expect(tokenize('@"docs/draft\\\\final.md"')[0]).toMatchObject({ label: "draft\\final.md" });
+  });
+
   it("reads a mention right after punctuation, as the file picker opens there", () => {
     expect(tokenize('See (@"src/app.ts") now').map((token) => token.label)).toEqual(["app.ts"]);
   });
