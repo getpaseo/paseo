@@ -1,8 +1,7 @@
 import { expect, test, vi } from "vitest";
-import { createAudioCaptureTwoWayAudio, type AudioCaptureModule } from "./audio-capture-module";
-import { createAudioEngine } from "./audio-engine.gpui";
+import type { AudioCaptureModule } from "./audio-capture-module";
 import { AudioCaptureStartError, type AudioEngineCallbacks } from "./audio-engine-types";
-import { createNativeAudioEngine } from "./native-audio-engine";
+import { createGpuiAudioEngine } from "./gpui-audio-engine";
 
 type Listener<T> = (event: T) => void;
 
@@ -22,11 +21,13 @@ function fakeAudioCapture({
   permissionAfterRequest = "granted",
   startError,
   holdStart = false,
+  holdStop = false,
 }: {
   permission?: "granted" | "denied" | "undetermined";
   permissionAfterRequest?: "granted" | "denied";
   startError?: CaptureError;
   holdStart?: boolean;
+  holdStop?: boolean;
 } = {}) {
   const listeners = {
     data: new Set<Listener<{ data: string }>>(),
@@ -36,6 +37,7 @@ function fakeAudioCapture({
   const log: string[] = [];
   let capturing = false;
   let releaseStart: (() => void) | undefined;
+  let releaseStop: (() => void) | undefined;
 
   function subscribe<T>(set: Set<Listener<T>>, listener: Listener<T>) {
     set.add(listener);
@@ -61,6 +63,10 @@ function fakeAudioCapture({
       log.push("start:end");
     },
     async stop() {
+      log.push("stop:begin");
+      if (holdStop) {
+        await new Promise<void>((resolve) => (releaseStop = resolve));
+      }
       capturing = false;
       log.push("stop");
     },
@@ -75,6 +81,7 @@ function fakeAudioCapture({
     isCapturing: () => capturing,
     listenerCount: () => listeners.data.size + listeners.volume.size + listeners.error.size,
     finishStart: () => releaseStart?.(),
+    finishStop: () => releaseStop?.(),
     emitChunk: (pcm: Uint8Array) =>
       listeners.data.forEach((l) => l({ data: Buffer.from(pcm).toString("base64") })),
     emitVolume: (level: number) => listeners.volume.forEach((l) => l({ data: level })),
@@ -86,13 +93,8 @@ function dictationEngine(
   capture: ReturnType<typeof fakeAudioCapture>,
   callbacks: Partial<AudioEngineCallbacks> = {},
 ) {
-  return createNativeAudioEngine(
-    {
-      native: createAudioCaptureTwoWayAudio(capture.module),
-      playEncodedAudio: async () => {
-        throw new Error("Voice playback is not available in the GPUI build yet.");
-      },
-    },
+  return createGpuiAudioEngine(
+    () => capture.module,
     { onCaptureData() {}, onVolumeLevel() {}, ...callbacks },
     { captureMode: "dictation" },
   );
@@ -216,9 +218,76 @@ test("destroying while the device is still opening closes it once it has opened"
 });
 
 test("voice mode stays unavailable without touching the capture module", async () => {
-  const engine = createAudioEngine({ onCaptureData() {}, onVolumeLevel() {} });
+  const engine = createGpuiAudioEngine(
+    () => {
+      throw new Error("voice mode must not load the capture module");
+    },
+    { onCaptureData() {}, onVolumeLevel() {} },
+  );
 
   await expect(engine.initialize()).rejects.toThrow("Voice mode is not available");
   await expect(engine.startCapture()).rejects.toThrow("Voice mode is not available");
   expect(engine.isPlaying()).toBe(false);
+});
+
+test("destroying an idle engine keeps the microphone open for another engine", async () => {
+  const capture = fakeAudioCapture();
+  const first = dictationEngine(capture);
+  await first.startCapture();
+  await first.stopCapture();
+
+  const second = dictationEngine(capture);
+  await second.startCapture();
+  await first.destroy();
+
+  expect(capture.isCapturing()).toBe(true);
+  await second.stopCapture();
+  expect(capture.isCapturing()).toBe(false);
+});
+
+test("stopping one of two capturing engines keeps the microphone open for the other", async () => {
+  const capture = fakeAudioCapture();
+  const first = dictationEngine(capture);
+  const second = dictationEngine(capture);
+  await first.startCapture();
+  await second.startCapture();
+
+  await first.stopCapture();
+  expect(capture.isCapturing()).toBe(true);
+
+  await second.stopCapture();
+  expect(capture.isCapturing()).toBe(false);
+});
+
+test("stopCapture settles only after the device has closed", async () => {
+  const capture = fakeAudioCapture({ holdStop: true });
+  const engine = dictationEngine(capture);
+  await engine.startCapture();
+
+  let settled = false;
+  const stopping = engine.stopCapture().then(() => (settled = true));
+  await vi.waitFor(() => expect(capture.log).toContain("stop:begin"));
+  expect(settled).toBe(false);
+
+  capture.finishStop();
+  await stopping;
+  expect(capture.isCapturing()).toBe(false);
+});
+
+test("destroy settles only after the device has closed, even while it was still opening", async () => {
+  const capture = fakeAudioCapture({ holdStart: true, holdStop: true });
+  const engine = dictationEngine(capture);
+  const starting = engine.startCapture().catch(() => undefined);
+  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
+
+  let settled = false;
+  const destroying = engine.destroy().then(() => (settled = true));
+  capture.finishStart();
+  await vi.waitFor(() => expect(capture.log).toContain("stop:begin"));
+  expect(settled).toBe(false);
+
+  capture.finishStop();
+  await destroying;
+  await starting;
+  expect(capture.isCapturing()).toBe(false);
 });

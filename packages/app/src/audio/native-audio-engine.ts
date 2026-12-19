@@ -21,8 +21,10 @@ interface MicrophonePermission {
 /** The surface of `@getpaseo/expo-two-way-audio` the engine drives. */
 export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
-  tearDown(): void;
-  toggleRecording(value: boolean): boolean;
+  /** May return a promise that settles once the device has closed; `destroy()` waits for it. */
+  tearDown(): void | Promise<void>;
+  /** `false` may return a promise that settles once the device has closed; `stopCapture()` waits for it. */
+  toggleRecording(value: boolean): boolean | Promise<boolean>;
   /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
   startDictation(): boolean | Promise<boolean>;
   releaseAudioSession(): void;
@@ -142,7 +144,7 @@ export function createNativeAudioEngine(
       try {
         await lease.acquire();
         if (refs.destroyed) {
-          releaseNativeEngine();
+          await releaseNativeEngine();
           throw new Error("Audio engine destroyed");
         }
         refs.initialized = true;
@@ -187,12 +189,12 @@ export function createNativeAudioEngine(
     );
   }
 
-  function releaseNativeEngine(): void {
+  async function releaseNativeEngine(): Promise<void> {
     try {
       // Native keeps the session active while any wrapper is capturing or playing.
       native.releaseAudioSession();
     } finally {
-      lease.release();
+      await lease.release();
     }
   }
 
@@ -224,7 +226,7 @@ export function createNativeAudioEngine(
         playback.destroy();
         if (refs.captureActive) {
           refs.captureActive = false;
-          native.toggleRecording(false);
+          await native.toggleRecording(false);
         }
         refs.muted = false;
         callbacks.onVolumeLevel(0);
@@ -234,7 +236,7 @@ export function createNativeAudioEngine(
         interruptionSubscription.remove();
         if (refs.initialized) {
           refs.initialized = false;
-          releaseNativeEngine();
+          await releaseNativeEngine();
         }
       }
     },
@@ -266,13 +268,14 @@ export function createNativeAudioEngine(
     },
 
     async stopCapture() {
-      if (refs.captureActive) {
-        native.toggleRecording(false);
-      }
+      const wasCaptureActive = refs.captureActive;
       refs.captureActive = false;
       refs.muted = false;
       callbacks.onVolumeLevel(0);
       callbacks.onCaptureAvailabilityChange?.(true);
+      if (wasCaptureActive) {
+        await native.toggleRecording(false);
+      }
       releaseSessionIfIdle();
     },
 

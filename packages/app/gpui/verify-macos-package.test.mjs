@@ -153,12 +153,16 @@ test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via 
   }
 });
 
-test("GPUI macOS config declares microphone access for the packaged app", async () => {
+async function loadMacosDesktopConfig() {
   const { loadDesktopConfig } = await import(
     pathToFileURL(path.join(gpuiDir, "node_modules/@react-native-gpui/cli/src/desktop-config.js"))
       .href
   );
-  const macConfig = loadDesktopConfig(gpuiDir, "darwin");
+  return loadDesktopConfig(gpuiDir, "darwin");
+}
+
+test("GPUI macOS config declares microphone access for the packaged app", async () => {
+  const macConfig = await loadMacosDesktopConfig();
   assert.match(macConfig.bundle.macos.infoPlist.NSMicrophoneUsageDescription, /\S/);
 
   // Developer ID signing (nightly) uses the first plist; the ad-hoc DMG uses the second.
@@ -204,7 +208,8 @@ test(
       await applyMacosInfoPlist(app.appPath);
 
       const info = readBundleInfoPlist(app.appPath);
-      assert.match(info.NSMicrophoneUsageDescription, /microphone/);
+      const configured = (await loadMacosDesktopConfig()).bundle.macos.infoPlist;
+      assert.equal(info.NSMicrophoneUsageDescription, configured.NSMicrophoneUsageDescription);
       assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });

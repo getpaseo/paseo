@@ -23,7 +23,7 @@ export interface AudioCaptureModule {
 
 type TwoWayAudio = NativeAudioEngineDeps["native"];
 
-const PLAYBACK_UNAVAILABLE = "Voice playback is not available in the GPUI build yet.";
+export const PLAYBACK_UNAVAILABLE = "Voice playback is not available in the GPUI build yet.";
 
 function startFailureFor(error: unknown): AudioCaptureStartError {
   const code = (error as { code?: unknown } | null)?.code;
@@ -44,11 +44,24 @@ function startFailureFor(error: unknown): AudioCaptureStartError {
   });
 }
 
+// The capture module is one session per app, so every engine over it shares one adapter: the
+// engine lease, the device queue and the capture count then span all of them.
+const adapters = new WeakMap<AudioCaptureModule, TwoWayAudio>();
+
 /**
  * Presents `@react-native-gpui/audio-capture` as the two-way audio module the native audio engine
  * drives, so dictation reuses the engine unchanged. Capture only: playback is not wired.
  */
 export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio {
+  let adapter = adapters.get(capture);
+  if (!adapter) {
+    adapter = buildAudioCaptureTwoWayAudio(capture);
+    adapters.set(capture, adapter);
+  }
+  return adapter;
+}
+
+function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio {
   // The device opens and closes asynchronously; running those calls in order keeps a stop issued
   // while the device is still opening from being lost.
   let deviceOperations: Promise<unknown> = Promise.resolve();
@@ -57,9 +70,12 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
     deviceOperations = result.catch(() => undefined);
     return result;
   }
-  function closeDevice(): void {
-    void runOnDevice(() => capture.stop()).catch(() => undefined);
+  async function closeDevice(): Promise<void> {
+    await runOnDevice(() => capture.stop()).catch(() => undefined);
   }
+
+  // Engines start and stop capture independently. The device closes with the last one.
+  let activeCaptures = 0;
 
   function addListener(
     event: "onMicrophoneData",
@@ -85,9 +101,10 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
         return capture.onInputVolumeLevelData(listener as (event: { data: number }) => void);
       case "onAudioInterruption":
         // A device that fails while capturing has stopped; the engine treats that as blocked.
-        return capture.onCaptureError(() =>
-          (listener as (event: { data: string }) => void)({ data: "blocked" }),
-        );
+        return capture.onCaptureError(() => {
+          activeCaptures = 0;
+          (listener as (event: { data: string }) => void)({ data: "blocked" });
+        });
       default:
         throw new Error(`Unsupported audio capture event: ${event}`);
     }
@@ -97,20 +114,27 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
     async initialize() {
       return true;
     },
-    tearDown: closeDevice,
+    async tearDown() {
+      activeCaptures = 0;
+      await closeDevice();
+    },
     async startDictation() {
       try {
         await runOnDevice(() => capture.start());
       } catch (error) {
         throw startFailureFor(error);
       }
+      activeCaptures += 1;
       return true;
     },
-    toggleRecording(value) {
+    async toggleRecording(value) {
       if (value) {
         throw new Error("Conversation capture is not available in the GPUI build yet.");
       }
-      closeDevice();
+      activeCaptures = Math.max(0, activeCaptures - 1);
+      if (activeCaptures === 0) {
+        await closeDevice();
+      }
       return false;
     },
     releaseAudioSession() {},

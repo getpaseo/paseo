@@ -7,8 +7,8 @@ import { createAudioEngine } from "../src/audio/audio-engine.gpui";
 AppRegistry.registerComponent("Paseo", () => () => null);
 
 // The module must be registered in the real binary, and Paseo's dictation engine must drive it.
-// The test host may have no microphone, so opening the device either succeeds or fails with one
-// of the module's error codes, which the engine maps to an AudioCaptureStartError.
+// The test names the outcome its host produces: "started", or "refused <reason>" with the
+// AudioCaptureStartError reason the module's error code maps to.
 async function run() {
   const permission = await getPermission();
   if (!["granted", "denied", "undetermined"].includes(permission)) {
