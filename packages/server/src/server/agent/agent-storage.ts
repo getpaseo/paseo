@@ -89,6 +89,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
+  lastSettledTurnId: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -207,6 +208,9 @@ function mergeStoredAgentSnapshot(
   }
   if (existing?.background) {
     record.background = true;
+  }
+  if (!record.lastSettledTurnId && existing?.lastSettledTurnId) {
+    record.lastSettledTurnId = existing.lastSettledTurnId;
   }
   const previousSessions = overrides.hasPreviousSessionsOverride
     ? overrides.options?.previousSessions
@@ -339,7 +343,7 @@ export class AgentStorage {
 
   private indexWorkspace(record: StoredAgentRecord): void {
     const previous = this.workspaceById.get(record.id);
-    if (previous) this.idsByWorkspace.get(previous)?.delete(record.id);
+    if (previous) this.unindexWorkspaceMember(previous, record.id);
     this.workspaceById.delete(record.id);
     this.activeIds.delete(record.id);
     if (!record.archivedAt) this.activeIds.add(record.id);
@@ -350,6 +354,13 @@ export class AgentStorage {
       this.workspaceById.set(record.id, record.workspaceId);
     }
     this.indexPromptTime(record, previous);
+  }
+
+  private unindexWorkspaceMember(workspaceId: string, agentId: string): void {
+    const ids = this.idsByWorkspace.get(workspaceId);
+    if (!ids) return;
+    ids.delete(agentId);
+    if (ids.size === 0) this.idsByWorkspace.delete(workspaceId);
   }
 
   private indexPromptTime(record: StoredAgentRecord, previous: string | undefined): void {
@@ -531,7 +542,7 @@ export class AgentStorage {
     this.promptTimeByAgent.delete(agentId);
     this.activeIds.delete(agentId);
     if (workspaceId) {
-      this.idsByWorkspace.get(workspaceId)?.delete(agentId);
+      this.unindexWorkspaceMember(workspaceId, agentId);
       this.refreshPromptTime(workspaceId);
     }
     const removed = this.cache.get(agentId) ?? null;

@@ -64,12 +64,12 @@ export function TitleBar({ state }: { state: MockupStateId }) {
         {shipping ? (
           <>
             <GithubGlyph size={13} />
-            Merge PR
+            <span>Merge PR</span>
           </>
         ) : (
           <>
             <GitCommitHorizontal size={14} className="text-mock-fg-muted" />
-            Commit
+            <span>Commit</span>
           </>
         )}
         <ChevronDown size={12} className="text-mock-fg-muted" />

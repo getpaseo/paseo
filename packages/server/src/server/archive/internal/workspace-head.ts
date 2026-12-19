@@ -14,6 +14,7 @@ import type { CollectionSourceState } from "../../sync/index.js";
 import {
   agentsOfWorkspaces,
   archivedCandidates,
+  projectNameOf,
   projectNamesOf,
   toArchivedWorkspacePayload,
   type ArchivedRecord,
@@ -50,20 +51,27 @@ function latestOfEachKind(candidates: readonly ArchivedRecord[], limit: number) 
   };
 }
 
-/** The head's rows. `ids` holds the workspaces the last read returned. */
+/**
+ * The head's rows. `ids` holds the workspaces the last read returned. A head that leaves
+ * projectless workspaces out (`includeProjectless: false`) cuts at `limit` among the rest, so a
+ * client that cannot show them still sees a full head and knows when older archives remain.
+ */
 export function createWorkspaceHeadReader(options: {
   source: WorkspaceHeadSource;
   limit: number;
   agentsPerWorkspace: number;
+  includeProjectless: boolean;
 }) {
-  const { source, limit, agentsPerWorkspace } = options;
+  const { source, limit, agentsPerWorkspace, includeProjectless } = options;
   let ids: ReadonlySet<string> = new Set();
 
   async function read(): Promise<
     CollectionSourceState<ArchivedWorkspaceHeadItem, ArchiveHeadMeta>
   > {
     const projectNames = projectNamesOf(await source.projectRegistry.list());
-    const candidates = archivedCandidates(await source.workspaceRegistry.listAll(), projectNames);
+    const candidates = archivedCandidates(await source.workspaceRegistry.listAll(), projectNames, {
+      includeProjectless,
+    });
     const { head, hasOlder } = latestOfEachKind(candidates, limit);
     const agentsByWorkspace = await agentsOfWorkspaces(source.agentStorage, head);
     let cut = false;
@@ -73,7 +81,7 @@ export function createWorkspaceHeadReader(options: {
       return {
         ...toArchivedWorkspacePayload({
           workspace,
-          projectName: projectNames.get(workspace.projectId)!,
+          projectName: projectNameOf(workspace, projectNames),
           agents: agents.agents,
         }),
         background: workspace.background,

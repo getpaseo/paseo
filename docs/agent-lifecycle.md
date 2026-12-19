@@ -122,10 +122,10 @@ Accepting new work after an ambiguous interruption would create a split-brain se
 
 ## Relationships
 
-Agents can launch other agents via the agent-scoped `create_agent` MCP tool. Agent-scoped creation is always asynchronous and always stamps `paseo.parent-agent-id`, pointing back at the caller. Omit `workspaceId` to use the caller's workspace, or pass an existing workspace ID returned by `create_workspace`. Placement never changes parentage.
+Agents launch other agents through the agent-scoped `create_agent` MCP tool. Agent-scoped creation is always asynchronous. By default (`detached: false`), Paseo stamps `paseo.parent-agent-id` (and `paseo.parent-server-id` on remote hosts) pointing back at the caller. Pass `detached: true` to create an independent agent with no parent link, UI nesting, or archive cascade. Omit `workspaceId` to use the caller's workspace, or pass an existing workspace ID returned by `create_workspace`. Placement never changes parentage.
 
-- **Subagents** — exist as part of the creating agent's work, appear in that agent's subagent track, and are archived with it.
-- **Detached agents** — stand on their own after an explicit detach transition, do not appear in the former parent's subagent track, and are not archived with it.
+- **Subagents** — created attached (`detached: false`), appear in the creating agent's subagent track, and are archived with it.
+- **Detached agents** — created with `detached: true` or detached later in the UI/CLI; they stand on their own, do not appear in a parent's subagent track, and are not archived with a parent.
 
 Parent archive detaches a subagent instead of archiving it when either condition holds:
 
@@ -149,9 +149,9 @@ Runtime ownership is resolved from explicit workspace ID and caller context, nev
 
 Setup belongs to the workspace, including combined workspace-plus-agent creation and the supported agent `worktree` request. Run setup through the workspace workflow before launching configured terminals or scripts. Setup output is read in the Setup panel from per-command snapshots; never produce setup chat timeline rows or concatenate command logs. Legacy agent `git`/`worktreeName` inputs and hidden MCP worktree placement are rejected with workspace-creation guidance. Existing wire schemas retain an empty combined-log string for parsing compatibility.
 
-Users can also detach an existing subagent from the subagents track. Detach is deliberately a manual lifecycle gesture, not an agent-facing MCP tool. It removes the parent and open-tab lifecycle labels: it does not stop, archive, move, or restart the agent. The agent keeps its current `cwd` and `workspaceId`, leaves the former parent's track, and behaves like a root agent for tab close, workspace activity, and future parent archive.
+Users can also detach an existing subagent from the subagents track. Detach is a manual lifecycle gesture, not an agent-facing MCP tool. It clears `paseo.parent-agent-id`, `paseo.parent-server-id`, and every `paseo.open-agent-tab.*` label, and eagerly deletes parent-bound subscriptions (`boundToParent: true`) while preserving explicit peer subscriptions (`subscribe_agent` or `create_agent({ detached: true, subscribe: true })`). Detach does not stop, archive, move, or restart the agent.
 
-`notifyOnFinish` defaults to `true` for agent-scoped creation and prompt follow-ups because most delegated work needs to report back to the creating agent. Set it to `false` for explicit reporting or no completion callback.
+Agent-scoped `create_agent` defaults `subscribe` to `true` when attached (`detached: false`) and `false` when `detached: true`; pass `subscribe` explicitly to override either default. `send_agent_prompt` never adds or removes subscriptions; it returns `subscribed: true | false` with guidance. Manage subscriptions explicitly with `subscribe_agent`, `unsubscribe_agent`, and `list_agent_subscriptions`.
 
 Agent-originated messages and automatic notifications share a recipient-daemon delivery module. The daemon saves a queued message, then acknowledges it with a receipt, before provider dispatch. The module keeps one ordered queue per recipient, and the recipient reads its prompts in the order the daemon admitted them. Nothing overtakes an older queued message. A prompt takes its place when the daemon admits it, even while the provider is still starting an earlier turn, and a message stays in the queue until the turn that carries it starts. The turn has started when the agent manager acknowledges the run start; a turn that fails after that point is not delivered again.
 
@@ -194,7 +194,7 @@ Shutdown does not send the queue. It waits only for dispatches already in flight
 else stays saved, held messages included. Closing an idle runtime keeps the queue. Archiving or
 deleting the agent clears it.
 
-Bootstrap restores queues before restart recovery resumes agents, and before finish subscriptions,
+Bootstrap restores queues before restart recovery resumes agents, and before agent subscriptions,
 change-request watches, and ingress start. A held queue stays held. Other queues are sent, after the
 resume prompt for an agent that restart recovery resumes. A crash can leave a message marked
 `dispatching`, so the daemon looks for it in the recipient's history: a message found there is
@@ -205,58 +205,46 @@ completed send receipt is written after dispatch, and a different request under 
 conflicts. Completion waits cover queued admission within their original timeout and cancellation
 scope, and return at permission checkpoints and when the queue is held.
 
-Finish notification intent has a separate daemon-owned lifetime. The finish-subscriptions module
-persists caller, child, host, and ownership policy through an injectable store; its JSON adapter uses
-`$PASEO_HOME/finish-subscriptions.json`. Registration must commit before creation or queued-prompt
-acknowledgment promises a notification. A pending replacement retains its predecessor until dispatch
-accepts; rejected dispatch removes only the candidate. The record keeps the prompt's `messageId`, so
-withdrawing that message removes the subscription, also after a restart. Recovery coalesces
-registrations for the same caller, child, and host into one watch.
+Agent lifecycle subscriptions have their own daemon-owned lifetime in `$PASEO_HOME/paseo.db`
+(`agent_subscriptions`, [data model](data-model.md#agent-subscriptions)). Subscriptions are durable
+across turns and daemon restarts until explicitly removed via `unsubscribe_agent`, deleted on
+detachment (when `boundToParent: true`), or cleared when the subscriber or target is archived or
+deleted (or a remote host registration is removed). Unloading an idle runtime (`closeAgent`) keeps
+subscriptions intact. On first start after upgrade, any legacy `$PASEO_HOME/finish-subscriptions.json`
+is migrated into SQLite and renamed to `.migrated`.
 
-Bootstrap restores these watches after repairing stale running records to `closed` and before opening
-ingress. Reading a closed child's result does not load its provider. A finish notification reports that
-the child has settled (see below); the parent decides whether its task is complete. A child chosen for restart
-recovery is observed only after its resume was sent, so the parent never hears that it was closed
-in between. A subscription whose prompt is still queued stays pending until that prompt is
-dispatched, so a held follow-up reports nothing. Archived or deleted parents suppress delivery;
-parent-owned creation watches also stop
-reporting after detachment.
+Bootstrap restores subscriptions after repairing stale running records to `closed` and before opening
+ingress. Restart reconciliation checks `lastNotifiedTurnId` so an already-reported settled turn does
+not replay after a restart. A target chosen for restart recovery is observed after its resume is sent
+so subscribers do not hear a transient `closed` state in between. Remote host loss follows the
+[connected-host observation policy](connected-hosts.md#delegating-agents).
 
-Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
-retries the captured notification; it does not change the child's reported outcome. Remote host loss
-follows the [connected-host observation policy](connected-hosts.md#delegating-agents). Shutdown stops
-observation and retains outstanding intent. A final or permission notice has an id derived from its
-subscription, so observing the same outcome again while the notice is queued adds nothing. A crash
-after successful dispatch but before removal commits can repeat the notification. This is an
-at-least-once wakeup, without turn attribution or exactly-once delivery.
+Settled `finished` notifications unify with `waitingOn`. A turn end emits `finished` only when the
+target settles to `idle` with `waitingOn === 0` — meaning no active turn, no pending permissions, no
+provider background work or pending wake-up, no active `change-request-watch` (or other
+`countsAsRunning` daemon background work), no queued prompts, and no awaited targets with reachable
+work. Heartbeats (`countsAsRunning: false`) do not hold settlement. A child watching a PR via
+`subscribe_change_request` stays `waiting`, keeps its parent's `waitingOn` elevated, and notifies
+subscribers once the watch clears and the child settles (or on error/permission/close).
 
-A turn end is not always a settled child. A child can end its turn with work that will start its next
-turn by itself: a running turn, queued messages, a pending provider wake-up
-(`AgentSession.hasPendingWakeup`: Claude background tasks, task notifications, and one-shot
-wake-ups), or the child's own outstanding finish subscriptions as a caller. Queued finish notices
-(`agent-notification`) and turns started only by finish notices do not count as pending work
-unless a real prompt is batched into or steered into the turn. Heartbeats, recurring crons,
-change-request watches, and other daemon background items never count: they are external triggers,
-not work the caller is waiting for.
+Subscriptions count toward a subscriber's `waitingOn` only when the target can reach real root work
+without cycling back through the subscriber, preventing idle subscriptions or mutual watches from
+inflating `waitingOn`.
 
-Every turn end reports `finished` at once, unless the child already sent an agent message to its
-caller during that turn and started no further tool work afterwards. In that case the child's
-message already delivered its reply, so the redundant `finished` notice is skipped: a settled watch
-ends silently, and a watch with pending work keeps following silently until a later turn starts or
-the work drains. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
-message does not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
-pending on an unreported turn end, the notice names it and the subscription follows the child: each
-later turn end reports `finished` again, except that a turn started only by finish notices while
-already following keeps following without another interim notice; the child settling with nothing
-pending still sends the final `finished` and removes the subscription, even when the work drains without another turn. Reporting
-at once keeps a long-lived task, such as a dev server, from leaving the caller without the child's
-reply. Following is what lets the caller hear the reply a background task wakes up later
-([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change that leaves work pending
-sends nothing. Errors, permission requests, and closes report as they happen. `followingSince` is
-stored when following starts, so a restart keeps following instead of waiting for another turn end.
-After 24 hours of following, the caller gets a final `finished` with the child's last reply and the
-subscription ends. Remote children and providers without the probe report their first turn end as a
-settled `finished`.
+Loop and noise controls:
+
+- A turn triggered solely by an `agent-notification` from subscriber `S` (with no other prompt
+  batched or steered in) does not emit `finished` back to `S`.
+- If a target already reported directly to a subscriber via `send_agent_prompt` during a turn and ran
+  no further non-reporting tool calls afterward, the redundant `finished` notice is skipped while the
+  durable subscription stays active. Errors, permission requests, and active closures are never
+  suppressed.
+- Error notifications include the failure detail from `turn_failed`.
+- Archiving or deleting a target removes its subscriptions: self-initiated archive/delete by the
+  subscriber is silent; archiving/deleting an already-idle target (no active turn, no `waitingOn`, no
+  queued prompts) is silent; archiving/deleting an active, waiting, or queued target sends a `closed`
+  notice to other subscribers. Independently of subscriptions, an unsubscribed sender whose queued
+  `send_agent_prompt` is dropped by archive/delete still receives an undelivered-message receipt.
 
 Permission requests are notification checkpoints, not the end of that subscription. The caller is notified again after a permission response when the child finishes, errors, or requests another permission.
 The permission notification includes the normalized request plus the child and request IDs, so the caller can inspect it and respond without fetching agent status.
@@ -359,6 +347,15 @@ return: an undo after it recreates the worktree through workspace recovery. The 
 hides the row by the latest local intent, so a late remove or upsert from a superseded request
 does not flip it back. Tabs and layout are purged only once the undo window closes with the
 archive committed.
+
+A workspace with no project owns its folder, `$PASEO_HOME/workspaces/<workspaceId>`, and archiving
+it deletes that folder. An empty folder goes silently and Restore or Undo recreates it, always
+before the record is unarchived: the reconciler archives an active managed workspace whose folder
+is missing, so the other order would archive it again. A folder with any entry, including `.git`,
+blocks a non-forced archive with `directory.not_empty`, and a forced archive deletes it
+permanently. Restore brings back an empty folder, so a workspace that had become a git checkout
+returns as a plain directory. Clients without `workspace_archive_warnings` skip the check and the
+daemon removes the folder with `rmdir`, which refuses a non-empty one and leaves it on disk.
 
 Opening an archived agent shows it without changing either archive state. Workspace
 **Unarchive**, **Restore**, Undo, and reopening the directory recover the agents closed by that

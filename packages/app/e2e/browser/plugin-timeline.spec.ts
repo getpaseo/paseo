@@ -22,7 +22,72 @@ import {
   withRepeatedOutputTimeline,
   readOldestPluginReplacement,
   expectOldestPluginReplacementReadable,
+  SAMPLE_COMMAND,
+  withCommandTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
+
+test("a plugin timeline card wraps and copies a long command title", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.context().grantPermissions(["clipboard-read"]);
+  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await withCommandTimelinePlugin(page, async () => {
+    const card = page.getByTestId("sample-command-evidence");
+    const title = card.getByTestId("sample-command-title");
+    for (const width of [390, 1100]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(title).toHaveText(SAMPLE_COMMAND);
+      const screenshot = info.outputPath(`command-card-${width}.png`);
+      await card.screenshot({ path: screenshot });
+      await info.attach(`command-card-${width}`, { path: screenshot, contentType: "image/png" });
+      const layout = await title.evaluate((element) => {
+        const row = element.parentElement!;
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const lines = new Set<number>();
+        for (const rect of range.getClientRects()) lines.add(rect.top);
+        const rowRight = row.getBoundingClientRect().right;
+        const textRight = range.getBoundingClientRect().right;
+        return { overflow: Math.round(textRight - rowRight), lines: lines.size };
+      });
+      await info.attach(`command-layout-${width}`, {
+        body: JSON.stringify(layout),
+        contentType: "application/json",
+      });
+      expect(
+        layout.overflow,
+        `text pixels past the row's right edge at ${width}px`,
+      ).toBeLessThanOrEqual(1);
+      expect(layout.lines).toBeGreaterThan(1);
+    }
+    await title.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(readClipboard).toBe(SAMPLE_COMMAND);
+
+    for (const id of ["short-title", "single-line", "code", "no-wrap"]) {
+      const heightInLines = await card.getByTestId(`sample-${id}`).evaluate((element) => {
+        return (
+          element.getBoundingClientRect().height /
+          Number.parseFloat(getComputedStyle(element).lineHeight)
+        );
+      });
+      expect(heightInLines, id).toBe(1);
+    }
+    const codeScroll = card.getByTestId("sample-code-scroll");
+    expect(
+      await codeScroll.evaluate((element) => element.scrollWidth - element.clientWidth),
+    ).toBeGreaterThan(0);
+    const noWrap = card.getByTestId("sample-no-wrap");
+    expect(
+      await noWrap.evaluate((element) => element.scrollWidth - element.clientWidth),
+    ).toBeGreaterThan(0);
+  });
+});
 
 test("assistant plugin receives the whole streaming message across desktop and compact viewports and keeps footer actions", async ({
   page,

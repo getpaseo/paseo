@@ -250,10 +250,10 @@ test("MCP delegates to self and B and opens both qualified children in ordinary 
       agentId: fleet.parent.id,
     });
     await expect(
-      page.getByRole("button", { name: /Agent finished.*MCP child on A/ }),
+      page.getByRole("button", { name: /Agent finished.*MCP child on A/ }).first(),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Agent finished.*MCP child on B/ }),
+      page.getByRole("button", { name: /Agent finished.*MCP child on B/ }).first(),
     ).toBeVisible();
     const owners = await page.evaluate(() => {
       const runtime = Reflect.get(globalThis, "__paseoHostRuntimeStore") as {

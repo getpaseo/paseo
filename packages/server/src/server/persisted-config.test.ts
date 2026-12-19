@@ -480,19 +480,19 @@ describe("provider overrides (new format)", () => {
     expect(result.success).toBe(false);
   });
 
-  test("extends unknown provider → error", () => {
+  test("accepts custom and plugin extends targets at config load", () => {
     const result = PersistedConfigSchema.safeParse({
       agents: {
         providers: {
-          zai: {
-            extends: "unknown",
-            label: "ZAI",
+          "my-plugin": {
+            extends: "custom-plugin-base",
+            label: "My Plugin",
           },
         },
       },
     });
 
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
   });
 
   test("invalid provider ID format → error", () => {

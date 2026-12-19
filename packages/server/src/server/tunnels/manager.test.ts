@@ -1,3 +1,5 @@
+import { Writable } from "node:stream";
+import pino from "pino";
 import { describe, expect, it } from "vitest";
 import type { TunnelEvent, TunnelProviderStatus, TunnelTarget } from "@getpaseo/plugin/server";
 import { TunnelError, TunnelManager, type TunnelManagerEvent } from "./manager.js";
@@ -168,6 +170,121 @@ describe("TunnelManager", () => {
       message: "All 3 Funnel ports are in use",
     });
     expect(manager.listExposures()).toEqual([]);
+  });
+
+  it("ends a tunnel that fails to open in the error state and logs why", async () => {
+    const logLines: Array<{ level: number; msg: string; providerId?: string; error?: string }> = [];
+    const logger = pino(
+      { level: "info" },
+      new Writable({
+        write(chunk, _encoding, done) {
+          logLines.push(JSON.parse(String(chunk)));
+          done();
+        },
+      }),
+    );
+    const manager = new TunnelManager({ logger });
+    manager.registerProvider(
+      createFakeProvider({
+        id: "cloudflared",
+        pluginId: "cloudflared-tunnel",
+        onOpen(_exposureId, _target, callbacks) {
+          queueMicrotask(() => {
+            callbacks.onEvent({ type: "connecting" });
+            callbacks.onClosed("cloudflared is not installed or not on PATH.");
+          });
+          return { close: async () => undefined };
+        },
+      }).provider,
+    );
+    const events: TunnelManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event));
+
+    await expect(
+      manager.expose({ id: "exp-missing", providerId: "cloudflared", host: "127.0.0.1", port: 80 }),
+    ).rejects.toMatchObject({ code: "open_failed" });
+
+    const last = events.findLast((event) => event.type === "exposure.changed");
+    expect(last).toMatchObject({
+      exposure: {
+        id: "exp-missing",
+        state: "error",
+        error: "cloudflared is not installed or not on PATH.",
+      },
+    });
+    expect(manager.getExposure("exp-missing")).toBeNull();
+    expect(logLines).toContainEqual(
+      expect.objectContaining({
+        level: 40,
+        providerId: "cloudflared",
+        exposureId: "exp-missing",
+        error: "cloudflared is not installed or not on PATH.",
+        msg: "Tunnel failed",
+      }),
+    );
+  });
+
+  it("ends a tunnel the provider closes on its own in the error state", async () => {
+    let closeFromProvider: (() => void) | null = null;
+    const manager = new TunnelManager();
+    manager.registerProvider(
+      createFakeProvider({
+        id: "exits",
+        pluginId: "exits-plugin",
+        onOpen(_exposureId, _target, callbacks) {
+          queueMicrotask(() => callbacks.onEvent({ type: "ready", url: "https://exits.test" }));
+          closeFromProvider = () => {
+            callbacks.onEvent({ type: "closed" });
+            callbacks.onClosed();
+          };
+          return { close: async () => undefined };
+        },
+      }).provider,
+    );
+    const events: TunnelManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event));
+
+    await manager.expose({ id: "exp-exits", providerId: "exits", host: "127.0.0.1", port: 80 });
+    closeFromProvider?.();
+
+    expect(events.findLast((event) => event.type === "exposure.changed")).toMatchObject({
+      exposure: { state: "error", error: "The tunnel provider closed the tunnel" },
+    });
+  });
+
+  it("ends a tunnel the host closes in the closed state, even after a recoverable error", async () => {
+    const manager = new TunnelManager();
+    let reportError: (() => void) | null = null;
+    manager.registerProvider(
+      createFakeProvider({
+        id: "flaky",
+        pluginId: "flaky-plugin",
+        onOpen(_exposureId, _target, callbacks) {
+          queueMicrotask(() => {
+            callbacks.onEvent({ type: "ready", url: "https://flaky.example.test" });
+          });
+          reportError = () =>
+            callbacks.onEvent({ type: "error", message: "lost edge", recoverable: true });
+          return {
+            async close() {
+              callbacks.onEvent({ type: "closed", reason: "requested" });
+              callbacks.onClosed();
+            },
+          };
+        },
+      }).provider,
+    );
+    const events: TunnelManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event));
+
+    await manager.expose({ id: "exp-flaky", providerId: "flaky", host: "127.0.0.1", port: 80 });
+    reportError?.();
+    await manager.close("exp-flaky");
+
+    const states = events
+      .filter((event) => event.type === "exposure.changed")
+      .map((event) => event.exposure.state);
+    expect(states).toEqual(["connecting", "ready", "error", "closed"]);
   });
 
   it("rejects duplicate provider IDs and invalid targets", async () => {

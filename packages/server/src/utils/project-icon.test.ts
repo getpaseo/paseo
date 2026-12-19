@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { execFileSync } from "child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -233,7 +234,9 @@ describe("findProjectIcon", () => {
 
   describe("monorepo package directories", () => {
     it("finds icon in packages/*/public directory", async () => {
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "icon");
 
       const result = await findProjectIcon(tempDir);
@@ -257,7 +260,9 @@ describe("findProjectIcon", () => {
     });
 
     it("finds icon in Phoenix app priv/static directory inside monorepo", async () => {
-      mkdirSync(join(tempDir, "apps", "api", "priv", "static"), { recursive: true });
+      mkdirSync(join(tempDir, "apps", "api", "priv", "static"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "apps", "api", "priv", "static", "favicon.ico"), "icon");
 
       const result = await findProjectIcon(tempDir);
@@ -266,7 +271,9 @@ describe("findProjectIcon", () => {
 
     it("prioritizes root priority dirs over monorepo dirs", async () => {
       mkdirSync(join(tempDir, "public"), { recursive: true });
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "public", "favicon.ico"), "root icon");
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "package icon");
 
@@ -275,7 +282,9 @@ describe("findProjectIcon", () => {
     });
 
     it("prioritizes monorepo dirs over root dir (non-priority)", async () => {
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "logo.png"), "root icon");
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "package icon");
 
@@ -489,6 +498,58 @@ describe("getProjectIcon", () => {
 
     const result = await getProjectIcon(tempDir);
     expect(result).toBeNull();
+  });
+
+  it("skips an oversized candidate and uses the next one", async () => {
+    writeFileSync(join(tempDir, "favicon.svg"), Buffer.alloc(33 * 1024, 0x20));
+    writeFileSync(join(tempDir, "favicon.png"), squarePng);
+
+    const result = await getProjectIcon(tempDir);
+    expect(result?.mimeType).toBe("image/png");
+    expect(result?.data).toBe(squarePng.toString("base64"));
+  });
+
+  it("skips a non-square candidate and uses the next one", async () => {
+    writeFileSync(join(tempDir, "favicon.png"), nonSquarePng);
+    writeFileSync(join(tempDir, "logo.png"), squarePng);
+
+    const result = await getProjectIcon(tempDir);
+    expect(result?.data).toBe(squarePng.toString("base64"));
+  });
+
+  it("falls through to a lower-priority directory when every candidate is rejected", async () => {
+    mkdirSync(join(tempDir, "public"));
+    writeFileSync(join(tempDir, "public", "favicon.png"), nonSquarePng);
+    mkdirSync(join(tempDir, "assets"));
+    writeFileSync(join(tempDir, "assets", "favicon.png"), squarePng);
+
+    const result = await getProjectIcon(tempDir);
+    expect(result?.data).toBe(squarePng.toString("base64"));
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "skips a named pipe that matches an icon name",
+    async () => {
+      // Reading a FIFO with no writer blocks forever; it must never be opened.
+      execFileSync("mkfifo", [join(tempDir, "favicon.svg")]);
+      writeFileSync(join(tempDir, "favicon.png"), squarePng);
+
+      const result = await getProjectIcon(tempDir);
+      expect(result?.data).toBe(squarePng.toString("base64"));
+    },
+    2000,
+  );
+
+  it("uses the root SVG when a priority directory icon exceeds 32KB", async () => {
+    mkdirSync(join(tempDir, "assets"));
+    writeFileSync(join(tempDir, "assets", "icon.png"), Buffer.alloc(33 * 1024));
+    const svg = '<svg viewBox="0 0 24 24"></svg>';
+    writeFileSync(join(tempDir, "icon.svg"), svg);
+
+    expect(await getProjectIcon(tempDir)).toEqual({
+      data: Buffer.from(svg).toString("base64"),
+      mimeType: "image/svg+xml",
+    });
   });
 
   it("returns null when no icon is found", async () => {

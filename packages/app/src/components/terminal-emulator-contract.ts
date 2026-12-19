@@ -13,7 +13,7 @@ import type {
 import type { TerminalClipboardWriter } from "../terminal/native-renderer/terminal-selection";
 import type { TerminalFile } from "../terminal/file-paste";
 import type { TerminalCharacterWidths } from "../terminal/character-widths";
-import type { PendingTerminalModifiers } from "../utils/terminal-keys";
+import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
 import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
 
 export interface TerminalEmulatorHandle {
@@ -46,7 +46,7 @@ export interface TerminalEmulatorProps {
   onSwipeRight?: () => void;
   onFindRequest?: () => void;
   onFindResult?: (result: TerminalFindResult) => void;
-  onInput?: (data: string) => Promise<void> | void;
+  onInput?: (input: TerminalDataInput) => Promise<void> | void;
   onFocus?: () => Promise<void> | void;
   onResize?: (input: {
     rows: number;
