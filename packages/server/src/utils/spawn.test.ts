@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { isLibuvPosixSpawnSupported } from "../process-launcher/index.js";
+import { setProcessSpawnBackend } from "@getpaseo/plugin/internal/process-backend";
+
+import { createProcessLauncher, isLibuvPosixSpawnSupported } from "../process-launcher/index.js";
 import { buildSelfNodeCommand } from "../server/paseo-env.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { settleSpawnCommandResolutions } from "./resolve-spawn-command.js";
 import { acquireDaemonProcessLauncher, execCommand, spawnProcess } from "./spawn.js";
 
@@ -381,6 +384,55 @@ describe("spawnProcess", () => {
       const refreshed = spawnProcess("git", ["--version"], { env });
       expect(refreshed.spawnfile).toBe(secondGit);
       expect(await runToCompletion(refreshed)).toEqual({ code: 0, stdout: "second\n" });
+    },
+  );
+
+  // The Linux process launcher returns its child before the pid arrives, so a missing pid is not a
+  // failed start there. Retrying on it would start the command twice.
+  test.skipIf(process.platform === "win32")(
+    "starts a resolved command once through a launcher that reports the pid later",
+    async () => {
+      const root = createTempDirSync("spawn-launcher-");
+      const starts = path.join(root, "starts.log");
+      const firstBin = path.join(root, "first");
+      const secondBin = path.join(root, "second");
+      const firstTool = path.join(firstBin, "paseo-launcher-test-tool");
+      const secondTool = path.join(secondBin, "paseo-launcher-test-tool");
+      for (const [bin, tool] of [
+        [firstBin, firstTool],
+        [secondBin, secondTool],
+      ] as const) {
+        fs.mkdirSync(bin);
+        fs.writeFileSync(tool, `#!/bin/sh\necho "${bin}" >> "${starts}"\n`, { mode: 0o755 });
+      }
+      const env = { PATH: [firstBin, secondBin, "/usr/bin", "/bin"].join(path.delimiter) };
+      await runToCompletion(spawnProcess("paseo-launcher-test-tool", [], { env }));
+      await settleSpawnCommandResolutions();
+      fs.rmSync(starts);
+
+      const launcher = createProcessLauncher({ mode: "proxy" });
+      await launcher.start();
+      setProcessSpawnBackend(launcher);
+      try {
+        const child = spawnProcess("paseo-launcher-test-tool", [], { env });
+        expect(child.pid).toBeUndefined();
+        expect(child.spawnfile).toBe(firstTool);
+        expect((await runToCompletion(child)).code).toBe(0);
+        expect(fs.readFileSync(starts, "utf8")).toBe(`${firstBin}\n`);
+
+        // A failed start reaches the caller once, and the next spawn searches PATH again.
+        fs.rmSync(firstTool);
+        const failed = spawnProcess("paseo-launcher-test-tool", [], { env });
+        await expect(runToCompletion(failed)).rejects.toMatchObject({ code: "ENOENT" });
+        await settleSpawnCommandResolutions();
+        const refreshed = spawnProcess("paseo-launcher-test-tool", [], { env });
+        expect(refreshed.spawnfile).toBe(secondTool);
+        expect((await runToCompletion(refreshed)).code).toBe(0);
+        expect(fs.readFileSync(starts, "utf8")).toBe(`${firstBin}\n${secondBin}\n`);
+      } finally {
+        setProcessSpawnBackend(null);
+        await launcher.close();
+      }
     },
   );
 
