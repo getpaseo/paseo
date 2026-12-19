@@ -676,6 +676,33 @@ export function observeProviderSubagentTimeline({
   const key = providerSubagentKey(serverId, parentAgentId, subagentId);
   let active = true;
   let fetching = false;
+  // A first load that fails while disconnected has no timeline entry and no stream
+  // event will ever arrive to retrigger it, so retry it here with bounded backoff.
+  // The subscribe path below still retries a disconnected read on a needsRefresh
+  // transition; a pending timer is cancelled when that path succeeds or on unsubscribe.
+  const MAX_DISCONNECTED_RETRIES = 5;
+  const DISCONNECTED_RETRY_BASE_DELAY_MS = 1_000;
+  const DISCONNECTED_RETRY_MAX_DELAY_MS = 30_000;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempts = 0;
+  const clearRetry = () => {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+  const scheduleRetry = () => {
+    if (!active || retryTimer !== null || retryAttempts >= MAX_DISCONNECTED_RETRIES) return;
+    const delay = Math.min(
+      DISCONNECTED_RETRY_BASE_DELAY_MS * 2 ** retryAttempts,
+      DISCONNECTED_RETRY_MAX_DELAY_MS,
+    );
+    retryAttempts++;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      requestRefresh();
+    }, delay);
+  };
   const refresh = async () => {
     if (!active || fetching) return;
     fetching = true;
@@ -688,10 +715,14 @@ export function observeProviderSubagentTimeline({
       if (active) useProviderSubagentStore.getState().replaceTimeline(serverId, payload);
       succeeded = true;
     } catch (error) {
-      // Reopening the pane or a reconnect re-runs the observer, which retries a disconnected read.
       if (!(error instanceof DaemonConnectionError)) throw error;
+      scheduleRetry();
     } finally {
       fetching = false;
+      if (succeeded) {
+        retryAttempts = 0;
+        clearRetry();
+      }
       if (
         succeeded &&
         active &&
@@ -709,6 +740,7 @@ export function observeProviderSubagentTimeline({
   requestRefresh();
   return () => {
     active = false;
+    clearRetry();
     unsubscribe();
   };
 }
