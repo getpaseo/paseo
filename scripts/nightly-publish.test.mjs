@@ -57,7 +57,12 @@ function writeDesktopArtifact(dir, name, version = VERSION) {
     writeFileSync(path.join(dir, `Paseo-Setup-${version}-x64.exe`), "win-x64-exe");
     writeFileSync(path.join(dir, `Paseo-Setup-${version}-arm64.exe`), "win-arm64-exe");
     writeManifest(path.join(dir, "nightly.yml"), version);
-  } else if (name === "desktop-linux") {
+  } else if (name === "desktop-linux-arm64") {
+    writeFileSync(path.join(dir, "Paseo-arm64.AppImage"), "linux-arm64-appimage");
+    writeFileSync(path.join(dir, `Paseo-${version}-arm64.deb`), "linux-arm64-deb");
+    writeFileSync(path.join(dir, `Paseo-${version}-aarch64.rpm`), "linux-arm64-rpm");
+    writeManifest(path.join(dir, "nightly-linux-arm64.yml"), version);
+  } else if (name === "desktop-linux-x64") {
     writeFileSync(path.join(dir, "Paseo-x86_64.AppImage"), "linux-appimage");
     writeFileSync(path.join(dir, `Paseo-${version}-amd64.deb`), "linux-deb");
     writeFileSync(path.join(dir, `Paseo-${version}-x86_64.rpm`), "linux-rpm");
@@ -250,7 +255,8 @@ function createFakeGitHub({
     "desktop-macos-arm64",
     "desktop-macos-x64",
     "desktop-windows",
-    "desktop-linux",
+    "desktop-linux-arm64",
+    "desktop-linux-x64",
     "android-nightly-apk",
   ],
 } = {}) {
@@ -407,12 +413,15 @@ test("publishes Electron + GPUI + Android atomically to v<version>, prunes beyon
     assert.equal(fake.targetRelease.target_commitish, COMMIT);
     assert.equal(fake.targetRelease.make_latest, "false");
 
-    // Uses unversioned Paseo-x86_64.AppImage (no Paseo-nightly-x86_64.AppImage duplication).
+    // Uses unversioned AppImage filenames (no Paseo-nightly-* duplication).
     assert.ok(fake.targetAssets.has("Paseo-x86_64.AppImage"));
+    assert.ok(fake.targetAssets.has("Paseo-arm64.AppImage"));
     assert.ok(!fake.targetAssets.has("Paseo-nightly-x86_64.AppImage"));
+    assert.ok(!fake.targetAssets.has("Paseo-nightly-arm64.AppImage"));
     assert.ok(fake.targetAssets.has("nightly-mac.yml"));
     assert.ok(fake.targetAssets.has("nightly.yml"));
     assert.ok(fake.targetAssets.has("nightly-linux.yml"));
+    assert.ok(fake.targetAssets.has("nightly-linux-arm64.yml"));
     assert.ok(fake.targetAssets.has(`Paseo-${VERSION}-android.apk`));
 
     const gpuiNames = gpuiNightlyAssetNames(VERSION);
@@ -447,7 +456,12 @@ test("keeps release as a draft and never prunes when a required Electron desktop
     const { macosDir, linuxDir } = writeGpuiFixtures(workDir);
     const fake = createFakeGitHub({
       state: { schemaVersion: 1, nightlies: [plannedEntry()] },
-      availableArtifacts: ["desktop-macos-arm64", "desktop-macos-x64", "desktop-linux"],
+      availableArtifacts: [
+        "desktop-macos-arm64",
+        "desktop-macos-x64",
+        "desktop-linux-arm64",
+        "desktop-linux-x64",
+      ],
     });
 
     await assert.rejects(
@@ -475,6 +489,7 @@ test("keeps release as a draft and never prunes when a required Electron desktop
     // Draft keeps already-uploaded macOS, Linux, and GPUI assets + stagedPlatforms for retry.
     assert.ok(fake.targetAssets.has("nightly-mac.yml"));
     assert.ok(fake.targetAssets.has("nightly-linux.yml"));
+    assert.ok(fake.targetAssets.has("nightly-linux-arm64.yml"));
     assert.ok(!fake.targetAssets.has("nightly.yml"));
     const savedState = JSON.parse(fake.targetAssets.get("nightly.json"));
     assert.equal(savedState.nightlies[0].publishedAt, null);
@@ -491,6 +506,43 @@ test("keeps release as a draft and never prunes when a required Electron desktop
   }
 });
 
+test("keeps release as a draft when Linux arm64 artifact is missing", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-linux-arm64-"));
+  try {
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [plannedEntry()] },
+      availableArtifacts: [
+        "desktop-macos-arm64",
+        "desktop-macos-x64",
+        "desktop-windows",
+        "desktop-linux-x64",
+      ],
+    });
+
+    await assert.rejects(
+      () =>
+        publishNightlyRelease(
+          {
+            repo: REPO,
+            version: VERSION,
+            commit: COMMIT,
+            platforms: "macos windows linux",
+            desktopRunId: "101",
+            workDir,
+          },
+          fake.deps,
+        ),
+      /Electron desktop builds incomplete.*missing: linux.*stays a draft/,
+    );
+
+    assert.equal(fake.targetRelease.draft, true);
+    assert.ok(!fake.targetAssets.has("nightly-linux.yml"));
+    assert.ok(!fake.targetAssets.has("nightly-linux-arm64.yml"));
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test("unsigned macOS GPUI and failed Linux GPUI never block Electron Nightly promotion", async () => {
   const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-nogpui-"));
   try {
@@ -501,7 +553,8 @@ test("unsigned macOS GPUI and failed Linux GPUI never block Electron Nightly pro
         "desktop-macos-arm64",
         "desktop-macos-x64",
         "desktop-windows",
-        "desktop-linux",
+        "desktop-linux-arm64",
+        "desktop-linux-x64",
       ],
     });
 

@@ -34,7 +34,7 @@ export const GPUI_EXPERIMENTAL_PREFIX = "Paseo-GPUI-NATIVE-EXPERIMENTAL";
 export const DESKTOP_PLATFORM_ARTIFACTS = {
   macos: ["desktop-macos-arm64", "desktop-macos-x64"],
   windows: ["desktop-windows"],
-  linux: ["desktop-linux"],
+  linux: ["desktop-linux-arm64", "desktop-linux-x64"],
 };
 export const ANDROID_PLATFORM_ARTIFACTS = {
   android: ["android-nightly-apk"],

@@ -532,7 +532,8 @@ test("reusable desktop lookup ignores an early failed retry and finds an older r
         { name: "desktop-macos-arm64", expired: false },
         { name: "desktop-macos-x64", expired: false },
         { name: "desktop-windows", expired: false },
-        { name: "desktop-linux", expired: false },
+        { name: "desktop-linux-arm64", expired: false },
+        { name: "desktop-linux-x64", expired: false },
       ],
     ],
   ]);
@@ -547,15 +548,26 @@ test("reusable desktop lookup ignores an early failed retry and finds an older r
     100,
   );
 
-  // macOS requires both arm64 and x64 artifacts to be present and non-expired.
+  // macOS and Linux require both arm64 and x64 artifacts to be present and non-expired.
   artifactsByRun.set(100, [
     { name: "desktop-macos-arm64", expired: false },
     { name: "desktop-macos-x64", expired: true },
+    { name: "desktop-linux-arm64", expired: true },
+    { name: "desktop-linux-x64", expired: false },
   ]);
   assert.equal(
     findReusableDesktopRun({
       version,
       platforms: ["macos"],
+      listRuns: () => runs,
+      listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
+    }),
+    null,
+  );
+  assert.equal(
+    findReusableDesktopRun({
+      version,
+      platforms: ["linux"],
       listRuns: () => runs,
       listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
     }),

@@ -52,9 +52,9 @@ import { compareReleaseVersions } from "./release-version-utils.mjs";
 import { collectAssets, uploadWithRetry } from "./upload-release-assets.mjs";
 
 const PLATFORM_MANIFESTS = {
-  macos: "nightly-mac.yml",
-  windows: "nightly.yml",
-  linux: "nightly-linux.yml",
+  macos: ["nightly-mac.yml"],
+  windows: ["nightly.yml"],
+  linux: ["nightly-linux.yml", "nightly-linux-arm64.yml"],
 };
 
 const RAW_GPUI_FILES = {
@@ -132,6 +132,8 @@ function copyMatchingFiles(sourceDir, targetDir, predicate) {
 const LINUX_UNVERSIONED_ASSETS = new Set([
   "Paseo-x86_64.AppImage",
   "Paseo-x86_64.AppImage.blockmap",
+  "Paseo-arm64.AppImage",
+  "Paseo-arm64.AppImage.blockmap",
 ]);
 
 function isPlatformAsset(platform, version, fileName) {
@@ -280,6 +282,14 @@ function downloadDesktopArtifacts({ desktopRunId, buildsDir, repo, runGh, log })
   }
 }
 
+function copyPlatformAssets(buildsDir, stagedDir, platform, version) {
+  for (const artifact of DESKTOP_PLATFORM_ARTIFACTS[platform]) {
+    copyMatchingFiles(path.join(buildsDir, artifact), path.join(stagedDir, platform), (name) =>
+      isPlatformAsset(platform, version, name),
+    );
+  }
+}
+
 async function stageDesktopBuilds({
   version,
   buildsDir,
@@ -292,33 +302,35 @@ async function stageDesktopBuilds({
     mkdirSync(path.join(stagedDir, platform), { recursive: true });
   }
 
+  const [macManifestName] = PLATFORM_MANIFESTS.macos;
   const [macArm64Artifact, macX64Artifact] = DESKTOP_PLATFORM_ARTIFACTS.macos;
-  const macArm64Manifest = path.join(buildsDir, macArm64Artifact, PLATFORM_MANIFESTS.macos);
-  const macX64Manifest = path.join(buildsDir, macX64Artifact, PLATFORM_MANIFESTS.macos);
+  const macArm64Manifest = path.join(buildsDir, macArm64Artifact, macManifestName);
+  const macX64Manifest = path.join(buildsDir, macX64Artifact, macManifestName);
   if (existsSync(macArm64Manifest) && existsSync(macX64Manifest)) {
-    for (const artifact of DESKTOP_PLATFORM_ARTIFACTS.macos) {
-      copyMatchingFiles(path.join(buildsDir, artifact), path.join(stagedDir, "macos"), (name) =>
-        isPlatformAsset("macos", version, name),
-      );
-    }
+    copyPlatformAssets(buildsDir, stagedDir, "macos", version);
     await mergeMacManifest(
       macArm64Manifest,
       macX64Manifest,
-      path.join(manifestsDir, PLATFORM_MANIFESTS.macos),
+      path.join(manifestsDir, macManifestName),
     );
   }
 
-  for (const platform of ["windows", "linux"]) {
-    const [artifact] = DESKTOP_PLATFORM_ARTIFACTS[platform];
-    const manifestName = PLATFORM_MANIFESTS[platform];
-    const sourceManifest = path.join(buildsDir, artifact, manifestName);
-    if (!existsSync(sourceManifest)) {
-      continue;
-    }
-    copyMatchingFiles(path.join(buildsDir, artifact), path.join(stagedDir, platform), (name) =>
-      isPlatformAsset(platform, version, name),
-    );
-    copyFileSync(sourceManifest, path.join(manifestsDir, manifestName));
+  const [winArtifact] = DESKTOP_PLATFORM_ARTIFACTS.windows;
+  const [winManifestName] = PLATFORM_MANIFESTS.windows;
+  const winManifest = path.join(buildsDir, winArtifact, winManifestName);
+  if (existsSync(winManifest)) {
+    copyPlatformAssets(buildsDir, stagedDir, "windows", version);
+    copyFileSync(winManifest, path.join(manifestsDir, winManifestName));
+  }
+
+  const [linuxArm64Artifact, linuxX64Artifact] = DESKTOP_PLATFORM_ARTIFACTS.linux;
+  const [linuxX64ManifestName, linuxArm64ManifestName] = PLATFORM_MANIFESTS.linux;
+  const linuxArm64Manifest = path.join(buildsDir, linuxArm64Artifact, linuxArm64ManifestName);
+  const linuxX64Manifest = path.join(buildsDir, linuxX64Artifact, linuxX64ManifestName);
+  if (existsSync(linuxArm64Manifest) && existsSync(linuxX64Manifest)) {
+    copyPlatformAssets(buildsDir, stagedDir, "linux", version);
+    copyFileSync(linuxX64Manifest, path.join(manifestsDir, linuxX64ManifestName));
+    copyFileSync(linuxArm64Manifest, path.join(manifestsDir, linuxArm64ManifestName));
   }
 }
 
@@ -336,17 +348,21 @@ async function uploadDesktopPlatforms({
 }) {
   let current = state;
   for (const platform of REQUIRED_DESKTOP_PLATFORMS) {
-    const manifestPath = path.join(dirs.manifests, PLATFORM_MANIFESTS[platform]);
+    const manifestPaths = PLATFORM_MANIFESTS[platform].map((name) =>
+      path.join(dirs.manifests, name),
+    );
     if (!requestedPlatforms.has(platform)) {
       log(`${platform} already staged or published for Nightly ${version}.`);
       continue;
     }
-    if (!existsSync(manifestPath)) {
+    if (manifestPaths.some((manifestPath) => !existsSync(manifestPath))) {
       warn(`::warning::${platform} is not available in Nightly ${version}.`);
       continue;
     }
     try {
-      await validateManifest(manifestPath, version);
+      for (const manifestPath of manifestPaths) {
+        await validateManifest(manifestPath, version);
+      }
       const platformStagedDir = path.join(dirs.staged, platform);
       await writeChecksums(platformStagedDir, `SHA256SUMS-${version}-${platform}.txt`);
       const assets = collectAssets(platformStagedDir);
@@ -354,7 +370,7 @@ async function uploadDesktopPlatforms({
         warn(`::warning::${platform} produced no installer assets for Nightly ${version}.`);
         continue;
       }
-      if ((await uploadFiles([...assets, manifestPath])) !== 0) {
+      if ((await uploadFiles([...assets, ...manifestPaths])) !== 0) {
         warn(`::warning::${platform} failed to upload assets for Nightly ${version}.`);
         continue;
       }
@@ -967,8 +983,8 @@ async function promoteDraftRelease({
   keptReleases,
 }) {
   const remoteAssets = listRemoteAssetNames({ runGh, repo, releaseId: release.id });
-  const missingDesktop = REQUIRED_DESKTOP_PLATFORMS.filter(
-    (platform) => !remoteAssets.has(PLATFORM_MANIFESTS[platform]),
+  const missingDesktop = REQUIRED_DESKTOP_PLATFORMS.filter((platform) =>
+    PLATFORM_MANIFESTS[platform].some((manifestName) => !remoteAssets.has(manifestName)),
   );
 
   if (missingDesktop.length > 0) {

@@ -26,7 +26,15 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            electron_arch: x64
+          - runner: ubuntu-24.04-arm
+            electron_arch: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -46,16 +54,16 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/metro-cache
-          key: metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          key: metro-cache-desktop-${{ runner.os }}-${{ matrix.electron_arch }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
           restore-keys: |
-            metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
-            metro-cache-desktop-${{ runner.os }}-
+            metro-cache-desktop-${{ runner.os }}-${{ matrix.electron_arch }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-desktop-${{ runner.os }}-${{ matrix.electron_arch }}-
 
       - name: Build Linux desktop artifacts
         # Smoke package contents and installation without spending minutes on release compression.
         run: |
           printf '{"extends":"%s/packages/desktop/electron-builder.yml","compression":"store","deb":{"compression":"zst"},"rpm":{"compression":"gzip","fpm":["--rpm-rpmbuild-define=_build_id_links none","--rpm-compression=none"]}}' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/desktop-smoke-builder.json"
-          npm run build:desktop -- --publish never --linux --x64 --config "$RUNNER_TEMP/desktop-smoke-builder.json"
+          npm run build:desktop -- --publish never --linux --${{ matrix.electron_arch }} --config "$RUNNER_TEMP/desktop-smoke-builder.json"
         env:
           EP_GH_IGNORE_TIME: true
           PASEO_PRECOMPRESS_BROTLI_QUALITY: "1"
@@ -96,7 +104,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
-          name: desktop-packaged-smoke-linux-x64
+          name: desktop-packaged-smoke-linux-${{ matrix.electron_arch }}
           path: ${{ runner.temp }}/desktop-smoke
           if-no-files-found: ignore
           retention-days: 7

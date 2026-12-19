@@ -1201,6 +1201,15 @@ test("macOS jobs use latest runners while preserving release architectures", () 
   assert.match(release, /runner: macos-latest\n\s+electron_arch: arm64/);
   // GitHub has no standard macos-latest-intel alias; use the newest Intel image.
   assert.match(release, /runner: macos-26-intel\n\s+electron_arch: x64/);
+  assert.match(
+    release,
+    /runner: ubuntu-24\.04-arm\n\s+electron_arch: arm64\n\s+manifest_suffix: -arm64/,
+  );
+  assert.match(release, /runner: ubuntu-22\.04\n\s+electron_arch: x64\n\s+manifest_suffix: ""/);
+
+  const packages = readFileSync(desktopPackagesWorkflowPath, "utf8");
+  assert.match(packages, /runner: ubuntu-24\.04\n\s+electron_arch: x64/);
+  assert.match(packages, /runner: ubuntu-24\.04-arm\n\s+electron_arch: arm64/);
 });
 
 test("Nix desktop packaging resolves the workspace-local builder", () => {
