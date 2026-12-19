@@ -12,7 +12,8 @@ import type {
 export interface WorkspaceCreateCommands {
   draft(input?: { paneId?: string }): void;
   terminal(input?: { paneId?: string; profile?: TerminalProfile }): void;
-  /** Does nothing where the host embeds no browser. */
+  /** Whether the host embeds a browser. Every browser creation below does nothing without one. */
+  isBrowserSupported(): boolean;
   browser(input?: { paneId?: string }): void;
   /** Opens `url` in a new browser tab. Does nothing where the host embeds no browser. */
   browserUrl(url: string, request?: { sourceBrowserId?: string }): void;
@@ -29,6 +30,7 @@ export function createWorkspaceCreateCommands(
   }
 
   return {
+    isBrowserSupported: () => host.browsers.isSupported(),
     draft(input) {
       host.onUserAction();
       commands.tabs.open(
@@ -85,6 +87,9 @@ export function createWorkspaceCreateCommands(
           ...(selection.profile ? { profile: selection.profile } : {}),
           destination,
         });
+        return;
+      }
+      if (!host.browsers.isSupported()) {
         return;
       }
       openTarget({ kind: "browser", browserId: host.browsers.create() });

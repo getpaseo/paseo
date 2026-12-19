@@ -627,16 +627,19 @@ function createBoundModel(
   return { ws, fake, model, live, terminalRequests, unbind };
 }
 
-function tabTargets(fake: ReturnType<typeof createFakeWorkspaceHost>, workspaceKey: string) {
+/** The targets of one pane's tabs, in tab order. Empty when the workspace or pane does not exist. */
+function paneTargets(
+  fake: ReturnType<typeof createFakeWorkspaceHost>,
+  workspaceKey: string,
+  paneId = DEFAULT_PANE_ID,
+) {
   const layout = fake.layout.getState().layoutByWorkspace[workspaceKey];
-  if (!layout) {
+  const pane = layout && collectAllPanes(layout.root).find((candidate) => candidate.id === paneId);
+  if (!layout || !pane) {
     return [];
   }
-  // The explorer sidebar's own views are seeded into every layout; the commands under test open the rest.
-  const explorerViews = new Set(["files", "changes_tree", "pull_request"]);
-  return collectAllTabs(layout.root)
-    .map((tab) => tab.target)
-    .filter((target) => !explorerViews.has(target.kind));
+  const tabs = collectAllTabs(layout.root);
+  return pane.tabIds.map((tabId) => tabs.find((tab) => tab.tabId === tabId)!.target);
 }
 
 describe("WorkspaceScreenModel create commands", () => {
@@ -698,7 +701,7 @@ describe("WorkspaceScreenModel create commands", () => {
       {},
       { url: "https://example.com", sourceBrowserId: "browser-src" },
     ]);
-    expect(tabTargets(fake, ws.key)).toEqual([
+    expect(paneTargets(fake, ws.key)).toEqual([
       { kind: "browser", browserId: "browser-1" },
       { kind: "browser", browserId: "browser-2" },
     ]);
@@ -727,13 +730,26 @@ describe("WorkspaceScreenModel create commands", () => {
     model.commands.create.launch({ kind: "agent" }, { kind: "open" });
     model.commands.create.launch({ kind: "browser" }, { kind: "replace", tabId: replaceable });
 
-    expect(tabTargets(fake, ws.key)).toEqual([
+    expect(paneTargets(fake, ws.key)).toEqual([
       { kind: "browser", browserId: "browser-1" },
       { kind: "file", path: "a.ts" },
       { kind: "draft", draftId: expect.stringMatching(/\S/) },
     ]);
     // Launching is not a user action that relinquishes the cover today.
     expect(fake.getUserActionCount()).toBe(0);
+  });
+
+  it("launches no browser where the host does not support one", () => {
+    const { ws, fake, model } = createBoundModel();
+    const replaceable = model.commands.tabs.open({ kind: "file", path: "old.ts" })!;
+    fake.setBrowserSupported(false);
+
+    model.commands.create.launch({ kind: "browser" }, { kind: "open" });
+    model.commands.create.launch({ kind: "browser" }, { kind: "replace", tabId: replaceable });
+
+    expect(model.commands.create.isBrowserSupported()).toBe(false);
+    expect(fake.browserCreations).toEqual([]);
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "file", path: "old.ts" }]);
   });
 });
 
@@ -958,7 +974,10 @@ describe("WorkspaceScreenModel screen binding", () => {
 
     expect(a.terminalRequests).toHaveLength(1);
     expect(b.terminalRequests).toHaveLength(0);
-    expect(tabTargets(b.fake, b.ws.key)).toEqual([]);
+    expect(paneTargets(a.fake, a.ws.key)).toEqual([
+      { kind: "draft", draftId: expect.stringMatching(/\S/) },
+    ]);
+    expect(paneTargets(b.fake, b.ws.key)).toEqual([]);
     expect(b.fake.clipboardWrites).toEqual(["/repo/b"]);
     expect(a.fake.clipboardWrites).toEqual([]);
   });
