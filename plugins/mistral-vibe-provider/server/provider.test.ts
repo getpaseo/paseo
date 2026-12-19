@@ -26,6 +26,10 @@ interface FakeVibeScriptOptions {
     configError?: string | null;
   };
   sessionNewError?: { code: number; message: string; data?: unknown };
+  /** Exit before answering anything, as a binary that crashes on startup does. */
+  exitOnStartup?: boolean;
+  /** Never answer `_auth/status`, as a hung binary does. */
+  silentAuthStatus?: boolean;
   modes?: unknown;
   configOptions?: unknown;
   logRequests?: boolean;
@@ -49,6 +53,7 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
       process.stdout.write(${JSON.stringify(versionOutput)} + "\\n");
       process.exit(0);
     }
+    if (${JSON.stringify(Boolean(options.exitOnStartup))}) process.exit(0);
     const fs = require("node:fs");
     const path = require("node:path");
     const { createInterface } = require("node:readline");
@@ -72,6 +77,7 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
           },
         });
       } else if (message.method === "_auth/status") {
+        if (${JSON.stringify(Boolean(options.silentAuthStatus))}) return;
         send({
           jsonrpc: "2.0",
           id: message.id,
@@ -548,7 +554,7 @@ describe("createMistralVibeProvider", () => {
 
   it("exposes docsUrl and inspects installed, outdated, and missing binaries", async () => {
     const provider = createMistralVibeProvider();
-    expect(provider.docsUrl).toBe("https://paseo.sh/docs/supported-providers/mistral-vibe");
+    expect(provider.docsUrl).toBe("https://paseo.sh/docs/providers/mistral-vibe");
     expect(provider.installation?.installUrl).toBe(
       "https://docs.mistral.ai/mistral-vibe/introduction/install",
     );
@@ -627,8 +633,9 @@ describe("createMistralVibeProvider", () => {
         authStatus: { authenticated: true, authState: "process_env" },
       }),
     );
-    await expect(provider.status!({ launch: signedInLaunch })).resolves.toMatchObject({
+    await expect(provider.status!({ launch: signedInLaunch })).resolves.toEqual({
       available: true,
+      diagnostic: "Signed in",
     });
 
     const { launch: openRouterLaunch } = await launchAgent(
@@ -637,8 +644,9 @@ describe("createMistralVibeProvider", () => {
         authStatus: { authenticated: true, authState: "unsupported_provider" },
       }),
     );
-    await expect(provider.status!({ launch: openRouterLaunch })).resolves.toMatchObject({
+    await expect(provider.status!({ launch: openRouterLaunch })).resolves.toEqual({
       available: true,
+      diagnostic: "Configured with custom provider",
     });
   });
 
@@ -683,5 +691,98 @@ describe("createMistralVibeProvider", () => {
     } finally {
       await connection.close();
     }
+  });
+  it("maps a -32000 rejected session/prompt to an actionable failed turn", async () => {
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({
+        onPromptBody: `send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "Sign in to Mistral to continue.", data: null } });`,
+      }),
+    );
+    const connection = await createMistralVibeProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-prompt-unauth",
+        sessionId: "paseo-prompt-unauth",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+        history: "skip",
+      });
+      await expect.poll(() => events.some(isSessionReady), { timeout: 5_000 }).toBe(true);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-prompt-unauth",
+        prompt: {
+          clientMessageId: "msg-unauth",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hello" }] },
+        },
+      });
+      const failedTurn = () =>
+        events.find(
+          (event): event is Extract<ProviderEvent, { type: "session.turn" }> =>
+            event.type === "session.turn" && event.state === "failed",
+        );
+      await expect.poll(failedTurn, { timeout: 5_000 }).toBeDefined();
+
+      expect(failedTurn()!.error).toMatchObject({ code: "-32000" });
+      expect(failedTurn()!.error!.message).toContain("vibe --setup");
+      expect(failedTurn()!.error!.message).not.toContain("-32000");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it.each([
+    { reported: "vibe-acp 3.2.4", available: false },
+    { reported: "vibe-acp 3.2.5", available: true },
+    { reported: "vibe-acp 3.10.0", available: true },
+    { reported: "vibe-acp 4.0.0", available: true },
+    { reported: "vibe-acp 3.2.5-rc.1", available: true },
+    { reported: "vibe-acp 3.2.5rc1", available: true },
+    { reported: "vibe-acp 3.2.4rc1", available: false },
+    { reported: "not a version", available: false },
+  ])("gates $reported at 3.2.5 (available: $available)", async ({ reported, available }) => {
+    const { launch } = await launchAgent(createFakeVibeScript({ versionOutput: reported }));
+    const status = await createMistralVibeProvider().status!({ launch });
+    expect(status.available).toBe(available);
+    if (!available) {
+      expect(status.diagnostic).toContain("3.2.5");
+    }
+  });
+
+  it("reports a binary that exits at startup instead of crashing the daemon", async () => {
+    const { launch } = await launchAgent(createFakeVibeScript({ exitOnStartup: true }));
+    // Exits before `--version` is answered too, so this covers the version probe's failure.
+    const status = await createMistralVibeProvider().status!({ launch });
+    expect(status.available).toBe(false);
+  });
+
+  it("reports an auth probe that exits before answering", async () => {
+    const script = createFakeVibeScript({ versionOutput: "vibe-acp 3.2.7" }).replace(
+      'const fs = require("node:fs");',
+      'process.exit(0);\n    const fs = require("node:fs");',
+    );
+    const { launch } = await launchAgent(script);
+    const status = await createMistralVibeProvider().status!({ launch });
+    expect(status.available).toBe(false);
+    expect(status.diagnostic).toContain("exited before reporting sign-in status");
+  });
+
+  it("reports an auth probe that never answers within the timeout", async () => {
+    const { launch } = await launchAgent(
+      createFakeVibeScript({ versionOutput: "vibe-acp 3.2.7", silentAuthStatus: true }),
+    );
+    const status = await createMistralVibeProvider({ authProbeTimeoutMs: 200 }).status!({
+      launch,
+    });
+    expect(status.available).toBe(false);
+    expect(status.diagnostic).toContain("Timed out checking Mistral Vibe sign-in status");
   });
 });

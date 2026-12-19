@@ -109,22 +109,25 @@ const mistralVibe: AcpTransformer = {
 
 export interface MistralVibeProviderOptions {
   initialCommandsTimeoutMs?: number;
+  authProbeTimeoutMs?: number;
 }
 
+// Every ProviderEvent that carries a ProviderError, so no failure path shows Vibe's raw -32000.
 function mapProviderEventError(event: ProviderEvent): ProviderEvent {
-  if (event.type === "request.failed" || event.type === "session.runtime_failed") {
-    return { ...event, error: mapVibeProviderError(event.error) };
+  switch (event.type) {
+    case "request.failed":
+    case "session.runtime_failed":
+      return { ...event, error: mapVibeProviderError(event.error) };
+    case "session.closed":
+    case "session.turn":
+      return event.error ? { ...event, error: mapVibeProviderError(event.error) } : event;
+    case "session.prompt_result":
+      return event.result.type === "failed"
+        ? { ...event, result: { type: "failed", error: mapVibeProviderError(event.result.error) } }
+        : event;
+    default:
+      return event;
   }
-  if (event.type === "session.closed" && event.error) {
-    return { ...event, error: mapVibeProviderError(event.error) };
-  }
-  if (event.type === "session.prompt_result" && event.result.type === "failed") {
-    return {
-      ...event,
-      result: { type: "failed", error: mapVibeProviderError(event.result.error) },
-    };
-  }
-  return event;
 }
 
 export function createMistralVibeProvider(
@@ -150,7 +153,8 @@ export function createMistralVibeProvider(
       installUrl: VIBE_INSTALL_URL,
       inspect: inspectVibeInstallation,
     },
-    status: checkVibeStatus,
+    status: (request) =>
+      checkVibeStatus(request, { authProbeTimeoutMs: options?.authProbeTimeoutMs }),
     async connect(request) {
       const connection = await provider.connect(request);
       return {

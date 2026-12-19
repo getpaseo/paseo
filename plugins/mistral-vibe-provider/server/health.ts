@@ -11,11 +11,11 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
-export const VIBE_DOCS_URL = "https://paseo.sh/docs/supported-providers/mistral-vibe";
+export const VIBE_DOCS_URL = "https://paseo.sh/docs/providers/mistral-vibe";
 export const VIBE_INSTALL_URL = "https://docs.mistral.ai/mistral-vibe/introduction/install";
 
 const MIN_VIBE_VERSION = [3, 2, 5] as const;
-const MIN_VIBE_VERSION_LABEL = "3.2.5";
+const MIN_VIBE_VERSION_LABEL = MIN_VIBE_VERSION.join(".");
 const VERSION_TIMEOUT_MS = 5_000;
 const AUTH_PROBE_TIMEOUT_MS = 10_000;
 
@@ -38,8 +38,9 @@ const jsonRpcMessageSchema = z.object({
   error: z.object({ code: z.number(), message: z.string() }).optional(),
 });
 
+// Compares the numeric release only, so 3.2.5-rc.1 and 3.2.5rc1 count as 3.2.5.
 function parseSemverTriplet(version: string): readonly [number, number, number] | null {
-  const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
+  const match = /\b(\d+)\.(\d+)\.(\d+)/.exec(version);
   if (!match) return null;
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
@@ -75,7 +76,10 @@ interface VibeAuthStatus {
   configError?: string | null;
 }
 
-async function probeVibeAuthStatus(launch: ProviderLaunch): Promise<VibeAuthStatus> {
+async function probeVibeAuthStatus(
+  launch: ProviderLaunch,
+  timeoutMs: number,
+): Promise<VibeAuthStatus> {
   const child = spawnProcess(launch.command, launch.args, {
     env: launch.env,
     stdio: "pipe",
@@ -86,13 +90,15 @@ async function probeVibeAuthStatus(launch: ProviderLaunch): Promise<VibeAuthStat
   }
   const stdin = child.stdin;
   const stdout = child.stdout;
+  // Vibe logs to stderr; an unread pipe fills and stalls the probe.
+  child.stderr?.resume();
 
   return new Promise<VibeAuthStatus>((resolve, reject) => {
     let settled = false;
     const reader = createInterface({ input: stdout });
     const timer = setTimeout(() => {
       finish(new Error("Timed out checking Mistral Vibe sign-in status."));
-    }, AUTH_PROBE_TIMEOUT_MS);
+    }, timeoutMs);
 
     function finish(error: Error | null, result?: VibeAuthStatus): void {
       if (settled) return;
@@ -105,6 +111,10 @@ async function probeVibeAuthStatus(launch: ProviderLaunch): Promise<VibeAuthStat
 
     child.once("error", (error) => {
       finish(error instanceof Error ? error : new Error(String(error)));
+    });
+    // A binary that exits during startup closes the pipe under our first write.
+    stdin.on("error", (error) => {
+      finish(error);
     });
     child.once("exit", (code, signal) => {
       if (!settled) {
@@ -126,15 +136,15 @@ async function probeVibeAuthStatus(launch: ProviderLaunch): Promise<VibeAuthStat
       const parsed = jsonRpcMessageSchema.safeParse(raw);
       if (!parsed.success) return;
       const message = parsed.data;
-      if (message.id === 1 && message.error) {
-        finish(new Error(message.error.message));
-        return;
-      }
-      if (message.id !== 2) return;
       if (message.error) {
         finish(new Error(message.error.message));
         return;
       }
+      if (message.id === 1) {
+        send({ id: 2, method: "_auth/status", params: {} });
+        return;
+      }
+      if (message.id !== 2) return;
       const status = authStatusResultSchema.safeParse(message.result);
       if (!status.success) {
         finish(new Error("vibe-acp returned an unexpected _auth/status payload."));
@@ -143,22 +153,11 @@ async function probeVibeAuthStatus(launch: ProviderLaunch): Promise<VibeAuthStat
       finish(null, status.data);
     });
 
-    stdin.write(
-      `${JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: { protocolVersion: 1, clientCapabilities: {} },
-      })}\n`,
-    );
-    stdin.write(
-      `${JSON.stringify({
-        jsonrpc: "2.0",
-        id: 2,
-        method: "_auth/status",
-        params: {},
-      })}\n`,
-    );
+    function send(request: { id: number; method: string; params: object }): void {
+      stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...request })}\n`);
+    }
+
+    send({ id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
   }).finally(() => terminateProcess(child));
 }
 
@@ -171,7 +170,14 @@ export async function inspectVibeInstallation({
   return version ? { status: "installed", version } : { status: "installed" };
 }
 
-export async function checkVibeStatus({ launch }: ProviderStatusRequest): Promise<ProviderStatus> {
+export interface VibeStatusOptions {
+  authProbeTimeoutMs?: number;
+}
+
+export async function checkVibeStatus(
+  { launch }: ProviderStatusRequest,
+  { authProbeTimeoutMs = AUTH_PROBE_TIMEOUT_MS }: VibeStatusOptions = {},
+): Promise<ProviderStatus> {
   if (!launch) {
     return {
       available: false,
@@ -180,15 +186,14 @@ export async function checkVibeStatus({ launch }: ProviderStatusRequest): Promis
   }
 
   const version = await readVibeVersion(launch).catch(() => undefined);
-  if (!version) {
+  const release = version === undefined ? null : parseSemverTriplet(version);
+  if (!release) {
     return {
       available: false,
       diagnostic: `Mistral Vibe CLI did not report its version. Install or upgrade to ${MIN_VIBE_VERSION_LABEL} or later.\n${UPGRADE_HINTS}`,
     };
   }
-
-  const parsed = parseSemverTriplet(version);
-  if (parsed && !isVersionAtLeast(parsed, MIN_VIBE_VERSION)) {
+  if (!isVersionAtLeast(release, MIN_VIBE_VERSION)) {
     return {
       available: false,
       diagnostic: `Mistral Vibe ${version} is older than ${MIN_VIBE_VERSION_LABEL}. Upgrade to ${MIN_VIBE_VERSION_LABEL} or later.\n${UPGRADE_HINTS}`,
@@ -196,7 +201,7 @@ export async function checkVibeStatus({ launch }: ProviderStatusRequest): Promis
   }
 
   try {
-    const auth = await probeVibeAuthStatus(launch);
+    const auth = await probeVibeAuthStatus(launch, authProbeTimeoutMs);
     if (auth.configError) {
       return {
         available: false,

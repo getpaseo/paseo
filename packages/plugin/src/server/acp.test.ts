@@ -107,7 +107,11 @@ interface ConnectorInstance {
   closeFromAgent(): void;
   request(method: string, params: unknown): Promise<unknown>;
   respond(request: AcpRequestMessage, result: unknown): void;
-  reject(request: AcpRequestMessage, message: string): void;
+  reject(
+    request: AcpRequestMessage,
+    message: string,
+    error?: { code?: number; data?: unknown },
+  ): void;
   notify(method: string, params: unknown): void;
 }
 
@@ -203,8 +207,12 @@ function connectorHarness(options?: ConnectorHarnessOptions) {
         return response;
       },
       respond: (request, result) => controller.enqueue({ jsonrpc: "2.0", id: request.id, result }),
-      reject: (request, message) =>
-        controller.enqueue({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message } }),
+      reject: (request, message, { code = -32603, data } = {}) =>
+        controller.enqueue({
+          jsonrpc: "2.0",
+          id: request.id,
+          error: { code, message, ...(data === undefined ? {} : { data }) },
+        }),
       notify: (method, params) => controller.enqueue({ jsonrpc: "2.0", method, params }),
     };
     instances.push(instance);
@@ -11863,65 +11871,31 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
   });
 
   it("preserves JSON-RPC error code and message on request.failed", async () => {
-    const findFailed = (requestId: string) =>
-      events.find(
-        (event): event is Extract<ProviderEvent, { type: "request.failed" }> =>
-          event.type === "request.failed" && event.requestId === requestId,
-      );
-    let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
-    const provider = runAcpProvider({
-      id: "rpc-err",
-      label: "RPC Err",
-      connector: () => ({
-        readable: new ReadableStream<AcpStreamMessage>({
-          start(value) {
-            controller = value;
-          },
-        }),
-        writable: new WritableStream<AcpStreamMessage>({
-          write(message) {
-            if (!("method" in message) || !("id" in message)) return;
-            if (message.method === "initialize") {
-              controller.enqueue({
-                jsonrpc: "2.0",
-                id: message.id,
-                result: { protocolVersion: 1 },
-              });
-            } else if (message.method === "session/new") {
-              controller.enqueue({
-                jsonrpc: "2.0",
-                id: message.id,
-                error: {
-                  code: -32000,
-                  message: "Authentication required",
-                  data: { reason: "signed_out" },
-                },
-              });
-            }
-          },
-        }),
-      }),
+    const { connector } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/new") return false;
+        instance.reject(request, "Authentication required", {
+          code: -32000,
+          data: { reason: "signed_out" },
+        });
+        return true;
+      },
     });
-    const connection = await provider.connect({
-      versions: [1],
-      capabilities: ["prompt.message"],
-    });
+    const connection = await runAcpProvider({ id: "rpc-err", label: "RPC Err", connector }).connect(
+      { versions: [1], capabilities: ["prompt.message"] },
+    );
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
     try {
-      await connection.send({
-        type: "session.open",
-        requestId: "open-err",
-        sessionId: "s-err",
-        config: { cwd: "/tmp", env: {}, mcpServers: {}, settings: {}, persist: false },
-        history: "skip",
-      });
-      await expect.poll(() => findFailed("open-err")).toBeDefined();
-      const failed = findFailed("open-err")!;
-      expect(failed.error).toEqual({
-        message: "Authentication required",
-        code: "-32000",
-        diagnostic: 'Authentication required | code=-32000 | data={"reason":"signed_out"}',
+      await connection.send(openInput());
+      const failed = await waitForEvent(events, (event) => event.type === "request.failed");
+      expect(failed).toMatchObject({
+        type: "request.failed",
+        error: {
+          message: "Authentication required",
+          code: "-32000",
+          diagnostic: 'Authentication required | code=-32000 | data={"reason":"signed_out"}',
+        },
       });
     } finally {
       await connection.close();
