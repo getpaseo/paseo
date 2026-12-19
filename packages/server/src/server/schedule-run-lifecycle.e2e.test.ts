@@ -12,7 +12,7 @@ import {
 } from "./test-utils/index.js";
 import type { SessionOutboundMessage } from "./messages.js";
 import { getPaseoWorktreesRoot } from "../utils/worktree.js";
-import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { runPaseoCli } from "./test-utils/cli.js";
 
 type AgentUpdateMessage = Extract<SessionOutboundMessage, { type: "agent_update" }>;
@@ -24,32 +24,21 @@ type ScheduleWithRuns = NonNullable<
 >;
 
 let ctx: DaemonTestContext;
-const tempRoots: string[] = [];
 
 beforeEach(async () => {
   ctx = await createDaemonTestContext();
 });
 
 afterEach(async () => {
-  try {
-    await ctx.cleanup();
-  } finally {
-    await Promise.all(tempRoots.splice(0).map((tempRoot) => removeTempDir(tempRoot)));
-  }
+  await ctx.cleanup();
 });
-
-function makeTempDir(prefix: string): string {
-  const dir = createTempDirSync(prefix, { cleanup: "manual" });
-  tempRoots.push(dir);
-  return dir;
-}
 
 test.each(["0", "2.5"])(
   "CLI heartbeat rejects max-runs %j without saving a schedule",
   async (maxRuns) => {
     const agent = await ctx.client.createAgent({
       ...getFullAccessConfig("codex"),
-      cwd: makeTempDir("heartbeat-cli-"),
+      cwd: createTempDirSync("heartbeat-cli-"),
     });
     const result = await runPaseoCli({
       daemon: ctx.daemon,
@@ -75,7 +64,7 @@ test.each(["0", "2.5"])(
 test("CLI agent logs rejects fractional tail counts", async () => {
   const agent = await ctx.client.createAgent({
     ...getFullAccessConfig("codex"),
-    cwd: makeTempDir("logs-cli-"),
+    cwd: createTempDirSync("logs-cli-"),
   });
   const result = await runPaseoCli({
     daemon: ctx.daemon,
@@ -97,7 +86,7 @@ test.each([
   "-1",
   "",
 ])("CLI schedule create rejects max-runs %j without saving a schedule", async (maxRuns) => {
-  const cwd = makeTempDir("schedule-cli-integer-");
+  const cwd = createTempDirSync("schedule-cli-integer-");
   const result = await runPaseoCli({
     daemon: ctx.daemon,
     args: [
@@ -125,7 +114,7 @@ test.each([
 test.each(["2.5", "2runs", "4503599627370496.5"])(
   "CLI schedule update rejects max-runs %j without changing the schedule",
   async (maxRuns) => {
-    const cwd = makeTempDir("schedule-cli-update-integer-");
+    const cwd = createTempDirSync("schedule-cli-update-integer-");
     const schedule = await createNewAgentSchedule({
       prompt: "Original prompt",
       cadence: { type: "cron", expression: "0 0 1 1 *", timezone: "UTC" },
@@ -163,7 +152,7 @@ test.each([
 ])(
   "CLI schedule create stores max-runs $maxRuns from $limitArgs",
   async ({ limitArgs, maxRuns }) => {
-    const cwd = makeTempDir("schedule-cli-valid-integer-");
+    const cwd = createTempDirSync("schedule-cli-valid-integer-");
     const result = await runPaseoCli({
       daemon: ctx.daemon,
       args: [
@@ -188,7 +177,7 @@ test.each([
 );
 
 test("CLI schedule update preserves, changes, and clears valid run limits", async () => {
-  const cwd = makeTempDir("schedule-cli-valid-update-");
+  const cwd = createTempDirSync("schedule-cli-valid-update-");
   const schedule = await createNewAgentSchedule({
     prompt: "Original prompt",
     cadence: { type: "cron", expression: "0 0 1 1 *", timezone: "UTC" },
@@ -217,7 +206,7 @@ test("CLI schedule update preserves, changes, and clears valid run limits", asyn
 }, 60_000);
 
 function createGitRepo(): string {
-  const tempRoot = makeTempDir("schedule-run-worktree-");
+  const tempRoot = createTempDirSync("schedule-run-worktree-");
   const repoDir = path.join(tempRoot, "repo");
   execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "pipe" });
   execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
@@ -387,7 +376,7 @@ async function activeAgent(agentId: string) {
 }
 
 test("archiveOnFinish=false local scheduled run emits upserts and remains active", async () => {
-  const cwd = makeTempDir("schedule-run-local-");
+  const cwd = createTempDirSync("schedule-run-local-");
   const schedule = await createNewAgentSchedule({
     prompt: "Say done.",
     cadence: { type: "every", everyMs: 60_000 },
@@ -424,7 +413,7 @@ test("archiveOnFinish=false local scheduled run emits upserts and remains active
 });
 
 test("archiveOnFinish=true scheduled run emits a workspace remove", async () => {
-  const cwd = makeTempDir("schedule-run-archive-");
+  const cwd = createTempDirSync("schedule-run-archive-");
   const schedule = await createNewAgentSchedule({
     prompt: "Say done.",
     cadence: { type: "every", everyMs: 60_000 },
