@@ -519,8 +519,6 @@ export class AuthenticationService {
       }, this.options.attemptMs ?? 600_000),
     };
     this.attempts.set(id, attempt);
-    // Only an admitted save can have changed the account; a cancelled or failed attempt that never
-    // reached admission leaves the connected account, its catalogs and its usage untouched.
     void source.port
       .call({
         operation: "authenticate",
@@ -528,44 +526,44 @@ export class AuthenticationService {
         signal: source.lifetime.signal,
       })
       .then(
-        (output) => {
-          const admitted = source.saving === attempt;
-          if (admitted) source.saving = undefined;
-          this.forgetRetired(source);
-          if (!active(attempt)) {
-            this.retain(attempt);
-            if (admitted) this.notifyChangedForSource(source);
-            return undefined;
-          }
-          const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
-          if (failure.success)
-            this.finish({ attempt, state: "failed", error: failure.data.failure });
-          else if (attempt.committed) this.finish({ attempt, state: "succeeded" });
-          else
-            this.finish({
-              attempt,
-              state: "failed",
-              error: "Authentication completed without saving",
-            });
-          if (admitted) this.notifyChangedForSource(source);
-          return undefined;
-        },
-        () => {
-          const admitted = source.saving === attempt;
-          if (admitted) source.saving = undefined;
-          this.forgetRetired(source);
-          if (active(attempt))
-            this.finish({
-              attempt,
-              state: "failed",
-              error: "Authentication failed; check source status and retry",
-            });
-          else this.retain(attempt);
-          if (admitted) this.notifyChangedForSource(source);
-          return undefined;
-        },
+        (output) => this.settleAuthenticate({ attempt, result: { output } }),
+        () => this.settleAuthenticate({ attempt, result: { rejected: true } }),
       );
     return structuredClone(attempt.snapshot);
+  }
+  /**
+   * The one place an attempt's authenticate call ends. Only an admitted save can have changed the
+   * account, so only it announces a change; a cancelled or failed attempt that never reached
+   * admission leaves the connected account, its catalogs and its usage untouched.
+   */
+  private settleAuthenticate({
+    attempt,
+    result,
+  }: {
+    attempt: Attempt;
+    result: { output: unknown } | { rejected: true };
+  }): void {
+    const { source } = attempt;
+    const admitted = source.saving === attempt;
+    if (admitted) source.saving = undefined;
+    this.forgetRetired(source);
+    if (active(attempt)) this.finish({ attempt, ...this.authenticateOutcome({ attempt, result }) });
+    else this.retain(attempt);
+    if (admitted) this.notifyChangedForSource(source);
+  }
+  private authenticateOutcome({
+    attempt,
+    result,
+  }: {
+    attempt: Attempt;
+    result: { output: unknown } | { rejected: true };
+  }): { state: "failed"; error: string } | { state: "succeeded" } {
+    if ("rejected" in result)
+      return { state: "failed", error: "Authentication failed; check source status and retry" };
+    const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(result.output);
+    if (failure.success) return { state: "failed", error: failure.data.failure };
+    if (attempt.committed) return { state: "succeeded" };
+    return { state: "failed", error: "Authentication completed without saving" };
   }
   private owned({ owner, id }: { owner: string; id: string }): Attempt {
     const attempt = this.attempts.get(id);

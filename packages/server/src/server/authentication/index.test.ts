@@ -542,6 +542,41 @@ test("a sign-in that fails after admitting its save still announces an account c
   }
 });
 
+test("a sign-in that reports a failure after admitting its save still announces an account change", async () => {
+  const host = new AuthenticationService();
+  let finish!: (output: unknown) => void;
+  const connected = { status: "connected" as const, accountLabel: "Previous Account" };
+  host.register({
+    metadata,
+    port: {
+      call: ({ operation }) =>
+        operation === "status"
+          ? Promise.resolve(connected)
+          : new Promise<unknown>((resolve) => {
+              finish = resolve;
+            }),
+      cancel() {},
+    },
+    pluginId: "plugin",
+  });
+  try {
+    await expect.poll(() => host.list()[0]?.status, { timeout: 10_000 }).toEqual(connected);
+    const notifications: string[] = [];
+    host.subscribe((sourceId) => {
+      notifications.push(sourceId);
+    });
+    const attempt = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
+    host.admitCommit({ pluginId: "plugin", id: attempt.id });
+    finish({ failure: "Cleanup failed after the new credentials were written" });
+    await expect
+      .poll(() => host.get({ owner: "owner", id: attempt.id }).state, { timeout: 10_000 })
+      .toBe("failed");
+    expect(notifications).toContain("fixture");
+  } finally {
+    host.close();
+  }
+});
+
 test("registerSource supports login-only in-process sources, isLocalClient, and unavailable acquire", async () => {
   const { AuthenticationError } = await import("@getpaseo/plugin/server/authentication");
   const host = new AuthenticationService();
