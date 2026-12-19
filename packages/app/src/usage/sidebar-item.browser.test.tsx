@@ -330,7 +330,9 @@ describe("UsageItemButton while its row resizes", () => {
         container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
       )
       .toBe("false");
-    await expect.poll(() => container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
+    await expect
+      .poll(() => container.querySelectorAll('[data-testid="sidebar-usage-measure"]').length)
+      .toBe(0);
   }
 
   it("renders only when a width changes the layout, and ends on the layout the final width fits", async () => {

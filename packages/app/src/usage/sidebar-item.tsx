@@ -444,6 +444,7 @@ function UsageSummaryMeasureCopies({
       // content and font scale (container resizes reuse those cached widths).
       key={measure.measureKey}
       style={styles.measure}
+      testID="sidebar-usage-measure"
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"

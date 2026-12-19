@@ -73,23 +73,10 @@ export async function resetReactRenders(page: Page): Promise<void> {
   });
 }
 
-/** Render counts per component name since the last reset, read after the next painted frame. */
-export async function readReactRenders(page: Page): Promise<Record<string, number>> {
-  return page.evaluate(async () => {
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return { ...globalThis.__PASEO_E2E_REACT_RENDERS__ };
-  });
-}
-
-/** React commits since the last reset, read after the next painted frame. */
-export async function readReactCommits(page: Page): Promise<number> {
-  return page.evaluate(async () => {
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return globalThis.__PASEO_E2E_REACT_COMMITS__ ?? 0;
-  });
-}
-
-/** Commits and per-component renders since the last reset, read together after the next painted frame. */
+/**
+ * Commits and per-component renders since the last reset, read together after the next painted
+ * frame. The other readers select from this one, so they all end a measurement the same way.
+ */
 export async function readReactCounts(
   page: Page,
 ): Promise<{ commits: number; renders: Record<string, number> }> {
@@ -100,4 +87,14 @@ export async function readReactCounts(
       renders: { ...globalThis.__PASEO_E2E_REACT_RENDERS__ },
     };
   });
+}
+
+/** Render counts per component name since the last reset. */
+export async function readReactRenders(page: Page): Promise<Record<string, number>> {
+  return (await readReactCounts(page)).renders;
+}
+
+/** React commits since the last reset. */
+export async function readReactCommits(page: Page): Promise<number> {
+  return (await readReactCounts(page)).commits;
 }

@@ -1,4 +1,3 @@
-import path from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { composerLocator } from "../support/helpers/composer";
@@ -41,25 +40,30 @@ async function dragSidebarEdgeBy(page: Page, distance: number): Promise<void> {
   await page.mouse.up();
 }
 
-/** Set PASEO_QA_SCREENSHOT_DIR to keep a screenshot of the settled layout after each drag. */
-async function qaScreenshot(page: Page, name: string): Promise<void> {
-  const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
-  if (!directory) return;
-  await page.waitForTimeout(600);
-  await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
-  await page.screenshot({ path: path.join(directory, `${name}.png`) });
-}
-
 interface DragCost {
   /** All React commits; the dev server's loading indicator commits on its own about 8 times a second. */
   commits: number;
   renders: Record<string, number>;
 }
 
+async function sidebarEdgeX(page: Page): Promise<number> {
+  const box = await page.getByTestId("left-sidebar-resize-handle").boundingBox();
+  if (!box) throw new Error("Sidebar resize handle is not laid out");
+  return box.x;
+}
+
+/** A budget of zero renders only means something if the drag actually moved the sidebar. */
 async function measureDrag(page: Page, distance: number): Promise<DragCost> {
+  const before = await sidebarEdgeX(page);
   await resetReactRenders(page);
   await dragSidebarEdgeBy(page, distance);
-  return readReactCounts(page);
+  const cost = await readReactCounts(page);
+  const moved = (await sidebarEdgeX(page)) - before;
+  expect(Math.sign(moved), `sidebar edge moved ${moved}px for a ${distance}px drag`).toBe(
+    Math.sign(distance),
+  );
+  expect(Math.abs(moved)).toBeGreaterThan(Math.abs(distance) / 2);
+  return cost;
 }
 
 test("a sidebar drag does not re-render the usage item, pane tree, composer or chat scrollbar at every step", async ({
@@ -97,13 +101,10 @@ test("a sidebar drag does not re-render the usage item, pane tree, composer or c
 
     const wider = await measureDrag(page, 240);
     await expectPinnedUsage(page, FITS_LABELS);
-    await qaScreenshot(page, "wider");
     const backToStart = await measureDrag(page, -240);
     await expectPinnedUsage(page, FITS_LABELS);
-    await qaScreenshot(page, "back-to-start");
     const narrower = await measureDrag(page, -150);
     await expectPinnedUsage(page, FITS_VALUES);
-    await qaScreenshot(page, "narrower");
 
     const drags = { wider, backToStart, narrower };
     for (const [name, cost] of Object.entries(drags)) {
