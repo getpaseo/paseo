@@ -185,6 +185,7 @@ function buildAccountView(
   role: AccountRole,
   context: Context,
 ): AccountView {
+  const isCurrentAccount = entry.id === context.access.currentAccount.id;
   const devices = (entry.credentials ?? [])
     .filter((credential) => credential.revokedAt === null)
     .map((credential) => buildDeviceView(credential, entry.id, context))
@@ -195,12 +196,11 @@ function buildAccountView(
     role,
     devices,
     onlineCount: devices.filter((device) => device.presence === "online").length,
-    canAddDevice: mayChangeAccount(context, entry.id) && holdsAllOf(entry, context),
-    // Nobody revokes the built-in owner, or their own account, from here.
+    // Your own account is neither extended nor revoked from here, and nobody revokes the built-in owner.
+    canAddDevice:
+      !isCurrentAccount && mayChangeAccount(context, entry.id) && holdsAllOf(entry, context),
     canRevokeAccount:
-      entry.id !== BUILT_IN_OWNER_ID &&
-      entry.id !== context.access.currentAccount.id &&
-      mayChangeAccount(context, entry.id),
+      !isCurrentAccount && entry.id !== BUILT_IN_OWNER_ID && mayChangeAccount(context, entry.id),
   };
 }
 

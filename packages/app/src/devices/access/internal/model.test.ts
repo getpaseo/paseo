@@ -234,7 +234,7 @@ describe("what the caller may change", () => {
       canRevokeAccount: true,
       devices: [{ canRevoke: true }],
     });
-    expect(model.yourAccount.canRevokeAccount).toBe(false);
+    expect(model.yourAccount).toMatchObject({ canAddDevice: false, canRevokeAccount: false });
   });
 
   it("never offers a change to the built-in owner to another owner", () => {

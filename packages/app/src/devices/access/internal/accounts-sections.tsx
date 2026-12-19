@@ -126,7 +126,6 @@ export function SharedAccessSection({
             account={account}
             nowMs={nowMs}
             actions={actions}
-            manageable
             onAddDevice={onAddDeviceForAccount}
           />
         ))}
@@ -177,22 +176,19 @@ function AccountRow({
   nowMs,
   actions,
   defaultExpanded = false,
-  manageable = false,
   onAddDevice,
 }: {
   account: AccountView;
   nowMs: number;
   actions: AccountsSectionActions;
   defaultExpanded?: boolean;
-  /** Shared accounts can be extended and revoked as a whole; your own account cannot. */
-  manageable?: boolean;
   onAddDevice?: (accountId: string) => void;
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const summary = accountSummary(account, t);
-  const showAddDevice = manageable && onAddDevice !== undefined && account.canAddDevice;
-  const showRevokeAccount = manageable && account.canRevokeAccount;
+  const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
+  const showRevokeAccount = account.canRevokeAccount;
   // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
   const avatar = useMemo(
     () => <AccountAvatar accountId={account.id} label={account.label} />,
