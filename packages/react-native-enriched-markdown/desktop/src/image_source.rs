@@ -1,0 +1,143 @@
+//! Which image URLs the Markdown renderer loads, and how.
+//!
+//! By the time Markdown reaches the renderer, Paseo's app layer has already
+//! acquired workspace images and rewritten them to `file://` URLs it owns, and
+//! it has dropped sources it will not show. The renderer therefore loads only
+//! absolute URLs it can identify: `http(s)://`, `file://` and `data:`. A bare
+//! or relative path is never read from disk.
+
+use data_url::DataUrl;
+use gpui::{Image, ImageFormat};
+use std::path::PathBuf;
+use std::sync::Arc;
+use url::Url;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageSource {
+    Remote(String),
+    File(PathBuf),
+    Embedded(Arc<Image>),
+}
+
+pub fn resolve_image_source(url: &str) -> Option<ImageSource> {
+    let parsed = Url::parse(url.trim()).ok()?;
+    match parsed.scheme() {
+        "http" | "https" if parsed.has_host() => Some(ImageSource::Remote(parsed.into())),
+        "file" => parsed.to_file_path().ok().map(ImageSource::File),
+        "data" => embedded_image(parsed.as_str()),
+        _ => None,
+    }
+}
+
+/// A `data:` URL whose media type names a format GPUI decodes. Both the base64
+/// and the percent-encoded body forms decode here.
+fn embedded_image(url: &str) -> Option<ImageSource> {
+    let data = DataUrl::process(url).ok()?;
+    let mime = data.mime_type();
+    let format = ImageFormat::from_mime_type(&format!("{}/{}", mime.type_, mime.subtype))?;
+    let (bytes, _fragment) = data.decode_to_vec().ok()?;
+    Some(ImageSource::Embedded(Arc::new(Image::from_bytes(
+        format, bytes,
+    ))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn embedded(url: &str) -> (ImageFormat, Vec<u8>) {
+        match resolve_image_source(url) {
+            Some(ImageSource::Embedded(image)) => (image.format(), image.bytes().to_vec()),
+            other => panic!("expected an embedded image for {url:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_and_https_urls_load_remotely() {
+        assert_eq!(
+            resolve_image_source("https://example.com/a.png"),
+            Some(ImageSource::Remote("https://example.com/a.png".to_string()))
+        );
+        assert_eq!(
+            resolve_image_source("http://example.com/a.png?w=2"),
+            Some(ImageSource::Remote(
+                "http://example.com/a.png?w=2".to_string()
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_urls_become_decoded_paths_and_ignore_query_and_fragment() {
+        assert_eq!(
+            resolve_image_source("file:///tmp/paseo/a%20b.png"),
+            Some(ImageSource::File(PathBuf::from("/tmp/paseo/a b.png")))
+        );
+        assert_eq!(
+            resolve_image_source("file://localhost/tmp/a.png?x=1#frag"),
+            Some(ImageSource::File(PathBuf::from("/tmp/a.png")))
+        );
+    }
+
+    #[test]
+    fn paths_that_are_not_absolute_urls_are_never_read() {
+        for url in [
+            "",
+            "local/missing.png",
+            "./a.png",
+            "../../etc/passwd",
+            "/etc/passwd",
+            "~/secret.png",
+            "C:\\Users\\a.png",
+            "ftp://example.com/a.png",
+            "file://remote-host/share/a.png",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(resolve_image_source(url), None, "{url:?} must not load");
+        }
+    }
+
+    #[test]
+    fn base64_data_urls_decode_each_raster_format() {
+        assert_eq!(
+            embedded("data:image/png;base64,iVBORw0KGgo="),
+            (ImageFormat::Png, b"\x89PNG\r\n\x1a\n".to_vec())
+        );
+        assert_eq!(
+            embedded("data:image/jpeg;base64,/9j/4A=="),
+            (ImageFormat::Jpeg, b"\xff\xd8\xff\xe0".to_vec())
+        );
+        assert_eq!(
+            embedded("data:image/jpg;base64,/9j/4A=="),
+            (ImageFormat::Jpeg, b"\xff\xd8\xff\xe0".to_vec())
+        );
+        assert_eq!(
+            embedded("data:image/webp;base64,UklGRg==").0,
+            ImageFormat::Webp
+        );
+        assert_eq!(
+            embedded("data:image/gif;base64,R0lGODlh").0,
+            ImageFormat::Gif
+        );
+    }
+
+    #[test]
+    fn percent_encoded_data_urls_decode_including_svg() {
+        assert_eq!(
+            embedded("data:image/svg+xml,%3Csvg%3E%3C/svg%3E"),
+            (ImageFormat::Svg, b"<svg></svg>".to_vec())
+        );
+    }
+
+    #[test]
+    fn data_urls_that_are_not_decodable_images_are_rejected() {
+        for url in [
+            "data:text/plain;base64,aGVsbG8=",
+            "data:image/png;base64,not*base64",
+            "data:image/png",
+            "data:application/octet-stream;base64,AAAA",
+        ] {
+            assert_eq!(resolve_image_source(url), None, "{url:?} must not load");
+        }
+    }
+}

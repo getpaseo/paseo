@@ -1,6 +1,6 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Minimal markdown native regression scene. */
 import React, { useCallback, useState } from "react";
-import { AppRegistry, Pressable, Text, View } from "react-native";
+import { AppRegistry, Pressable, Text, TextInput, View } from "react-native";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 
 const BASE_MARKDOWN = `# Phase 1 Heading
@@ -37,7 +37,15 @@ const STREAM_APPEND = `
 
 Appended **live** and [next](https://example.com/streamed).`;
 
+// Solid-colour PNGs generated with sharp: an 80x20 red rectangle and a 16x16 magenta square.
+const RED_PNG_DATA_URI =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAAAUCAIAAACVui2AAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAMElEQVR42u3PAQ0AAAgDoKd5/0CGMYeTjQJk2lciLCwsLCwsLCwsLCwsLCwsLHw9vIVEOmoqoNAcAAAAAElFTkSuQmCC";
+const MAGENTA_PNG_DATA_URI =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFklEQVR42mM4oHaZJMQwqmFUw/DVAABfnbkQa6EGCQAAAABJRU5ErkJggg==";
+
 const MARKDOWN_STYLE = {
+  image: { height: 120, resizeMode: "contain", borderRadius: 0 },
+  inlineImage: { size: 17 },
   paragraph: {
     fontSize: 13,
     lineHeight: 17,
@@ -157,6 +165,61 @@ const MARKDOWN_STYLE = {
     marginBottom: 4,
   },
 };
+
+function ImageCase({ id, markdown, onImagePress }) {
+  return (
+    <View testID={id} style={{ width: 320, backgroundColor: "#ffffff" }}>
+      <EnrichedMarkdownText
+        flavor="github"
+        markdown={markdown}
+        markdownStyle={MARKDOWN_STYLE}
+        onImagePress={onImagePress}
+        allowTrailingMargin={false}
+      />
+    </View>
+  );
+}
+
+// The test types "<https image url> <file image url>" here once its server and temp file exist.
+function MarkdownImages() {
+  const [sources, setSources] = useState("");
+  const [imageEvent, setImageEvent] = useState("none");
+  const [httpsUrl, fileUrl] = sources.split(" ");
+  const handleImagePress = useCallback((event) => {
+    setImageEvent(`${event?.altText}:${String(event?.url ?? "").slice(0, 22)}`);
+  }, []);
+
+  return (
+    <View style={{ width: 320, gap: 6, backgroundColor: "#ffffff" }}>
+      <TextInput
+        testID="image-sources"
+        value={sources}
+        onChangeText={setSources}
+        style={{ height: 20, fontSize: 10 }}
+      />
+      <Text testID="image-event" style={{ fontSize: 11 }}>
+        {imageEvent}
+      </Text>
+      <ImageCase id="image-data" markdown={`![Data alt](${RED_PNG_DATA_URI})`} />
+      {fileUrl ? <ImageCase id="image-file" markdown={`![File alt](${fileUrl})`} /> : null}
+      {httpsUrl ? <ImageCase id="image-https" markdown={`![Https alt](${httpsUrl})`} /> : null}
+      <ImageCase
+        id="image-unreachable"
+        markdown="![Unreachable alt](http://127.0.0.1:1/none.png)"
+      />
+      <ImageCase id="image-relative" markdown="![Relative alt](./assets/relative.png)" />
+      <ImageCase
+        id="image-inline"
+        markdown={`Inline ![dot](${MAGENTA_PNG_DATA_URI}) badge in a sentence`}
+      />
+      <ImageCase
+        id="image-press"
+        markdown={`![Press alt](${RED_PNG_DATA_URI})`}
+        onImagePress={handleImagePress}
+      />
+    </View>
+  );
+}
 
 function MarkdownRegression() {
   const [streamed, setStreamed] = useState(false);
@@ -394,6 +457,7 @@ function MarkdownRegression() {
           />
         </View>
       </View>
+      <MarkdownImages />
     </View>
   );
 }
