@@ -50,6 +50,7 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache";
 import { resyncProviderSubagents, useProviderSubagentStore } from "@/subagents/provider-store";
+import { createAudioPlaybackScope, type BufferedAudioChunk } from "./session-audio-playback-state";
 
 // Re-export types from session-store and draft-store for backward compatibility
 export type { DraftInput } from "@/stores/draft-store";
@@ -61,13 +62,6 @@ export type {
 } from "@/stores/session-store";
 
 type AudioOutputPayload = Extract<SessionOutboundMessage, { type: "audio_output" }>["payload"];
-
-interface BufferedAudioChunk {
-  chunkIndex: number;
-  audio: string;
-  format: string;
-  id: string;
-}
 
 function decodeBase64Chunk(base64: string): Uint8Array {
   return Buffer.from(base64, "base64");
@@ -480,6 +474,12 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       });
     });
 
+    // Incomplete streams stay owned until the final chunk or client/effect disposal. A wall-clock
+    // timeout would risk cutting off legitimate long TTS streams.
+    const audioOutputBuffers = audioOutputBuffersRef.current;
+    const activeAudioGroups = activeAudioGroupsRef.current;
+    const audioPlaybackScope = createAudioPlaybackScope(audioOutputBuffers, activeAudioGroups);
+
     const unsubAudioOutput = client.on("audio_output", async (message) => {
       if (message.type !== "audio_output") return;
       if (!voiceAudioEngine) {
@@ -496,19 +496,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       const chunkIndex = payload.chunkIndex ?? 0;
       const isFinalChunk = payload.isLastChunk ?? true;
 
-      if (!audioOutputBuffersRef.current.has(playbackGroupId)) {
-        audioOutputBuffersRef.current.set(playbackGroupId, []);
-      }
-
-      const bufferedChunks = audioOutputBuffersRef.current.get(playbackGroupId)!;
-      bufferedChunks.push({
+      const bufferedChunks = audioPlaybackScope.appendChunk(playbackGroupId, {
         chunkIndex,
         audio: payload.audio,
         format: payload.format,
         id: payload.id,
       });
-
-      activeAudioGroupsRef.current.add(playbackGroupId);
+      if (!bufferedChunks) {
+        return;
+      }
       setIsPlayingAudio(serverId, true);
 
       if (!isFinalChunk) {
@@ -543,12 +539,12 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         console.error("[Session] Audio playback error:", error);
         await confirmAudioPlayed();
       } finally {
-        audioOutputBuffersRef.current.delete(playbackGroupId);
-        activeAudioGroupsRef.current.delete(playbackGroupId);
-        setIsPlayingAudio(serverId, activeAudioGroupsRef.current.size > 0);
-
-        if (startedVoicePlayback) {
-          voiceRuntime?.onAssistantAudioFinished(serverId);
+        const isCurrentClient = audioPlaybackScope.completeGroup(playbackGroupId);
+        if (isCurrentClient) {
+          setIsPlayingAudio(serverId, activeAudioGroups.size > 0);
+          if (startedVoicePlayback) {
+            voiceRuntime?.onAssistantAudioFinished(serverId);
+          }
         }
       }
     });
@@ -593,6 +589,8 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubPermissionRequest();
       unsubPermissionResolved();
       unsubAudioOutput();
+      audioPlaybackScope.dispose();
+      setIsPlayingAudio(serverId, activeAudioGroups.size > 0);
       unsubActivity();
       unsubTranscription();
       unsubVoiceInputState();

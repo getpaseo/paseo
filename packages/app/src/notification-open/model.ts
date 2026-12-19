@@ -95,12 +95,28 @@ interface NotificationOpenRouterDeps {
   whenReadyToNavigate: () => Promise<void>;
 }
 
+const MAX_HANDLED_TAP_IDS = 200;
+
 export function createNotificationOpenRouter(deps: NotificationOpenRouterDeps) {
   const handledIds = new Set<string>();
+  const pendingIds = new Set<string>();
+  const tapQueue: NotificationTap[] = [];
+  let isDraining = false;
   let launchTaken = false;
-  async function receive(tap: NotificationTap) {
-    if (handledIds.has(tap.id)) return;
-    handledIds.add(tap.id);
+
+  function rememberHandledId(id: string): void {
+    handledIds.delete(id);
+    handledIds.add(id);
+    if (handledIds.size <= MAX_HANDLED_TAP_IDS) {
+      return;
+    }
+    const oldest = handledIds.values().next().value;
+    if (oldest !== undefined) {
+      handledIds.delete(oldest);
+    }
+  }
+
+  async function dispatchTap(tap: NotificationTap): Promise<void> {
     await deps.whenReadyToNavigate();
     const target = parseNotificationOpenTarget(tap.data);
     if (target?.kind === "agent") {
@@ -116,18 +132,76 @@ export function createNotificationOpenRouter(deps: NotificationOpenRouterDeps) {
     } else if (target?.kind === "host") {
       deps.openRoute(buildHostRootRoute(target.serverId));
     }
-    deps.source.acknowledge(tap);
   }
+
+  async function processTap(tap: NotificationTap): Promise<void> {
+    try {
+      await dispatchTap(tap);
+    } catch (error) {
+      console.warn("[NotificationOpen] Failed to handle notification tap", {
+        tapId: tap.id,
+        error,
+      });
+    } finally {
+      pendingIds.delete(tap.id);
+      rememberHandledId(tap.id);
+      try {
+        deps.source.acknowledge(tap);
+      } catch (error) {
+        console.warn("[NotificationOpen] Failed to acknowledge notification tap", {
+          tapId: tap.id,
+          error,
+        });
+      }
+    }
+  }
+
+  async function drainTapQueue(): Promise<void> {
+    try {
+      while (tapQueue.length > 0) {
+        const tap = tapQueue.shift()!;
+        await processTap(tap);
+      }
+    } finally {
+      isDraining = false;
+      if (tapQueue.length > 0) {
+        startDraining();
+      }
+    }
+  }
+
+  function startDraining(): void {
+    if (isDraining) {
+      return;
+    }
+    isDraining = true;
+    void drainTapQueue().catch((error) => {
+      console.warn("[NotificationOpen] Failed to drain notification tap queue", error);
+    });
+  }
+
+  function receive(tap: NotificationTap): void {
+    if (handledIds.has(tap.id) || pendingIds.has(tap.id)) {
+      return;
+    }
+    pendingIds.add(tap.id);
+    tapQueue.push(tap);
+    startDraining();
+  }
+
   return {
     start() {
       const unsubscribe = deps.source.subscribe((tap) => {
-        void receive(tap);
+        receive(tap);
       });
       if (!launchTaken) {
         launchTaken = true;
-        void deps.source.takeLaunchTap().then((tap) => {
-          return tap ? receive(tap) : undefined;
-        });
+        void deps.source
+          .takeLaunchTap()
+          .then((tap) => (tap ? receive(tap) : undefined))
+          .catch((error) => {
+            console.warn("[NotificationOpen] Failed to read launch notification tap", error);
+          });
       }
       return unsubscribe;
     },
