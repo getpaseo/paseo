@@ -5,7 +5,8 @@
 import { Bot } from "lucide-react";
 import type * as React from "react";
 import { AGENT_ICONS } from "~/components/agent-icons";
-const AGENT_PAGE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = AGENT_ICONS;
+const AGENT_PAGE_ICONS: Partial<Record<string, React.ComponentType<{ className?: string }>>> =
+  AGENT_ICONS;
 
 // Marks vendored from the app's ACP provider catalog, named by agent page slug.
 const VENDORED_AGENT_PAGE_SVGS = import.meta.glob("../assets/agent-icons/*.svg", {
