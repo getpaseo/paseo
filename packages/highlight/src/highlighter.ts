@@ -1,170 +1,110 @@
-import type { Parser, Tree } from "@lezer/common";
-import { highlightTree } from "@lezer/highlight";
+import { StreamTokenizer, type ThemedToken } from "@pierre/highlights/core";
+import { startEngine } from "./engine.js";
+import { languageForFile } from "./languages.js";
+import { LineTokenWriter, plainLine, previewLineCount, previewOf } from "./line-tokens.js";
+import { ROLE_THEME, roleOfColor } from "./scope-roles.js";
+import {
+  createSteppedHighlighter,
+  highlightEachLineInSteps,
+  LINES_PER_UNIT,
+  offsetAfterLines,
+  type HighlightSteps,
+  type HighlightStepsOptions,
+} from "./stepped-highlighter.js";
 import type { HighlightStyle, HighlightToken } from "./types.js";
-import { getGrammarForFile } from "./grammars.js";
-import { appendToken, plainLine, previewLineCount, previewOf } from "./line-tokens.js";
-import { StreamModeHighlighter, type StreamMode } from "./stream-modes.js";
-import { staticSyntaxHighlighter } from "./syntax-roles.js";
 
-/** Parser steps per unit of work: one step shifts or reduces a token. */
-const PARSE_STEPS_PER_UNIT = 200;
-/** Lines highlighted per unit of work. */
-const LINES_PER_UNIT = 200;
-
-export interface HighlightStepsOptions {
-  /**
-   * Highlight this many lines first and yield every line, those highlighted and the rest plain,
-   * before highlighting the whole file.
-   */
-  firstLines?: number;
-}
-
-/** One unit of work done (`undefined`), or every line with the first ones highlighted. */
-export type HighlightStep = HighlightToken[][] | undefined;
-
-export function highlightCode(code: string, filename: string): HighlightToken[][] {
-  const steps = highlightCodeInSteps(code, filename);
-  for (;;) {
-    const step = steps.next();
-    if (step.done) return step.value;
-  }
-}
+// The engine attaches the whitespace around a token to it. Code tokens give it back, so only text
+// and whole lines carry a style over whitespace.
+const KEEPS_WHITESPACE = new Set<HighlightStyle>(["comment", "string", "regexp", "heading"]);
 
 /**
- * Highlights `code` one bounded unit of work per `next()`, returning the highlighted lines when
- * done. Drive it under a time budget so a large file does not block the thread.
- *
- * The parser reads the file from its start, so a large file takes a while before any line is
- * highlighted. With `firstLines`, it first parses only as far as those lines and yields them.
+ * The engine reads line by line and carries its state forward, so with `firstLines` those lines are
+ * yielded as soon as they are read, and nothing is highlighted twice.
  */
-export function* highlightCodeInSteps(
+function* highlightInSteps(
   code: string,
   filename: string,
   options: HighlightStepsOptions = {},
-): Generator<HighlightStep, HighlightToken[][], void> {
+): HighlightSteps {
   const lines = code.split("\n");
-  const grammar = getGrammarForFile(filename);
-  if (!grammar) return lines.map(plainLine);
-
+  const language = languageForFile(filename);
+  if (!language) return lines.map(plainLine);
   const previewLines = previewLineCount(options.firstLines, lines.length);
-  if (grammar.kind === "stream")
-    return yield* highlightStreamInSteps(grammar.mode, lines, previewLines);
-  const parser = grammar.parser;
-  if (previewLines > 0) {
-    const firstTree = yield* parseInSteps(parser, code, lineOffset(lines, previewLines));
-    const first = yield* highlightLinesInSteps(code, lines, firstTree, previewLines);
-    yield previewOf(first, lines);
+  if (language === "diff") return yield* highlightEachLineInSteps(lines, diffLine, previewLines);
+
+  const writer = new LineTokenWriter(code, lines);
+  let written = 0;
+
+  startEngine();
+  const tokenizer = new StreamTokenizer({ lang: language, theme: ROLE_THEME });
+  try {
+    let from = 0;
+    let first = 0;
+    while (first < lines.length) {
+      const atPreview = first < previewLines;
+      const last = Math.min(first + LINES_PER_UNIT, atPreview ? previewLines : lines.length);
+      const to = offsetAfterLines(code, lines, from, first, last);
+
+      const chunk = tokenizer.pushCode(code.slice(from, to));
+      if (last === lines.length) chunk.push(...tokenizer.end());
+      for (const tokens of chunk) {
+        for (const token of tokens) written = writeToken(writer, code, written, token);
+      }
+      from = to;
+      first = last;
+
+      if (first === previewLines) {
+        yield previewOf(writer.finish(previewLines), lines);
+      }
+      yield;
+    }
+  } finally {
+    tokenizer.dispose();
   }
-  const tree = yield* parseInSteps(parser, code);
-  return yield* highlightLinesInSteps(code, lines, tree, lines.length);
+
+  writer.write(written, code.length, null);
+  return writer.finish();
+}
+
+/** Writes `token` and any source text before it, returning where it ends. */
+function writeToken(
+  writer: LineTokenWriter,
+  code: string,
+  written: number,
+  token: ThemedToken,
+): number {
+  const from = token.offset;
+  const to = from + token.content.length;
+  const role = roleOfColor(token.color);
+  writer.write(written, from, null);
+  if (role === null || KEEPS_WHITESPACE.has(role)) {
+    writer.write(from, to, role);
+    return to;
+  }
+  // Compared by character code: this runs once per token, and `trim` would copy each one.
+  let start = from;
+  while (start < to && isBlank(code.charCodeAt(start))) start++;
+  let end = to;
+  while (end > start && isBlank(code.charCodeAt(end - 1))) end--;
+  writer.write(from, start, null);
+  writer.write(start, end, role);
+  writer.write(end, to, null);
+  return to;
+}
+
+function isBlank(charCode: number): boolean {
+  return charCode === 32 || charCode === 9 || charCode === 13;
 }
 
 /**
- * A streaming mode reads line by line and carries its state forward, so the first lines come out
- * of the same pass as the rest and nothing is parsed twice.
+ * A diff colors whole lines, including the `+` and `-` that mark them, so it needs no engine.
  */
-function* highlightStreamInSteps(
-  mode: StreamMode,
-  lines: string[],
-  previewLines: number,
-): Generator<HighlightStep, HighlightToken[][], void> {
-  const highlighter = new StreamModeHighlighter(mode);
-  const result: HighlightToken[][] = [];
-  for (const line of lines) {
-    result.push(highlighter.highlightLine(line));
-    if (result.length === previewLines) yield previewOf(result, lines);
-    if (result.length % LINES_PER_UNIT === 0) yield;
-  }
-  return result;
+function diffLine(line: string): HighlightToken[] {
+  if (line.startsWith("+")) return [{ text: line, style: "diffAddition" }];
+  if (line.startsWith("-")) return [{ text: line, style: "diffDeletion" }];
+  if (line.startsWith("@@")) return [{ text: line, style: "meta" }];
+  return plainLine(line);
 }
 
-function* parseInSteps(
-  parser: Parser,
-  code: string,
-  stopAt?: number,
-): Generator<undefined, Tree, void> {
-  const parse = parser.startParse(code);
-  if (stopAt !== undefined) parse.stopAt(stopAt);
-  for (let step = 1; ; step++) {
-    const tree = parse.advance();
-    if (tree) return tree;
-    if (step % PARSE_STEPS_PER_UNIT === 0) yield;
-  }
-}
-
-/** Highlights the first `lineCount` lines of `code` from its parse `tree`. */
-function* highlightLinesInSteps(
-  code: string,
-  lines: string[],
-  tree: Tree,
-  lineCount: number,
-): Generator<undefined, HighlightToken[][], void> {
-  const result: HighlightToken[][] = lines.slice(0, lineCount).map(() => []);
-  const tokens = new LineTokenWriter(code, lines, result);
-  let chunkFrom = 0;
-  for (let first = 0; first < lineCount; first += LINES_PER_UNIT) {
-    const last = Math.min(first + LINES_PER_UNIT, lineCount);
-    let chunkTo = chunkFrom;
-    for (let line = first; line < last; line++) chunkTo += lines[line].length + 1;
-    chunkTo = Math.min(chunkTo, code.length);
-
-    let cursor = chunkFrom;
-    highlightTree(
-      tree,
-      staticSyntaxHighlighter,
-      (from, to, classes) => {
-        tokens.write(cursor, from, null);
-        tokens.write(from, to, classes as HighlightStyle);
-        cursor = to;
-      },
-      chunkFrom,
-      chunkTo,
-    );
-    tokens.write(cursor, chunkTo, null);
-    chunkFrom = chunkTo;
-    yield;
-  }
-
-  for (const line of result) {
-    if (line.length === 0) line.push({ text: "", style: null });
-  }
-  return result;
-}
-
-/** The offset where line `lineIndex` starts: past each earlier line and its newline. */
-function lineOffset(lines: string[], lineIndex: number): number {
-  let offset = 0;
-  for (let line = 0; line < lineIndex; line++) offset += lines[line].length + 1;
-  return offset;
-}
-
-/** Splits styled ranges of the code into per-line tokens, written in order. */
-class LineTokenWriter {
-  private line = 0;
-  private lineFrom = 0;
-
-  constructor(
-    private readonly code: string,
-    private readonly lines: string[],
-    private readonly result: HighlightToken[][],
-  ) {}
-
-  write(from: number, to: number, style: HighlightStyle | null): void {
-    while (from < to) {
-      let lineEnd = this.lineFrom + this.lines[this.line].length;
-      while (from > lineEnd) {
-        this.line++;
-        this.lineFrom = lineEnd + 1;
-        lineEnd = this.lineFrom + this.lines[this.line].length;
-      }
-      const end = Math.min(to, lineEnd);
-      if (end > from) appendToken(this.result[this.line], this.code.slice(from, end), style);
-      from = end === lineEnd ? lineEnd + 1 : end;
-    }
-  }
-}
-
-export function highlightLine(line: string, filename: string): HighlightToken[] {
-  const result = highlightCode(line, filename);
-  return result[0] ?? [{ text: line, style: null }];
-}
+export const { highlightCode, highlightCodeInSteps, highlightLine } =
+  createSteppedHighlighter(highlightInSteps);

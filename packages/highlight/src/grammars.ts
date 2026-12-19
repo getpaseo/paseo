@@ -39,6 +39,7 @@ import { parser as nixParser } from "./nix/parser.js";
 import { parser as hclParser } from "./hcl/parser.js";
 import { parser as svelteBaseParser } from "./svelte/parser.js";
 import { configureNesting, defaultNesting } from "./svelte/nesting.js";
+import { filenameAliases } from "./filename-aliases.js";
 import { createLanguageRegistry, once } from "./language-registry.js";
 import type { StreamMode } from "./stream-modes.js";
 
@@ -184,7 +185,6 @@ const byExtension: Record<string, LazyGrammar> = {
   cjs: javascript,
   // C / C++ / Objective-C
   c: cpp,
-  h: cpp,
   cc: cpp,
   cpp: cpp,
   cxx: cpp,
@@ -231,18 +231,10 @@ const byExtension: Record<string, LazyGrammar> = {
   swift: swiftLanguage,
   // Dart
   dart: dartLanguage,
-  // Diff / patch (unified diff format)
+  // Diff (unified diff format)
   diff: diffLanguage,
-  patch: diffLanguage,
   // Ruby
   rb: rubyLanguage,
-  rbw: rubyLanguage,
-  rake: rubyLanguage,
-  gemspec: rubyLanguage,
-  ru: rubyLanguage,
-  jbuilder: rubyLanguage,
-  podspec: rubyLanguage,
-  thor: rubyLanguage,
   // Kotlin
   kt: kotlinLanguage,
   kts: kotlinLanguage,
@@ -269,7 +261,6 @@ const byExtension: Record<string, LazyGrammar> = {
   // Properties / INI
   properties: propertiesLanguage,
   ini: propertiesLanguage,
-  conf: propertiesLanguage,
   // R
   r: rLanguage,
   // Perl
@@ -277,8 +268,6 @@ const byExtension: Record<string, LazyGrammar> = {
   pm: perlLanguage,
   // LaTeX / TeX
   tex: stexLanguage,
-  sty: stexLanguage,
-  cls: stexLanguage,
   // C#
   cs: csharp,
   // Nix
@@ -295,26 +284,20 @@ const byExtension: Record<string, LazyGrammar> = {
   mdx: mdx,
 };
 
+const aliases = filenameAliases<Grammar>({
+  cpp,
+  ruby: rubyLanguage,
+  ini: propertiesLanguage,
+  diff: diffLanguage,
+  latex: stexLanguage,
+  cmake: cmakeLanguage,
+  dockerfile: dockerfileLanguage,
+});
+
 const registry = createLanguageRegistry({
-  byExtension,
-  byFilename: {
-    // Ruby
-    Gemfile: rubyLanguage,
-    Rakefile: rubyLanguage,
-    Guardfile: rubyLanguage,
-    Capfile: rubyLanguage,
-    Podfile: rubyLanguage,
-    Vagrantfile: rubyLanguage,
-    Brewfile: rubyLanguage,
-    Berksfile: rubyLanguage,
-    Thorfile: rubyLanguage,
-    Fastfile: rubyLanguage,
-    Appfile: rubyLanguage,
-    Dangerfile: rubyLanguage,
-    // CMake
-    "CMakeLists.txt": cmakeLanguage,
-  },
-  byFilenameIgnoringCase: { dockerfile: dockerfileLanguage },
+  byExtension: { ...byExtension, ...aliases.byExtension },
+  byFilename: aliases.byFilename,
+  byFilenameIgnoringCase: aliases.byFilenameIgnoringCase,
 });
 
 export function getGrammarForFile(filename: string): Grammar | null {
