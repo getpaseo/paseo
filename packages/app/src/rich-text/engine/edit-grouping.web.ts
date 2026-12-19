@@ -4,10 +4,10 @@ import type { Transaction } from "@tiptap/pm/state";
 import { ReplaceStep } from "@tiptap/pm/transform";
 
 // Undo steps follow what the user did, the way a native text field groups them: a run of typing is
-// one step, a run of deleting is another, and every paste and every programmatic replacement is a
+// one step, a run of deleting is another, and every paste, cut and programmatic replacement is a
 // step of its own. History still splits a run after a pause or a jump to another place.
 
-export type EditKind = "typing" | "deleting" | "pasting" | "replacing";
+export type EditKind = "typing" | "deleting" | "pasting" | "cutting" | "replacing";
 
 const EDIT_KIND_META = "paseoEditKind";
 
@@ -21,7 +21,7 @@ function editKindOf(transaction: Transaction): EditKind {
   if (marked) return marked;
   const uiEvent: string | undefined = transaction.getMeta("uiEvent");
   if (uiEvent === "paste" || uiEvent === "drop") return "pasting";
-  if (uiEvent === "cut") return "deleting";
+  if (uiEvent === "cut") return "cutting";
   const inserts = transaction.steps.some(
     (step) => step instanceof ReplaceStep && step.slice.content.size > 0,
   );
@@ -29,7 +29,7 @@ function editKindOf(transaction: Transaction): EditKind {
 }
 
 function standsAlone(kind: EditKind): boolean {
-  return kind === "pasting" || kind === "replacing";
+  return kind === "pasting" || kind === "cutting" || kind === "replacing";
 }
 
 interface EditGroupingStorage {

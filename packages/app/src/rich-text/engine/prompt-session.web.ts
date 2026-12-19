@@ -158,6 +158,8 @@ export class PromptSession {
         attributes: (state) => this.attributesFor(state.doc),
         handleKeyDown: (_view, event) => this.handleKeyDown(event),
         clipboardTextSerializer: sliceText,
+        // Dropped text keeps every blank line; the default parser collapses runs of line breaks.
+        clipboardTextParser: (text, _context, _plain, view) => promptSlice(view.state.schema, text),
         handleDOMEvents: {
           keydown: (_view, event) => {
             this.recordKeyDown(event);

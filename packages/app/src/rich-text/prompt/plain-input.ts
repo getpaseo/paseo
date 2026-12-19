@@ -37,24 +37,20 @@ export function useResetKey({ resetKey, initialText, replaceText }: ResetKeyOpti
 interface KeyPressOptions {
   getSnapshot: () => PromptSnapshot;
   onKeyPress: PromptEditorProps["onKeyPress"];
-  reserveEnter: boolean;
 }
 
 /**
  * Offers each key to the caller with the text before it lands. A key that belongs to an IME
- * composition is never offered. With `reserveEnter`, plain Enter inserts nothing unless the
- * caller handled it.
+ * composition is never offered.
  */
 export function useKeyPress({
   getSnapshot,
   onKeyPress,
-  reserveEnter,
 }: KeyPressOptions): (event: PlainKeyPressEvent) => void {
   return useCallback(
     (event: PlainKeyPressEvent) => {
       const { nativeEvent } = event;
       if (isImeComposingKeyboardEvent(nativeEvent)) return;
-      let prevented = false;
       onKeyPress?.({
         key: nativeEvent.key,
         shiftKey: nativeEvent.shiftKey ?? false,
@@ -62,14 +58,9 @@ export function useKeyPress({
         ctrlKey: nativeEvent.ctrlKey ?? false,
         metaKey: nativeEvent.metaKey ?? false,
         snapshot: getSnapshot(),
-        preventDefault: () => {
-          prevented = true;
-          event.preventDefault();
-        },
+        preventDefault: () => event.preventDefault(),
       });
-      const isPlainEnter = nativeEvent.key === "Enter" && !nativeEvent.shiftKey;
-      if (!prevented && reserveEnter && isPlainEnter) event.preventDefault();
     },
-    [getSnapshot, onKeyPress, reserveEnter],
+    [getSnapshot, onKeyPress],
   );
 }

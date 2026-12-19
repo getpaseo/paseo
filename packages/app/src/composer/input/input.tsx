@@ -1408,7 +1408,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
         selectionRef.current = selection ?? { start: nextText.length, end: nextText.length };
-        if (nextText === "") {
+        // Clearing the composer starts a fresh history, unless the caller asked for a step.
+        if (nextText === "" && options?.undoable !== true) {
           textInputRef.current?.reset();
         } else {
           textInputRef.current?.replaceText(nextText, selectionRef.current, options);
@@ -1484,12 +1485,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       const retainedSelection =
         textReplacement.kind === "hydrated" ? retainedSelectionRef.current : null;
       retainedSelectionRef.current = null;
-      if (textReplacement.text === "") {
-        textInputRef.current?.reset();
-      } else if (retainedSelection) {
-        const selection = resolveRetainedSelection(retainedSelection, textReplacement.text.length);
+      if (textReplacement.kind !== "replace") {
+        // The editor already loaded this text, with a fresh history, when its reset key changed.
+        const selection = retainedSelection
+          ? resolveRetainedSelection(retainedSelection, textReplacement.text.length)
+          : { start: textReplacement.text.length, end: textReplacement.text.length };
         selectionRef.current = selection;
-        textInputRef.current?.replaceText(textReplacement.text, selection);
+        if (retainedSelection) textInputRef.current?.setSelection(selection);
+      } else if (textReplacement.text === "") {
+        textInputRef.current?.reset();
       } else {
         textInputRef.current?.replaceText(textReplacement.text);
       }

@@ -325,6 +325,46 @@ describe("PromptEditor clipboard on the web", () => {
   });
 });
 
+describe("PromptEditor cut history on the web", () => {
+  it("undoes a cut without undoing the deleting before it", async () => {
+    const mounted = mountEditor({ initialText: "one two" });
+    await focusEditor(mounted);
+    await userEvent.keyboard("{Backspace}");
+    mounted.handle().setSelection({ start: 0, end: 6 });
+
+    clipboardEvent(mounted.editor(), "cut");
+    await expectText(mounted, "");
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "one tw");
+  });
+});
+
+describe("PromptEditor text dropped on the web", () => {
+  it("keeps every blank line of dropped text", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    const editor = mounted.editor();
+    const { left, top } = editor.getBoundingClientRect();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", "first\n\n\nsecond");
+
+    act(() => {
+      editor.dispatchEvent(
+        new DragEvent("drop", {
+          dataTransfer,
+          clientX: left + 2,
+          clientY: top + 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    await expectText(mounted, "first\n\n\nsecond");
+  });
+});
+
 describe("PromptEditor when locked on the web", () => {
   it("keeps its text when text is pasted or inserted", async () => {
     const mounted = mountEditor({
