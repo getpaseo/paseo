@@ -9,6 +9,7 @@ import { getServerId } from "./server-id";
 import { waitForTabBar } from "./launcher";
 import { waitForSettledPosition } from "./sheet-layout";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
+import { installComposerTextReader } from "../composer-text.mjs";
 
 export async function controlFileUploadCompletion(page: Page) {
   const gate = await installDaemonWebSocketGate(page);
@@ -105,6 +106,7 @@ declare global {
  * runs.
  */
 export async function exposeComposerToPage(page: Page): Promise<void> {
+  await page.evaluate(installComposerTextReader);
   await page.evaluate(() => {
     const editorOf = (element: Element | null | undefined): HTMLElement | null =>
       element instanceof HTMLElement && element.matches("[data-prompt-editor]") ? element : null;
@@ -163,13 +165,6 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
       announceSelection();
     };
 
-    window.__readComposerText = (element) => {
-      const editor = editorOf(element);
-      if (!editor) return null;
-      return linesOf(editor)
-        .map((line) => line.textContent ?? "")
-        .join("\n");
-    };
     window.__readComposerSelection = (element) => {
       const editor = editorOf(element);
       const selection = document.getSelection();

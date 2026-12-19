@@ -1,4 +1,4 @@
-import { app, Menu, BrowserWindow, ipcMain } from "electron";
+import { app, Menu, BrowserWindow, ipcMain, webContents } from "electron";
 import { getActivePaseoBrowserWebContentsForHostWindow } from "./browser-webviews/index.js";
 
 interface ShowContextMenuInput {
@@ -64,6 +64,51 @@ export function reloadActiveBrowserOrWindow({
   win.webContents.reload();
 }
 
+type EditCommand = "undo" | "redo";
+
+interface EditCommandContents {
+  id: number;
+  undo(): void;
+  redo(): void;
+}
+
+interface RunEditCommandInput {
+  hostContents: EditCommandContents & { send(channel: string, payload: unknown): void };
+  focusedContents: EditCommandContents | null;
+  command: EditCommand;
+}
+
+/**
+ * Undo and Redo belong to the editor that has focus. A browser page keeps Chromium's own history.
+ * The app's editors keep theirs in the page, which Chromium's edit commands do not track, so the
+ * app runs the command itself.
+ */
+export function runEditCommand({ hostContents, focusedContents, command }: RunEditCommandInput) {
+  if (focusedContents && focusedContents.id !== hostContents.id) {
+    focusedContents[command]();
+    return;
+  }
+  hostContents.send("paseo:event:edit-command", { command });
+}
+
+function editCommandItem(
+  command: EditCommand,
+  label: string,
+  accelerator: string,
+): Electron.MenuItemConstructorOptions {
+  return {
+    label,
+    accelerator,
+    click: withBrowserWindow((win) => {
+      runEditCommand({
+        hostContents: win.webContents,
+        focusedContents: webContents.getFocusedWebContents(),
+        command,
+      });
+    }),
+  };
+}
+
 export function buildApplicationMenuTemplate(
   options: ApplicationMenuOptions,
   capturing: boolean,
@@ -111,8 +156,8 @@ export function buildApplicationMenuTemplate(
     {
       label: "Edit",
       submenu: [
-        { role: "undo" },
-        { role: "redo" },
+        editCommandItem("undo", "Undo", "CmdOrCtrl+Z"),
+        editCommandItem("redo", "Redo", isMac ? "Shift+CmdOrCtrl+Z" : "CmdOrCtrl+Y"),
         { type: "separator" },
         { role: "cut" },
         { role: "copy" },

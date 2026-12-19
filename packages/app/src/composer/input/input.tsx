@@ -1491,10 +1491,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           ? resolveRetainedSelection(retainedSelection, textReplacement.text.length)
           : { start: textReplacement.text.length, end: textReplacement.text.length };
         selectionRef.current = selection;
-        if (retainedSelection) textInputRef.current?.setSelection(selection);
-      } else if (textReplacement.text === "") {
+        if (retainedSelection && textReplacement.text !== "") {
+          textInputRef.current?.setSelection(selection);
+        }
+      }
+      if (textReplacement.text === "") {
+        // Clearing also lets the native input drop the sizing of its previous text.
         textInputRef.current?.reset();
-      } else {
+      } else if (textReplacement.kind === "replace") {
         textInputRef.current?.replaceText(textReplacement.text);
       }
     }, [textReplacement, updateLiveTextPresence]);

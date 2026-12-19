@@ -126,7 +126,10 @@ export async function mountEditorWhileLoading(
   return screen.mounted;
 }
 
-/** The engine discards an editor that never mounted 1 ms after building it. */
+/**
+ * The engine discards an editor that never mounted 1 ms after building it. The test is that the
+ * editor which stays survives that discard, so it has to wait for it to happen.
+ */
 function outlastEngineTeardown(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 20));
 }

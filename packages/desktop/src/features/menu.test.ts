@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildApplicationMenuTemplate, reloadActiveBrowserOrWindow } from "./menu.js";
+import {
+  buildApplicationMenuTemplate,
+  reloadActiveBrowserOrWindow,
+  runEditCommand,
+} from "./menu.js";
 
 it.runIf(process.platform !== "darwin")("keeps the Window > Close action without Ctrl+W", () => {
   const template = buildApplicationMenuTemplate({ onNewWindow: () => {} }, false);
@@ -74,5 +78,57 @@ describe("reloadActiveBrowserOrWindow", () => {
     expect(browserReloads.firstBrowser.reloads).toEqual([]);
     expect(browserReloads.secondBrowser.reloads).toEqual(["force-reload"]);
     expect(browserReloads.secondWindow.webContents.reloads).toEqual([]);
+  });
+});
+
+describe("runEditCommand", () => {
+  class FakeHostContents {
+    public readonly id = 101;
+    public readonly sent: Array<{ channel: string; payload: unknown }> = [];
+    public readonly edits: string[] = [];
+
+    public send(channel: string, payload: unknown): void {
+      this.sent.push({ channel, payload });
+    }
+
+    public undo(): void {
+      this.edits.push("undo");
+    }
+
+    public redo(): void {
+      this.edits.push("redo");
+    }
+  }
+
+  it("asks the app to undo and redo in the editor that has focus", () => {
+    const host = new FakeHostContents();
+
+    runEditCommand({ hostContents: host, focusedContents: host, command: "undo" });
+    runEditCommand({ hostContents: host, focusedContents: null, command: "redo" });
+
+    expect(host.sent).toEqual([
+      { channel: "paseo:event:edit-command", payload: { command: "undo" } },
+      { channel: "paseo:event:edit-command", payload: { command: "redo" } },
+    ]);
+    expect(host.edits).toEqual([]);
+  });
+
+  it("undoes inside a browser page that has focus instead of the app's editor", () => {
+    const host = new FakeHostContents();
+    const page = new FakeHostContents();
+    Object.assign(page, { id: 11 });
+
+    runEditCommand({ hostContents: host, focusedContents: page, command: "redo" });
+
+    expect(page.edits).toEqual(["redo"]);
+    expect(host.sent).toEqual([]);
+  });
+
+  it("offers Undo and Redo as menu items the app handles", () => {
+    const template = buildApplicationMenuTemplate({ onNewWindow: () => {} }, false);
+    const editMenu = template.find((item) => item.label === "Edit");
+    const items = Array.isArray(editMenu?.submenu) ? editMenu.submenu : [];
+
+    expect(items.slice(0, 2).map((item) => item.label)).toEqual(["Undo", "Redo"]);
   });
 });

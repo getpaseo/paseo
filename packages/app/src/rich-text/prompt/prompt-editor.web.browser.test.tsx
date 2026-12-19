@@ -1,4 +1,5 @@
 import { act } from "react";
+import { runEditCommand } from "@/desktop/edit-command";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -73,6 +74,18 @@ describe("PromptEditor undo history", () => {
     await userEvent.keyboard(REDO);
     await expectText(mounted, "hello world");
     expect(mounted.recorded.changes.at(-1)).toBe("hello world");
+  });
+
+  it("undoes and redoes through the desktop Edit menu command", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    await userEvent.keyboard("typed");
+    mounted.handle().replaceText("typed more");
+
+    act(() => runEditCommand("undo"));
+    await expectText(mounted, "typed");
+    act(() => runEditCommand("redo"));
+    await expectText(mounted, "typed more");
   });
 
   it("undoes an accepted completion back to what was typed", async () => {
@@ -267,6 +280,39 @@ describe("PromptEditor on a screen that freezes in the background", () => {
     });
   });
 
+  it("scrolls a long draft to its caret when asked to take focus", async () => {
+    const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+    const mounted = mountEditor({ initialText: draft });
+    const handle = mounted.handle();
+    handle.setSelection({ start: draft.length, end: draft.length });
+
+    handle.focus();
+
+    await expect
+      .poll(() => {
+        const lastLine = mounted.editor().lastElementChild?.getBoundingClientRect();
+        const editor = mounted.editor().getBoundingClientRect();
+        return (lastLine?.top ?? 0) >= editor.top && (lastLine?.bottom ?? 0) <= editor.bottom;
+      })
+      .toBe(true);
+  });
+
+  it("shows the caret of a long draft loaded into the focused editor", async () => {
+    const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+    const mounted = mountEditor({ initialText: "short", resetKey: "first" });
+    await focusEditor(mounted);
+
+    mounted.render({ initialText: draft, resetKey: "second" });
+
+    await expect
+      .poll(() => {
+        const lastLine = mounted.editor().lastElementChild?.getBoundingClientRect();
+        const editor = mounted.editor().getBoundingClientRect();
+        return (lastLine?.top ?? 0) >= editor.top && (lastLine?.bottom ?? 0) <= editor.bottom;
+      })
+      .toBe(true);
+  });
+
   it("shows the caret of a long draft it takes focus in when the screen shows", async () => {
     const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
     const mounted = mountEditor({ initialText: draft });
@@ -363,9 +409,41 @@ describe("PromptEditor text dropped on the web", () => {
 
     await expectText(mounted, "first\n\n\nsecond");
   });
+
+  it("inserts the plain text of a drop that also carries HTML", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    const editor = mounted.editor();
+    const { left, top } = editor.getBoundingClientRect();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", "plain words");
+    dataTransfer.setData("text/html", "<p>formatted <b>words</b></p><p>second</p>");
+
+    act(() => {
+      editor.dispatchEvent(
+        new DragEvent("drop", {
+          dataTransfer,
+          clientX: left + 2,
+          clientY: top + 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    await expectText(mounted, "plain words");
+  });
 });
 
 describe("PromptEditor when locked on the web", () => {
+  it("stays a stop on the keyboard's Tab path", async () => {
+    const mounted = mountEditor({ initialText: "locked", editable: false });
+
+    await userEvent.tab();
+
+    expect(document.activeElement).toBe(mounted.editor());
+  });
+
   it("keeps its text when text is pasted or inserted", async () => {
     const mounted = mountEditor({
       initialText: "locked",

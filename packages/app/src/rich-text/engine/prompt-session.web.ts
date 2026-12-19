@@ -92,7 +92,11 @@ function editorAttributes(props: PromptEditorProps): Record<string, string> {
     autocorrect: "on",
     style: promptEditorStyle(props),
   };
-  if (!props.editable) attributes["aria-readonly"] = "true";
+  // A locked editor is not editable, which drops its tab stop; keyboard users still select and copy.
+  if (!props.editable) {
+    attributes["aria-readonly"] = "true";
+    attributes.tabindex = "0";
+  }
   if (props.testID) attributes["data-testid"] = props.testID;
   return attributes;
 }
@@ -158,8 +162,6 @@ export class PromptSession {
         attributes: (state) => this.attributesFor(state.doc),
         handleKeyDown: (_view, event) => this.handleKeyDown(event),
         clipboardTextSerializer: sliceText,
-        // Dropped text keeps every blank line; the default parser collapses runs of line breaks.
-        clipboardTextParser: (text, _context, _plain, view) => promptSlice(view.state.schema, text),
         handleDOMEvents: {
           keydown: (_view, event) => {
             this.recordKeyDown(event);
@@ -167,6 +169,7 @@ export class PromptSession {
           },
           beforeinput: (_view, event) => this.handleBeforeInput(event),
           paste: (_view, event) => this.handlePaste(event),
+          drop: (_view, event) => this.handleDrop(event),
           copy: (_view, event) => this.handleCopy(event, { cut: false }),
           cut: (_view, event) => this.handleCopy(event, { cut: true }),
           focus: () => {
@@ -190,7 +193,7 @@ export class PromptSession {
       focus: () => {
         const view = this.view;
         if (view) {
-          view.focus();
+          this.takeFocus(view);
           return;
         }
         this.focusOnAttach = true;
@@ -254,11 +257,7 @@ export class PromptSession {
       view,
       view.state.tr.setSelection(selectionAt(view.state.doc, this.reported.selection)),
     );
-    if (this.props.autoFocus || this.focusOnAttach) {
-      view.focus();
-      // Focusing does not scroll, so a long draft is brought to its caret here.
-      this.dispatchProgrammatic(view, view.state.tr.scrollIntoView());
-    }
+    if (this.props.autoFocus || this.focusOnAttach) this.takeFocus(view);
     this.focusOnAttach = false;
     const resizeObserver = new ResizeObserver(([entry]) => {
       // Height follows the text; only a new width can rewrap it.
@@ -338,6 +337,12 @@ export class PromptSession {
     this.runHeld(view);
   };
 
+  private takeFocus(view: EditorView): void {
+    view.focus();
+    // Focusing does not scroll, so a long draft is brought to its caret here.
+    this.dispatchProgrammatic(view, view.state.tr.scrollIntoView());
+  }
+
   private runHeld(view: EditorView): void {
     for (const work of this.held.splice(0)) {
       if (this.view === view) work.run(view);
@@ -410,6 +415,8 @@ export class PromptSession {
     );
     this.reported = this.snapshot(view.state);
     this.measureLines();
+    // A focused editor shows the caret of the draft it just loaded.
+    this.dispatchProgrammatic(view, view.state.tr);
   }
 
   private recordKeyDown(event: KeyboardEvent): void {
@@ -507,6 +514,26 @@ export class PromptSession {
       .replaceSelection(promptSlice(state.schema, inserted))
       .scrollIntoView()
       .setMeta("uiEvent", "paste");
+    view.dispatch(markEdit(transaction, "pasting"));
+    return true;
+  }
+
+  /** Text dropped from outside is inserted as plain text, never parsed from its HTML. */
+  private handleDrop(event: DragEvent): boolean {
+    const view = this.view;
+    // A drag that starts inside the editor is a move; the engine handles it.
+    if (!view || view.dragging) return false;
+    const text = event.dataTransfer?.getData("text/plain");
+    if (!text) return false;
+    event.preventDefault();
+    const target = view.posAtCoords({ left: event.clientX, top: event.clientY });
+    if (!view.editable || !target) return true;
+    const { state } = view;
+    const transaction = state.tr
+      .setSelection(TextSelection.near(state.doc.resolve(target.pos)))
+      .replaceSelection(promptSlice(state.schema, text))
+      .scrollIntoView()
+      .setMeta("uiEvent", "drop");
     view.dispatch(markEdit(transaction, "pasting"));
     return true;
   }

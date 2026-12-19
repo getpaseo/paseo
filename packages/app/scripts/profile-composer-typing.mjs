@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { chromium } from "playwright";
+import { installComposerTextReader } from "../e2e/support/composer-text.mjs";
 
 const baseUrl = process.env.PASEO_PROFILE_APP_URL ?? "http://localhost:19010";
 const cadenceMs = Number(process.env.PASEO_PROFILE_TYPING_CADENCE_MS ?? 16);
@@ -138,11 +139,8 @@ async function openComposer(page) {
 
 // The composer is an editable element with one paragraph per line; the control is a textarea.
 async function readTargetText(input) {
-  return input.evaluate((element) =>
-    element instanceof HTMLTextAreaElement
-      ? element.value
-      : Array.from(element.children, (line) => line.textContent ?? "").join("\n"),
-  );
+  await input.page().evaluate(installComposerTextReader);
+  return input.evaluate((element) => window.__readComposerText(element));
 }
 
 async function placeCaretAtEnd(input) {
@@ -177,6 +175,7 @@ async function prepareTextareaControl(page) {
 }
 
 async function installTypingProbe(page, target) {
+  await page.evaluate(installComposerTextReader);
   await page.evaluate((probeTarget) => {
     globalThis.__PASEO_TYPING_BENCHMARK_CLEANUP__?.();
     const element =
@@ -188,10 +187,7 @@ async function installTypingProbe(page, target) {
     if (!(element instanceof HTMLElement)) {
       throw new Error(`Typing target ${probeTarget} was not found`);
     }
-    const readText = () =>
-      element instanceof HTMLTextAreaElement
-        ? element.value
-        : Array.from(element.children, (line) => line.textContent ?? "").join("\n");
+    const readText = () => window.__readComposerText(element);
     const composerRoot = element.closest('[data-testid="message-input-root"]');
     const readLayout = () => ({
       inputHeight: element.getBoundingClientRect().height,
