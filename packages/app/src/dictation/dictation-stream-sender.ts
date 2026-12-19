@@ -117,6 +117,11 @@ export class DictationStreamSender {
     return this.segments.length - 1;
   }
 
+  /** The recorded base64 PCM segments, in order. Retry and save both read the same audio. */
+  getSegments(): readonly string[] {
+    return this.segments.slice();
+  }
+
   hasSegments(): boolean {
     return this.segments.length > 0;
   }

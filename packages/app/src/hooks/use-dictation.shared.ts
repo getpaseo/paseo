@@ -37,6 +37,8 @@ export interface UseDictationResult {
   cancelDictation: () => Promise<void>;
   confirmDictation: () => Promise<void>;
   retryFailedDictation: () => Promise<void>;
+  /** Saves the failed recording as a WAV file; it stays available for Retry. */
+  saveFailedDictation: () => Promise<void>;
   discardFailedDictation: () => void;
   reset: () => void;
 }

@@ -497,6 +497,7 @@ export const ru: TranslationResources = {
       insertAndSend: "Вставить транскрипцию и отправить",
       failed: "Диктовка не удалась: {{error}}",
       failedRetry: "Диктовка не удалась. Нажмите «Повторить».",
+      saveRecording: "Сохранить запись",
       empty: {
         noAudio: "Звук не записан. Возможно, микрофон занят другим приложением?",
         noTranscript: "Текст не получен. Нажмите «Повторить».",

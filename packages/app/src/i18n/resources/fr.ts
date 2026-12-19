@@ -495,6 +495,7 @@ export const fr: TranslationResources = {
       insertAndSend: "Insérer la transcription et envoyer",
       failed: "Échec de la dictée : {{error}}",
       failedRetry: "La dictée a échoué. Appuyez sur Réessayer.",
+      saveRecording: "Enregistrer l’audio",
       empty: {
         noAudio: "Aucun son n'a été enregistré. Une autre app utilise-t-elle le micro ?",
         noTranscript: "Aucune transcription reçue. Appuyez sur Réessayer.",

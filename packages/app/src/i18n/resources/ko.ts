@@ -490,6 +490,7 @@ export const ko: TranslationResources = {
       insertAndSend: "전사 삽입 후 보내기",
       failed: "받아쓰기 실패: {{error}}",
       failedRetry: "받아쓰기에 실패했습니다. 다시 시도하려면 누르세요.",
+      saveRecording: "녹음 저장",
       empty: {
         noAudio: "녹음된 오디오가 없습니다. 다른 앱이 마이크를 사용 중인가요?",
         noTranscript: "전사 결과가 없습니다. 다시 시도하려면 누르세요.",

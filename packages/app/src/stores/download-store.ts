@@ -380,6 +380,17 @@ async function saveDownloadedBytes({
   return targetFile.uri;
 }
 
+/**
+ * Saves bytes made on this device as a file: the browser's download manager on web and
+ * Electron, the share sheet on iOS and Android.
+ */
+export async function saveFileToDevice(file: DownloadedBytes): Promise<void> {
+  const savedUri = await saveDownloadedBytes(file);
+  if (savedUri) {
+    await shareSavedFile(savedUri, file.mimeType, file.fileName);
+  }
+}
+
 async function shareSavedFile(
   uri: string,
   mimeType: string | null,

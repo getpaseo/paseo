@@ -494,6 +494,7 @@ export const ptBR: TranslationResources = {
       insertAndSend: "Inserir transcrição e enviar",
       failed: "Falha no ditado: {{error}}",
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      saveRecording: "Salvar gravação",
       empty: {
         noAudio: "Nenhum áudio foi gravado. Outro app está usando o microfone?",
         noTranscript: "Nenhuma transcrição foi retornada. Toque para tentar novamente.",

@@ -488,6 +488,7 @@ export const en = {
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      saveRecording: "Save recording",
       empty: {
         noAudio: "No audio was recorded. Is another app using the microphone?",
         noTranscript: "No transcription was returned. Tap retry to try again.",

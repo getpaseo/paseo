@@ -1,10 +1,11 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useMemo } from "react";
-import { View, Text, Pressable } from "react-native";
+import { View, Text, Pressable, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Download from "lucide-react-native/icons/download";
 import Check from "lucide-react-native/icons/check";
 import Mic from "lucide-react-native/icons/mic";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -27,6 +28,7 @@ interface DictationControlsProps {
   onAccept: () => void;
   onAcceptAndSend: () => void;
   onRetry?: () => void;
+  onSaveRecording?: () => void;
   onDiscard?: () => void;
   disabled?: boolean;
 }
@@ -180,6 +182,7 @@ export function DictationOverlay({
   onAccept,
   onAcceptAndSend,
   onRetry,
+  onSaveRecording,
   onDiscard,
 }: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
   errorText?: string;
@@ -272,14 +275,14 @@ export function DictationOverlay({
           </View>
         ) : null}
         {!actionsDisabled && isFailed && canRetry ? (
-          <Pressable
-            onPress={onRetry}
-            accessibilityRole="button"
-            accessibilityLabel={t("message.dictation.retry")}
-            style={overlayRetryButtonStyle}
-          >
-            <RefreshCcw size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
-          </Pressable>
+          <FailedDictationActions
+            onRetry={onRetry}
+            onSaveRecording={onSaveRecording}
+            retryButtonStyle={overlayRetryButtonStyle}
+            iconSize={theme.iconSize.lg}
+            accentColor={theme.colors.accent}
+            accentForegroundColor={theme.colors.accentForeground}
+          />
         ) : null}
         {!actionsDisabled && !isFailed ? (
           <>
@@ -307,6 +310,46 @@ export function DictationOverlay({
         ) : null}
       </View>
     </View>
+  );
+}
+
+function FailedDictationActions({
+  onRetry,
+  onSaveRecording,
+  retryButtonStyle,
+  iconSize,
+  accentColor,
+  accentForegroundColor,
+}: {
+  onRetry?: () => void;
+  onSaveRecording?: () => void;
+  retryButtonStyle: StyleProp<ViewStyle>;
+  iconSize: number;
+  accentColor: string;
+  accentForegroundColor: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {onSaveRecording ? (
+        <Pressable
+          onPress={onSaveRecording}
+          accessibilityRole="button"
+          accessibilityLabel={t("message.dictation.saveRecording")}
+          style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
+        >
+          <Download size={iconSize} color={accentForegroundColor} strokeWidth={2.5} />
+        </Pressable>
+      ) : null}
+      <Pressable
+        onPress={onRetry}
+        accessibilityRole="button"
+        accessibilityLabel={t("message.dictation.retry")}
+        style={retryButtonStyle}
+      >
+        <RefreshCcw size={iconSize} color={accentColor} strokeWidth={2.5} />
+      </Pressable>
+    </>
   );
 }
 
