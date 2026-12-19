@@ -1,6 +1,6 @@
 import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
 import { createInstanceDirectories, type InstanceDirectories } from "./directories.js";
-import { createInstanceSecrets } from "./secrets.js";
+import { createInstanceSecrets, type InstanceSecrets } from "./secrets.js";
 
 /** What the removal of an instance may read while it runs. */
 export interface OwnedInstanceAccess {
@@ -57,6 +57,8 @@ export function createProviderInstanceStorage(options: {
   paseoHome: string;
   /** How instance directories are created and removed. Defaults to `providers/<id>/` under the home. */
   directories?: InstanceDirectories;
+  /** Where secrets and owners are kept. Defaults to `provider-secrets.json` under the home. */
+  secrets?: InstanceSecrets;
 }): ProviderInstanceStorage {
   const queues = new Map<string, Promise<void>>();
   // The one state per ID that may be used. Asking for another supersedes the earlier one.
@@ -75,7 +77,7 @@ export function createProviderInstanceStorage(options: {
 
   const failed = new Map<string, unknown>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
-  const secrets = createInstanceSecrets(options.paseoHome);
+  const secrets = options.secrets ?? createInstanceSecrets(options.paseoHome);
 
   // Everything that deletes an ID's state runs here, one at a time per ID, so a claim and a
   // retirement of the same ID never interleave.

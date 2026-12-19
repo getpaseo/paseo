@@ -27,6 +27,7 @@ import {
 } from "./index.js";
 import { ResolvedInstanceSchema } from "./worker.js";
 import { createInstanceDirectories } from "./internal/directories.js";
+import { createInstanceSecrets } from "./internal/secrets.js";
 
 const isPosix = process.platform !== "win32";
 let home: string;
@@ -69,6 +70,7 @@ function recordedOwner(id: string): string | undefined {
  * gives up after a fixed number of turns, which is not a duration.
  */
 async function yieldUntil(happened: () => boolean): Promise<void> {
+  // Only for a signal that is reached without file I/O, so one turn already runs its whole path.
   for (let turn = 0; turn < 500 && !happened(); turn += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -645,6 +647,28 @@ describe("instance secrets storage", () => {
   });
 });
 
+/** Storage that counts every time an ID's owner is read, which is how a claim begins. */
+function storageCountingOwnerReads(): {
+  observed: ProviderInstanceStorage;
+  ownerReads: () => number;
+} {
+  const secrets = createInstanceSecrets(home);
+  let reads = 0;
+  return {
+    observed: createProviderInstanceStorage({
+      paseoHome: home,
+      secrets: {
+        ...secrets,
+        owner: (id) => {
+          reads += 1;
+          return secrets.owner(id);
+        },
+      },
+    }),
+    ownerReads: () => reads,
+  };
+}
+
 /** Storage whose directory deletion always fails, as when another process holds a file open. */
 function stuckDirectoryStorage(): ProviderInstanceStorage {
   return createProviderInstanceStorage({
@@ -986,50 +1010,65 @@ describe("removing an instance while it is in use", () => {
     expect(existsSync(instanceDir("work"))).toBe(false);
   });
 
-  test("a replacement for the ID waits for a launch still preparing, so the old hook cannot overwrite its login", async () => {
-    const events: string[] = [];
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const login = () => path.join(instanceDir("work"), "login");
-    const claude = createInProcessInstancePort({
-      id: "work",
-      baseProvider: "claude",
-      hooks: {
-        prepareInstance: async (ctx) => {
-          entered.resolve();
-          await release.promise;
-          writeFileSync(path.join(ctx.instanceDir as string, "login"), "claude");
-          events.push("claude wrote");
+  test.each(["prepareInstance", "signInCommand"] as const)(
+    "a replacement for the ID waits for a paused %s hook, so the old hook cannot overwrite its login",
+    async (pausedHook) => {
+      const { observed, ownerReads } = storageCountingOwnerReads();
+      const events: string[] = [];
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const loginOf = (ctx: { instanceDir?: string }) =>
+        path.join(ctx.instanceDir as string, "login");
+      const pauseThenWrite = async (ctx: { instanceDir?: string }) => {
+        entered.resolve();
+        await release.promise;
+        writeFileSync(loginOf(ctx), "claude");
+        events.push("claude wrote");
+      };
+      const claude = createInProcessInstancePort({
+        id: "work",
+        baseProvider: "claude",
+        hooks:
+          pausedHook === "prepareInstance"
+            ? { prepareInstance: pauseThenWrite }
+            : {
+                signInCommand: async (ctx) => {
+                  await pauseThenWrite(ctx);
+                  return undefined;
+                },
+              },
+        override: { instanceDir: true },
+        storage: observed,
+      });
+      const running =
+        pausedHook === "prepareInstance" ? claude.resolveRuntime() : claude.signInCommand();
+      await entered.promise;
+      const codex = createInProcessInstancePort({
+        id: "work",
+        baseProvider: "codex",
+        hooks: {
+          prepareInstance: async (ctx) => {
+            writeFileSync(loginOf(ctx), "codex");
+            events.push("codex wrote");
+          },
         },
-      },
-      override: { instanceDir: true },
-      storage,
-    });
-    const launchingClaude = claude.resolveRuntime();
-    await entered.promise;
-    const codex = createInProcessInstancePort({
-      id: "work",
-      baseProvider: "codex",
-      hooks: {
-        prepareInstance: async (ctx) => {
-          writeFileSync(path.join(ctx.instanceDir as string, "login"), "codex");
-          events.push("codex wrote");
-        },
-      },
-      override: { instanceDir: true },
-      storage,
-    });
+        override: { instanceDir: true },
+        storage: observed,
+      });
+      const readsBefore = ownerReads();
 
-    const launchingCodex = codex.resolveRuntime();
-    // Codex that does not wait for Claude writes its login now, while Claude is still paused.
-    await yieldUntil(() => events.includes("codex wrote"));
-    release.resolve();
-    await launchingClaude;
-    await launchingCodex;
+      const launchingCodex = codex.resolveRuntime();
+      // A claim that does not wait for Claude reads the owner at once, while Claude is paused.
+      await yieldUntil(() => ownerReads() > readsBefore);
+      expect(ownerReads()).toBe(readsBefore);
+      release.resolve();
+      await running;
+      await launchingCodex;
 
-    expect(events).toEqual(["claude wrote", "codex wrote"]);
-    expect(readFileSync(login(), "utf8")).toBe("codex");
-  });
+      expect(events).toEqual(["claude wrote", "codex wrote"]);
+      expect(readFileSync(path.join(instanceDir("work"), "login"), "utf8")).toBe("codex");
+    },
+  );
 
   test("an instance deleted before a launch reaches its directory never gets one, and keeps no owner", async () => {
     const paused = Promise.withResolvers<void>();

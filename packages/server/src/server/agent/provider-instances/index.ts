@@ -215,9 +215,14 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
 
     async signInCommand() {
       if (!adapter.signInCommand) return undefined;
-      const { resolved } = await resolveOnce();
-      const ctx = contextFrom(await readView(), instanceDirectory());
-      return adapter.signInCommand(ctx, resolved);
+      const signInCommand = adapter.signInCommand;
+      return state.track(
+        (async () => {
+          const { resolved } = await resolveOnce();
+          const ctx = contextFrom(await readView(), instanceDirectory());
+          return signInCommand(ctx, resolved);
+        })(),
+      );
     },
 
     async describeSettings() {
