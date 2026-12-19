@@ -1,3 +1,4 @@
+import { createHook } from "node:async_hooks";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
@@ -24,6 +25,35 @@ afterEach(async () => {
   await Promise.all([...roots].map((root) => rm(root, { recursive: true, force: true })));
   roots.clear();
 });
+
+test.runIf(process.platform === "darwin")(
+  "releases macOS watchers without running native watch operations on the daemon thread",
+  async () => {
+    const observer = createObserver();
+    const root = await createRoot();
+    let handles = 0;
+    const hook = createHook({
+      init(_id, type) {
+        if (type === "FSEVENTWRAP") handles++;
+      },
+    }).enable();
+    try {
+      const errors: Error[] = [];
+      const report: FileObserverCallback = (error) => {
+        if (error) errors.push(error);
+      };
+      const exact = await observer.subscribe(root, report);
+      const changes = await observer.subscribe(root, report, { precision: "changes" });
+      expect(errors).toEqual([]);
+      expect(observer.getDiagnostics().nativeHandleCount).toBe(2);
+      await Promise.all([exact.unsubscribe(), changes.unsubscribe()]);
+      expect(observer.getDiagnostics().activeObservationCount).toBe(0);
+      expect(handles).toBe(0);
+    } finally {
+      hook.disable();
+    }
+  },
+);
 
 test("observes nested files while pruning excluded directories", async () => {
   const root = await createRoot();
