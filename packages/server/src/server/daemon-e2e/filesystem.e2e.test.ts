@@ -405,6 +405,29 @@ describe("file explorer", () => {
     }
   });
 
+  test.skipIf(process.platform === "win32")(
+    "keeps whitespace in existing file names distinct",
+    async () => {
+      const cwd = tmpCwd();
+      onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+      writeFileSync(path.join(cwd, "notes.txt"), "original");
+      writeFileSync(path.join(cwd, " notes.txt"), "draft");
+      writeFileSync(path.join(cwd, "notes.txt "), "copy");
+
+      const { entries } = await ctx.client.listDirectory(cwd, ".");
+      expect(Object.fromEntries(entries.map((entry) => [entry.path, entry.size]))).toEqual({
+        "notes.txt": 8,
+        " notes.txt": 5,
+        "notes.txt ": 4,
+      });
+      const draft = await ctx.client.readFile(cwd, " notes.txt");
+      expect(new TextDecoder().decode(draft.bytes)).toBe("draft");
+      const deleted = await ctx.client.deleteFileEntry({ cwd, path: "notes.txt " });
+      expect(deleted.success).toBe(true);
+      expect(readdirSync(cwd).sort()).toEqual([" notes.txt", "notes.txt"]);
+    },
+  );
+
   test("rejects parent traversal and absolute paths to a sibling workspace", async () => {
     const directory = tmpCwd();
     const cwd = path.join(directory, "workspace");
