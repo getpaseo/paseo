@@ -131,7 +131,10 @@ class FakeDaemonClient {
     return {};
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  public lastEnsureConnectedOptions: { verify?: boolean; networkSwitch?: boolean } | undefined;
+
+  ensureConnected(options?: { verify?: boolean; networkSwitch?: boolean }): void {
+    this.lastEnsureConnectedOptions = options;
     this.ensureConnectedCalls += 1;
     if (options?.verify) this.connectionVerifications += 1;
     if (this.state.status !== "connected") {
@@ -1445,6 +1448,106 @@ describe("HostRuntimeController", () => {
 
     expect(controller.getSnapshot().activeConnectionId).toBe(alternative.id);
     expect(activeClient.isDisposed()).toBe(true);
+    await controller.stop();
+  });
+
+  it("a network change verifies the live socket and probes an offline host's routes at once", async () => {
+    useHostRuntimeClock();
+    const primary: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      daemonPublicKeyB64: "pk_test",
+    };
+    const alternative: HostConnection = {
+      id: "direct:lan:6767",
+      type: "directTcp",
+      endpoint: "lan:6767",
+    };
+    const host = makeHost({
+      connections: [primary, alternative],
+      preferredConnectionId: primary.id,
+    });
+    const activeClient = new FakeDaemonClient();
+    activeClient.setConnectionState({ status: "connected" });
+    let alternativeProbes = 0;
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          alternativeProbes += 1;
+          throw new Error("unreachable from this network");
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    await controller.start({
+      autoProbe: false,
+      initialConnection: {
+        connectionId: primary.id,
+        existingClient: activeClient as unknown as DaemonClient,
+      },
+    });
+
+    activeClient.setConnectionState({ status: "disconnected", reason: "network lost" });
+    await vi.advanceTimersByTimeAsync(130_000);
+    await controller.runProbeCycleNow();
+    const probesAfterOutage = alternativeProbes;
+    expect(probesAfterOutage).toBeGreaterThan(0);
+    // A route that keeps failing waits out its 30s backoff.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await controller.runProbeCycleNow();
+    expect(alternativeProbes).toBe(probesAfterOutage);
+
+    controller.handleNetworkChange();
+    await controller.runProbeCycleNow();
+    expect(alternativeProbes).toBe(probesAfterOutage + 1);
+    expect(activeClient.connectionVerifications).toBe(1);
+    await controller.stop();
+  });
+
+  it("a network change only verifies a host that is online", async () => {
+    useHostRuntimeClock();
+    const connection: HostConnection = {
+      id: "direct:lan:6767",
+      type: "directTcp",
+      endpoint: "lan:6767",
+    };
+    const host = makeHost({ connections: [connection], preferredConnectionId: connection.id });
+    const activeClient = new FakeDaemonClient();
+    activeClient.setConnectionState({ status: "connected" });
+    let probes = 0;
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          probes += 1;
+          throw new Error("not expected");
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    await controller.start({
+      autoProbe: false,
+      initialConnection: {
+        connectionId: connection.id,
+        existingClient: activeClient as unknown as DaemonClient,
+      },
+    });
+    const probesBefore = probes;
+
+    controller.handleNetworkChange();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(activeClient.connectionVerifications).toBe(1);
+    expect(activeClient.lastEnsureConnectedOptions).toEqual({ verify: true, networkSwitch: false });
+    expect(probes).toBe(probesBefore);
+
+    // A real switch asks the client for its shorter windows.
+    controller.handleNetworkChange("switch");
+    expect(activeClient.lastEnsureConnectedOptions).toEqual({ verify: true, networkSwitch: true });
     await controller.stop();
   });
 

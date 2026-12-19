@@ -603,7 +603,10 @@ const noopLogger: Logger = {
   error: () => {},
 };
 
-type PongMode = { kind: "answer"; delayMs: number } | { kind: "silent" };
+type PongMode =
+  | { kind: "answer"; delayMs: number }
+  | { kind: "silent" }
+  | { kind: "stalled"; untilMs: number };
 
 class FakeDaemon {
   private onMessage: (data: unknown) => void = () => {};
@@ -637,19 +640,23 @@ class FakeDaemon {
       if (this.pongMode.kind === "silent") {
         return;
       }
+      const delayMs =
+        this.pongMode.kind === "stalled"
+          ? Math.max(0, this.pongMode.untilMs - performance.now())
+          : this.pongMode.delayMs;
       const pong = sessionPing
         ? wrapSessionMessage({
             type: "pong",
             payload: { ...sessionPing, serverReceivedAt: Date.now(), serverSentAt: Date.now() },
           })
         : JSON.stringify({ type: "pong" });
-      if (this.pongMode.delayMs === 0) {
+      if (delayMs === 0) {
         this.onMessage(pong);
         return;
       }
       setTimeout(() => {
         this.onMessage(pong);
-      }, this.pongMode.delayMs);
+      }, delayMs);
     },
     close: (code?: number, reason?: string) => {
       this.closeEvents.push({ code, reason });
@@ -735,6 +742,11 @@ class FakeDaemon {
       kind: "answer",
       delayMs: delay === "fast" ? 0 : Number.parseFloat(delay) * 1000,
     };
+  }
+
+  /** The daemon's event loop blocks for `ms`: pings queue up and are all answered when it ends. */
+  daemonStallsFor(ms: number): void {
+    this.pongMode = { kind: "stalled", untilMs: performance.now() + ms };
   }
 
   daemonGoesSilent(): void {
@@ -3315,15 +3327,15 @@ test("chunks prevent heartbeat misses until silence causes two misses", async ()
       message: "Latency measurement timed out (5000ms)",
     }),
   );
-  // Progress inside the foreground window returned the heartbeat to its normal cadence.
+  // Progress inside each window returned the heartbeat to its normal cadence.
   expect(daemon.pingTimestamps()).toEqual(["0s", "15s"]);
+  // The chunks stop at 36s: the 40s heartbeat window is silent, its follow-up window starts at once.
   await vi.advanceTimersByTimeAsync(19_000);
   expect(daemon.closesFromClient()).toEqual([]);
-  expect(daemon.pingTimestamps()).toEqual(["0s", "15s", "40s"]);
-  await vi.advanceTimersByTimeAsync(24_999);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "15s", "40s", "55s"]);
+  await vi.advanceTimersByTimeAsync(14_999);
   expect(daemon.closesFromClient()).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
-  expect(daemon.pingTimestamps()).toEqual(["0s", "15s", "40s", "65s"]);
   expect(daemon.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
 });
 
@@ -3445,13 +3457,14 @@ test("foreground does not inherit a miss recorded before the app was suspended",
   first.openConnection();
   await connection;
   first.daemonGoesSilent();
-  await vi.advanceTimersByTimeAsync(25_000); // ping at 10s missed at 25s, before or during suspension
+  // Ping at 10s missed at 25s, before or during suspension; its follow-up window is outstanding.
+  await vi.advanceTimersByTimeAsync(27_000);
   client.ensureConnected({ verify: true });
-  expect(first.pingTimestamps()).toEqual(["10s", "25s"]);
+  expect(first.pingTimestamps()).toEqual(["10s", "25s", "27s"]);
   await vi.advanceTimersByTimeAsync(5_000);
   // Two fresh windows: the old miss would have torn down here.
   expect(first.closesFromClient()).toEqual([]);
-  expect(first.pingTimestamps()).toEqual(["10s", "25s", "30s"]);
+  expect(first.pingTimestamps()).toEqual(["10s", "25s", "27s", "32s"]);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   expect(attempts()).toBe(2);
@@ -3834,6 +3847,168 @@ test("tears down and reports a liveness timeout after the daemon goes silent for
     reason: "Liveness check timed out (15000ms)",
   });
   expect(session.teardownCount()).toBe(1);
+});
+
+test("a daemon that goes silent is torn down after thirty seconds of silence, then reconnected at once", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("silent-drop", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  first.daemonGoesSilent();
+  // The heartbeat at 10s goes unanswered for 15s; the second window starts at once.
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(first.pingTimestamps()).toEqual(["10s", "25s"]);
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(first.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  // No backoff delay: thirty seconds of silence already proved the socket dead.
+  expect(attempts()).toBe(2);
+  second.openConnection();
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+for (const stallMs of [20_000, 25_000]) {
+  test(`a daemon that stalls for ${stallMs / 1000}s and then answers keeps the socket`, async () => {
+    useHeartbeatClock();
+    const daemon = new FakeDaemon();
+    const { client, attempts } = connectThroughReplacements(`stall-${stallMs}`, [daemon]);
+    const connection = client.connect();
+    daemon.openConnection();
+    await connection;
+    await vi.advanceTimersByTimeAsync(9_000);
+    daemon.daemonStallsFor(stallMs); // blocks just before the 10s heartbeat
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(daemon.closesFromClient()).toEqual([]);
+    expect(client.getConnectionState()).toEqual({ status: "connected" });
+    expect(attempts()).toBe(1);
+  });
+}
+
+test("a heartbeat tick that fires late after a sleep verifies the socket at once", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("wake-from-sleep", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  first.daemonGoesSilent(); // the socket died while the machine slept
+  await suspendFor(60_000);
+  await vi.advanceTimersByTimeAsync(10_000); // the tick lands a minute late
+  expect(first.pingTimestamps()).toEqual(["10s"]);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(first.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  // Two five-second foreground windows, not a heartbeat window plus another interval.
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("a heartbeat tick that fires late keeps a healthy socket", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("wake-healthy", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  daemon.daemonAnswersPingsAfter("fast");
+  await suspendFor(60_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts()).toBe(1);
+});
+
+test("a heartbeat window that spanned a sleep does not count as a miss", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("sleep-inside-window", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  daemon.daemonGoesSilent();
+  await vi.advanceTimersByTimeAsync(10_000); // heartbeat ping outstanding
+  await suspendFor(60_000);
+  daemon.daemonAnswersPingsAfter("fast"); // healthy again on wake
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts()).toBe(1);
+});
+
+test("a network switch checks a dead socket in two short windows and reconnects at once", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("network-switch-dead", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  first.daemonGoesSilent();
+  client.ensureConnected({ verify: true, networkSwitch: true });
+  await vi.advanceTimersByTimeAsync(2_500);
+  expect(first.pingTimestamps()).toEqual(["0s", "2.5s"]);
+  await vi.advanceTimersByTimeAsync(2_499);
+  expect(first.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("a slow pong during the network-switch windows costs exactly one reconnect and never loops", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonAnswersPingsAfter("5.5s");
+  second.daemonAnswersPingsAfter("5.5s");
+  const { client, attempts } = connectThroughReplacements("network-switch-slow", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true, networkSwitch: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  // Healthy but slower than both short windows: one teardown and an immediate reconnect.
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+  second.openConnection();
+  // The replacement runs the normal heartbeat, whose 8s window the same slow pong passes.
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(second.closesFromClient()).toEqual([]);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts()).toBe(2);
+});
+
+test("a pong inside the second network-switch window keeps the socket", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonAnswersPingsAfter("3s");
+  const { client, attempts } = connectThroughReplacements("network-switch-ok", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true, networkSwitch: true });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(attempts()).toBe(1);
+});
+
+test("a network switch during a foreground cycle keeps the cycle's five-second windows", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const { client } = connectThroughReplacements("network-switch-joins", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  client.ensureConnected({ verify: true, networkSwitch: true });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "5s"]);
 });
 
 test("survives a single missed pong when answers resume", async () => {

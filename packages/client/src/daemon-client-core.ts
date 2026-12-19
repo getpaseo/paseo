@@ -1571,12 +1571,22 @@ const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
 const LIVENESS_HEARTBEAT_INTERVAL_MS = 10_000;
+// With no outside event, silence is all the client has to go on, and a busy daemon can stall its
+// event loop for many seconds while the socket stays healthy. A silent heartbeat window is
+// followed at once by a second window of the same length, so only 30s of unbroken silence tears
+// the socket down; any inbound frame in either window, a late pong included, keeps it.
 const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
-// Window of each check after the app returns to the foreground. A socket that silently died
-// while the app was suspended stays OPEN and accepts sends, so only inbound frames prove it.
+// Window of each check after the app returns to the foreground, after a network change, or after
+// a wake. The outside event is the evidence that the path may be gone: a socket that silently
+// died while the app was suspended stays OPEN and accepts sends, so only inbound frames prove it.
 const FOREGROUND_LIVENESS_TIMEOUT_MS = 5_000;
-// A foreground window whose timer fires this much later than scheduled (wall clock) spanned
-// another suspension or a blocked JS thread, so its silence is no evidence either way.
+// Window of each check after the device switched networks (came back online, or changed the
+// network type). The old path is very likely gone, so the check is shorter; a slow but healthy
+// socket that misses both windows costs one reconnect, and the new socket runs the normal cadence.
+const NETWORK_SWITCH_LIVENESS_TIMEOUT_MS = 2_500;
+// A liveness timer that fires this much later than scheduled (wall clock) spanned a
+// suspension (sleep, Doze, a frozen tab) or a blocked JS thread, so its silence is no evidence
+// either way. A heartbeat tick that fires this late means the device just woke up.
 const SUSPENDED_WINDOW_SLACK_MS = 2_000;
 const LIVENESS_FAILURE_RECONNECT_THRESHOLD = 2;
 
@@ -1778,6 +1788,11 @@ interface PingProbe {
   startedAtWallMs: number;
   receivedActivity: boolean;
   role: PingProbeRole;
+  // A foreground-length window that follows a silent heartbeat window. It carries that miss, so a
+  // real foreground event replaces it with a fresh cycle instead of joining it.
+  followUp?: boolean;
+  // Window length of this check; its follow-up window keeps it.
+  windowMs?: number;
 }
 
 // A latency measurement waits for the next pong, not for a particular probe: the liveness
@@ -2333,7 +2348,12 @@ export class DaemonClientCore {
     this.terminalStreams.clearSlots();
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  /**
+   * Connect if needed. `verify` checks a connected socket at once (two short windows, then an
+   * immediate reconnect). `networkSwitch` marks a verify caused by a real network switch, which
+   * uses shorter windows; a cycle already running keeps its own windows.
+   */
+  ensureConnected(options?: { verify?: boolean; networkSwitch?: boolean }): void {
     if (this.connectionState.status === "disposed") {
       return;
     }
@@ -2341,7 +2361,13 @@ export class DaemonClientCore {
       this.shouldReconnect = true;
     }
     if (this.connectionState.status === "connected") {
-      if (options?.verify) this.verifyConnectionOnForeground();
+      if (options?.verify) {
+        this.verifyConnectionOnForeground(
+          options.networkSwitch
+            ? NETWORK_SWITCH_LIVENESS_TIMEOUT_MS
+            : FOREGROUND_LIVENESS_TIMEOUT_MS,
+        );
+      }
       return;
     }
     if (options?.verify) this.reconnectAttempt = 0;
@@ -3231,11 +3257,11 @@ export class DaemonClientCore {
       const error = new PingTimeoutError(timeoutMs);
       probe.reject(error);
       if (
-        probe.role === "foreground" &&
+        probe.role !== "latency" &&
         Date.now() - probe.startedAtWallMs > timeoutMs + SUSPENDED_WINDOW_SLACK_MS
       ) {
-        // The app was suspended again inside this window. Discard it, any frame it saw and
-        // the misses before it; the heartbeat tick that owns this probe starts the cycle over.
+        // The app was suspended inside this window. Discard it, any frame it saw and the
+        // misses before it; the heartbeat tick that owns this probe starts a fresh check.
         probe.receivedActivity = false;
         this.consecutiveLivenessFailures = 0;
         return;
@@ -3296,8 +3322,15 @@ export class DaemonClientCore {
     ) {
       return;
     }
+    const dueAtWallMs = Date.now() + LIVENESS_HEARTBEAT_INTERVAL_MS;
     this.livenessHeartbeatTimer = setTimeout(() => {
       this.livenessHeartbeatTimer = null;
+      if (Date.now() - dueAtWallMs > SUSPENDED_WINDOW_SLACK_MS) {
+        // The device slept through this tick (laptop lid, Doze, a frozen tab). A socket that
+        // died meanwhile still reads OPEN, so verify it now the way a foreground event does.
+        this.verifyConnectionOnForeground();
+        return;
+      }
       this.tickLivenessHeartbeat();
     }, LIVENESS_HEARTBEAT_INTERVAL_MS);
   }
@@ -3310,28 +3343,33 @@ export class DaemonClientCore {
    * dropped without a miss. Latency measurements wait for the next pong, so replacing the
    * probe they joined does not fail them.
    */
-  private verifyConnectionOnForeground(): void {
+  private verifyConnectionOnForeground(windowMs = FOREGROUND_LIVENESS_TIMEOUT_MS): void {
     // A cycle already running keeps its deadline and its window count.
-    if (this.pingProbe?.role === "foreground") return;
-    if (this.pingProbe?.role === "heartbeat") {
+    if (this.pingProbe?.role === "foreground" && !this.pingProbe.followUp) return;
+    if (this.pingProbe?.role === "heartbeat" || this.pingProbe?.followUp) {
       this.rejectPingProbe(new Error("Heartbeat superseded by foreground check"));
     }
     // A shared latency probe keeps its deadline, but only frames that arrive from now on count
     // for this check; a latency probe never reads this flag for itself.
     if (this.pingProbe) this.pingProbe.receivedActivity = false;
     this.consecutiveLivenessFailures = 0;
-    this.tickLivenessHeartbeat("foreground");
+    this.tickLivenessHeartbeat("foreground", { windowMs });
   }
 
-  private tickLivenessHeartbeat(check: "heartbeat" | "foreground" = "heartbeat"): void {
+  private tickLivenessHeartbeat(
+    check: "heartbeat" | "foreground" = "heartbeat",
+    options?: { followUp?: boolean; windowMs?: number },
+  ): void {
     this.stopLivenessHeartbeat();
     const transport = this.transport;
     if (this.connectionState.status !== "connected" || !transport) return;
-    const probe = this.ensurePingProbe({
-      timeoutMs:
-        check === "foreground" ? FOREGROUND_LIVENESS_TIMEOUT_MS : LIVENESS_HEARTBEAT_TIMEOUT_MS,
-      role: check,
-    });
+    const hadProbe = this.pingProbe !== null;
+    const windowMs =
+      options?.windowMs ??
+      (check === "foreground" ? FOREGROUND_LIVENESS_TIMEOUT_MS : LIVENESS_HEARTBEAT_TIMEOUT_MS);
+    const probe = this.ensurePingProbe({ timeoutMs: windowMs, role: check });
+    if (options?.followUp && !hadProbe) probe.followUp = true;
+    if (!hadProbe) probe.windowMs = windowMs;
     void probe.promise
       .then(
         (rttMs) => {
@@ -3343,10 +3381,18 @@ export class DaemonClientCore {
       .then((alive) => {
         // A replaced transport, or a probe that superseded this one, owns the next step.
         if (this.transport !== transport || this.pingProbe) return;
-        if (!alive && check === "foreground") {
-          // Zero inbound frames in a foreground window: check again now. The second silent
-          // window reaches the threshold inside recordLivenessFailure.
-          this.tickLivenessHeartbeat("foreground");
+        if (!alive) {
+          // Zero inbound frames in a window: check again now instead of waiting out another
+          // interval, with a window as long as this one (a heartbeat window stays tolerant of a
+          // stalled daemon; an event-triggered check stays short). The second silent window
+          // reaches the threshold inside recordLivenessFailure and reconnects at once.
+          this.tickLivenessHeartbeat("foreground", {
+            followUp: check === "heartbeat" || probe.followUp === true,
+            windowMs:
+              check === "heartbeat"
+                ? LIVENESS_HEARTBEAT_TIMEOUT_MS
+                : (probe.windowMs ?? FOREGROUND_LIVENESS_TIMEOUT_MS),
+          });
           return;
         }
         this.scheduleNextLivenessHeartbeat();
