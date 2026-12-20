@@ -3,7 +3,7 @@ import { writeFileSync, existsSync, readFileSync, realpathSync, mkdirSync } from
 import { execFileSync } from "node:child_process";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createGitFixture, type GitFixture } from "../../test-utils/git-fixture.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { deriveWorktreeProjectHash } from "../../utils/worktree.js";
@@ -13,16 +13,12 @@ function tmpCwd(): string {
   return createTempDirSync("daemon-e2e-");
 }
 
-async function createRepo(): Promise<string> {
-  return (await createGitFixture()).dir;
-}
-
-function commitFiles(repoRoot: string, files: Record<string, string>): void {
+async function commitFiles(repo: GitFixture, files: Record<string, string>): Promise<void> {
   for (const [name, content] of Object.entries(files)) {
-    writeFileSync(path.join(repoRoot, name), content);
+    writeFileSync(path.join(repo.dir, name), content);
   }
-  execFileSync("git", ["add", "."], { cwd: repoRoot, stdio: "pipe" });
-  execFileSync("git", ["commit", "-m", "add test files"], { cwd: repoRoot, stdio: "pipe" });
+  await repo.git(["add", "."]);
+  await repo.git(["commit", "-m", "add test files"]);
 }
 
 async function waitForPathExists(options: {
@@ -123,7 +119,8 @@ test.each(["base checkout", "中文 checkout"])(
 );
 
 test("merges into a local base branch without another worktree", async () => {
-  const cwd = await createRepo();
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
   function git(args: string[]): string {
     return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
   }
@@ -140,9 +137,10 @@ test("merges into a local base branch without another worktree", async () => {
 });
 
 test("returns diff for modified file in git repo", async () => {
-  const cwd = await createRepo();
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
   const testFile = path.join(cwd, "test.txt");
-  commitFiles(cwd, { "test.txt": "original content\n" });
+  await commitFiles(repo, { "test.txt": "original content\n" });
 
   // Modify the file (creates unstaged changes)
   writeFileSync(testFile, "modified content\n");
@@ -156,8 +154,9 @@ test("returns diff for modified file in git repo", async () => {
 }, 60000); // 1 minute timeout
 
 test("returns empty diff when no changes", async () => {
-  const cwd = await createRepo();
-  commitFiles(cwd, { "test.txt": "content\n" });
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await commitFiles(repo, { "test.txt": "content\n" });
 
   const result = await ctx.client.getCheckoutDiff(cwd, { mode: "uncommitted" });
 
@@ -230,8 +229,9 @@ test.skipIf(isPlatform("win32"))(
 ); // 1 minute timeout
 
 test("returns clean state when no uncommitted changes", async () => {
-  const cwd = await createRepo();
-  commitFiles(cwd, { "test.txt": "content\n" });
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await commitFiles(repo, { "test.txt": "content\n" });
 
   // Create agent in the git repo
   const agent = await ctx.client.createAgent({
@@ -281,10 +281,11 @@ test("returns isGit false for non-git directory", async () => {
 }, 60000); // 1 minute timeout
 
 test("runs paseo.json setup asynchronously and reports workspace status", async () => {
-  const repoRoot = await createRepo();
+  const repo = await createGitFixture();
+  const repoRoot = repo.dir;
   const setupCommand =
     'while [ ! -f "$PASEO_WORKTREE_PATH/allow-setup" ]; do sleep 0.05; done; echo "done" > "$PASEO_WORKTREE_PATH/setup-done.txt"';
-  commitFiles(repoRoot, {
+  await commitFiles(repo, {
     "file.txt": "hello\n",
     "paseo.json": JSON.stringify({ worktree: { setup: [setupCommand] } }),
   });
@@ -319,10 +320,11 @@ test("runs paseo.json setup asynchronously and reports workspace status", async 
 
 test("bootstraps configured worktree terminals after setup succeeds", async () => {
   await withShell("/bin/sh", async () => {
-    const repoRoot = await createRepo();
+    const repo = await createGitFixture();
+    const repoRoot = repo.dir;
     const setupCommand =
       'while [ ! -f "$PASEO_WORKTREE_PATH/allow-setup" ]; do sleep 0.05; done; echo "done" > "$PASEO_WORKTREE_PATH/setup-done.txt"; echo "$PASEO_WORKTREE_PORT" > "$PASEO_WORKTREE_PATH/setup-port.txt"';
-    commitFiles(repoRoot, {
+    await commitFiles(repo, {
       "file.txt": "hello\n",
       "paseo.json": JSON.stringify({
         worktree: {
@@ -418,10 +420,11 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
 }, 60000);
 
 test("reports workspace setup failures without deleting the created worktree", async () => {
-  const repoRoot = await createRepo();
+  const repo = await createGitFixture();
+  const repoRoot = repo.dir;
   const setupCommand =
     'echo "started" > "$PASEO_WORKTREE_PATH/setup-start.txt"; sleep 0.1; echo "boom" 1>&2; exit 7';
-  commitFiles(repoRoot, {
+  await commitFiles(repo, {
     "file.txt": "hello\n",
     "paseo.json": JSON.stringify({
       worktree: {
@@ -468,8 +471,9 @@ test("reports workspace setup failures without deleting the created worktree", a
 }, 60000);
 
 test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", async () => {
-  const cwd = await createRepo();
-  commitFiles(cwd, { "test.txt": "content\n" });
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await commitFiles(repo, { "test.txt": "content\n" });
   const projectHash = await deriveWorktreeProjectHash(cwd);
 
   const agent = await ctx.client.createAgent({
@@ -492,9 +496,10 @@ test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", as
 }, 60000);
 
 test("archiving a worktree shuts down terminals and removes its final workspace backing", async () => {
-  const repoRoot = await createRepo();
+  const repo = await createGitFixture();
+  const repoRoot = repo.dir;
   const teardownMarkerPath = path.join(repoRoot, "teardown-marker.txt");
-  commitFiles(repoRoot, {
+  await commitFiles(repo, {
     "file.txt": "hello\n",
     "paseo.json": JSON.stringify({
       worktree: {

@@ -28,12 +28,13 @@ async function seedFeatureCheckout(): Promise<{
   cwd: string;
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
 }> {
-  const { dir: cwd } = await createGitFixture();
-  git(cwd, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
-  git(cwd, ["switch", "--quiet", "-c", "feature"]);
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  await repo.git(["switch", "--quiet", "-c", "feature"]);
   writeFileSync(join(cwd, "feature.txt"), "feature\n");
-  git(cwd, ["add", "feature.txt"]);
-  git(cwd, ["commit", "-m", "feature"]);
+  await repo.git(["add", "feature.txt"]);
+  await repo.git(["commit", "-m", "feature"]);
 
   return {
     cwd,
@@ -66,11 +67,12 @@ async function seedMainCheckout(): Promise<{
   cwd: string;
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
 }> {
-  const { dir: cwd } = await createGitFixture();
-  git(cwd, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
   writeFileSync(join(cwd, "local.txt"), "local\n");
-  git(cwd, ["add", "local.txt"]);
-  git(cwd, ["commit", "-m", "local"]);
+  await repo.git(["add", "local.txt"]);
+  await repo.git(["commit", "-m", "local"]);
 
   return {
     cwd,

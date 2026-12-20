@@ -1,6 +1,6 @@
 import { execFileSync } from "child_process";
 import { mkdirSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { join } from "path";
 import { describe, expect, it } from "vitest";
 import {
   getCommitFileDiff,
@@ -8,7 +8,6 @@ import {
   getCheckoutStatus,
   getCheckoutDiff,
 } from "./checkout-git.js";
-import { createGitFixture } from "../test-utils/git-fixture.js";
 import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 
@@ -68,15 +67,15 @@ function importLinearHistory({
   git(["reset", "--hard", branch], repoDir);
 }
 
-async function initRepoOnMain(): Promise<{ repoDir: string; tempDir: string }> {
-  const { dir: repoDir } = await createGitFixture();
-  // Rewrite the template's commit in one spawn into the base commit these tests describe.
-  writeFileSync(join(repoDir, "README.md"), "base\n");
-  git(
-    ["commit", "--amend", "--all", "--author=Test User <test@test.com>", "-m", "initial"],
-    repoDir,
-  );
-  return { repoDir, tempDir: dirname(repoDir) };
+function initRepoOnMain(): { repoDir: string; tempDir: string } {
+  const tempDir = createTempDirSync("checkout-commits-test-");
+  const repoDir = join(tempDir, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(["init", "-b", "main"], repoDir);
+  git(["config", "user.email", "test@test.com"], repoDir);
+  git(["config", "user.name", "Test User"], repoDir);
+  commitFile(repoDir, "README.md", "base\n", "initial");
+  return { repoDir, tempDir };
 }
 
 function addBareRemote(repoDir: string, tempDir: string): string {
@@ -99,7 +98,7 @@ describe("listCheckoutCommits", () => {
     let repoDir: string;
     try {
       Object.assign(process.env, overrides);
-      ({ repoDir } = await initRepoOnMain());
+      ({ repoDir } = initRepoOnMain());
     } finally {
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
@@ -112,7 +111,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("lists recent commits newest-first with on-remote flags and file stats", async () => {
-    const { repoDir, tempDir } = await initRepoOnMain();
+    const { repoDir, tempDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
     commitFile(repoDir, "foo.txt", "a\nb\nc\n", "Add foo");
 
@@ -150,7 +149,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("shows recent history on the base branch", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     git(["config", "log.showRoot", "false"], repoDir);
     const { baseRef, commits } = await listCheckoutCommits({ cwd: repoDir });
     expect(baseRef).toBeNull();
@@ -162,7 +161,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("keeps recent history when the saved base branch no longer exists", async () => {
-    const { repoDir, tempDir } = await initRepoOnMain();
+    const { repoDir, tempDir } = initRepoOnMain();
     const worktreesRoot = join(tempDir, "worktrees");
     const worktreeDir = join(worktreesRoot, "repo-hash", "feature");
     mkdirSync(join(worktreesRoot, "repo-hash"), { recursive: true });
@@ -181,7 +180,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("marks all commits local-only when there is no remote", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
     commitFile(repoDir, "foo.txt", "a\n", "Add foo");
     commitFile(repoDir, "bar.txt", "b\n", "Add bar");
@@ -194,7 +193,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("recognizes base history on a remote before the feature branch is pushed", async () => {
-    const { repoDir, tempDir } = await initRepoOnMain();
+    const { repoDir, tempDir } = initRepoOnMain();
     addBareRemote(repoDir, tempDir);
     git(["push", "-u", "origin", "main"], repoDir);
     git(["checkout", "-b", "feature"], repoDir);
@@ -209,7 +208,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("keeps local base commits out of workspace history when the local base is ahead", async () => {
-    const { repoDir, tempDir } = await initRepoOnMain();
+    const { repoDir, tempDir } = initRepoOnMain();
     addBareRemote(repoDir, tempDir);
     git(["push", "-u", "origin", "main"], repoDir);
     commitFile(repoDir, "local-base.txt", "base\n", "Local base work");
@@ -226,7 +225,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("shows every workspace commit followed by at most 10 base commits", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     importLinearHistory({
       repoDir,
       branch: "main",
@@ -258,7 +257,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("starts base context at the fork point when the base branch has advanced", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     commitFile(repoDir, "shared.txt", "shared\n", "Shared base");
     git(["checkout", "-b", "feature"], repoDir);
     commitFile(repoDir, "feature.txt", "feature\n", "Feature work");
@@ -276,7 +275,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("limits base-branch history to 10 commits", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     importLinearHistory({
       repoDir,
       branch: "main",
@@ -294,7 +293,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("shows merged branch commits and compares the merge against its first parent", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
     commitFile(repoDir, "feature.txt", "feature\n", "Add feature");
     git(["checkout", "main"], repoDir);
@@ -315,7 +314,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("preserves literal rename arrows in commit file paths", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     const file = "one => two.txt";
     const nestedFile = "{old => new}.txt";
     const paths = [file, `reports/${nestedFile}`];
@@ -353,7 +352,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("lists signed commits when Git is configured to show signatures", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     git(["config", "log.showSignature", "true"], repoDir);
     git(
       ["config", "gpg.ssh.allowedSignersFile", join(repoDir, "missing-allowed-signers")],
@@ -389,7 +388,7 @@ describe("listCheckoutCommits", () => {
   });
 
   it("classifies renamed files with status renamed and correct destination path", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
     commitFile(repoDir, "original.txt", "content\n", "Add original");
     git(["mv", "original.txt", "renamed.txt"], repoDir);
@@ -413,7 +412,7 @@ describe("listCheckoutCommits", () => {
   ])(
     "opens a file moved up out of a directory $label",
     async ({ content, additions, deletions }) => {
-      const { repoDir } = await initRepoOnMain();
+      const { repoDir } = initRepoOnMain();
       git(["checkout", "-b", "feature"], repoDir);
       mkdirSync(join(repoDir, "src", "nested"), { recursive: true });
       commitFile(repoDir, "src/nested/a.txt", "one\ntwo\nthree\nfour\nfive\n", "Add nested file");
@@ -447,7 +446,7 @@ describe("listCheckoutCommits", () => {
   );
 
   it("derives status for modified and deleted files", async () => {
-    const { repoDir } = await initRepoOnMain();
+    const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
     commitFile(repoDir, "README.md", "base\nmore\n", "Edit readme");
     git(["rm", "README.md"], repoDir);
@@ -465,7 +464,7 @@ describe("listCheckoutCommits", () => {
 });
 
 it("compares tag-based worktrees in status, history and legacy diff modes", async () => {
-  const { repoDir: mainRepoDir, tempDir } = await initRepoOnMain();
+  const { repoDir: mainRepoDir, tempDir } = initRepoOnMain();
   const worktreesRoot = join(tempDir, "worktrees");
   const repoDir = join(worktreesRoot, "repo-hash", "tag-feature");
   mkdirSync(join(worktreesRoot, "repo-hash"), { recursive: true });

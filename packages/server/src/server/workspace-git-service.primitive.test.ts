@@ -2327,13 +2327,14 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   });
 
   test("getCheckoutDiff returns real staged and unstaged changes from a temp git repo", async () => {
-    const { dir: repoDir } = await createGitFixture();
+    const repo = await createGitFixture();
+    const repoDir = repo.dir;
     writeFileSync(join(repoDir, "tracked.txt"), "before\n");
-    execFileSync("git", ["add", "tracked.txt"], { cwd: repoDir, stdio: "pipe" });
-    execFileSync("git", ["commit", "-m", "add tracked file"], { cwd: repoDir, stdio: "pipe" });
+    await repo.git(["add", "tracked.txt"]);
+    await repo.git(["commit", "-m", "add tracked file"]);
     writeFileSync(join(repoDir, "tracked.txt"), "before\nafter\n");
     writeFileSync(join(repoDir, "staged.txt"), "staged\n");
-    execFileSync("git", ["add", "staged.txt"], { cwd: repoDir, stdio: "pipe" });
+    await repo.git(["add", "staged.txt"]);
 
     const service = createService({
       getCheckoutDiff: getCheckoutDiffUncached as never,

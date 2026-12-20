@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   getCheckoutIdentity,
@@ -9,6 +9,7 @@ import {
   resolveWorktreeRelativeCwd,
 } from "./checkout-git.js";
 import { createGitFixture } from "../test-utils/git-fixture.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { CheckoutReadSession } from "./checkout-read-session.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 import { createWorktree } from "./worktree.js";
@@ -26,18 +27,19 @@ describe("getCheckoutIdentity", () => {
   let plainDir: string;
 
   beforeEach(async () => {
-    repoDir = (await createGitFixture()).dir;
-    tempDir = dirname(repoDir);
+    const repo = await createGitFixture();
+    repoDir = repo.dir;
+    tempDir = createTempDirSync("checkout-git-identity-");
     paseoHome = join(tempDir, "paseo-home");
     linkedDir = join(tempDir, "linked");
     plainDir = join(tempDir, "plain");
     mkdirSync(paseoHome);
     mkdirSync(plainDir);
     writeFileSync(join(repoDir, "tracked.txt"), "tracked\n");
-    git(repoDir, "add", ".");
-    git(repoDir, "commit", "-m", "initial");
-    git(repoDir, "remote", "add", "origin", "https://github.com/acme/widgets.git");
-    git(repoDir, "worktree", "add", "-b", "feature", linkedDir);
+    await repo.git(["add", "."]);
+    await repo.git(["commit", "-m", "initial"]);
+    await repo.git(["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    await repo.git(["worktree", "add", "-b", "feature", linkedDir]);
   });
 
   it("reports the same identity as the full status for a checkout, linked and Paseo worktrees and a plain folder", async () => {

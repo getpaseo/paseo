@@ -8,13 +8,14 @@ import { createGitFixture } from "../test-utils/git-fixture.js";
 import { getCheckoutDiff } from "./checkout-git.js";
 
 async function createRepoWithTrackedChanges(fileCount: number): Promise<string> {
-  const { dir: repoDir } = await createGitFixture();
+  const repo = await createGitFixture();
+  const repoDir = repo.dir;
 
   for (let i = 0; i < fileCount; i += 1) {
     writeFileSync(join(repoDir, `file-${i}.txt`), `before-${i}\n`);
   }
-  execFileSync("git", ["add", "."], { cwd: repoDir });
-  execFileSync("git", ["commit", "-m", "add tracked files"], { cwd: repoDir });
+  await repo.git(["add", "."]);
+  await repo.git(["commit", "-m", "add tracked files"]);
 
   for (let i = 0; i < fileCount; i += 1) {
     writeFileSync(join(repoDir, `file-${i}.txt`), `after-${i}\n`);

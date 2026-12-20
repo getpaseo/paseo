@@ -45,7 +45,6 @@ import {
   assertWorkspaceAutomationAllowedForWorkspace,
   WorkspaceAutomationBlockedError,
 } from "./workspace-automation-gate.js";
-import { createGitFixture } from "../test-utils/git-fixture.js";
 import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 
 interface LegacyCreateWorktreeTestOptions {
@@ -418,7 +417,7 @@ describe("handlePaseoWorktreeListRequest", () => {
 
 describe("create-agent worktree setup boundary", () => {
   test("blocked worktrees keep their workspace but skip setup and automatic terminals", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const setupMarker = path.join(tempDir, "setup-ran");
     const emitted: SessionOutboundMessage[] = [];
@@ -470,7 +469,7 @@ describe("create-agent worktree setup boundary", () => {
   });
 
   test("blocks automatic setup when checking out or branching off a retained fork PR branch", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const setupMarker = path.join(tempDir, "setup-ran.txt");
     const setupScript = `node -e "require('fs').appendFileSync('${setupMarker.replace(/\\/g, "\\\\")}', process.cwd() + '\\n')"`;
@@ -741,23 +740,27 @@ function createArchiveWorkspaceRecordMutator(
   };
 }
 
-async function createGitRepo(options?: { paseoConfig?: Record<string, unknown> }) {
-  const { dir: repoDir } = await createGitFixture();
+function createGitRepo(options?: { paseoConfig?: Record<string, unknown> }) {
+  const tempDir = createTempDirSync("worktree-session-test-");
+  const repoDir = path.join(tempDir, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
   writeFileSync(path.join(repoDir, "README.md"), "hello\n");
   if (options?.paseoConfig) {
     writeFileSync(path.join(repoDir, "paseo.json"), JSON.stringify(options.paseoConfig, null, 2));
-    execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
   }
-  // Rewrite the template's commit in one spawn into the base commit these tests describe.
-  execFileSync("git", ["commit", "--amend", "--all", "-m", "initial"], {
+  execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
     cwd: repoDir,
     stdio: "pipe",
   });
-  return { tempDir: path.dirname(repoDir), repoDir };
+  return { tempDir, repoDir };
 }
 
-async function createGitHubPrRemoteRepo() {
-  const { tempDir, repoDir } = await createGitRepo();
+function createGitHubPrRemoteRepo() {
+  const { tempDir, repoDir } = createGitRepo();
   const featureBranch = "feature/review-pr";
   execFileSync("git", ["checkout", "-b", featureBranch], { cwd: repoDir, stdio: "pipe" });
   writeFileSync(path.join(repoDir, "README.md"), "review branch\n");
@@ -898,7 +901,7 @@ describe("runWorktreeSetupInBackground", () => {
   });
 
   test("emits running then completed snapshots for no-setup workspaces without auto-starting scripts", async () => {
-    const { tempDir, repoDir } = await createGitRepo({
+    const { tempDir, repoDir } = createGitRepo({
       paseoConfig: {
         scripts: {
           web: {
@@ -995,7 +998,7 @@ describe("runWorktreeSetupInBackground", () => {
   });
 
   test("keeps the workspace available and emits a failed snapshot when setup cannot start", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
 
     writeFileSync(path.join(repoDir, "paseo.json"), "{ invalid json\n");
     execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
@@ -1070,7 +1073,7 @@ describe("runWorktreeSetupInBackground", () => {
   test.skipIf(isPlatform("win32"))(
     "emits running setup snapshots before completed for real setup commands",
     async () => {
-      const { tempDir, repoDir } = await createGitRepo({
+      const { tempDir, repoDir } = createGitRepo({
         paseoConfig: {
           worktree: {
             setup: ["sh -c \"printf 'phase-one\\\\n'; sleep 0.1; printf 'phase-two\\\\n'\""],
@@ -1186,7 +1189,7 @@ describe("runWorktreeSetupInBackground", () => {
   );
 
   test("emits completed when reusing an existing worktree without bootstrapping or auto-starting scripts", async () => {
-    const { tempDir, repoDir } = await createGitRepo({
+    const { tempDir, repoDir } = createGitRepo({
       paseoConfig: {
         worktree: {
           setup: ["printf 'ran' > setup-ran.txt"],
@@ -1277,7 +1280,7 @@ describe("runWorktreeSetupInBackground", () => {
   });
 
   test("keeps setup completed without attempting script launch afterward", async () => {
-    const { tempDir, repoDir } = await createGitRepo({
+    const { tempDir, repoDir } = createGitRepo({
       paseoConfig: {
         scripts: {
           web: {
@@ -1360,7 +1363,7 @@ describe("runWorktreeSetupInBackground", () => {
   });
 
   test("does not auto-start scripts in socket mode", async () => {
-    const { tempDir, repoDir } = await createGitRepo({
+    const { tempDir, repoDir } = createGitRepo({
       paseoConfig: {
         scripts: {
           web: {
@@ -1613,7 +1616,7 @@ describe("runWorktreeSetupInBackground", () => {
 
 describe("handleCreatePaseoWorktreeRequest", () => {
   test("checks out the GitHub PR branch when githubPrNumber is supplied", async () => {
-    const { tempDir, repoDir } = await createGitHubPrRemoteRepo();
+    const { tempDir, repoDir } = createGitHubPrRemoteRepo();
 
     const emitted: SessionOutboundMessage[] = [];
     const logger = createLogger();
@@ -1670,7 +1673,7 @@ describe("handleCreatePaseoWorktreeRequest", () => {
 
 describe("handleCreatePaseoWorktreeRequest", () => {
   test("registers a pending workspace and emits a successful create response", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const emitted: SessionOutboundMessage[] = [];
     const events: string[] = [];
@@ -1727,7 +1730,7 @@ describe("handleCreatePaseoWorktreeRequest", () => {
   });
 
   test("creates the worktree before emitting the response", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const emitted: SessionOutboundMessage[] = [];
     const backgroundWork = vi.fn(async () => {});
@@ -1807,7 +1810,7 @@ describe("handleCreatePaseoWorktreeRequest", () => {
   });
 
   test("emits a machine-readable error code for invalid worktree intent", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const emitted: SessionOutboundMessage[] = [];
 
@@ -1841,7 +1844,7 @@ describe("handleCreatePaseoWorktreeRequest", () => {
   });
 
   test("emits a machine-readable error code for unknown checkout branches", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const emitted: SessionOutboundMessage[] = [];
 
@@ -1878,7 +1881,7 @@ describe("handleCreatePaseoWorktreeRequest", () => {
 
 describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
   test("archives every active workspace on the directory and removes it", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
 
     const paseoHome = path.join(tempDir, ".paseo");
     const created = await createLegacyWorktreeForTest({
@@ -1956,7 +1959,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
   });
 
   test("default scope archives a single workspace record and removes the directory on last reference", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
 
     const paseoHome = path.join(tempDir, ".paseo");
     const created = await createLegacyWorktreeForTest({
@@ -2032,7 +2035,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
   });
 
   test("default scope keeps the directory when a sibling workspace still references it", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
 
     const paseoHome = path.join(tempDir, ".paseo");
     const created = await createLegacyWorktreeForTest({
@@ -2111,7 +2114,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
   });
 
   test("ignores deleteWorktreeFromDisk:true and derives directory removal from remaining references", async () => {
-    const { tempDir, repoDir } = await createGitRepo();
+    const { tempDir, repoDir } = createGitRepo();
 
     const paseoHome = path.join(tempDir, ".paseo");
     const created = await createLegacyWorktreeForTest({
