@@ -377,12 +377,9 @@ import {
 } from "./workspace-archive-operations.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
-  normalizeScopePath,
   SessionAuthorization,
   type DaemonPermission,
-  type ProjectScopeTarget,
   type SessionScope,
-  type WorkspaceScopeTarget,
 } from "./authorization/index.js";
 import {
   allowsCreationSnapshot,
@@ -994,8 +991,6 @@ export class Session {
   private readonly clientId: string;
   private readonly pluginId: string | undefined;
   private readonly authorization: SessionAuthorization;
-  private readonly scopeProjects = new Map<string, ProjectScopeTarget>();
-  private readonly scopeWorkspaces = new Map<string, WorkspaceScopeTarget>();
   private readonly scopeResolver: SessionScopeResolver;
   private readonly accessService: SessionOptions["accessService"];
   private readonly getAccessCallerContext: SessionOptions["getAccessCallerContext"];
@@ -3229,7 +3224,7 @@ export class Session {
         return;
       }
       if (this.authorization.hasScope()) {
-        await this.refreshScopeIndex();
+        await this.scopeResolver.refresh();
         const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
         if (!scopeCheck.allowed) {
           this.emitAccessDenied({
@@ -3344,8 +3339,8 @@ export class Session {
     // Mutate scope synchronously before the first await so in-flight checks observe it immediately.
     this.authorization.replaceScope(scope);
     this.projectIcons.clear();
-    if (this.authorization.hasProjectOrWorkspaceConstraint()) {
-      await this.refreshScopeIndex();
+    if (this.authorization.hasScope()) {
+      await this.scopeResolver.refresh();
     }
     await this.delivery.releaseDisallowed({
       onRevoke: (owner) => this.emitRevokedSubscription(owner),
@@ -3355,7 +3350,7 @@ export class Session {
   private emitRevokedSubscription(owner: {
     family: string;
     responseId: string;
-    emitTerminal: (message: SessionOutboundMessage) => void;
+    emitTerminal: (message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>) => void;
   }): void {
     if (owner.family === "plugin-rpc") {
       owner.emitTerminal({
@@ -3373,42 +3368,25 @@ export class Session {
   }
 
   private createScopeResolver(): SessionScopeResolver {
-    const bestMatchByPath = <T>(
-      items: Iterable<T>,
-      getPath: (item: T) => string | null | undefined,
-      candidatePath: string,
-    ): T | undefined => {
-      const normalizedCandidate = normalizeScopePath(candidatePath);
-      let best: T | undefined;
-      let bestLen = -1;
-      for (const item of items) {
-        const raw = getPath(item);
-        if (!raw) continue;
-        const normalizedRoot = normalizeScopePath(raw);
-        if (
-          isPathInsideRoot(normalizedRoot, normalizedCandidate) &&
-          normalizedRoot.length > bestLen
-        ) {
-          best = item;
-          bestLen = normalizedRoot.length;
-        }
-      }
-      return best;
-    };
     return createSessionScopeResolver({
       authorization: this.authorization,
-      getProject: (projectId) => this.scopeProjects.get(projectId),
-      getProjectForPath: (candidatePath) =>
-        bestMatchByPath(this.scopeProjects.values(), (project) => project.path, candidatePath),
-      getWorkspace: (workspaceId) => {
-        const cached = this.scopeWorkspaces.get(workspaceId);
-        if (cached) return cached;
+      listProjects: async () =>
+        (await this.projectRegistry.list()).map((project) => ({
+          id: project.projectId,
+          path: project.rootPath,
+        })),
+      listWorkspaces: async () =>
+        (await this.workspaceRegistry.listAll()).map((ws) => ({
+          id: ws.workspaceId,
+          projectId: ws.projectId,
+          cwd: ws.cwd,
+        })),
+      peekWorkspaceSync: (workspaceId) => {
         const live = this.workspaceRegistry.peekSync?.(workspaceId);
-        if (!live) return undefined;
-        return { id: live.workspaceId, projectId: live.projectId, cwd: live.cwd };
+        return live
+          ? { id: live.workspaceId, projectId: live.projectId, cwd: live.cwd }
+          : undefined;
       },
-      getWorkspaceForPath: (candidatePath) =>
-        bestMatchByPath(this.scopeWorkspaces.values(), (workspace) => workspace.cwd, candidatePath),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
         return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
@@ -3441,34 +3419,7 @@ export class Session {
         return terminal ? { workspaceId: terminal.workspaceId, cwd: terminal.cwd } : undefined;
       },
       getScheduleTarget: (scheduleId) => this.scheduleSession.inspectScheduleTarget(scheduleId),
-      listWorkspaceIdsForProject: (projectId) => {
-        const ids: string[] = [];
-        for (const ws of this.scopeWorkspaces.values()) {
-          if (ws.projectId === projectId) ids.push(ws.id);
-        }
-        return ids;
-      },
     });
-  }
-
-  private async refreshScopeIndex(): Promise<void> {
-    if (!this.authorization.hasProjectOrWorkspaceConstraint()) return;
-    const [projects, workspaces] = await Promise.all([
-      this.projectRegistry.list(),
-      this.workspaceRegistry.listAll(),
-    ]);
-    this.scopeProjects.clear();
-    for (const project of projects) {
-      this.scopeProjects.set(project.projectId, { id: project.projectId, path: project.rootPath });
-    }
-    this.scopeWorkspaces.clear();
-    for (const ws of workspaces) {
-      this.scopeWorkspaces.set(ws.workspaceId, {
-        id: ws.workspaceId,
-        projectId: ws.projectId,
-        cwd: ws.cwd,
-      });
-    }
   }
 
   private isTerminalInScope(terminal: { workspaceId?: string; cwd?: string }): boolean {
@@ -11321,23 +11272,22 @@ export class Session {
       ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
       : this.supports(CLIENT_CAPS.projectlessWorkspaces);
     const allowsArchived = (item: { workspaceId: string; projectId: string | null }): boolean =>
-      !this.authorization.hasScope() ||
-      this.scopeResolver.allowsWorkspace({
-        id: item.workspaceId,
-        projectId: item.projectId,
-        cwd: this.scopeResolver.getWorkspace(item.workspaceId)?.cwd,
-      });
-    const projectDelta = (delta: {
-      upserts: Array<{ seq: number; value: { workspaceId: string; projectId: string | null } }>;
-      removals: Array<{ id: string; seq: number }>;
-      meta?: unknown;
-    }) => {
-      const upserts = delta.upserts.filter((entry) => allowsArchived(entry.value));
-      const removals = delta.removals.filter(
+      this.scopeResolver.allowsArchivedWorkspace(item);
+    const projectDelta = <
+      TDelta extends {
+        upserts: Array<{ seq: number; value: { workspaceId: string; projectId: string | null } }>;
+        removals: Array<{ id: string; seq: number }>;
+        meta?: unknown;
+      },
+    >(
+      delta: TDelta,
+    ): TDelta => ({
+      ...delta,
+      upserts: delta.upserts.filter((entry) => allowsArchived(entry.value)),
+      removals: delta.removals.filter(
         (entry) => !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(entry.id),
-      );
-      return { ...delta, upserts, removals };
-    };
+      ),
+    });
     return handleSyncRequest({
       resource: ArchivedWorkspaceHead,
       // A client that cannot show a projectless workspace reads a head that never holds one.
@@ -11360,7 +11310,7 @@ export class Session {
             },
           };
         }
-        return { ...result, delta: projectDelta(result.delta) as typeof result.delta };
+        return { ...result, delta: projectDelta(result.delta) };
       },
       projectLive: (delta) => {
         if (!this.authorization.hasScope()) return delta;
@@ -11372,7 +11322,7 @@ export class Session {
         ) {
           return null;
         }
-        return filtered as typeof delta;
+        return filtered;
       },
     });
   }
@@ -12486,7 +12436,8 @@ export class Session {
           !this.wantsEvent(event, source)
         )
           continue;
-        this.onMessageToSource(source, this.messageForClient(message, source));
+        const projected = this.projectOutboundForSource(message, source);
+        if (projected) this.onMessageToSource(source, projected);
       }
       return;
     }
@@ -12495,7 +12446,8 @@ export class Session {
       !(isProjectlessAgent && !this.supports(CLIENT_CAPS.projectlessWorkspaces)) &&
       this.wantsEvent(event)
     ) {
-      this.onMessage(message);
+      const projected = this.projectOutboundForSource(message);
+      if (projected) this.onMessage(projected);
     }
   }
 
@@ -12555,9 +12507,29 @@ export class Session {
     }
     if (this.delivery.reply(msg)) return;
     if (this.emitSubscribedEvent(msg)) return;
-    const projected = this.projectOutboundForSource(msg);
-    if (!projected) return;
-    msg = projected;
+    if (this.authorization.hasScope()) {
+      const filtered = filterOutboundScope(msg, this.scopeResolver);
+      if (!filtered) return;
+      msg = filtered;
+    }
+    if (msg.type === "workspace_setup_status_response") {
+      if (this.clientSources.size > 0 && this.onMessageToSource) {
+        if (this.sessionLogger.isLevelEnabled?.("trace")) {
+          this.sessionLogger.trace(
+            {
+              messageType: msg.type,
+              payloadBytes: JSON.stringify(msg).length,
+            },
+            "agent.session.outbound",
+          );
+        }
+        for (const [source] of this.clientSources) {
+          this.onMessageToSource(source, this.messageForClient(msg, source));
+        }
+        return;
+      }
+    }
+    msg = this.messageForClient(msg);
     // JSON.stringify(msg) is only computed when trace is enabled — it runs for
     // every outbound message otherwise, and trace is disabled by default.
     // Optional-chained because test logger stubs don't implement isLevelEnabled.
@@ -12569,15 +12541,6 @@ export class Session {
         },
         "agent.session.outbound",
       );
-    }
-    if (msg.type === "workspace_setup_status_response") {
-      if (this.clientSources.size > 0 && this.onMessageToSource) {
-        for (const [source] of this.clientSources) {
-          const sourceMessage = this.projectOutboundForSource(msg, source);
-          if (sourceMessage) this.onMessageToSource(source, sourceMessage);
-        }
-        return;
-      }
     }
     this.onMessage(msg);
   }

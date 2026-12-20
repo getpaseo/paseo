@@ -250,6 +250,9 @@ export default function contribute(server: PluginServerContext) {
       archivedA.workspace.id,
     ]);
 
+    // Path-only session can resolve visible project IDs for project.icon.get.
+    expect((await alice.getProjectIcon(projectAId)).error).toBeNull();
+
     // Direct denials via typed DaemonClient calls.
     await expectAccessDenied(alice.renameProject(projectBId, "Hacked"), "project.rename B");
     await expectAccessDenied(alice.fetchWorkspace(wsB.workspace.id), "fetch_workspace B");
@@ -286,6 +289,10 @@ export default function contribute(server: PluginServerContext) {
     await expectAccessDenied(
       alice.resumeAgent({ provider: "claude", sessionId: "foreign-session" }, { cwd: dirB }),
       "resume_agent overrides.cwd B",
+    );
+    await expectAccessDenied(
+      alice.resumeAgent({ provider: "claude", sessionId: "unimported-handle" }, { cwd: dirA }),
+      "resume_agent unknown handle with in-scope overrides.cwd",
     );
     await expectAccessDenied(
       alice.createAgent({
@@ -336,9 +343,22 @@ export default function contribute(server: PluginServerContext) {
       }),
       "schedule/create B",
     );
-    const dirSuggestions = await alice.getDirectorySuggestions({ query: "secret" });
-    expect(dirSuggestions.directories.filter((d) => d.includes("dirB"))).toEqual([]);
-    expect(dirSuggestions.entries.filter((e) => e.path.includes("dirB"))).toEqual([]);
+    // Owner receives real HOME directories with omitted cwd; Alice gets zero out-of-scope rows.
+    const ownerHomeSuggestions = await owner.getDirectorySuggestions({
+      query: "d",
+      includeDirectories: true,
+    });
+    expect(ownerHomeSuggestions.directories.length).toBeGreaterThan(0);
+    const aliceHomeSuggestions = await alice.getDirectorySuggestions({
+      query: "d",
+      includeDirectories: true,
+    });
+    expect(aliceHomeSuggestions.directories).toEqual([]);
+    expect(aliceHomeSuggestions.entries).toEqual([]);
+    await expectAccessDenied(
+      alice.getDirectorySuggestions({ query: "secret", cwd: dirB }),
+      "directory_suggestions cwd dirB",
+    );
     const creationKey = "owner-only-creation-key";
     await owner.createWorkspace({
       source: { kind: "directory", path: dirB, projectId: projectBId },
@@ -402,6 +422,60 @@ export default function contribute(server: PluginServerContext) {
     unsubAliceWs();
     await Promise.all([ownerWsSub.release(), aliceWsSub.release()]);
     expect(aliceSawB).toEqual([]);
+
+    // Legacy client (without explicitEventSubscriptions) also receives ONLY in-scope project.update.
+    const legacyAliceWs = new WebSocket(wsUrl);
+    const legacyFrames: string[] = [];
+    legacyAliceWs.on("message", (raw) => {
+      legacyFrames.push(raw.toString());
+    });
+    await new Promise<void>((resolve, reject) => {
+      legacyAliceWs.once("open", resolve);
+      legacyAliceWs.once("error", reject);
+    });
+    legacyAliceWs.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "clid_scope_alice_legacy",
+        clientType: "browser",
+        protocolVersion: 1,
+        appVersion: VERSION,
+        auth: { kind: "plugin", payload: { token: "alice" } },
+        capabilities: { project_updates: true },
+      }),
+    );
+    await waitForCondition(
+      () => legacyFrames,
+      (frames) => frames.some((f) => f.includes("server_info")),
+    );
+    const ownerProjectUpdates: string[] = [];
+    const ownerProjSub = owner.observeEvents(["project.update"]);
+    const unsubOwnerProj = owner.on("project.update", (msg) => {
+      if (msg.payload.kind === "upsert") {
+        ownerProjectUpdates.push(
+          `${msg.payload.project.projectId}:${msg.payload.project.projectCustomName ?? ""}`,
+        );
+      }
+    });
+    await ownerProjSub.ready;
+    await owner.renameProject(projectBId, "Secret B Renamed");
+    await owner.renameProject(projectAId, "Public A Renamed");
+    await waitForCondition(
+      () => ownerProjectUpdates,
+      (seen) =>
+        seen.includes(`${projectBId}:Secret B Renamed`) &&
+        seen.includes(`${projectAId}:Public A Renamed`),
+    );
+    await waitForCondition(
+      () => legacyFrames,
+      (frames) => frames.some((f) => f.includes("Public A Renamed")),
+    );
+    unsubOwnerProj();
+    await ownerProjSub.release();
+    legacyAliceWs.close();
+    expect(
+      legacyFrames.filter((f) => f.includes(projectBId) || f.includes("Secret B Renamed")),
+    ).toEqual([]);
 
     // HTTP download token works while in scope, then fails with 403 after live setScope narrows it out.
     const token1 = await alice.requestDownloadToken(dirA, "hello.txt");

@@ -675,8 +675,6 @@ interface SessionConnectionBase {
   pluginPermissionCeiling?: readonly DaemonPermission[];
   /** Plugin-imposed scope retained monotonically across reconnect resumes. */
   pluginSessionScope?: SessionScope;
-  /** Active in-memory session scope enforced by `SessionAuthorization`. */
-  sessionScope?: SessionScope;
   expiresAt?: number;
   expiryTimer?: ReturnType<typeof setTimeout> | null;
   sessionMetadata?: Record<string, JsonValue>;
@@ -2927,8 +2925,7 @@ export class VoiceAssistantWebSocketServer {
       intersectPermissions(admission.permissions, connection.permissionCeiling),
     );
     connection.pluginSessionScope = isCallerScopedPlugin ? undefined : admission.scope;
-    connection.sessionScope = isCallerScopedPlugin ? pluginRegistration.scope : admission.scope;
-    connection.session.setScope(connection.sessionScope);
+    connection.session.setScope(isCallerScopedPlugin ? pluginRegistration.scope : admission.scope);
     this.scheduleSessionExpiry(connection);
   }
 
@@ -3494,18 +3491,16 @@ export class VoiceAssistantWebSocketServer {
       existing.pluginPermissionCeiling,
     );
     existing.pluginSessionScope = merged.scope;
-    existing.sessionScope = merged.scope;
     existing.expiresAt = merged.expiresAt;
     existing.sessionMetadata = merged.sessionMetadata;
     existing.session.setPermissions(
       intersectPermissions(admission.permissions, existing.permissionCeiling),
     );
-    existing.session.setScope(existing.sessionScope);
+    existing.session.setScope(merged.scope);
     const parentId = existing.session.getSessionId();
     for (const candidate of this.snapshotSessionConnections()) {
       if (isScopedPluginConnectionOf(candidate, parentId)) {
-        candidate.sessionScope = existing.sessionScope;
-        candidate.session.setScope(existing.sessionScope);
+        candidate.session.setScope(merged.scope);
       }
     }
     this.scheduleSessionExpiry(existing);
@@ -4228,7 +4223,7 @@ export class VoiceAssistantWebSocketServer {
         provenDevice: connection.provenDevice,
         authMethod: connection.authMethod,
         permissionCeiling: connection.permissionCeiling,
-        scope: connection.sessionScope,
+        scope: connection.session.getScope(),
         parentSessionId: connection.session.getSessionId(),
         transport,
       },
@@ -4417,8 +4412,9 @@ export class VoiceAssistantWebSocketServer {
     );
     const normalized = toWireSessionScope(scope ?? undefined);
     for (const connection of matched) {
-      connection.pluginSessionScope = normalized ?? undefined;
-      connection.sessionScope = normalized ?? undefined;
+      if (!isScopedPluginConnectionOf(connection, sessionId)) {
+        connection.pluginSessionScope = normalized ?? undefined;
+      }
     }
     await Promise.all(matched.map((connection) => connection.session.applyScope(normalized)));
     return { sessionId, updated: matched.length > 0, scope: normalized };
@@ -5045,7 +5041,7 @@ export class VoiceAssistantWebSocketServer {
     if (caller.parentSessionId) {
       for (const connection of this.snapshotSessionConnections()) {
         if (connection.session.getSessionId() === caller.parentSessionId) {
-          return connection.sessionScope;
+          return connection.session.getScope();
         }
       }
     }

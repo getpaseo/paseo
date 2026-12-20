@@ -10,6 +10,7 @@ import {
   isPathWithinScopePrefix,
   normalizeScopePath,
   normalizeSessionScope,
+  normalizedScopeToWire,
   scopeAllowsLocation,
   scopeAllowsPath,
   scopeAllowsProject,
@@ -175,7 +176,6 @@ export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller):
 
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
-  private scope: SessionScope | undefined;
   private normalizedScope: NormalizedSessionScope | undefined;
 
   constructor(permissions: readonly DaemonPermission[], scope?: SessionScope) {
@@ -203,12 +203,11 @@ export class SessionAuthorization {
   }
 
   replaceScope(scope: SessionScope | null | undefined): void {
-    this.scope = toWireSessionScope(scope ?? undefined) ?? undefined;
-    this.normalizedScope = normalizeSessionScope(this.scope);
+    this.normalizedScope = normalizeSessionScope(scope);
   }
 
   getScope(): SessionScope | undefined {
-    return this.scope ? (toWireSessionScope(this.scope) ?? undefined) : undefined;
+    return normalizedScopeToWire(this.normalizedScope) ?? undefined;
   }
 
   hasScope(): boolean {

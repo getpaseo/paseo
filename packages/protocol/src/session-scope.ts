@@ -13,8 +13,6 @@ export const SessionScopeSchema = z.object({
   pathPrefixes: z.array(z.string().min(1)).optional(),
 });
 
-export interface SessionScope {
-  readonly projectIds?: readonly string[];
-  readonly workspaceIds?: readonly string[];
-  readonly pathPrefixes?: readonly string[];
-}
+export type SessionScope = {
+  readonly [K in keyof z.infer<typeof SessionScopeSchema>]?: readonly string[];
+};

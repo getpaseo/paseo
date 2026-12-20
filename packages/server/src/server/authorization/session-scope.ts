@@ -1,5 +1,6 @@
 import nodePath from "node:path";
-import type { SessionScope } from "@getpaseo/protocol/session-scope";
+import type { z } from "zod";
+import type { SessionScope, SessionScopeSchema } from "@getpaseo/protocol/session-scope";
 import {
   expandTilde,
   isPathInsideRoot,
@@ -36,11 +37,7 @@ export interface ScopedLocationTarget {
   readonly cwd?: string | null;
 }
 
-export interface WireSessionScope {
-  projectIds?: string[];
-  workspaceIds?: string[];
-  pathPrefixes?: string[];
-}
+export type WireSessionScope = z.infer<typeof SessionScopeSchema>;
 
 /**
  * Canonicalizes a scope prefix or candidate path for boundary-aware containment checks.
@@ -153,6 +150,18 @@ export function intersectSessionScopes(
 /** Returns a plain wire-safe copy of a `SessionScope`, or null when unrestricted. */
 export function toWireSessionScope(scope: SessionScope | undefined): WireSessionScope | null {
   return scope === undefined ? null : cloneScope(scope);
+}
+
+/** Returns a wire-safe copy of an already-normalized scope without re-canonicalizing prefixes. */
+export function normalizedScopeToWire(
+  scope: NormalizedSessionScope | undefined,
+): WireSessionScope | null {
+  if (!scope) return null;
+  return {
+    ...(scope.projectIds !== undefined ? { projectIds: [...scope.projectIds] } : {}),
+    ...(scope.workspaceIds !== undefined ? { workspaceIds: [...scope.workspaceIds] } : {}),
+    ...(scope.pathPrefixes !== undefined ? { pathPrefixes: [...scope.pathPrefixes] } : {}),
+  };
 }
 
 /** Compiles a `SessionScope` into normalized lookup structures for hot-path enforcement. */

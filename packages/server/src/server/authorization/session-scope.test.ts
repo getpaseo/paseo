@@ -9,6 +9,11 @@ import {
   SessionAuthorization,
 } from "./index.js";
 import { runAccessAdmission } from "../plugins/access-policy.js";
+import {
+  checkInboundScope,
+  createSessionScopeResolver,
+  filterOutboundScope,
+} from "../session/session-scope-guard.js";
 
 async function makeTempRoot(prefix: string): Promise<string> {
   return createTempDir(prefix);
@@ -41,44 +46,49 @@ describe("SessionScope path normalization and matching", () => {
 
     const authB = new SessionAuthorization(["workspace.read"], { pathPrefixes: [dirB] });
     expect(authB.allowsPath(path.join(link, "secret.txt"))).toBe(true);
+    const expectedNormalized = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
     expect(isPathWithinScopePrefix(dirA, path.join(dirA, "sub"))).toBe(true);
-    expect(normalizeScopePath("/")).toBe(
-      process.platform === "win32" ? normalizeScopePath("/") : "/",
-    );
+    expect(normalizeScopePath("/")).toBe(expectedNormalized(path.parse(path.resolve("/")).root));
   });
 });
 
 describe("intersectSessionScopes", () => {
   test("narrows monotonically across dimensions and fails closed on disjoint sets", () => {
+    const expectedNormalized = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const repo = path.resolve(path.sep, "repo");
+    const repoSub = path.join(repo, "sub");
+    const repoA = path.join(repo, "a");
+    const repoAB = path.join(repo, "ab");
+    const repoB = path.join(repo, "b");
     expect(intersectSessionScopes(undefined, undefined)).toBeUndefined();
     expect(intersectSessionScopes(undefined, { projectIds: ["p1"] })).toEqual({
       projectIds: ["p1"],
     });
     expect(
       intersectSessionScopes(
-        { projectIds: ["p1", "p2"], workspaceIds: ["w1", "w2"], pathPrefixes: ["/repo"] },
-        { projectIds: ["p2", "p3"], workspaceIds: ["w2"], pathPrefixes: ["/repo/sub"] },
+        { projectIds: ["p1", "p2"], workspaceIds: ["w1", "w2"], pathPrefixes: [repo] },
+        { projectIds: ["p2", "p3"], workspaceIds: ["w2"], pathPrefixes: [repoSub] },
       ),
     ).toEqual({
       projectIds: ["p2"],
       workspaceIds: ["w2"],
-      pathPrefixes: ["/repo/sub"],
+      pathPrefixes: [expectedNormalized(repoSub)],
     });
     // Commutative path intersection
-    expect(
-      intersectSessionScopes({ pathPrefixes: ["/repo/sub"] }, { pathPrefixes: ["/repo"] }),
-    ).toEqual({ pathPrefixes: ["/repo/sub"] });
+    expect(intersectSessionScopes({ pathPrefixes: [repoSub] }, { pathPrefixes: [repo] })).toEqual({
+      pathPrefixes: [expectedNormalized(repoSub)],
+    });
     // Disjoint intersections produce empty arrays (fail-closed)
     expect(
       intersectSessionScopes(
-        { projectIds: ["p1"], pathPrefixes: ["/repo/a"] },
-        { projectIds: ["p2"], pathPrefixes: ["/repo/b"] },
+        { projectIds: ["p1"], pathPrefixes: [repoA] },
+        { projectIds: ["p2"], pathPrefixes: [repoB] },
       ),
     ).toEqual({ projectIds: [], pathPrefixes: [] });
-    expect(
-      intersectSessionScopes({ pathPrefixes: ["/repo/a"] }, { pathPrefixes: ["/repo/ab"] }),
-    ).toEqual({ pathPrefixes: [] });
-    expect(intersectSessionScopes({ pathPrefixes: ["/repo/a"] }, { pathPrefixes: [] })).toEqual({
+    expect(intersectSessionScopes({ pathPrefixes: [repoA] }, { pathPrefixes: [repoAB] })).toEqual({
+      pathPrefixes: [],
+    });
+    expect(intersectSessionScopes({ pathPrefixes: [repoA] }, { pathPrefixes: [] })).toEqual({
       pathPrefixes: [],
     });
   });
@@ -119,6 +129,10 @@ describe("SessionAuthorization scope enforcement", () => {
 
 describe("runAccessAdmission", () => {
   test("assembles origin/request uniformly, preserves permission ceiling, and intersects scopes", async () => {
+    const expectedNormalized = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const repo = path.resolve(path.sep, "repo");
+    const repoA = path.join(repo, "a");
+    const other = path.resolve(path.sep, "other");
     let seenRequest: unknown;
     let seenOrigin: unknown;
     const finalized = await runAccessAdmission({
@@ -129,7 +143,7 @@ describe("runAccessAdmission", () => {
       accountId: "acc_alice",
       permissions: ["daemon.read", "workspace.read", "workspace.write"],
       permissionCeiling: ["daemon.read", "workspace.read"],
-      scope: { pathPrefixes: ["/repo"] },
+      scope: { pathPrefixes: [repo] },
       sessionMetadata: { tier: "collab" },
       resolveActorAccount: (id) => ({
         id: id ?? "system",
@@ -143,8 +157,9 @@ describe("runAccessAdmission", () => {
         seenOrigin = context.origin;
         return {
           kind: "allow",
-          permissions: ["daemon.read", "workspace.read"],
-          scope: { pathPrefixes: ["/repo/a"], projectIds: ["proj_a"] },
+          // Attempt to widen both ceiling and path prefix; admission must intersect, not replace.
+          permissions: ["daemon.read", "workspace.read", "workspace.write"],
+          scope: { pathPrefixes: [repoA, other], projectIds: ["proj_a"] },
           sessionMetadata: { tier: "collab", narrowed: true },
         };
       },
@@ -156,14 +171,15 @@ describe("runAccessAdmission", () => {
 
     expect(seenRequest).toMatchObject({
       transport: "http",
-      scope: { pathPrefixes: ["/repo"] },
+      scope: { pathPrefixes: [repo] },
       sessionMetadata: { tier: "collab" },
     });
     expect(seenOrigin).toEqual({ transport: "direct", sessionMetadata: { tier: "collab" } });
     expect(finalized).toMatchObject({
       kind: "admitted",
+      permissions: ["daemon.read", "workspace.read"],
       permissionCeiling: ["daemon.read", "workspace.read"],
-      scope: { pathPrefixes: ["/repo/a"], projectIds: ["proj_a"] },
+      scope: { pathPrefixes: [expectedNormalized(repoA)], projectIds: ["proj_a"] },
       sessionMetadata: { tier: "collab", narrowed: true },
     });
 
@@ -187,5 +203,111 @@ describe("runAccessAdmission", () => {
       isCancelled: () => true,
     });
     expect(cancelled).toBeNull();
+  });
+});
+
+describe("filterOutboundScope worktree lists", () => {
+  test("drops linked worktrees outside allowed pathPrefixes", async () => {
+    const root = await makeTempRoot("paseo-wt-scope-");
+    const allowedWt = path.join(root, "repo-a");
+    const siblingWt = path.join(root, "repo-b");
+    const resolver = createSessionScopeResolver({
+      authorization: new SessionAuthorization(["workspace.read"], { pathPrefixes: [allowedWt] }),
+      listProjects: async () => [],
+      listWorkspaces: async () => [],
+      getAgent: async () => undefined,
+      getAgentSync: () => undefined,
+      getAgentByHandle: async () => undefined,
+      getTerminal: () => undefined,
+      getScheduleTarget: async () => undefined,
+    });
+
+    const paseoList = filterOutboundScope(
+      {
+        type: "paseo_worktree_list_response",
+        payload: {
+          requestId: "r1",
+          error: null,
+          worktrees: [
+            { worktreePath: allowedWt, createdAt: "2026-01-01T00:00:00.000Z" },
+            { worktreePath: siblingWt, createdAt: "2026-01-01T00:00:00.000Z" },
+          ],
+        },
+      },
+      resolver,
+    );
+    expect(
+      paseoList?.type === "paseo_worktree_list_response" &&
+        paseoList.payload.worktrees.map((w) => w.worktreePath),
+    ).toEqual([allowedWt]);
+
+    const checkoutList = filterOutboundScope(
+      {
+        type: "checkout.worktrees.list.response",
+        payload: {
+          requestId: "r2",
+          cwd: allowedWt,
+          error: null,
+          worktrees: [
+            {
+              path: allowedWt,
+              branchName: "main",
+              head: "abc",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              containsCwd: true,
+            },
+            {
+              path: siblingWt,
+              branchName: "other",
+              head: "def",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              containsCwd: false,
+            },
+          ],
+        },
+      },
+      resolver,
+    );
+    expect(
+      checkoutList?.type === "checkout.worktrees.list.response" &&
+        checkoutList.payload.worktrees.map((w) => w.path),
+    ).toEqual([allowedWt]);
+  });
+
+  test("fails closed on unimported resume handles and missing import targets", async () => {
+    const root = await makeTempRoot("paseo-resume-scope-");
+    const allowedDir = path.join(root, "dirA");
+    const resolver = createSessionScopeResolver({
+      authorization: new SessionAuthorization(["agent.create"], { pathPrefixes: [allowedDir] }),
+      listProjects: async () => [],
+      listWorkspaces: async () => [],
+      getAgent: async () => undefined,
+      getAgentSync: () => undefined,
+      getAgentByHandle: async () => undefined,
+      getTerminal: () => undefined,
+      getScheduleTarget: async () => undefined,
+    });
+
+    const resumeUnknown = await checkInboundScope(
+      {
+        type: "resume_agent_request",
+        requestId: "r-resume",
+        handle: { provider: "claude", sessionId: "unimported-foreign-handle" },
+        overrides: { cwd: allowedDir },
+      },
+      resolver,
+    );
+    expect(resumeUnknown.allowed).toBe(false);
+
+    const importMissingTarget = await checkInboundScope(
+      {
+        type: "import_agent_request",
+        requestId: "r-import",
+        provider: "claude",
+        providerHandleId: "foreign-handle",
+      },
+      resolver,
+    );
+    expect(importMissingTarget.allowed).toBe(false);
   });
 });

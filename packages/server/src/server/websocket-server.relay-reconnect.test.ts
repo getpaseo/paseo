@@ -79,6 +79,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
+    setScope = (scope: unknown) => {
+      this.args.scope = scope;
+    };
+    getScope = () => this.args.scope;
+    applyScope = vi.fn(async (scope: unknown) => {
+      this.args.scope = scope;
+    });
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;

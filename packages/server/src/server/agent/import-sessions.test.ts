@@ -38,6 +38,7 @@ import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-servi
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   type ImportSessionAgentManager,
+  type ListImportableProviderSessionsInput,
   ImportSessionsRequestError,
   importProviderSession,
   listImportableProviderSessions,
@@ -302,34 +303,31 @@ test("listImportableProviderSessions filters, sorts, limits, and projects import
 test("listImportableProviderSessions applies allowsCwd before sorting and pagination when cwd is omitted", async () => {
   const dirA = await createTempDir("paseo-import-scope-a-");
   const dirB = await createTempDir("paseo-import-scope-b-");
+  const agentManager: ListImportableProviderSessionsInput["agentManager"] = {
+    listAgents: () => [],
+    listImportableSessions: async () => ({
+      sessions: [
+        makeImportableSession({
+          provider: "codex",
+          sessionId: "out-of-scope-newer",
+          cwd: dirB,
+          title: "Secret B",
+          lastActivityAt: "2026-05-01T12:05:00.000Z",
+        }),
+        makeImportableSession({
+          provider: "codex",
+          sessionId: "in-scope-a",
+          cwd: dirA,
+          title: "Allowed A",
+          lastActivityAt: "2026-05-01T12:00:00.000Z",
+        }),
+      ],
+      errors: [],
+    }),
+  };
   const result = await listImportableProviderSessions({
     request: makeRequest({ cwd: undefined, providers: ["codex"], limit: 1 }),
-    agentManager: {
-      listAgents: () => [],
-      listImportableSessions: async () => ({
-        sessions: [
-          {
-            provider: "codex",
-            providerHandleId: "out-of-scope-newer",
-            cwd: dirB,
-            title: "Secret B",
-            firstPromptPreview: "secret B preview",
-            lastPromptPreview: "secret B preview",
-            lastActivityAt: new Date("2026-05-01T12:05:00.000Z"),
-          },
-          {
-            provider: "codex",
-            providerHandleId: "in-scope-a",
-            cwd: dirA,
-            title: "Allowed A",
-            firstPromptPreview: "allowed A preview",
-            lastPromptPreview: "allowed A preview",
-            lastActivityAt: new Date("2026-05-01T12:00:00.000Z"),
-          },
-        ],
-        errors: [],
-      }),
-    } as unknown as Parameters<typeof listImportableProviderSessions>[0]["agentManager"],
+    agentManager,
     agentStorage: { listAll: async () => [] },
     providerSnapshotManager: { getProviderLabel: () => "Codex" },
     allowsCwd: (candidate) => candidate === dirA,

@@ -425,18 +425,14 @@ export async function runAccessAdmission(input: {
   nowMs?: number;
 }): Promise<FinalizedAdmission | null> {
   if (!input.checkAccessAdmitBefore) {
-    return {
-      kind: "admitted",
+    return buildAdmittedResult({
       permissions: input.permissions,
-      ...(input.permissionCeiling !== undefined
-        ? { permissionCeiling: input.permissionCeiling }
-        : {}),
-      ...(input.scope !== undefined ? { scope: input.scope } : {}),
-      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
-      ...(input.sessionMetadata !== undefined
-        ? { sessionMetadata: { ...input.sessionMetadata } }
-        : {}),
-    };
+      permissionCeiling: input.permissionCeiling,
+      scope: input.scope,
+      expiresAt: input.expiresAt,
+      sessionMetadata:
+        input.sessionMetadata !== undefined ? { ...input.sessionMetadata } : undefined,
+    });
   }
   const combined = await input.checkAccessAdmitBefore(
     {

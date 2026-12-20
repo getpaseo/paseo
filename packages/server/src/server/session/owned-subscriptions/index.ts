@@ -173,7 +173,9 @@ export class SessionDelivery {
     onRevoke?: (owner: {
       family: string;
       responseId: string;
-      emitTerminal: (message: SessionOutboundMessage) => void;
+      emitTerminal: (
+        message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>,
+      ) => void;
     }) => void;
   }): Promise<void> {
     const family = options?.family;
