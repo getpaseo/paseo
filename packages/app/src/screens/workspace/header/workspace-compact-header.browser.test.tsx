@@ -129,6 +129,7 @@ async function renderHeader({
   paneTabs = null as WorkspaceCompactHeaderTabs | null,
   layout = PHONE_WINDOW,
   workspace = WORKSPACE,
+  fields = FIELDS,
 } = {}) {
   ensurePanelsRegistered();
   await act(async () =>
@@ -137,7 +138,7 @@ async function renderHeader({
         <WorkspaceCompactHeader
           headerVariant={headerVariant}
           isFocused={isFocused}
-          fields={FIELDS}
+          fields={fields}
           paneTabs={paneTabs}
           liveTerminalIds={NO_TERMINAL_IDS}
           createTerminalDisabled={false}
@@ -234,6 +235,9 @@ it("names the workspace a switch is heading to before the screen gets there", as
 
   // Once the screen is rebound, the header says what that screen reads for itself.
   switching.begin(NEXT_WORKSPACE);
-  await renderHeader({ workspace: NEXT_WORKSPACE });
-  await expect.element(title).toHaveTextContent("Fix login");
+  await renderHeader({
+    workspace: NEXT_WORKSPACE,
+    fields: { ...FIELDS, title: "Rebound workspace" },
+  });
+  await expect.element(title).toHaveTextContent("Rebound workspace");
 });
