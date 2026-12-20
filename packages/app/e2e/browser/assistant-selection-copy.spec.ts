@@ -778,9 +778,12 @@ function assistantQuote(page: Page, index: number): Locator {
   return assistantMessageBlocks(page).getByRole("blockquote").nth(index);
 }
 
-/** A quote's own control is its first, ahead of any nested quote's. */
+/**
+ * A quote's own control is its first, ahead of any nested quote's or code block's. Both
+ * names match so that it still resolves to the same control after a copy.
+ */
 function quoteCopyControl(quote: Locator): Locator {
-  return quote.getByRole("button", { name: "Copy quote" }).first();
+  return quote.getByRole("button", { name: /^(Copy quote|Copied)$/ }).first();
 }
 
 async function copyQuote(quote: Locator): Promise<void> {
@@ -861,8 +864,7 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
     await test.step("keyboard Enter on the focused control copies the quote", async () => {
       await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
       await page.evaluate(() => navigator.clipboard.writeText(""));
-      // Located by position: its name changes to "Copied" once pressed.
-      const control = quote.getByRole("button").first();
+      const control = quoteCopyControl(quote);
       await control.focus();
       await expect(control).toBeFocused();
       await page.keyboard.press("Enter");
