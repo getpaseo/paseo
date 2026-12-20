@@ -158,6 +158,24 @@ export async function runProfileJourney({
     await address().press("Enter");
   }
 
+  // A page can report a navigation at any moment, including while a URL is being typed.
+  // Enter must still open what the URL bar shows.
+  async function goAcrossHistoryUpdate(id, { from, to }) {
+    const view = page.locator(`webview[data-paseo-browser-id="${id}"]`);
+    const location = () => guest(id, "location.href").catch(() => undefined);
+    await expect.poll(location, { timeout: 15000 }).toBe(from);
+    await address().fill(to);
+    await view.evaluate((element) => {
+      const record = () => (element.dataset.historyUpdated = "true");
+      element.addEventListener("did-navigate-in-page", record, { once: true });
+    });
+    await guest(id, "history.replaceState(null, '', location.href)");
+    await expect(view).toHaveAttribute("data-history-updated", "true");
+    await expect(address()).toHaveValue(to);
+    await address().press("Enter");
+    await expect.poll(location, { timeout: 15000 }).toBe(to);
+  }
+
   async function waitForAccount(id, expected) {
     await expect
       .poll(
@@ -212,6 +230,8 @@ export async function runProfileJourney({
 
     // Create Work (emerald) and sign in as Alice.
     await createInline("Work", "emerald");
+    await goAcrossHistoryUpdate(alice, { from: "about:blank", to: url });
+    await goAcrossHistoryUpdate(alice, { from: url, to: `${url}?typed` });
     await go(url);
     await waitForAccount(alice, "Signed out");
     await guest(alice, "document.querySelector('button').click()");
