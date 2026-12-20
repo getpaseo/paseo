@@ -705,7 +705,9 @@ test.describe("Sidebar plugin navigation and views", () => {
     test.setTimeout(150_000);
     await withSidebarViews(page, async (views) => {
       await views.expectDefault();
+      await views.expectResizeStripWidth(10);
       await views.chooseWorkspaces();
+      await views.expectResizeStripWidth(5);
       await views.expectNavRowsAboveViewOnPhone();
       await views.exerciseExamples();
       await views.exerciseTerminals();

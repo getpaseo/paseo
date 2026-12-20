@@ -55,6 +55,7 @@ function Panel({
       <ResizableDockFrame docked resize={resize} resizeHandleTestID="handle">
         <View testID="content" style={FILL} />
       </ResizableDockFrame>
+      {resize.pressed ? <View testID="held" /> : null}
     </View>
   );
 }
@@ -73,11 +74,17 @@ function contentWidth(): number {
   return content.getBoundingClientRect().width;
 }
 
+/** Whether the handle reports being held. */
+function isHeld(): boolean {
+  return host.querySelector('[data-testid="held"]') !== null;
+}
+
 /** Presses the handle and drags the panel's right edge to `x`. */
 async function dragTo(x: number) {
   const handle = host.querySelector('[data-testid="handle"]');
   if (!handle) throw new Error("Nothing rendered as handle");
-  const from = handle.getBoundingClientRect().left + 2;
+  // Just inside the edge it moves, so the width follows the pointer by the same 2px throughout.
+  const from = handle.getBoundingClientRect().right - 2;
   await mouse("mouseMoved", from, POINTER_Y, 0);
   await mouse("mousePressed", from, POINTER_Y);
   // The first move past the threshold starts the pan; the panel follows from the next one.
@@ -102,15 +109,15 @@ it("drops a drag whose panel was given another width while it was held", async (
   await render({ width: 200, maximum: 400, onResize });
   await dragTo(300);
   await expect.poll(contentWidth).toBeCloseTo(302, -1);
+  await expect.poll(isHeld).toBe(true);
 
   await render({ width: 250, maximum: 400, onResize });
   await expect.poll(contentWidth).toBe(250);
   await mouse("mouseMoved", 320, POINTER_Y);
   await mouse("mouseReleased", 320, POINTER_Y);
 
-  await act(async () => {
-    await new Promise(requestAnimationFrame);
-  });
+  // The release has reached the handle, and with it anything the drag was going to write.
+  await expect.poll(isHeld).toBe(false);
   expect(contentWidth()).toBe(250);
   expect(onResize).not.toHaveBeenCalled();
 });

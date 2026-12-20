@@ -9,7 +9,7 @@ import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { resizeTo } from "@/test/resize";
+import { mouse, resizeTo } from "@/test/resize";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { SplitNode } from "@/stores/workspace-layout-store";
 import { SplitLayout } from "./split-layout";
@@ -238,6 +238,43 @@ describe.each([
     expect(hit?.closest('[role="separator"]')).toBe(find(handle));
     const line = find("dock-divider-left").getBoundingClientRect();
     expect(find(`${handle}-highlight`).getBoundingClientRect().x).toBe(line.x + 1);
+  });
+});
+
+describe.each(SURFACES)("dragging the $name", ({ node, handle }) => {
+  it("keeps the resize cursor on the page until release", async () => {
+    await mount(node);
+    const grip = find(handle).getBoundingClientRect();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+
+    await mouse("mouseMoved", x, y, 0);
+    await mouse("mousePressed", x, y);
+    await expect.poll(() => document.body.style.cursor).toBe("col-resize");
+    // Far enough that the pointer has left the strip behind.
+    await mouse("mouseMoved", x - 10, y);
+    await mouse("mouseMoved", x - 60, y);
+    expect(document.body.style.cursor).toBe("col-resize");
+    await mouse("mouseReleased", x - 60, y);
+
+    await expect.poll(() => document.body.style.cursor).toBe("");
+  });
+});
+
+describe.each([
+  // The tree's scrollbar runs along the rail's edge, so its strip leaves half of it uncovered.
+  { name: "diff tree rail", node: TREE_RAIL, handle: "rail-resize-handle", width: 5 },
+  {
+    name: "Explorer sidebar",
+    node: EXPLORER,
+    handle: "workspace-explorer-sidebar-resize-handle",
+    width: 10,
+  },
+])("$name grab strip", ({ node, handle, width }) => {
+  it(`is ${width}px wide`, async () => {
+    await mount(node);
+
+    expect(find(handle).getBoundingClientRect().width).toBe(width);
   });
 });
 

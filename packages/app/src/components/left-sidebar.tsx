@@ -1,5 +1,5 @@
 import { router, usePathname } from "expo-router";
-import { SidebarViewSlot } from "@/plugins/sidebar-view";
+import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
 import Archive from "lucide-react-native/icons/archive";
@@ -245,6 +245,8 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     return () => subscription.remove();
   }, [closeSidebar, isCompactSidebarOpen]);
   const hasDivision = isDocked && !leading.resizable;
+  // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
+  const showsDefaultView = useIsDefaultSidebarViewShown();
   const viewportWidth = Math.max(
     0,
     viewport.width - viewport.safeArea.left - viewport.safeArea.right,
@@ -398,6 +400,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             resize={resize}
             resizeHandleTestID="left-sidebar-resize-handle"
             divider={!isCompactLayout && !hasDivision}
+            scrollbarOnEdge={!showsDefaultView}
           >
             <View style={sidebarSurfaceStyle}>
               <SidebarTopChrome

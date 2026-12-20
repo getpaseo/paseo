@@ -12,13 +12,15 @@ describe("resize handle geometry", () => {
     expect(geometry.length).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
   });
 
-  it("keeps the fine pointer hit area inside the panel", () => {
-    const geometry = resolvePointerHandleGeometry("right-edge");
+  it("keeps a 10px pointer strip inside the panel", () => {
+    expect(resolvePointerHandleGeometry("right-edge")).toEqual({ offset: 0, thickness: 10 });
+  });
 
-    expect(geometry.offset).toBe(0);
-    // No wider than the 5px of the sidebar the handle covered before it moved inside, so the
-    // footer buttons and scrollable lists beside it keep the same clickable area.
-    expect(geometry.thickness).toBe(5);
+  it("halves the pointer strip where a scrollbar runs along the edge", () => {
+    expect(resolvePointerHandleGeometry("right-edge", { scrollbarOnEdge: true })).toEqual({
+      offset: 0,
+      thickness: 5,
+    });
   });
 
   it.each([resolvePointerHandleGeometry, resolveTouchHandleGeometry])(

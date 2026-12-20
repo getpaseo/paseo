@@ -20,6 +20,8 @@ export interface ResizeHandleProps {
   placement: ResizeHandlePlacement;
   /** A drag is in progress. */
   pressed: boolean;
+  /** A scrollbar runs along the edge the handle sits on, so a pointer's strip must leave it room. */
+  scrollbarOnEdge?: boolean;
   testID?: string;
   /** Defaults to `${testID}-highlight`. */
   highlightTestID?: string;
@@ -60,21 +62,36 @@ function useDelayedHover() {
   return { hovered, onPointerEnter, onPointerLeave };
 }
 
+/** The page keeps the resize cursor for the whole drag, however far the pointer outruns the handle. */
+function useDragCursor(dragging: boolean, cursor: string) {
+  useEffect(() => {
+    if (!isWeb || !dragging) return;
+    const previous = document.body.style.cursor;
+    document.body.style.cursor = cursor;
+    return () => {
+      document.body.style.cursor = previous;
+    };
+  }, [cursor, dragging]);
+}
+
 function PointerHandle({
   placement,
   pressed,
+  scrollbarOnEdge,
   testID,
   highlightTestID = testID && `${testID}-highlight`,
   drag,
 }: ResizeHandleProps) {
   const { hovered, onPointerEnter, onPointerLeave } = useDelayedHover();
-  const { offset, thickness } = resolvePointerHandleGeometry(placement);
+  const { offset, thickness } = resolvePointerHandleGeometry(placement, { scrollbarOnEdge });
   const axis = placement === "row-divider" ? "vertical" : "horizontal";
+  const cursor = resolveResizeHandleCursor(axis);
+  useDragCursor(pressed, cursor);
   const hitAreaStyle = [
     styles.hitArea,
     hitAreaPosition(placement, offset, thickness),
     {
-      cursor: resolveResizeHandleCursor(axis),
+      cursor,
       ...(isWeb ? { touchAction: "none" } : null),
     } as object,
   ];

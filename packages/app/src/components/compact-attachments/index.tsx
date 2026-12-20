@@ -69,7 +69,10 @@ export function CompactAttachments({
   );
 
   if (entries.length === 0) return null;
+  // A line given its room hugs its chips; otherwise it fills its parent, which is its room.
+  const hugs = room !== undefined;
   const several = {
+    hugs,
     entries,
     disabled,
     lineRef,
@@ -85,7 +88,7 @@ export function CompactAttachments({
   return (
     <>
       {entries.length === 1 ? (
-        <AttachmentLine hugs={room !== undefined} lineRef={lineRef}>
+        <AttachmentLine hugs={hugs} lineRef={lineRef}>
           <AttachmentChips entries={entries} disabled={disabled} onOpen={openChip} />
         </AttachmentLine>
       ) : (
@@ -181,6 +184,7 @@ function SeveralInParentWidth(props: SeveralAttachmentsProps) {
 function SeveralAttachments({
   entries,
   disabled,
+  hugs,
   room,
   onLineLayout,
   lineRef,
@@ -190,8 +194,8 @@ function SeveralAttachments({
 }: {
   entries: readonly AttachmentEntry[];
   disabled: boolean;
+  hugs: boolean;
   room: MeasuredWidthReader;
-  /** Set when the line measures its own room; the line then fills its parent. */
   onLineLayout?: (event: LayoutChangeEvent) => void;
   lineRef: React.RefObject<View | null>;
   listPlacement: ComboboxDesktopPlacement;
@@ -225,12 +229,7 @@ function SeveralAttachments({
     [closeList, onViewImage],
   );
   return (
-    <AttachmentLine
-      hugs={onLineLayout === undefined}
-      lineRef={lineRef}
-      onLayout={onLineLayout}
-      clips
-    >
+    <AttachmentLine hugs={hugs} lineRef={lineRef} onLayout={onLineLayout} clips>
       <AttachmentChips
         entries={entries}
         disabled={disabled}

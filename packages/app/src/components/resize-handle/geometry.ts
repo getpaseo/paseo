@@ -12,7 +12,12 @@
  * A mouse can grab a thin strip. A finger needs a target sized for a thumb.
  */
 
-export const POINTER_HANDLE_WIDTH = 5;
+export const POINTER_HANDLE_WIDTH = 10;
+/**
+ * A web scrollbar is as wide as the whole pointer strip. On an edge one runs along, the strip is
+ * halved so the scrollbar can still be dragged.
+ */
+export const SCROLLBAR_EDGE_HANDLE_WIDTH = 5;
 export const DIVIDER_HANDLE_WIDTH = 10;
 export const TOUCH_HANDLE_WIDTH = 24;
 export const TOUCH_HANDLE_HEIGHT = 88;
@@ -50,11 +55,15 @@ function isDivider(placement: ResizeHandlePlacement): boolean {
 /** A mouse's hit area, which runs the line's full length. */
 export function resolvePointerHandleGeometry(
   placement: ResizeHandlePlacement,
+  { scrollbarOnEdge = false }: { scrollbarOnEdge?: boolean } = {},
 ): ResizeHandleGeometry {
   if (isDivider(placement)) {
     return { offset: -DIVIDER_HANDLE_WIDTH / 2, thickness: DIVIDER_HANDLE_WIDTH };
   }
-  return { offset: 0, thickness: POINTER_HANDLE_WIDTH };
+  return {
+    offset: 0,
+    thickness: scrollbarOnEdge ? SCROLLBAR_EDGE_HANDLE_WIDTH : POINTER_HANDLE_WIDTH,
+  };
 }
 
 /** A finger's hit area, a target part way along the line. */

@@ -134,6 +134,14 @@ function sidebarViews(
   }
   return {
     expectDefault,
+    /** The built-in list leaves a 10px strip; a plugin's view, which may scroll, 5px. */
+    async expectResizeStripWidth(width: number) {
+      await expect
+        .poll(
+          async () => (await page.getByTestId("left-sidebar-resize-handle").boundingBox())?.width,
+        )
+        .toBe(width);
+    },
     async chooseWorkspaces() {
       await choose("Example workspaces");
       await expectPlugin();

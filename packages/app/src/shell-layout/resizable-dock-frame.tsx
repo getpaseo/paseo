@@ -14,6 +14,8 @@ export interface ResizableDockFrameProps {
    */
   resize: EdgeResize;
   resizeHandleTestID?: string;
+  /** A scrollbar runs along the resizing edge. */
+  scrollbarOnEdge?: boolean;
   /**
    * Draw the panel's 1px line against its neighbour, on the resizing edge. The line lies over the
    * panel's edge, so the content keeps the whole configured width.
@@ -53,6 +55,7 @@ export function ResizableDockFrame({
   docked,
   resize,
   resizeHandleTestID,
+  scrollbarOnEdge,
   divider,
   style,
   children,
@@ -80,6 +83,7 @@ export function ResizableDockFrame({
             placement={`${resize.edge}-edge`}
             drag={resize.drag}
             pressed={resize.pressed}
+            scrollbarOnEdge={scrollbarOnEdge}
             testID={resizeHandleTestID}
           />
         ) : null}

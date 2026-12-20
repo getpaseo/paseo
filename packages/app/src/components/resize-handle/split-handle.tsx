@@ -7,7 +7,6 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { RESIZE_ACTIVATION_OFFSET, RESIZE_FAIL_OFFSET } from "./geometry";
 import { ResizeHandle } from "./handle";
 import {
-  resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
   type ResizeHandleDrag,
@@ -54,7 +53,6 @@ export function SplitResizeHandle({
   const interaction = resolveResizeHandleInteraction({ finePointer, isWeb });
   const pointerStatesRef = useRef(new Map<number, PointerState>());
   const touchStateRef = useRef<PointerState | null>(null);
-  const cursorBeforeDragRef = useRef<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const handlePointerDown = useCallback(
@@ -88,10 +86,6 @@ export function SplitResizeHandle({
         }),
       });
 
-      if (pointerStatesRef.current.size === 1) {
-        cursorBeforeDragRef.current = document.body.style.cursor;
-      }
-      document.body.style.cursor = resolveResizeHandleCursor(direction);
       event.preventDefault();
       event.stopPropagation();
       const pointerCaptureElement = hitAreaElement;
@@ -101,10 +95,6 @@ export function SplitResizeHandle({
       function cleanup() {
         pointerStatesRef.current.delete(pointerId);
         setDragging(pointerStatesRef.current.size > 0);
-        if (pointerStatesRef.current.size === 0) {
-          document.body.style.cursor = cursorBeforeDragRef.current ?? "";
-          cursorBeforeDragRef.current = null;
-        }
         if (pointerCaptureElement.hasPointerCapture?.(pointerId)) {
           pointerCaptureElement.releasePointerCapture(pointerId);
         }

@@ -79,6 +79,7 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
           resize={resize}
           resizeHandleTestID={testID ? `${testID}-resize-handle` : "tree-rail-resize-handle"}
           divider
+          scrollbarOnEdge
         >
           {tree}
         </ResizableDockFrame>
