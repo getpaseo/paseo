@@ -23,9 +23,10 @@ import { exportPublicKey, generateKeyPair } from "./crypto.js";
  * both channels (secure in `becomeOpen`, legacy in `handleMessage` before
  * `flushPendingSends`), but completion is awaited through the tracker's
  * `allDelivered` signal — never a timer or a quiescence heuristic. If a
- * channel reports an error instead (e.g. a flush that stops halfway), the
- * tracker fails its pending delivery wait with that error, so the scenario
- * reports the reason delivery stopped instead of timing out.
+ * channel reports an error instead — a flush that stops halfway, or a
+ * handshake that never opens (no `onopen` ever fires) — the tracker and the
+ * open signal fail with that error, so the scenario reports the reason
+ * delivery stopped (or never started) instead of timing out.
  *
  * The guarantee that no extra frame is queued on overflow is proven by the
  * standalone `enqueuePendingSend` test below (pure helper, compared after
@@ -111,6 +112,16 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
   link.pause();
   const tracker = createReceivedTracker();
   const onOpened = deferred();
+  // The open signal can fail too: a handshake that never opens (e.g. the
+  // secure client rejecting the daemon's ready frame) reports its error via
+  // onerror/onclose and closes without firing onopen, so onOpened must be
+  // rejectable for the post-resume wait to end with that error instead of
+  // timing out with the cause lost. The catch tap attached before openPair
+  // below keeps an early rejection from surfacing as unhandled.
+  const failOpen = (error: Error) => {
+    onOpened.reject(error);
+    tracker.fail(error);
+  };
   const retryFrame = RETRY_FRAME;
 
   let client: OverflowClient | undefined;
@@ -118,15 +129,16 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
     // Attach rejection handlers now: the tracker may fail before the awaits
     // below subscribe (e.g. an error during the pre-resume awaits), and an
     // observed rejection must never become an unhandled one.
+    void onOpened.promise.catch(() => undefined);
     void tracker.allDelivered.catch(() => undefined);
     void tracker.retryDelivered.catch(() => undefined);
 
     const { client: openedClient, daemon } = await openPair(link, {
       onmessage: tracker.onmessage,
       onopen: () => onOpened.resolve(),
-      onerror: (error) => tracker.fail(error),
+      onerror: failOpen,
       onclose: (code, reason) =>
-        tracker.fail(new Error(`channel closed before delivery completed (${code} ${reason})`)),
+        failOpen(new Error(`channel closed before delivery completed (${code} ${reason})`)),
     });
     client = openedClient;
     const { received, allDelivered, retryDelivered } = tracker;
@@ -140,8 +152,10 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
     expect(link.client.close).not.toHaveBeenCalled();
 
     link.resume();
-    await Promise.all([daemon, onOpened.promise]);
-    await allDelivered;
+    // One wait for open + delivery: if a handshake or flush error rejects
+    // either signal, Promise.all rejects with that error immediately
+    // instead of leaving the other await hanging until a Vitest timeout.
+    await Promise.all([daemon, onOpened.promise, allDelivered]);
     // The flush is sequential (await per frame): the 200th push means the
     // whole batch was issued in order.
     expect(received).toEqual(EXPECTED_BATCH);
