@@ -2,11 +2,11 @@ import { afterEach, describe, expect, test } from "vitest";
 import pino from "pino";
 import net from "node:net";
 import path from "node:path";
-import os from "node:os";
-import { mkdtemp, rm } from "node:fs/promises";
+import { once } from "node:events";
 import { Writable } from "node:stream";
 import { spawn } from "node:child_process";
 
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -122,7 +122,8 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
   test("persists serverId and daemon keypair across daemon restarts", async () => {
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
 
-    const tempHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-offer-home-"));
+    const tempHomeRoot = await createTempDir("paseo-offer-home-");
+    const workDir = await createTempDir("paseo-offer-work-");
 
     const { logger: logger1 } = createCapturingLogger();
     const daemon1 = await createTestPaseoDaemon({
@@ -130,11 +131,10 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
       logger: logger1,
       relayEnabled: true,
       paseoHomeRoot: tempHomeRoot,
+      workDir,
       cleanup: false,
     });
-
-    let staticDir1: string | null = daemon1.workDir;
-    let staticDir2: string | null = null;
+    let daemon1Closed = false;
 
     try {
       const offerUrl1 = await getPairingOfferUrl({
@@ -151,6 +151,7 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
       };
 
       await daemon1.close();
+      daemon1Closed = true;
 
       const { logger: logger2 } = createCapturingLogger();
       const daemon2 = await createTestPaseoDaemon({
@@ -158,9 +159,9 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
         logger: logger2,
         relayEnabled: true,
         paseoHomeRoot: tempHomeRoot,
+        workDir,
         cleanup: false,
       });
-      staticDir2 = daemon2.workDir;
 
       try {
         const offerUrl2 = await getPairingOfferUrl({
@@ -183,14 +184,8 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
         await daemon2.close();
       }
     } finally {
-      await rm(tempHomeRoot, { recursive: true, force: true });
-      if (staticDir1) {
-        await rm(staticDir1, { recursive: true, force: true });
-        staticDir1 = null;
-      }
-      if (staticDir2) {
-        await rm(staticDir2, { recursive: true, force: true });
-        staticDir2 = null;
+      if (!daemon1Closed) {
+        await daemon1.close();
       }
     }
   });
@@ -198,7 +193,7 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
   test("respects --no-relay (CLI) by not emitting a pairing offer", async () => {
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
 
-    const tempHome = await mkdtemp(path.join(os.tmpdir(), "paseo-offer-e2e-"));
+    const tempHome = await createTempDir("paseo-offer-e2e-");
     const port = await getAvailablePort();
 
     const serverRoot = path.resolve(import.meta.dirname, "../../..");
@@ -264,8 +259,11 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
         cause: err,
       });
     } finally {
-      proc.kill();
-      await rm(tempHome, { recursive: true, force: true });
+      if (proc.exitCode === null && proc.signalCode === null) {
+        const exited = once(proc, "exit");
+        proc.kill();
+        await exited;
+      }
     }
   }, 30000);
 });
