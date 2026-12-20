@@ -192,6 +192,14 @@ async function expectFlyoutInsideViewport(flyout: Locator, height: number): Prom
   }).toPass({ timeout: 10_000 });
 }
 
+async function scrollFlyoutToRow(page: Page, flyout: Locator, row: Locator): Promise<void> {
+  await flyout.hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, 2_000);
+    await expect(row).toBeInViewport();
+  }).toPass({ timeout: 10_000 });
+}
+
 const test = base.extend<{
   crossHostProject: ProjectDirectoryScenario;
   reconciledCrossHostProject: ProjectDirectoryScenario;
@@ -576,15 +584,13 @@ test.describe("Sidebar project and host filtering", () => {
       await test.step("flyout stays inside a 720px window and scrolls to the last project", async () => {
         await expectFlyoutInsideViewport(flyout, viewportHeight(page));
         await expect(lastRow).not.toBeInViewport();
-        await lastRow.scrollIntoViewIfNeeded();
-        await expect(lastRow).toBeInViewport();
+        await scrollFlyoutToRow(page, flyout, lastRow);
       });
 
       await test.step("shrinking to 540px keeps the flyout inside the viewport and scrollable", async () => {
         await page.setViewportSize({ width: 1280, height: 540 });
         await expectFlyoutInsideViewport(flyout, viewportHeight(page));
-        await lastRow.scrollIntoViewIfNeeded();
-        await expect(lastRow).toBeInViewport();
+        await scrollFlyoutToRow(page, flyout, lastRow);
         await closeSidebarDisplayPreferences(page);
       });
     } finally {

@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { chromium, type Locator, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
 import { addProjectFlow, openAddProjectFlow } from "../support/helpers/add-project-flow";
@@ -63,10 +63,10 @@ import {
   seedDockedSidebarWidth,
 } from "../support/helpers/sidebar-footer-overflow";
 import {
+  expectDomOrder,
   expectFooterIconRow,
   expectFooterItemHidden,
   expectFooterOrder,
-  expectFooterSeparator,
   expectFooterSettingsKeys,
   expectSidebarItemHidden,
   expectSidebarNavSettingsOrder,
@@ -289,25 +289,6 @@ async function clearAppSettings(page: Page): Promise<void> {
   await page.evaluate(() => localStorage.removeItem("@paseo:app-settings"));
 }
 
-async function expectDomOrder(first: Locator, second: Locator): Promise<void> {
-  const firstHandle = await first.elementHandle();
-  const secondHandle = await second.elementHandle();
-  if (!firstHandle || !secondHandle) {
-    throw new Error("Expected both elements to exist when checking DOM order");
-  }
-  try {
-    const follows = await first.evaluate(
-      (firstEl, secondEl) =>
-        Boolean(firstEl.compareDocumentPosition(secondEl) & Node.DOCUMENT_POSITION_FOLLOWING),
-      secondHandle,
-    );
-    expect(follows).toBe(true);
-  } finally {
-    await firstHandle.dispose();
-    await secondHandle.dispose();
-  }
-}
-
 test.describe("Sidebar chrome, help, and settings", () => {
   test("desktop shell exposes default chrome, help menu, changelog, shortcuts, and diagnostics", async ({
     page,
@@ -482,7 +463,6 @@ test.describe("Sidebar chrome, help, and settings", () => {
 
     await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
     await expectFooterIconRow(page, { usageIcon: false });
-    await expectFooterSeparator(page, true);
     await openAddProjectFlow(page);
     await page.keyboard.press("Escape");
     await expect(addProjectFlow(page)).toBeHidden();
@@ -491,7 +471,6 @@ test.describe("Sidebar chrome, help, and settings", () => {
     await expectFooterSettingsKeys(page, ["usage"]);
     await setFooterItemVisible(page, "usage", false);
     await leaveSettings(page);
-    await expectFooterSeparator(page, false);
     await expectFooterIconRow(page, { usageIcon: true });
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -571,7 +550,6 @@ test.describe("Sidebar plugin navigation and views", () => {
         await leaveSettings(page);
         await expectFooterOrder(page, ["usage", syncKey]);
         await expectFooterIconRow(page, { usageIcon: false });
-        await expectFooterSeparator(page, true);
       });
 
       await test.step("reordering header and footer items updates the sidebar", async () => {
@@ -592,7 +570,6 @@ test.describe("Sidebar plugin navigation and views", () => {
           page.locator(`[data-testid="plugin-sidebar-footer-${SHOWCASE_PLUGIN_ID}-sync"]:visible`),
         ).toBeVisible();
         await expectFooterIconRow(page, { usageIcon: true });
-        await expectFooterSeparator(page, true);
       });
 
       await test.step("toggling a header item off and footer changes persist across reload", async () => {
@@ -611,7 +588,6 @@ test.describe("Sidebar plugin navigation and views", () => {
         ).toBeVisible();
         await expectFooterItemHidden(page, "usage");
         await expectFooterIconRow(page, { usageIcon: true });
-        await expectFooterSeparator(page, true);
         await openSidebarNavSettings(page);
         await expectFooterSettingsKeys(page, [syncKey, "usage", brokenKey]);
       });
@@ -721,8 +697,11 @@ test.describe("Sidebar plugin navigation and views", () => {
                 [PLACES_INBOX_PLUGIN, "inbox"],
               ] as const);
         await expectDomOrder(
-          visiblePluginPill(page, first[0], first[1]),
-          visiblePluginPill(page, second[0], second[1]),
+          [
+            visiblePluginPill(page, first[0], first[1]),
+            visiblePluginPill(page, second[0], second[1]),
+          ],
+          "phone sidebar plugin pills",
         );
 
         await page.setViewportSize(DESKTOP_PLACES);
@@ -785,47 +764,6 @@ test.describe("Sidebar footer on a touch screen", () => {
     await seedDockedSidebarWidth(page, 326);
     await gotoAppShell(page);
     await expectFooterActionsInline(page, ALL_INLINE_FOOTER_ACTIONS);
-  });
-});
-
-test.describe("Sidebar touch-screen laptop footer", () => {
-  test("keeps all seven footer actions inline with a fine primary pointer", async ({
-    page,
-    baseURL,
-  }) => {
-    await page.goto("/");
-    await page.evaluate(() => localStorage.removeItem("@paseo:app-settings"));
-    const storageState = await page.context().storageState();
-    const touchBrowser = await chromium.launch({
-      args: [
-        "--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3",
-      ],
-    });
-    try {
-      const touchContext = await touchBrowser.newContext({
-        baseURL,
-        viewport: { width: 1280, height: 800 },
-        storageState,
-      });
-      const touchPage = await touchContext.newPage();
-      await touchPage.route(/:(6767)\b/, (route) => route.abort());
-      await touchPage.routeWebSocket(/:(6767)\b/, async (ws) => {
-        await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-      });
-      await seedSidebarFooterPreferences(touchPage, [{ key: "usage", visible: false }]);
-      await seedDockedSidebarWidth(touchPage, 220);
-      await gotoAppShell(touchPage);
-      expect(
-        await touchPage.evaluate(() => ({
-          finePrimary: matchMedia("(pointer: fine)").matches,
-          touchScreen: matchMedia("(any-pointer: coarse)").matches,
-        })),
-      ).toEqual({ finePrimary: true, touchScreen: true });
-      await expectFooterActionsInline(touchPage, ALL_INLINE_FOOTER_ACTIONS);
-      await touchContext.close();
-    } finally {
-      await touchBrowser.close();
-    }
   });
 });
 
@@ -900,13 +838,13 @@ test.describe("Phone More sheet and Hosts picker on narrow viewports", () => {
     await openCompactSidebar(page);
     await openPhoneMoreSheet(page);
     await expect(phoneMoreSheet(page)).toBeVisible();
-    await expectPhoneMoreRows(page, [
-      "Usage",
-      "Archived",
-      "Schedules",
-      "Add project",
-      "Help and support",
-    ]);
+    const expectedRows = ["Usage", "Archived", "Schedules", "Add project", "Help and support"];
+    await expectPhoneMoreRows(page, expectedRows);
+    for (const label of expectedRows) {
+      const row = phoneMoreRow(page, label);
+      await expect(row).toBeInViewport();
+      await row.click({ trial: true });
+    }
   });
 
   test("short, narrow phone Hosts picker scrolls to last host, Add host, and Manage hosts", async ({

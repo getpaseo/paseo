@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openSettings } from "./app";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
+import { expectFooterActionsInline } from "./sidebar-footer-overflow";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 
@@ -148,15 +149,11 @@ export async function expectStoredSidebarNav(
     .toEqual(expected);
 }
 
-async function expectVerticalOrder<Key extends string>(
-  keys: Key[],
-  locate: (key: Key) => Locator,
-  subject: string,
-): Promise<void> {
+export async function expectDomOrder(locators: Locator[], subject: string): Promise<void> {
   await expect
     .poll(
       async () => {
-        const handles = await Promise.all(keys.map((key) => locate(key).elementHandle()));
+        const handles = await Promise.all(locators.map((locator) => locator.elementHandle()));
         if (handles.some((handle) => handle === null)) {
           await Promise.all(handles.map((handle) => handle?.dispose()));
           return false;
@@ -180,6 +177,14 @@ async function expectVerticalOrder<Key extends string>(
       { message: `Expected ${subject} in order`, timeout: 15_000 },
     )
     .toBe(true);
+}
+
+async function expectVerticalOrder<Key extends string>(
+  keys: Key[],
+  locate: (key: Key) => Locator,
+  subject: string,
+): Promise<void> {
+  await expectDomOrder(keys.map(locate), subject);
 }
 
 /** Persisted footer row key -> the testID the app shell renders that row with. */
@@ -260,8 +265,8 @@ const FOOTER_ICON_TEST_IDS = [
 ];
 
 /**
- * One line of icons: Add project, Usage (when the Usage item is off), Hosts, Schedules, Archived,
- * Help, and Settings in order.
+ * One line of icons inside the footer row: Add project, Usage (when the Usage item is off),
+ * Hosts, Schedules, Archived, Help, and Settings in order.
  */
 export async function expectFooterIconRow(
   page: Page,
@@ -270,15 +275,7 @@ export async function expectFooterIconRow(
   const testIDs = FOOTER_ICON_TEST_IDS.filter(
     (testID) => input.usageIcon || testID !== "sidebar-usage-icon",
   );
-  await expect
-    .poll(() =>
-      page
-        .locator(
-          FOOTER_ICON_TEST_IDS.map((testID) => `[data-testid="${testID}"]:visible`).join(","),
-        )
-        .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid"))),
-    )
-    .toEqual(testIDs);
+  await expectFooterActionsInline(page, testIDs);
 }
 
 export async function expectFooterSeparator(page: Page, _shown: boolean): Promise<void> {

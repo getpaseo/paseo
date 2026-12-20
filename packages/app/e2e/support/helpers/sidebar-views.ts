@@ -12,25 +12,44 @@ import { visibleTestId } from "./plugin-sidebar-items";
 import { getServerId } from "./server-id";
 import { closeMobileAgentSidebar, openMobileAgentSidebar } from "./sidebar";
 
-async function cleanupSidebarViewsLabels(): Promise<void> {
-  // Label-folder examples add global workspace labels on the worker daemon; delete them so
-  // subsequent tests on the same worker do not see a "Labels" row in Display preferences.
-  const labelClient = await connectDaemonClient<{
-    connect(): Promise<void>;
-    close(): Promise<void>;
-    listWorkspaceLabels(): Promise<{ labels: { name: string }[] }>;
-    deleteWorkspaceLabel(input: { name: string }): Promise<unknown>;
-  }>({ clientIdPrefix: "sidebar-views-cleanup" }).catch(() => null);
-  if (!labelClient) return;
+const EXAMPLE_LABEL_NAMES = ["Inbox", "Later", "Unlabelled"] as const;
+
+interface LabelCleanupClient {
+  connect(): Promise<void>;
+  close(): Promise<void>;
+  listWorkspaceLabels(): Promise<{ labels: { name: string }[] }>;
+  deleteWorkspaceLabel(input: { name: string }): Promise<unknown>;
+}
+
+async function listExistingLabels(): Promise<Set<string>> {
+  const labelClient = await connectDaemonClient<LabelCleanupClient>({
+    clientIdPrefix: "sidebar-views-labels-before",
+  });
   try {
     const { labels } = await labelClient.listWorkspaceLabels();
-    for (const label of labels) {
-      if (label.name === "Inbox" || label.name === "Later" || label.name === "Unlabelled") {
-        await labelClient.deleteWorkspaceLabel({ name: label.name }).catch(() => undefined);
-      }
+    return new Set(labels.map((label) => label.name));
+  } finally {
+    await labelClient.close();
+  }
+}
+
+async function cleanupAddedLabels(preexisting: Set<string>): Promise<void> {
+  const labelClient = await connectDaemonClient<LabelCleanupClient>({
+    clientIdPrefix: "sidebar-views-labels-after",
+  });
+  try {
+    const { labels } = await labelClient.listWorkspaceLabels();
+    const added = labels
+      .map((label) => label.name)
+      .filter(
+        (name) =>
+          (EXAMPLE_LABEL_NAMES as readonly string[]).includes(name) && !preexisting.has(name),
+      );
+    for (const name of added) {
+      await labelClient.deleteWorkspaceLabel({ name });
     }
   } finally {
-    await labelClient.close().catch(() => undefined);
+    await labelClient.close();
   }
 }
 
@@ -38,6 +57,7 @@ export async function withSidebarViews(
   page: Page,
   run: (views: ReturnType<typeof sidebarViews>) => Promise<void>,
 ) {
+  const preexistingLabels = await listExistingLabels();
   const example = await copyPluginExample("sidebar-views");
   const entry = path.join(example.directory, "index.client.tsx");
   const original = await readFile(entry, "utf8");
@@ -65,7 +85,7 @@ export async function withSidebarViews(
     await client.close();
     await workspace.cleanup();
     await example.cleanup();
-    await cleanupSidebarViewsLabels();
+    await cleanupAddedLabels(preexistingLabels);
   }
 }
 function sidebarViews(
