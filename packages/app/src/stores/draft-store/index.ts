@@ -19,12 +19,12 @@ import {
   editDraftRecordText,
   collectReferencedAttachmentIdsFromState,
   DRAFT_STORE_VERSION,
-  DraftStoreStateSchema,
   isAttachmentMetadata,
   isCanonicalDraftInput,
   isLegacyDraftImage,
   mergeDraftStoreStates,
   normalizeComposerAttachment,
+  parsePersistedDraftEnvelope,
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
   type DraftInput,
@@ -583,28 +583,7 @@ export const useDraftStore = create<DraftStore>()(
   ),
 );
 
-function parsePersistedDraftEnvelope(rawValue: string | null): DraftStoreState | null {
-  if (!rawValue) {
-    return null;
-  }
-  let parsedEnvelope: unknown;
-  try {
-    parsedEnvelope = JSON.parse(rawValue);
-  } catch {
-    return null;
-  }
-  if (
-    typeof parsedEnvelope !== "object" ||
-    parsedEnvelope === null ||
-    !("version" in parsedEnvelope) ||
-    parsedEnvelope.version !== DRAFT_STORE_VERSION ||
-    !("state" in parsedEnvelope)
-  ) {
-    return null;
-  }
-  const parsedState = DraftStoreStateSchema.safeParse(parsedEnvelope.state);
-  return parsedState.success ? parsedState.data : null;
-}
+export { parsePersistedDraftEnvelope };
 
 /**
  * Merges a serialized `paseo-drafts` payload written by another window/tab into

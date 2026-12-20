@@ -144,3 +144,52 @@ it("preserves spaces in saved workspace scopes and identities", () => {
       .workspaceOrderByProject,
   ).toEqual({ "project ": ["host:b ", "host:a "] });
 });
+
+describe("migrateSidebarOrderState validation parity", () => {
+  const empty = { projectOrder: [], pinnedWorkspaceOrder: [], workspaceOrderByProject: {} };
+
+  it("rejects non-objects, unknown keys, and invalid field types", () => {
+    const invalidCases: unknown[] = [
+      null,
+      undefined,
+      "invalid",
+      123,
+      [],
+      { projectOrder: ["a"], unknownKey: [] },
+      { projectOrder: ["a"], unknownKey: undefined },
+      { projectOrder: "not-array" },
+      { projectOrder: [1] },
+      { pinnedWorkspaceOrder: [null] },
+      { workspaceOrderByProject: [] },
+      { workspaceOrderByProject: { proj: "not-array" } },
+      { workspaceOrderByProject: { proj: ["ok", 2] } },
+      { projectOrderByServerId: { host: [true] } },
+      { workspaceOrderByServerAndProject: { "h::p": [{}] } },
+    ];
+
+    for (const input of invalidCases) {
+      expect(migrateSidebarOrderState(input)).toEqual(empty);
+    }
+  });
+
+  it("handles undefined optional fields and ignores __proto__ keys in records", () => {
+    expect(
+      migrateSidebarOrderState({
+        projectOrder: undefined,
+        pinnedWorkspaceOrder: undefined,
+        workspaceOrderByProject: undefined,
+        projectOrderByServerId: undefined,
+        workspaceOrderByServerAndProject: undefined,
+      }),
+    ).toEqual(empty);
+
+    const withProto = JSON.parse(
+      '{"projectOrder":["p1"],"workspaceOrderByProject":{"__proto__":[123],"p1":["h:w1"]}}',
+    );
+    expect(migrateSidebarOrderState(withProto)).toEqual({
+      projectOrder: ["p1"],
+      pinnedWorkspaceOrder: [],
+      workspaceOrderByProject: { p1: ["h:w1"] },
+    });
+  });
+});

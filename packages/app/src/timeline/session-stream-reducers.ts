@@ -13,6 +13,7 @@ import { stampTimelineTurnMetrics, type TimelineMetricsEntry } from "@/timeline/
 import {
   applyStreamEvent,
   finalizeActiveThoughts,
+  createCanonicalUserMessageIndex,
   flushHeadToTail,
   hydrateStreamState,
   isAgentToolCallItem,
@@ -93,6 +94,90 @@ export interface TimelineRewindEvent {
   retireFromSeq: number;
 }
 
+function filterLaneWithSingleRetirement(
+  items: StreamItem[],
+  epoch: string,
+  retireFromSeq: number,
+  seq: number,
+): StreamItem[] {
+  if (items.length === 0 || retireFromSeq >= seq) return items;
+  let next: StreamItem[] | null = null;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const position = item.timelineCursor;
+    const retired =
+      position !== undefined &&
+      position.epoch === epoch &&
+      position.anchorSeq >= retireFromSeq &&
+      position.anchorSeq < seq;
+    if (retired) {
+      if (next === null) {
+        next = items.slice(0, i);
+      }
+    } else if (next !== null) {
+      next.push(item);
+    }
+  }
+  return next ?? items;
+}
+
+function isAnchorSeqInMergedRetirements(
+  anchorSeq: number,
+  starts: readonly number[],
+  ends: readonly number[],
+): boolean {
+  const count = starts.length;
+  if (anchorSeq < starts[0]! || anchorSeq >= ends[count - 1]!) {
+    return false;
+  }
+  if (count <= 8) {
+    for (let i = 0; i < count; i += 1) {
+      if (anchorSeq < starts[i]!) return false;
+      if (anchorSeq < ends[i]!) return true;
+    }
+    return false;
+  }
+  let low = 0;
+  let high = count - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    if (anchorSeq < starts[mid]!) {
+      high = mid - 1;
+    } else if (anchorSeq >= ends[mid]!) {
+      low = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+function filterLaneWithMergedRetirements(
+  items: StreamItem[],
+  epoch: string,
+  starts: readonly number[],
+  ends: readonly number[],
+): StreamItem[] {
+  if (items.length === 0) return items;
+  let next: StreamItem[] | null = null;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const position = item.timelineCursor;
+    const retired =
+      position !== undefined &&
+      position.epoch === epoch &&
+      isAnchorSeqInMergedRetirements(position.anchorSeq, starts, ends);
+    if (retired) {
+      if (next === null) {
+        next = items.slice(0, i);
+      }
+    } else if (next !== null) {
+      next.push(item);
+    }
+  }
+  return next ?? items;
+}
+
 /**
  * Drops the rows a retirement took out of the conversation: those anchored in
  * `[retireFromSeq, seq)`. Anchors do not move on update, so an earlier row updated after the
@@ -106,19 +191,9 @@ function retireRewoundStreamItems(input: {
   retirement: TimelineRetirement;
 }): { tail: StreamItem[]; head: StreamItem[] } {
   const { tail, head, epoch, retirement } = input;
-  const isRetired = (item: StreamItem) => {
-    const position = item.timelineCursor;
-    return (
-      position?.epoch === epoch &&
-      position.anchorSeq >= retirement.retireFromSeq &&
-      position.anchorSeq < retirement.seq
-    );
-  };
-  const nextTail = tail.filter((item) => !isRetired(item));
-  const nextHead = head.filter((item) => !isRetired(item));
   return {
-    tail: nextTail.length === tail.length ? tail : nextTail,
-    head: nextHead.length === head.length ? head : nextHead,
+    tail: filterLaneWithSingleRetirement(tail, epoch, retirement.retireFromSeq, retirement.seq),
+    head: filterLaneWithSingleRetirement(head, epoch, retirement.retireFromSeq, retirement.seq),
   };
 }
 
@@ -126,17 +201,67 @@ function retireRewoundStreamItems(input: {
  * Applies a page's retirements to what this client holds. The page's own entries are already
  * active. Applying a retirement twice changes nothing, since its range is bounded.
  */
-function retireForPage(input: {
-  payload: ProcessTimelineResponseInput["payload"];
+export function retireForPage(input: {
+  payload: Pick<ProcessTimelineResponseInput["payload"], "epoch" | "retirements">;
   tail: StreamItem[];
   head: StreamItem[];
 }): { tail: StreamItem[]; head: StreamItem[] } {
-  const { payload } = input;
-  let held = { tail: input.tail, head: input.head };
-  for (const retirement of payload.retirements ?? []) {
-    held = retireRewoundStreamItems({ ...held, epoch: payload.epoch, retirement });
+  const { payload, tail, head } = input;
+  const retirements = payload.retirements;
+  if (!retirements || retirements.length === 0 || (tail.length === 0 && head.length === 0)) {
+    return { tail, head };
   }
-  return held;
+  if (retirements.length === 1) {
+    const single = retirements[0]!;
+    return {
+      tail: filterLaneWithSingleRetirement(tail, payload.epoch, single.retireFromSeq, single.seq),
+      head: filterLaneWithSingleRetirement(head, payload.epoch, single.retireFromSeq, single.seq),
+    };
+  }
+
+  const active: TimelineRetirement[] = [];
+  for (let i = 0; i < retirements.length; i += 1) {
+    const r = retirements[i]!;
+    if (r.retireFromSeq < r.seq) {
+      active.push(r);
+    }
+  }
+  if (active.length === 0) {
+    return { tail, head };
+  }
+  if (active.length === 1) {
+    const single = active[0]!;
+    return {
+      tail: filterLaneWithSingleRetirement(tail, payload.epoch, single.retireFromSeq, single.seq),
+      head: filterLaneWithSingleRetirement(head, payload.epoch, single.retireFromSeq, single.seq),
+    };
+  }
+
+  active.sort((left, right) => left.retireFromSeq - right.retireFromSeq || left.seq - right.seq);
+  const starts: number[] = [active[0]!.retireFromSeq];
+  const ends: number[] = [active[0]!.seq];
+  for (let i = 1; i < active.length; i += 1) {
+    const r = active[i]!;
+    const lastIdx = ends.length - 1;
+    if (r.retireFromSeq <= ends[lastIdx]!) {
+      if (r.seq > ends[lastIdx]!) {
+        ends[lastIdx] = r.seq;
+      }
+    } else {
+      starts.push(r.retireFromSeq);
+      ends.push(r.seq);
+    }
+  }
+  if (starts.length === 1) {
+    return {
+      tail: filterLaneWithSingleRetirement(tail, payload.epoch, starts[0]!, ends[0]!),
+      head: filterLaneWithSingleRetirement(head, payload.epoch, starts[0]!, ends[0]!),
+    };
+  }
+  return {
+    tail: filterLaneWithMergedRetirements(tail, payload.epoch, starts, ends),
+    head: filterLaneWithMergedRetirements(head, payload.epoch, starts, ends),
+  };
 }
 
 function mergeTimelineCoverage(
@@ -247,7 +372,7 @@ export interface ProcessTimelineResponseOutput {
   acknowledgedClientMessageIds: string[];
 }
 
-interface TimelineUnit {
+export interface TimelineUnit {
   seq: number;
   seqEnd: number;
   sourceSeqRanges: TimelineSeqRange[];
@@ -265,27 +390,116 @@ interface TimelinePathResult {
   acknowledgedClientMessageIds: string[];
 }
 
-function matchesProjectedRow(existing: StreamItem, incoming: StreamItem): boolean {
-  const incomingIdentity = streamTimelineItemIdentity(incoming);
-  if (incomingIdentity !== null) {
-    return streamTimelineItemIdentity(existing) === incomingIdentity;
-  }
-  if (existing.kind === "assistant_message" && incoming.kind === "assistant_message") {
-    return (
-      existing.messageId === incoming.messageId &&
-      existing.text === incoming.text &&
-      existing.timestamp.getTime() === incoming.timestamp.getTime()
-    );
-  }
-  return (
-    existing.kind === "thought" &&
-    incoming.kind === "thought" &&
-    existing.text === incoming.text &&
-    existing.timestamp.getTime() === incoming.timestamp.getTime()
-  );
+interface ProjectedRowLaneIndex {
+  identityIndex?: Map<string, number>;
+  assistantIndex?: Map<string, number>;
+  thoughtIndex?: Map<string, number>;
 }
 
-function reconcilePromptWindowItems(input: {
+function assistantProjectedRowKey(item: AssistantMessageItem): string | null {
+  const ts = item.timestamp.getTime();
+  if (Number.isNaN(ts)) return null;
+  const msgPart =
+    item.messageId !== undefined ? `1:${item.messageId.length}:${item.messageId}` : "0";
+  return `${ts}:${msgPart}:${item.text}`;
+}
+
+function thoughtProjectedRowKey(text: string, timestamp: Date): string | null {
+  const ts = timestamp.getTime();
+  if (Number.isNaN(ts)) return null;
+  return `${ts}:${text}`;
+}
+
+function buildProjectedRowLaneIndex(
+  lane: readonly StreamItem[],
+  needs: { identity: boolean; assistant: boolean; thought: boolean },
+): ProjectedRowLaneIndex {
+  const identityIndex = needs.identity ? new Map<string, number>() : undefined;
+  const assistantIndex = needs.assistant ? new Map<string, number>() : undefined;
+  const thoughtIndex = needs.thought ? new Map<string, number>() : undefined;
+  if (!identityIndex && !assistantIndex && !thoughtIndex) {
+    return {};
+  }
+  for (let i = 0; i < lane.length; i += 1) {
+    const candidate = lane[i]!;
+    if (identityIndex) {
+      const identity = streamTimelineItemIdentity(candidate);
+      if (identity !== null) {
+        if (!identityIndex.has(identity)) {
+          identityIndex.set(identity, i);
+        }
+        continue;
+      }
+    }
+    if (assistantIndex && candidate.kind === "assistant_message") {
+      const key = assistantProjectedRowKey(candidate);
+      if (key !== null && !assistantIndex.has(key)) {
+        assistantIndex.set(key, i);
+      }
+    } else if (thoughtIndex && candidate.kind === "thought") {
+      const key = thoughtProjectedRowKey(candidate.text, candidate.timestamp);
+      if (key !== null && !thoughtIndex.has(key)) {
+        thoughtIndex.set(key, i);
+      }
+    }
+  }
+  return { identityIndex, assistantIndex, thoughtIndex };
+}
+
+function lookupProjectedRowIndex(index: ProjectedRowLaneIndex, incoming: StreamItem): number {
+  const incomingIdentity = streamTimelineItemIdentity(incoming);
+  if (incomingIdentity !== null) {
+    return index.identityIndex?.get(incomingIdentity) ?? -1;
+  }
+  if (incoming.kind === "assistant_message") {
+    const key = assistantProjectedRowKey(incoming);
+    return key !== null ? (index.assistantIndex?.get(key) ?? -1) : -1;
+  }
+  if (incoming.kind === "thought") {
+    const key = thoughtProjectedRowKey(incoming.text, incoming.timestamp);
+    return key !== null ? (index.thoughtIndex?.get(key) ?? -1) : -1;
+  }
+  return -1;
+}
+
+function scanHydratedReconcileNeeds(hydrated: readonly StreamItem[]): {
+  hasUserMessages: boolean;
+  identity: boolean;
+  assistant: boolean;
+  thought: boolean;
+} {
+  let hasUserMessages = false;
+  let identity = false;
+  let assistant = false;
+  let thought = false;
+  for (let i = 0; i < hydrated.length; i += 1) {
+    const item = hydrated[i]!;
+    if (item.kind === "user_message") {
+      hasUserMessages = true;
+    } else if (item.kind === "plugin" || isAgentToolCallItem(item)) {
+      identity = true;
+    } else if (item.kind === "assistant_message") {
+      assistant = true;
+    } else if (item.kind === "thought") {
+      thought = true;
+    }
+  }
+  return { hasUserMessages, identity, assistant, thought };
+}
+
+function mergeProjectedRowItem(existing: StreamItem, incoming: StreamItem): StreamItem {
+  if (isAgentToolCallItem(existing) && isAgentToolCallItem(incoming)) {
+    return mergeAgentToolCallItem(
+      existing,
+      incoming.payload.data,
+      incoming.timestamp,
+      incoming.timelineCursor,
+    );
+  }
+  return { ...incoming, id: existing.id };
+}
+
+export function reconcilePromptWindowItems(input: {
   hydrated: StreamItem[];
   tail: StreamItem[];
   head: StreamItem[];
@@ -295,60 +509,82 @@ function reconcilePromptWindowItems(input: {
   head: StreamItem[];
   acknowledgedClientMessageIds: string[];
 } {
+  if (input.hydrated.length === 0) {
+    return {
+      page: [],
+      tail: input.tail,
+      head: input.head,
+      acknowledgedClientMessageIds: [],
+    };
+  }
+
+  const needs = scanHydratedReconcileNeeds(input.hydrated);
+  const tailProjected = buildProjectedRowLaneIndex(input.tail, needs);
+  const headProjected = buildProjectedRowLaneIndex(input.head, needs);
+  const tailUserIndex = needs.hasUserMessages
+    ? createCanonicalUserMessageIndex(input.tail)
+    : undefined;
+  const headUserIndex = needs.hasUserMessages
+    ? createCanonicalUserMessageIndex(input.head)
+    : undefined;
+
   let tail = input.tail;
   let head = input.head;
+  let tailCloned = false;
+  let headCloned = false;
+  const ensureMutableTail = (): StreamItem[] => {
+    if (!tailCloned) {
+      tail = input.tail.slice();
+      tailCloned = true;
+    }
+    return tail;
+  };
+  const ensureMutableHead = (): StreamItem[] => {
+    if (!headCloned) {
+      head = input.head.slice();
+      headCloned = true;
+    }
+    return head;
+  };
+
   const page: StreamItem[] = [];
   const acknowledgedClientMessageIds: string[] = [];
-  for (const item of input.hydrated) {
+
+  for (let i = 0; i < input.hydrated.length; i += 1) {
+    const item = input.hydrated[i]!;
     if (item.kind !== "user_message") {
-      const tailIndex = tail.findIndex((candidate) => matchesProjectedRow(candidate, item));
-      const headIndex =
-        tailIndex < 0 ? head.findIndex((candidate) => matchesProjectedRow(candidate, item)) : -1;
-      const lane = tailIndex >= 0 ? tail : head;
-      const index = tailIndex >= 0 ? tailIndex : headIndex;
-      const existing = lane[index];
-      if (index >= 0 && existing) {
-        const next = [...lane];
-        next[index] =
-          isAgentToolCallItem(existing) && isAgentToolCallItem(item)
-            ? mergeAgentToolCallItem(
-                existing,
-                item.payload.data,
-                item.timestamp,
-                item.timelineCursor,
-              )
-            : { ...item, id: existing.id };
-        if (tailIndex >= 0) tail = next;
-        else head = next;
+      const tailIndex = lookupProjectedRowIndex(tailProjected, item);
+      if (tailIndex >= 0 && tail[tailIndex]) {
+        ensureMutableTail()[tailIndex] = mergeProjectedRowItem(tail[tailIndex]!, item);
+        continue;
+      }
+      const headIndex = lookupProjectedRowIndex(headProjected, item);
+      if (headIndex >= 0 && head[headIndex]) {
+        ensureMutableHead()[headIndex] = mergeProjectedRowItem(head[headIndex]!, item);
         continue;
       }
       page.push(item);
       continue;
     }
-    const reconciled = upsertUserMessageAcrossStream({
-      tail,
-      head,
-      message: item,
-      insert: "none",
-      presentation: "existing",
-    });
-    const location = reconciled.location;
-    if (!location?.matched) {
+
+    const match = tailUserIndex?.take(item, "existing") ?? headUserIndex?.take(item, "existing");
+    if (!match) {
       page.push(item);
       continue;
     }
-    page.push(location.message);
+    page.push(match.message);
     if (item.clientMessageId !== undefined) {
       acknowledgedClientMessageIds.push(item.clientMessageId);
     }
-    tail = reconciled.tail;
-    head = reconciled.head;
-    if (location.lane === "tail") {
-      tail = [...tail.slice(0, location.index), ...tail.slice(location.index + 1)];
-    } else {
-      head = [...head.slice(0, location.index), ...head.slice(location.index + 1)];
-    }
   }
+
+  if (tailUserIndex && tailUserIndex.removedCount > 0) {
+    tail = tailUserIndex.compact(tail);
+  }
+  if (headUserIndex && headUserIndex.removedCount > 0) {
+    head = headUserIndex.compact(head);
+  }
+
   return { page, tail, head, acknowledgedClientMessageIds };
 }
 
@@ -458,6 +694,121 @@ function shouldPreserveReplacementContinuity(input: {
   return input.currentEpoch === input.responseEpoch || !input.reset;
 }
 
+function itemTimelineSeq(item: StreamItem): number {
+  return item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
+}
+
+function isMonotonicBySeq(items: readonly StreamItem[]): boolean {
+  if (items.length === 0) return true;
+  let prev = itemTimelineSeq(items[0]!);
+  if (Number.isNaN(prev)) return false;
+  for (let i = 1; i < items.length; i += 1) {
+    const curr = itemTimelineSeq(items[i]!);
+    if (!(prev <= curr)) {
+      return false;
+    }
+    prev = curr;
+  }
+  return true;
+}
+
+export function collectStreamItemIds(
+  primary: readonly StreamItem[],
+  secondary?: readonly StreamItem[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const item of primary) {
+    ids.add(item.id);
+  }
+  if (secondary) {
+    for (const item of secondary) {
+      ids.add(item.id);
+    }
+  }
+  return ids;
+}
+
+function concatStreamItems(
+  first: readonly StreamItem[],
+  second: readonly StreamItem[],
+): StreamItem[] {
+  const out: StreamItem[] = [];
+  for (let i = 0; i < first.length; i += 1) {
+    out.push(first[i]!);
+  }
+  for (let i = 0; i < second.length; i += 1) {
+    out.push(second[i]!);
+  }
+  return out;
+}
+
+export function mergeTimelineItemsBySeq(
+  tail: readonly StreamItem[],
+  page: readonly StreamItem[],
+): StreamItem[] {
+  const tailLen = tail.length;
+  const pageLen = page.length;
+  if (tailLen === 0 && pageLen === 0) return [];
+
+  if (isMonotonicBySeq(tail) && isMonotonicBySeq(page)) {
+    if (pageLen === 0) return tail.slice();
+    if (tailLen === 0) return page.slice();
+
+    const tailFirst = itemTimelineSeq(tail[0]!);
+    const tailLast = itemTimelineSeq(tail[tailLen - 1]!);
+    const pageFirst = itemTimelineSeq(page[0]!);
+    const pageLast = itemTimelineSeq(page[pageLen - 1]!);
+
+    // Non-overlapping prepend: every page item strictly precedes every tail item.
+    if (pageLast < tailFirst) {
+      return concatStreamItems(page, tail);
+    }
+    // Non-overlapping append: every tail item precedes (or ties with lower order) every page item.
+    if (tailLast <= pageFirst) {
+      return concatStreamItems(tail, page);
+    }
+
+    // Both sides are monotonic and overlap: O(N) stable two-pointer merge.
+    const merged: StreamItem[] = [];
+    let tailIndex = 0;
+    let pageIndex = 0;
+    let tailSeq = tailFirst;
+    let pageSeq = pageFirst;
+
+    while (tailIndex < tailLen && pageIndex < pageLen) {
+      if (tailSeq <= pageSeq) {
+        merged.push(tail[tailIndex++]!);
+        if (tailIndex < tailLen) {
+          tailSeq = itemTimelineSeq(tail[tailIndex]!);
+        }
+      } else {
+        merged.push(page[pageIndex++]!);
+        if (pageIndex < pageLen) {
+          pageSeq = itemTimelineSeq(page[pageIndex]!);
+        }
+      }
+    }
+    while (tailIndex < tailLen) {
+      merged.push(tail[tailIndex++]!);
+    }
+    while (pageIndex < pageLen) {
+      merged.push(page[pageIndex++]!);
+    }
+    return merged;
+  }
+
+  // Non-monotonic fallback: preserve exact stable sort and tie-breaking semantics.
+  return tail
+    .concat(page)
+    .map((item, order) => ({ item, order }))
+    .sort((left, right) => {
+      const leftSeq = itemTimelineSeq(left.item);
+      const rightSeq = itemTimelineSeq(right.item);
+      return leftSeq - rightSeq || left.order - right.order;
+    })
+    .map(({ item }) => item);
+}
+
 function mergeTimelineWindow(args: {
   timelineUnits: TimelineUnit[];
   payload: ProcessTimelineResponseInput["payload"];
@@ -511,32 +862,20 @@ function mergeTimelineWindow(args: {
     const outsideWindow = cursor.seq < startSeq || cursor.seq > endSeq;
     return outsideWindow || reconciledEnds.has(cursor.seq);
   });
-  const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
-  const missing = timelineUnits.filter((unit) => {
-    if (projected.reconciledUnits.has(unit)) return false;
-    if (unit.event.type !== "timeline" || unit.event.item.type !== "reasoning") return true;
-    return !retainedHead.some((item) => {
-      if (item.kind !== "thought" || item.timelineCursor?.epoch !== payload.epoch) return false;
-      return item.timelineCursor.anchorSeq <= unit.seq && item.timelineCursor.seq >= unit.seqEnd;
-    });
-  });
-  const hydrated = hydrateStreamState(toHydratedEvents(missing), {
-    source: "canonical",
-    reservedItemIds,
-  });
+  const reservedItemIds = collectStreamItemIds(retainedTail, retainedHead);
+  const hydrated = hydrateStreamState(
+    toHydratedEvents(timelineUnits.filter((unit) => !projected.reconciledUnits.has(unit))),
+    {
+      source: "canonical",
+      reservedItemIds,
+    },
+  );
   const reconciled = reconcilePromptWindowItems({
     hydrated,
     tail: retainedTail,
     head: retainedHead,
   });
-  const tail = [...reconciled.tail, ...reconciled.page]
-    .map((item, order) => ({ item, order }))
-    .sort((left, right) => {
-      const leftSeq = left.item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
-      const rightSeq = right.item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
-      return leftSeq - rightSeq || left.order - right.order;
-    })
-    .map(({ item }) => item);
+  const tail = mergeTimelineItemsBySeq(reconciled.tail, reconciled.page);
   const cursor = mergeTimelineCoverage(currentCursor, {
     startSeq,
     endSeq,
@@ -882,58 +1221,509 @@ function replaceLiveAssistantWithProjectedText(params: {
   return next;
 }
 
-function coversItem(unit: TimelineUnit, epoch: string, item: StreamItem): boolean {
-  const cursor = item.timelineCursor;
-  return (
-    cursor?.epoch === epoch &&
-    unit.sourceSeqRanges.some((range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq)
-  );
+const OVERLAP_SHORT_TEXT_LIMIT = 64;
+
+function isAssistantMessageItem(item: StreamItem): boolean {
+  return item.kind === "assistant_message";
 }
 
-function reconcileOverlappingProjectedAssistant(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
-  unit: TimelineUnit;
-  epoch: string;
-  currentEndSeq: number;
-}): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit, currentEndSeq, epoch } = params;
-  const unchanged = { tail: params.tail, head: params.head, reconciled: false };
-  if (unit.event.type !== "timeline" || unit.event.item.type !== "assistant_message") {
-    return unchanged;
+function isAssistantWithoutMessageId(item: StreamItem): boolean {
+  return item.kind === "assistant_message" && !item.messageId;
+}
+
+function isThoughtItem(item: StreamItem): boolean {
+  return item.kind === "thought";
+}
+
+function insertSortedSlotIndex(indices: number[], index: number): void {
+  const len = indices.length;
+  if (len === 0 || indices[len - 1]! < index) {
+    indices.push(index);
+    return;
+  }
+  if (indices[len - 1] === index) return;
+  let low = 0;
+  let high = len - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const val = indices[mid]!;
+    if (val === index) return;
+    if (val < index) {
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  indices.splice(low, 0, index);
+}
+
+type SlotIndexEntry = number | number[];
+
+function addSlotIndexEntry(map: Map<string, SlotIndexEntry>, key: string, index: number): void {
+  const existing = map.get(key);
+  if (existing === undefined) {
+    map.set(key, index);
+    return;
+  }
+  if (typeof existing === "number") {
+    if (existing === index) return;
+    map.set(key, existing < index ? [existing, index] : [index, existing]);
+    return;
+  }
+  insertSortedSlotIndex(existing, index);
+}
+
+function coversAssistantItem(
+  candidate: AssistantMessageItem,
+  epoch: string,
+  ranges: readonly TimelineSeqRange[],
+): boolean {
+  const cursor = candidate.timelineCursor;
+  if (cursor?.epoch !== epoch) return false;
+  for (let r = 0; r < ranges.length; r += 1) {
+    const range = ranges[r]!;
+    if (range.startSeq <= cursor.seq && cursor.seq <= range.endSeq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findLastPrefixMatchInBucket(
+  bucket: SlotIndexEntry,
+  buffer: readonly (StreamItem | undefined)[],
+  projectedText: string,
+  best: number,
+  isCandidate: (item: StreamItem) => boolean,
+): number {
+  const matchesAt = (idx: number): boolean => {
+    const item = buffer[idx];
+    return (
+      item !== undefined &&
+      isCandidate(item) &&
+      (item.kind === "assistant_message" || item.kind === "thought") &&
+      projectedText.startsWith(item.text)
+    );
+  };
+  if (typeof bucket === "number") {
+    return bucket > best && matchesAt(bucket) ? bucket : best;
+  }
+  for (let i = bucket.length - 1; i >= 0; i -= 1) {
+    const idx = bucket[i]!;
+    if (idx <= best) break;
+    if (matchesAt(idx)) return idx;
+  }
+  return best;
+}
+
+function findLastExactMatchInBucket(
+  bucket: SlotIndexEntry,
+  buffer: readonly (StreamItem | undefined)[],
+  slice: string,
+  best: number,
+  isCandidate: (item: StreamItem) => boolean,
+): number {
+  const matchesAt = (idx: number): boolean => {
+    const item = buffer[idx];
+    return (
+      item !== undefined &&
+      isCandidate(item) &&
+      (item.kind === "assistant_message" || item.kind === "thought") &&
+      item.text === slice
+    );
+  };
+  if (typeof bucket === "number") {
+    return bucket > best && matchesAt(bucket) ? bucket : best;
+  }
+  for (let i = bucket.length - 1; i >= 0; i -= 1) {
+    const idx = bucket[i]!;
+    if (idx <= best) break;
+    if (matchesAt(idx)) return idx;
+  }
+  return best;
+}
+
+class OverlapPrefixTextIndex {
+  private readonly shortByLength = new Map<number, Map<string, SlotIndexEntry>>();
+  private readonly shortLengths: number[] = [];
+  private shortLengthsDirty = false;
+  private readonly longByPrefix = new Map<string, SlotIndexEntry>();
+  maxSlotIndex = -1;
+
+  add(text: string, index: number): void {
+    if (index > this.maxSlotIndex) {
+      this.maxSlotIndex = index;
+    }
+    const len = text.length;
+    if (len < OVERLAP_SHORT_TEXT_LIMIT) {
+      let byText = this.shortByLength.get(len);
+      if (!byText) {
+        byText = new Map<string, SlotIndexEntry>();
+        this.shortByLength.set(len, byText);
+        this.shortLengths.push(len);
+        this.shortLengthsDirty = true;
+      }
+      addSlotIndexEntry(byText, text, index);
+      return;
+    }
+    addSlotIndexEntry(this.longByPrefix, text.slice(0, OVERLAP_SHORT_TEXT_LIMIT), index);
   }
 
-  const projectedText = unit.event.item.text;
-  const projectedMessageId = unit.event.item.messageId;
-  const crossesCursor = unit.sourceSeqRanges.some(
-    (range) => range.startSeq <= currentEndSeq && range.endSeq > currentEndSeq,
-  );
-  // A steer occupies the gap between source ranges. Match that projected reply
-  // by its source positions because a tool call can split rows with the same id.
+  findLastMatch(
+    buffer: readonly (StreamItem | undefined)[],
+    projectedText: string,
+    minIndex: number,
+    isCandidate: (item: StreamItem) => boolean,
+  ): number {
+    if (this.maxSlotIndex <= minIndex) return minIndex;
+    let best = minIndex;
+    const projectedLen = projectedText.length;
+
+    if (projectedLen >= OVERLAP_SHORT_TEXT_LIMIT && this.longByPrefix.size > 0) {
+      const bucket = this.longByPrefix.get(projectedText.slice(0, OVERLAP_SHORT_TEXT_LIMIT));
+      if (bucket !== undefined) {
+        best = findLastPrefixMatchInBucket(bucket, buffer, projectedText, best, isCandidate);
+      }
+    }
+
+    if (this.shortLengths.length === 0 || best >= this.maxSlotIndex) {
+      return best;
+    }
+    if (this.shortLengthsDirty) {
+      this.shortLengths.sort((a, b) => a - b);
+      this.shortLengthsDirty = false;
+    }
+    for (let li = 0; li < this.shortLengths.length; li += 1) {
+      const len = this.shortLengths[li]!;
+      if (len > projectedLen) break;
+      const byText = this.shortByLength.get(len);
+      if (!byText) continue;
+      const slice = len === projectedLen ? projectedText : projectedText.slice(0, len);
+      const bucket = byText.get(slice);
+      if (bucket !== undefined) {
+        best = findLastExactMatchInBucket(bucket, buffer, slice, best, isCandidate);
+      }
+    }
+
+    return best;
+  }
+}
+
+function findLastAssistantByMessageId(
+  entry: SlotIndexEntry | undefined,
+  items: readonly (StreamItem | undefined)[],
+  projectedMessageId: string,
+): number {
+  if (entry === undefined) return -1;
+  const matchesAt = (idx: number): boolean => {
+    const item = items[idx];
+    return (
+      item !== undefined &&
+      item.kind === "assistant_message" &&
+      item.messageId === projectedMessageId
+    );
+  };
+  if (typeof entry === "number") {
+    return matchesAt(entry) ? entry : -1;
+  }
+  for (let i = entry.length - 1; i >= 0; i -= 1) {
+    const idx = entry[i]!;
+    if (matchesAt(idx)) return idx;
+  }
+  return -1;
+}
+
+function findLastCoveredAssistantByMessageId(
+  entry: SlotIndexEntry | undefined,
+  items: readonly (StreamItem | undefined)[],
+  projectedMessageId: string,
+  epoch: string,
+  ranges: readonly TimelineSeqRange[],
+): { current: AssistantMessageItem; index: number } | null {
+  if (entry === undefined) return null;
+  const matchAt = (idx: number): { current: AssistantMessageItem; index: number } | null => {
+    const item = items[idx];
+    if (
+      item !== undefined &&
+      item.kind === "assistant_message" &&
+      item.messageId === projectedMessageId &&
+      coversAssistantItem(item, epoch, ranges)
+    ) {
+      return { current: item, index: idx };
+    }
+    return null;
+  };
+  if (typeof entry === "number") {
+    return matchAt(entry);
+  }
+  for (let i = entry.length - 1; i >= 0; i -= 1) {
+    const found = matchAt(entry[i]!);
+    if (found) return found;
+  }
+  return null;
+}
+
+class OverlapLaneState {
+  private readonly original: StreamItem[];
+  private buffer: (StreamItem | undefined)[] | null = null;
+  private removedCount = 0;
+
+  private assistantByMessageId: Map<string, SlotIndexEntry> | null = null;
+  private assistantNoMsgIdText: OverlapPrefixTextIndex | null = null;
+  private assistantAllText: OverlapPrefixTextIndex | null = null;
+  private thoughtText: OverlapPrefixTextIndex | null = null;
+
+  constructor(items: StreamItem[]) {
+    this.original = items;
+  }
+
+  private get items(): readonly (StreamItem | undefined)[] {
+    return this.buffer ?? this.original;
+  }
+
+  private ensureMutable(): (StreamItem | undefined)[] {
+    if (this.buffer === null) {
+      this.buffer = this.original.slice();
+    }
+    return this.buffer;
+  }
+
+  private ensureAssistantMessageIdIndices(): {
+    byMessageId: Map<string, SlotIndexEntry>;
+    noMsgIdText: OverlapPrefixTextIndex;
+  } {
+    if (this.assistantByMessageId === null || this.assistantNoMsgIdText === null) {
+      const byMessageId = new Map<string, SlotIndexEntry>();
+      const noMsgIdText = new OverlapPrefixTextIndex();
+      const items = this.items;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item === undefined || item.kind !== "assistant_message") continue;
+        if (item.messageId !== undefined) {
+          addSlotIndexEntry(byMessageId, item.messageId, i);
+        }
+        if (!item.messageId) {
+          noMsgIdText.add(item.text, i);
+        }
+      }
+      this.assistantByMessageId = byMessageId;
+      this.assistantNoMsgIdText = noMsgIdText;
+    }
+    return {
+      byMessageId: this.assistantByMessageId,
+      noMsgIdText: this.assistantNoMsgIdText,
+    };
+  }
+
+  private ensureAssistantAllText(): OverlapPrefixTextIndex {
+    if (this.assistantAllText === null) {
+      const index = new OverlapPrefixTextIndex();
+      const items = this.items;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item !== undefined && item.kind === "assistant_message") {
+          index.add(item.text, i);
+        }
+      }
+      this.assistantAllText = index;
+    }
+    return this.assistantAllText;
+  }
+
+  private ensureThoughtText(): OverlapPrefixTextIndex {
+    if (this.thoughtText === null) {
+      const index = new OverlapPrefixTextIndex();
+      const items = this.items;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item !== undefined && item.kind === "thought") {
+          index.add(item.text, i);
+        }
+      }
+      this.thoughtText = index;
+    }
+    return this.thoughtText;
+  }
+
+  findLastAssistantMatch(
+    projectedText: string,
+    projectedMessageId: string | undefined,
+    bridgesSteer: boolean,
+    epoch: string,
+    ranges: readonly TimelineSeqRange[],
+  ): { current: AssistantMessageItem; index: number } | null {
+    const items = this.items;
+    if (items.length === 0) return null;
+
+    if (bridgesSteer) {
+      if (projectedMessageId === undefined) return null;
+      const { byMessageId } = this.ensureAssistantMessageIdIndices();
+      return findLastCoveredAssistantByMessageId(
+        byMessageId.get(projectedMessageId),
+        items,
+        projectedMessageId,
+        epoch,
+        ranges,
+      );
+    }
+
+    if (projectedMessageId) {
+      const { byMessageId, noMsgIdText } = this.ensureAssistantMessageIdIndices();
+      const msgBest = findLastAssistantByMessageId(
+        byMessageId.get(projectedMessageId),
+        items,
+        projectedMessageId,
+      );
+      const best = noMsgIdText.findLastMatch(
+        items,
+        projectedText,
+        msgBest,
+        isAssistantWithoutMessageId,
+      );
+      if (best < 0) return null;
+      const current = items[best];
+      return current?.kind === "assistant_message" ? { current, index: best } : null;
+    }
+
+    const best = this.ensureAssistantAllText().findLastMatch(
+      items,
+      projectedText,
+      -1,
+      isAssistantMessageItem,
+    );
+    if (best < 0) return null;
+    const current = items[best];
+    return current?.kind === "assistant_message" ? { current, index: best } : null;
+  }
+
+  findLastThoughtMatch(
+    projectedText: string,
+  ): { current: Extract<StreamItem, { kind: "thought" }>; index: number } | null {
+    const items = this.items;
+    if (items.length === 0) return null;
+    const best = this.ensureThoughtText().findLastMatch(items, projectedText, -1, isThoughtItem);
+    if (best < 0) return null;
+    const current = items[best];
+    return current?.kind === "thought" ? { current, index: best } : null;
+  }
+
+  replaceAt(index: number, replacement: StreamItem): void {
+    const buf = this.ensureMutable();
+    const prev = buf[index];
+    buf[index] = replacement;
+    if (replacement.kind === "assistant_message") {
+      if (this.assistantByMessageId !== null && replacement.messageId !== undefined) {
+        addSlotIndexEntry(this.assistantByMessageId, replacement.messageId, index);
+      }
+      if (this.assistantNoMsgIdText !== null && !replacement.messageId) {
+        this.assistantNoMsgIdText.add(replacement.text, index);
+      }
+      if (this.assistantAllText !== null) {
+        this.assistantAllText.add(replacement.text, index);
+      }
+    } else if (replacement.kind === "thought") {
+      if (
+        this.thoughtText !== null &&
+        (prev?.kind !== "thought" || prev.text !== replacement.text)
+      ) {
+        this.thoughtText.add(replacement.text, index);
+      }
+    }
+  }
+
+  removeAt(index: number): void {
+    const buf = this.ensureMutable();
+    if (buf[index] !== undefined) {
+      buf[index] = undefined;
+      this.removedCount += 1;
+    }
+  }
+
+  slots(): readonly (StreamItem | undefined)[] {
+    return this.buffer ?? this.original;
+  }
+
+  materialize(): StreamItem[] {
+    if (this.buffer === null) {
+      return this.original;
+    }
+    if (this.removedCount === 0) {
+      return this.buffer as StreamItem[];
+    }
+    const result: StreamItem[] = [];
+    for (let i = 0; i < this.buffer.length; i += 1) {
+      const item = this.buffer[i];
+      if (item !== undefined) {
+        result.push(item);
+      }
+    }
+    return result;
+  }
+}
+
+function classifyAssistantOverlap(
+  unit: TimelineUnit,
+  projectedMessageId: string | undefined,
+  currentEndSeq: number,
+): { overlaps: boolean; bridgesSteer: boolean } {
+  let crossesCursor = false;
+  let hasRangeEndingAtOrBeforeCursor = false;
+  const ranges = unit.sourceSeqRanges;
+  for (let r = 0; r < ranges.length; r += 1) {
+    const range = ranges[r]!;
+    if (range.startSeq <= currentEndSeq && range.endSeq > currentEndSeq) {
+      crossesCursor = true;
+    }
+    if (range.endSeq <= currentEndSeq) {
+      hasRangeEndingAtOrBeforeCursor = true;
+    }
+  }
   const bridgesSteer =
-    unit.sourceSeqRanges.length > 1 &&
+    ranges.length > 1 &&
     projectedMessageId !== undefined &&
     unit.seqEnd > currentEndSeq &&
-    unit.sourceSeqRanges.some((range) => range.endSeq <= currentEndSeq);
-  if (!crossesCursor && !bridgesSteer) return unchanged;
+    hasRangeEndingAtOrBeforeCursor;
+  return { overlaps: crossesCursor || bridgesSteer, bridgesSteer };
+}
 
-  const matches = (item: StreamItem) => {
-    if (item.kind !== "assistant_message") return false;
-    if (bridgesSteer) return item.messageId === projectedMessageId && coversItem(unit, epoch, item);
-    if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
-    return projectedText.startsWith(item.text);
-  };
-  const findMatch = (items: StreamItem[]) => {
-    const index = items.findLastIndex(matches);
-    const current = items[index];
-    return current?.kind === "assistant_message" ? { current, index } : null;
-  };
+function reconcileOverlappingAssistantUnit(params: {
+  unit: TimelineUnit;
+  projectedText: string;
+  projectedMessageId: string | undefined;
+  epoch: string;
+  currentEndSeq: number;
+  getHead: () => OverlapLaneState;
+  getTail: () => OverlapLaneState;
+}): boolean {
+  const { unit, projectedText, projectedMessageId, epoch, currentEndSeq, getHead, getTail } =
+    params;
+  const { overlaps, bridgesSteer } = classifyAssistantOverlap(
+    unit,
+    projectedMessageId,
+    currentEndSeq,
+  );
+  if (!overlaps) return false;
 
-  const headMatch = findMatch(params.head);
-  const tailMatch = findMatch(params.tail);
+  const ranges = unit.sourceSeqRanges;
+  const head = getHead();
+  const tail = getTail();
+  const headMatch = head.findLastAssistantMatch(
+    projectedText,
+    projectedMessageId,
+    bridgesSteer,
+    epoch,
+    ranges,
+  );
+  const tailMatch = tail.findLastAssistantMatch(
+    projectedText,
+    projectedMessageId,
+    bridgesSteer,
+    epoch,
+    ranges,
+  );
   // Keep a cached reply before the steer even if a live suffix also exists.
   const match = bridgesSteer ? (tailMatch ?? headMatch) : (headMatch ?? tailMatch);
-  if (!match) return unchanged;
+  if (!match) return false;
 
   const messageId = projectedMessageId ?? match.current.messageId;
   const replacement: AssistantMessageItem = {
@@ -941,128 +1731,160 @@ function reconcileOverlappingProjectedAssistant(params: {
     ...(messageId !== undefined ? { messageId } : {}),
     text: projectedText,
     timestamp: unit.timestamp,
-    timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
-  };
-  const replaceMatch = (items: StreamItem[], index: number) => {
-    const next = [...items];
-    next[index] = replacement;
-    return next;
+    timelineCursor: { epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
   };
 
-  const removeMatch = (items: StreamItem[], index: number) => [
-    ...items.slice(0, index),
-    ...items.slice(index + 1),
-  ];
   if (bridgesSteer && tailMatch) {
-    return {
-      tail: replaceMatch(params.tail, tailMatch.index),
-      head: headMatch ? removeMatch(params.head, headMatch.index) : params.head,
-      reconciled: true,
-    };
+    tail.replaceAt(tailMatch.index, replacement);
+    if (headMatch) {
+      head.removeAt(headMatch.index);
+    }
+    return true;
   }
   if (headMatch) {
-    return {
-      // Live chunks can arrive before catch-up while their cached prefix is still painted.
-      // The projected reply owns both copies; keeping the prefix would duplicate it and
-      // cause completion to discard the updated head as an already-committed item.
-      tail:
-        tailMatch && coversItem(unit, epoch, tailMatch.current)
-          ? removeMatch(params.tail, tailMatch.index)
-          : params.tail,
-      head: replaceMatch(params.head, headMatch.index),
-      reconciled: true,
-    };
+    // Live chunks can arrive before catch-up while their cached prefix is still painted.
+    // The projected reply owns both copies; keeping the prefix would duplicate it and
+    // cause completion to discard the updated head as an already-committed item.
+    if (tailMatch && coversAssistantItem(tailMatch.current, epoch, ranges)) {
+      tail.removeAt(tailMatch.index);
+    }
+    head.replaceAt(headMatch.index, replacement);
+    return true;
   }
-  return {
-    tail: replaceMatch(params.tail, match.index),
-    head: params.head,
-    reconciled: true,
-  };
+  tail.replaceAt(match.index, replacement);
+  return true;
 }
 
-function reconcileOverlappingProjectedReasoning(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
+function reconcileOverlappingReasoningUnit(params: {
   unit: TimelineUnit;
   epoch: string;
+  projectedText: string;
   currentEndSeq: number;
-}): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit } = params;
-  if (
-    unit.event.type !== "timeline" ||
-    unit.event.item.type !== "reasoning" ||
-    !unit.sourceSeqRanges.some(
-      (range) => range.startSeq <= params.currentEndSeq && range.endSeq >= params.currentEndSeq,
-    )
-  ) {
-    return { tail: params.tail, head: params.head, reconciled: false };
+  getHead: () => OverlapLaneState;
+  getTail: () => OverlapLaneState;
+}): boolean {
+  const { unit, epoch, projectedText, currentEndSeq, getHead, getTail } = params;
+  const ranges = unit.sourceSeqRanges;
+  let crossesCursor = false;
+  for (let r = 0; r < ranges.length; r += 1) {
+    const range = ranges[r]!;
+    if (range.startSeq <= currentEndSeq && range.endSeq >= currentEndSeq) {
+      crossesCursor = true;
+      break;
+    }
   }
+  if (!crossesCursor) return false;
 
-  const { chunk: projectedText } = normalizeChunk(unit.event.item.text);
-  // An optimistic prompt can split one daemon thought across the tail and head.
-  // Keep the first fragment in place and consume every other covered fragment.
-  const covered = (item: StreamItem) =>
-    item.kind === "thought" && coversItem(unit, params.epoch, item);
-  const first = params.tail.find(covered) ?? params.head.find(covered);
-  const legacy = (item: StreamItem) => {
-    if (item.kind !== "thought" || item.timelineCursor) return false;
-    return projectedText.startsWith(item.text);
+  const covered = (item: StreamItem | undefined) => {
+    if (!item || item.kind !== "thought") return false;
+    const cursor = item.timelineCursor;
+    return (
+      cursor?.epoch === epoch &&
+      ranges.some((range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq)
+    );
   };
-  const target = first ?? params.head.findLast(legacy) ?? params.tail.findLast(legacy);
-  if (!target || target.kind !== "thought")
-    return { tail: params.tail, head: params.head, reconciled: false };
-  const replaceIn = (items: StreamItem[]) => {
-    if (!items.some((item) => item === target || covered(item))) return items;
-    return items.flatMap((item): StreamItem[] => {
-      if (item !== target) return covered(item) ? [] : [item];
-      return [
-        {
+  const legacy = (item: StreamItem | undefined) =>
+    item !== undefined &&
+    item.kind === "thought" &&
+    !item.timelineCursor &&
+    projectedText.startsWith(item.text);
+
+  const tail = getTail();
+  const head = getHead();
+  const tailItems = tail.slots();
+  const headItems = head.slots();
+  const first = tailItems.find(covered) ?? headItems.find(covered);
+  const target = first ?? headItems.findLast(legacy) ?? tailItems.findLast(legacy);
+  if (!target || target.kind !== "thought") return false;
+
+  const applyLane = (
+    lane: OverlapLaneState,
+    items: readonly (StreamItem | undefined)[],
+    isTail: boolean,
+  ) => {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      if (item === target) {
+        lane.replaceAt(index, {
           ...target,
           text: projectedText,
-          timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
+          timelineCursor: { epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
           timestamp: unit.timestamp,
-          status: items === params.tail ? "ready" : target.status,
-        },
-      ];
-    });
+          status: isTail ? "ready" : target.status,
+        });
+      } else if (covered(item)) {
+        lane.removeAt(index);
+      }
+    }
   };
-  return { tail: replaceIn(params.tail), head: replaceIn(params.head), reconciled: true };
+  applyLane(tail, tailItems, true);
+  applyLane(head, headItems, false);
+  return true;
 }
 
-function reconcileOverlappingProjectedStreamItems(params: {
+export function reconcileOverlappingProjectedStreamItems(params: {
   tail: StreamItem[];
   head: StreamItem[];
   units: TimelineUnit[];
   epoch: string;
   currentEndSeq: number | undefined;
 }): { tail: StreamItem[]; head: StreamItem[]; reconciledUnits: Set<TimelineUnit> } {
-  let tail = params.tail;
-  let head = params.head;
   const reconciledUnits = new Set<TimelineUnit>();
-  if (params.currentEndSeq === undefined) return { tail, head, reconciledUnits };
-
-  for (const unit of params.units) {
-    let reconciled = reconcileOverlappingProjectedAssistant({
-      tail,
-      head,
-      unit,
-      epoch: params.epoch,
-      currentEndSeq: params.currentEndSeq,
-    });
-    if (!reconciled.reconciled) {
-      reconciled = reconcileOverlappingProjectedReasoning({
-        tail,
-        head,
-        unit,
-        epoch: params.epoch,
-        currentEndSeq: params.currentEndSeq,
-      });
-    }
-    tail = reconciled.tail;
-    head = reconciled.head;
-    if (reconciled.reconciled) reconciledUnits.add(unit);
+  const { currentEndSeq, epoch, units } = params;
+  if (
+    currentEndSeq === undefined ||
+    units.length === 0 ||
+    (params.tail.length === 0 && params.head.length === 0)
+  ) {
+    return { tail: params.tail, head: params.head, reconciledUnits };
   }
-  return { tail, head, reconciledUnits };
+
+  const lanes: { tail: OverlapLaneState | null; head: OverlapLaneState | null } = {
+    tail: null,
+    head: null,
+  };
+  const getTail = () => (lanes.tail ??= new OverlapLaneState(params.tail));
+  const getHead = () => (lanes.head ??= new OverlapLaneState(params.head));
+
+  for (let i = 0; i < units.length; i += 1) {
+    const unit = units[i]!;
+    if (unit.event.type !== "timeline") continue;
+    const item = unit.event.item;
+    if (item.type === "assistant_message") {
+      if (
+        reconcileOverlappingAssistantUnit({
+          unit,
+          projectedText: item.text,
+          projectedMessageId: item.messageId,
+          epoch,
+          currentEndSeq,
+          getHead,
+          getTail,
+        })
+      ) {
+        reconciledUnits.add(unit);
+      }
+    } else if (item.type === "reasoning") {
+      if (
+        reconcileOverlappingReasoningUnit({
+          unit,
+          epoch,
+          projectedText: normalizeChunk(item.text).chunk,
+          currentEndSeq,
+          getHead,
+          getTail,
+        })
+      ) {
+        reconciledUnits.add(unit);
+      }
+    }
+  }
+
+  return {
+    tail: lanes.tail ? lanes.tail.materialize() : params.tail,
+    head: lanes.head ? lanes.head.materialize() : params.head,
+    reconciledUnits,
+  };
 }
 
 function applyCanonicalForwardUnit(params: {
@@ -1278,7 +2100,7 @@ function applyAcceptedTimelinePage(input: {
     })),
     {
       source: "canonical",
-      reservedItemIds: new Set(currentTail.map((item) => item.id)),
+      reservedItemIds: collectStreamItemIds(currentTail),
     },
   );
   return {

@@ -1,3 +1,4 @@
+import { normalizeChunk } from "@/types/stream";
 import { describe, expect, it } from "vitest";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types";
@@ -5,19 +6,31 @@ import {
   appendSubmittedUserMessage,
   createUserMessage,
   hydrateStreamState,
+  isAgentToolCallItem,
+  mergeAgentToolCallItem,
+  streamTimelineItemIdentity,
+  upsertUserMessageAcrossStream,
   type AgentToolCallItem,
+  type AssistantMessageItem,
   type StreamItem,
 } from "@/types/stream";
 import {
+  collectStreamItemIds,
   createAgentStreamReducerQueue,
   deriveAgentStreamTurnLiveness,
+  mergeTimelineItemsBySeq,
   processTimelineResponse,
   processAgentStreamEvent,
   processAgentStreamEvents,
+  reconcileOverlappingProjectedStreamItems,
+  reconcilePromptWindowItems,
+  retireForPage,
   type ProcessTimelineResponseInput,
   type ProcessAgentStreamEventInput,
   type AgentStreamReducerEvent,
   type TimelineCursor,
+  type TimelineRetirement,
+  type TimelineUnit,
 } from "./session-stream-reducers";
 
 it("keeps streamed reasoning together while the initial history is loading", () => {
@@ -6031,5 +6044,1222 @@ describe("turn metrics", () => {
       { kind: "user_message", turnMetrics: undefined },
       { kind: "tool_call", turnMetrics: undefined },
     ]);
+  });
+});
+
+describe("mergeTimelineItemsBySeq and collectStreamItemIds", () => {
+  function baselineMerge(tail: readonly StreamItem[], page: readonly StreamItem[]): StreamItem[] {
+    return [...tail, ...page]
+      .map((item, order) => ({ item, order }))
+      .sort((left, right) => {
+        const leftSeq = left.item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
+        const rightSeq = right.item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
+        return leftSeq - rightSeq || left.order - right.order;
+      })
+      .map(({ item }) => item);
+  }
+
+  function makeSeqItem(id: string, seq?: number): StreamItem {
+    return {
+      kind: "user_message",
+      id,
+      text: id,
+      timestamp: new Date(1000),
+      ...(seq !== undefined ? { timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq } } : {}),
+    };
+  }
+
+  it("collects unique item ids across one or two lanes without mutating inputs", () => {
+    const tail = [makeSeqItem("a", 1), makeSeqItem("b", 2)];
+    const head = [makeSeqItem("b", 3), makeSeqItem("c", 4)];
+
+    expect(collectStreamItemIds([])).toEqual(new Set());
+    expect(collectStreamItemIds(tail)).toEqual(new Set(["a", "b"]));
+    expect(collectStreamItemIds(tail, head)).toEqual(new Set(["a", "b", "c"]));
+    expect(collectStreamItemIds([], head)).toEqual(new Set(["b", "c"]));
+  });
+
+  it("fast-paths non-overlapping prepend including trailing items without cursors", () => {
+    const tail = [makeSeqItem("t1", 100), makeSeqItem("t2", 110), makeSeqItem("t-pending")];
+    const page = [makeSeqItem("p1", 10), makeSeqItem("p2", 20)];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual(["p1", "p2", "t1", "t2", "t-pending"]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("fast-paths non-overlapping append including equal boundary seq where tail precedes page", () => {
+    const tail = [makeSeqItem("t1", 10), makeSeqItem("t2", 20)];
+    const page = [makeSeqItem("p1", 20), makeSeqItem("p2", 30)];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual(["t1", "t2", "p1", "p2"]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("preserves tail-before-page tie-breaking when pageLast equals tailFirst", () => {
+    const tail = [makeSeqItem("t1", 20), makeSeqItem("t2", 30)];
+    const page = [makeSeqItem("p1", 10), makeSeqItem("p2", 20)];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual(["p1", "t1", "p2", "t2"]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("merges overlapping interleaved monotonic pages with exact tie-breaking", () => {
+    const tail = [
+      makeSeqItem("t1", 10),
+      makeSeqItem("t2", 20),
+      makeSeqItem("t3", 20),
+      makeSeqItem("t4", 40),
+      makeSeqItem("t-no-cursor-1"),
+      makeSeqItem("t-no-cursor-2"),
+    ];
+    const page = [
+      makeSeqItem("p0", 5),
+      makeSeqItem("p1", 10),
+      makeSeqItem("p2", 20),
+      makeSeqItem("p3", 30),
+      makeSeqItem("p4", 50),
+      makeSeqItem("p-no-cursor"),
+    ];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual([
+      "p0",
+      "t1",
+      "p1",
+      "t2",
+      "t3",
+      "p2",
+      "p3",
+      "t4",
+      "p4",
+      "t-no-cursor-1",
+      "t-no-cursor-2",
+      "p-no-cursor",
+    ]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("handles empty tail or page including non-monotonic single-sided inputs", () => {
+    const nonMonotonic = [makeSeqItem("a", 30), makeSeqItem("b", 10), makeSeqItem("c", 20)];
+
+    expect(mergeTimelineItemsBySeq([], [])).toEqual([]);
+    expect(mergeTimelineItemsBySeq(nonMonotonic, []).map((item) => item.id)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+    expect(mergeTimelineItemsBySeq([], nonMonotonic).map((item) => item.id)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+  });
+
+  it("falls back to stable sort when either side is non-monotonic or has mid-stream missing/NaN cursors", () => {
+    const nonMonotonicTail = [
+      makeSeqItem("t1", 30),
+      makeSeqItem("t-missing"),
+      makeSeqItem("t2", 10),
+      makeSeqItem("t3", 10),
+    ];
+    const monotonicPage = [makeSeqItem("p1", 10), makeSeqItem("p2", 20), makeSeqItem("p-missing")];
+    expect(mergeTimelineItemsBySeq(nonMonotonicTail, monotonicPage)).toEqual(
+      baselineMerge(nonMonotonicTail, monotonicPage),
+    );
+
+    const monotonicTail = [makeSeqItem("t1", 10), makeSeqItem("t2", 30)];
+    const nonMonotonicPage = [makeSeqItem("p1", 25), makeSeqItem("p2", 15)];
+    expect(mergeTimelineItemsBySeq(monotonicTail, nonMonotonicPage)).toEqual(
+      baselineMerge(monotonicTail, nonMonotonicPage),
+    );
+
+    const nanTail = [makeSeqItem("t-nan", Number.NaN), makeSeqItem("t1", 10)];
+    const normalPage = [makeSeqItem("p1", 5), makeSeqItem("p2", 20)];
+    expect(mergeTimelineItemsBySeq(nanTail, normalPage)).toEqual(
+      baselineMerge(nanTail, normalPage),
+    );
+  });
+
+  it("matches baseline exactly across deterministic pseudo-random workloads", () => {
+    let seed = 0x5eed1234;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+
+    for (let trial = 0; trial < 100; trial += 1) {
+      const tailLen = Math.floor(nextRand() * 25);
+      const pageLen = Math.floor(nextRand() * 25);
+      const mode = trial % 5;
+
+      const buildSeqs = (len: number, base: number, stepMax: number, allowNonMono: boolean) => {
+        const items: StreamItem[] = [];
+        let seq = base;
+        for (let i = 0; i < len; i += 1) {
+          if (allowNonMono && nextRand() < 0.25) {
+            seq = Math.floor(nextRand() * 30);
+          } else {
+            seq += Math.floor(nextRand() * stepMax);
+          }
+          const missing = nextRand() < 0.1;
+          items.push(makeSeqItem(`${trial}-${base}-${i}`, missing ? undefined : seq));
+        }
+        return items;
+      };
+
+      let tail: StreamItem[];
+      let page: StreamItem[];
+      if (mode === 0) {
+        // Non-overlapping prepend
+        tail = buildSeqs(tailLen, 1000, 3, false);
+        page = buildSeqs(pageLen, 1, 3, false);
+      } else if (mode === 1) {
+        // Non-overlapping append
+        tail = buildSeqs(tailLen, 1, 3, false);
+        page = buildSeqs(pageLen, 1000, 3, false);
+      } else if (mode === 2) {
+        // Overlapping monotonic with frequent ties
+        tail = buildSeqs(tailLen, 1, 2, false);
+        page = buildSeqs(pageLen, 1, 2, false);
+      } else if (mode === 3) {
+        // Non-monotonic tail
+        tail = buildSeqs(tailLen, 1, 3, true);
+        page = buildSeqs(pageLen, 1, 3, false);
+      } else {
+        // Both non-monotonic
+        tail = buildSeqs(tailLen, 1, 3, true);
+        page = buildSeqs(pageLen, 1, 3, true);
+      }
+
+      const actual = mergeTimelineItemsBySeq(tail, page);
+      const expected = baselineMerge(tail, page);
+      expect(actual).toEqual(expected);
+    }
+  });
+});
+
+describe("reconcilePromptWindowItems equivalence", () => {
+  function baselineMatchesProjectedRow(existing: StreamItem, incoming: StreamItem): boolean {
+    const incomingIdentity = streamTimelineItemIdentity(incoming);
+    if (incomingIdentity !== null) {
+      return streamTimelineItemIdentity(existing) === incomingIdentity;
+    }
+    if (existing.kind === "assistant_message" && incoming.kind === "assistant_message") {
+      return (
+        existing.messageId === incoming.messageId &&
+        existing.text === incoming.text &&
+        existing.timestamp.getTime() === incoming.timestamp.getTime()
+      );
+    }
+    return (
+      existing.kind === "thought" &&
+      incoming.kind === "thought" &&
+      existing.text === incoming.text &&
+      existing.timestamp.getTime() === incoming.timestamp.getTime()
+    );
+  }
+
+  function baselineReconcilePromptWindowItems(input: {
+    hydrated: StreamItem[];
+    tail: StreamItem[];
+    head: StreamItem[];
+  }) {
+    let tail = input.tail;
+    let head = input.head;
+    const page: StreamItem[] = [];
+    const acknowledgedClientMessageIds: string[] = [];
+    for (const item of input.hydrated) {
+      if (item.kind !== "user_message") {
+        const tailIndex = tail.findIndex((candidate) =>
+          baselineMatchesProjectedRow(candidate, item),
+        );
+        const headIndex =
+          tailIndex < 0
+            ? head.findIndex((candidate) => baselineMatchesProjectedRow(candidate, item))
+            : -1;
+        const lane = tailIndex >= 0 ? tail : head;
+        const index = tailIndex >= 0 ? tailIndex : headIndex;
+        const existing = lane[index];
+        if (index >= 0 && existing) {
+          const next = [...lane];
+          next[index] =
+            isAgentToolCallItem(existing) && isAgentToolCallItem(item)
+              ? mergeAgentToolCallItem(
+                  existing,
+                  item.payload.data,
+                  item.timestamp,
+                  item.timelineCursor,
+                )
+              : { ...item, id: existing.id };
+          if (tailIndex >= 0) tail = next;
+          else head = next;
+          continue;
+        }
+        page.push(item);
+        continue;
+      }
+      const reconciled = upsertUserMessageAcrossStream({
+        tail,
+        head,
+        message: item,
+        insert: "none",
+        presentation: "existing",
+      });
+      const location = reconciled.location;
+      if (!location?.matched) {
+        page.push(item);
+        continue;
+      }
+      page.push(location.message);
+      if (item.clientMessageId !== undefined) {
+        acknowledgedClientMessageIds.push(item.clientMessageId);
+      }
+      tail = reconciled.tail;
+      head = reconciled.head;
+      if (location.lane === "tail") {
+        tail = [...tail.slice(0, location.index), ...tail.slice(location.index + 1)];
+      } else {
+        head = [...head.slice(0, location.index), ...head.slice(location.index + 1)];
+      }
+    }
+    return { page, tail, head, acknowledgedClientMessageIds };
+  }
+
+  const makeTool = (
+    id: string,
+    callId: string,
+    seq: number,
+    status: "running" | "completed" = "running",
+    turnId?: string,
+  ): AgentToolCallItem => ({
+    kind: "tool_call",
+    id,
+    ...(turnId ? { turnId } : {}),
+    timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
+    timestamp: new Date(1_700_000_000_000 + seq * 1000),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "claude",
+        callId,
+        name: "read_file",
+        status,
+        error: null,
+        detail: { type: "unknown", input: { callId }, output: null },
+      },
+    },
+  });
+
+  it("preserves duplicate identity tie-breaking and tail-before-head precedence", () => {
+    const ts = new Date(1_700_000_001_000);
+    const tail: StreamItem[] = [
+      makeTool("tool-dup-1", "call-dup", 1, "running", "turn-1"),
+      makeTool("tool-dup-2", "call-dup", 2, "running", "turn-1"),
+      {
+        kind: "plugin",
+        id: "plug-1",
+        pluginId: "p",
+        pluginItemId: "item-1",
+        itemKind: "card",
+        version: 1,
+        data: { v: 1 },
+        timestamp: ts,
+      },
+      {
+        kind: "plugin",
+        id: "plug-2",
+        pluginId: "p",
+        pluginItemId: "item-1",
+        itemKind: "card",
+        version: 1,
+        data: { v: 2 },
+        timestamp: ts,
+      },
+      { kind: "assistant_message", id: "asst-1", messageId: "m1", text: "hi", timestamp: ts },
+      { kind: "assistant_message", id: "asst-2", messageId: "m1", text: "hi", timestamp: ts },
+      { kind: "thought", id: "th-1", text: "thinking", timestamp: ts, status: "ready" },
+      { kind: "thought", id: "th-2", text: "thinking", timestamp: ts, status: "ready" },
+    ];
+    const head: StreamItem[] = [
+      makeTool("head-tool-dup", "call-dup", 3, "running", "turn-1"),
+      makeTool("head-only-tool", "call-head", 4, "running"),
+    ];
+    const hydrated: StreamItem[] = [
+      makeTool("hyd-tool-1", "call-dup", 5, "completed", "turn-1"),
+      makeTool("hyd-tool-head", "call-head", 6, "completed"),
+      {
+        kind: "plugin",
+        id: "hyd-plug",
+        pluginId: "p",
+        pluginItemId: "item-1",
+        itemKind: "card",
+        version: 1,
+        data: { v: 3 },
+        timestamp: ts,
+      },
+      { kind: "assistant_message", id: "hyd-asst", messageId: "m1", text: "hi", timestamp: ts },
+      { kind: "thought", id: "hyd-th", text: "thinking", timestamp: ts, status: "ready" },
+      {
+        kind: "assistant_message",
+        id: "hyd-unmatched",
+        messageId: "m2",
+        text: "other",
+        timestamp: ts,
+      },
+    ];
+
+    const tailCopy = tail.slice();
+    const headCopy = head.slice();
+    const expected = baselineReconcilePromptWindowItems({ hydrated, tail, head });
+    const actual = reconcilePromptWindowItems({ hydrated, tail, head });
+
+    expect(actual).toEqual(expected);
+    expect(tail).toEqual(tailCopy);
+    expect(head).toEqual(headCopy);
+  });
+
+  it("matches user message upserts across tail and head including clientId, messageId, and legacy fallbacks", () => {
+    const ts = new Date(1_700_000_002_000);
+    const tail: StreamItem[] = [
+      createUserMessage({
+        id: "u-client-1",
+        clientMessageId: "c-1",
+        text: "first",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "u-legacy-text",
+        clientMessageId: "c-legacy",
+        text: "legacy prompt",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "u-msg-only",
+        messageId: "m-only",
+        text: "msg only",
+        timestamp: ts,
+      }),
+      makeTool("t-keep", "call-keep", 10, "running"),
+    ];
+    const head: StreamItem[] = [
+      createUserMessage({
+        id: "u-head-dup-1",
+        clientMessageId: "c-head",
+        text: "head prompt",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "u-head-dup-2",
+        clientMessageId: "c-head",
+        text: "head prompt dup",
+        timestamp: ts,
+      }),
+    ];
+    const hydrated: StreamItem[] = [
+      createUserMessage({
+        id: "hyd-c1",
+        clientMessageId: "c-1",
+        messageId: "srv-1",
+        text: "first",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "hyd-legacy",
+        messageId: "srv-legacy",
+        text: "legacy prompt",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "hyd-msg-only",
+        clientMessageId: "c-new",
+        messageId: "m-only",
+        text: "msg only",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "hyd-head-1",
+        clientMessageId: "c-head",
+        messageId: "srv-head-1",
+        text: "head prompt",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "hyd-head-2",
+        clientMessageId: "c-head",
+        messageId: "srv-head-2",
+        text: "head prompt dup",
+        timestamp: ts,
+      }),
+      createUserMessage({
+        id: "hyd-unmatched",
+        clientMessageId: "c-unmatched",
+        text: "brand new",
+        timestamp: ts,
+      }),
+    ];
+
+    const expected = baselineReconcilePromptWindowItems({ hydrated, tail, head });
+    const actual = reconcilePromptWindowItems({ hydrated, tail, head });
+    expect(actual).toEqual(expected);
+  });
+
+  it("returns original tail and head references when nothing matches", () => {
+    const ts = new Date(1_700_000_003_000);
+    const tail: StreamItem[] = [makeTool("t1", "c1", 1, "running")];
+    const head: StreamItem[] = [makeTool("h1", "c2", 2, "running")];
+    const hydrated: StreamItem[] = [
+      { kind: "assistant_message", id: "new-1", text: "hello", timestamp: ts },
+    ];
+
+    const actual = reconcilePromptWindowItems({ hydrated, tail, head });
+    expect(actual.tail).toBe(tail);
+    expect(actual.head).toBe(head);
+    expect(actual.page).toEqual(hydrated);
+  });
+
+  it("matches baseline identically on a large 1,000-item mixed merge", () => {
+    const tail: StreamItem[] = [];
+    const head: StreamItem[] = [];
+    const hydrated: StreamItem[] = [];
+    for (let i = 0; i < 1_000; i += 1) {
+      const ts = new Date(1_700_000_000_000 + i * 1000);
+      if (i % 4 === 0) {
+        tail.push(makeTool(`t-tool-${i}`, `call-${i}`, i + 1, "running", `turn-${i % 5}`));
+        hydrated.push(makeTool(`h-tool-${i}`, `call-${i}`, i + 1, "completed", `turn-${i % 5}`));
+      } else if (i % 4 === 1) {
+        tail.push(
+          createUserMessage({
+            id: `t-u-${i}`,
+            clientMessageId: `c-${i}`,
+            text: `msg-${i}`,
+            timestamp: ts,
+          }),
+        );
+        hydrated.push(
+          createUserMessage({
+            id: `h-u-${i}`,
+            clientMessageId: `c-${i}`,
+            messageId: `m-${i}`,
+            text: `msg-${i}`,
+            timestamp: ts,
+          }),
+        );
+      } else if (i % 4 === 2) {
+        head.push({
+          kind: "plugin",
+          id: `head-p-${i}`,
+          pluginId: "plug",
+          pluginItemId: `item-${i}`,
+          itemKind: "card",
+          version: 1,
+          data: { i },
+          timestamp: ts,
+        });
+        hydrated.push({
+          kind: "plugin",
+          id: `hyd-p-${i}`,
+          pluginId: "plug",
+          pluginItemId: `item-${i}`,
+          itemKind: "card",
+          version: 1,
+          data: { i, updated: true },
+          timestamp: ts,
+        });
+      } else {
+        tail.push({
+          kind: "thought",
+          id: `t-th-${i}`,
+          text: `th-${i}`,
+          timestamp: ts,
+          status: "ready",
+        });
+        hydrated.push({
+          kind: "thought",
+          id: `h-th-${i}`,
+          text: `th-${i}`,
+          timestamp: ts,
+          status: "ready",
+        });
+      }
+    }
+
+    const expected = baselineReconcilePromptWindowItems({ hydrated, tail, head });
+    const actual = reconcilePromptWindowItems({ hydrated, tail, head });
+    expect(actual).toEqual(expected);
+  });
+});
+
+describe("reconcileOverlappingProjectedStreamItems equivalence", () => {
+  function baselineReconcileAssistant(params: {
+    tail: StreamItem[];
+    head: StreamItem[];
+    unit: TimelineUnit;
+    epoch: string;
+    currentEndSeq: number;
+  }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
+    const { unit, currentEndSeq, epoch } = params;
+    const unchanged = { tail: params.tail, head: params.head, reconciled: false };
+    if (unit.event.type !== "timeline" || unit.event.item.type !== "assistant_message") {
+      return unchanged;
+    }
+    const projectedText = unit.event.item.text;
+    const projectedMessageId = unit.event.item.messageId;
+    const crossesCursor = unit.sourceSeqRanges.some(
+      (range) => range.startSeq <= currentEndSeq && range.endSeq > currentEndSeq,
+    );
+    const coversItem = (item: AssistantMessageItem) => {
+      const cursor = item.timelineCursor;
+      return (
+        cursor?.epoch === epoch &&
+        unit.sourceSeqRanges.some(
+          (range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq,
+        )
+      );
+    };
+    const bridgesSteer =
+      unit.sourceSeqRanges.length > 1 &&
+      projectedMessageId !== undefined &&
+      unit.seqEnd > currentEndSeq &&
+      unit.sourceSeqRanges.some((range) => range.endSeq <= currentEndSeq);
+    if (!crossesCursor && !bridgesSteer) return unchanged;
+
+    const matches = (item: StreamItem) => {
+      if (item.kind !== "assistant_message") return false;
+      if (bridgesSteer) return item.messageId === projectedMessageId && coversItem(item);
+      if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
+      return projectedText.startsWith(item.text);
+    };
+    const findMatch = (items: StreamItem[]) => {
+      const index = items.findLastIndex(matches);
+      const current = items[index];
+      return current?.kind === "assistant_message" ? { current, index } : null;
+    };
+    const headMatch = findMatch(params.head);
+    const tailMatch = findMatch(params.tail);
+    const match = bridgesSteer ? (tailMatch ?? headMatch) : (headMatch ?? tailMatch);
+    if (!match) return unchanged;
+
+    const messageId = projectedMessageId ?? match.current.messageId;
+    const replacement: AssistantMessageItem = {
+      ...match.current,
+      ...(messageId !== undefined ? { messageId } : {}),
+      text: projectedText,
+      timestamp: unit.timestamp,
+      timelineCursor: { epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
+    };
+    const replaceMatch = (items: StreamItem[], index: number) => {
+      const next = [...items];
+      next[index] = replacement;
+      return next;
+    };
+    const removeMatch = (items: StreamItem[], index: number) => [
+      ...items.slice(0, index),
+      ...items.slice(index + 1),
+    ];
+    if (bridgesSteer && tailMatch) {
+      return {
+        tail: replaceMatch(params.tail, tailMatch.index),
+        head: headMatch ? removeMatch(params.head, headMatch.index) : params.head,
+        reconciled: true,
+      };
+    }
+    if (headMatch) {
+      return {
+        tail:
+          tailMatch && coversItem(tailMatch.current)
+            ? removeMatch(params.tail, tailMatch.index)
+            : params.tail,
+        head: replaceMatch(params.head, headMatch.index),
+        reconciled: true,
+      };
+    }
+    return { tail: replaceMatch(params.tail, match.index), head: params.head, reconciled: true };
+  }
+
+  function baselineReconcileReasoning(params: {
+    tail: StreamItem[];
+    head: StreamItem[];
+    unit: TimelineUnit;
+    epoch: string;
+    currentEndSeq: number;
+  }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
+    const { unit, epoch, tail, head } = params;
+    if (
+      unit.event.type !== "timeline" ||
+      unit.event.item.type !== "reasoning" ||
+      !unit.sourceSeqRanges.some(
+        (range) => range.startSeq <= params.currentEndSeq && range.endSeq >= params.currentEndSeq,
+      )
+    )
+      return { tail, head, reconciled: false };
+    const { chunk: text } = normalizeChunk(unit.event.item.text);
+    const covered = (item: StreamItem) => {
+      const cursor = item.timelineCursor;
+      return (
+        item.kind === "thought" &&
+        cursor?.epoch === epoch &&
+        unit.sourceSeqRanges.some(
+          (range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq,
+        )
+      );
+    };
+    const legacy = (item: StreamItem) =>
+      item.kind === "thought" && !item.timelineCursor && text.startsWith(item.text);
+    const target =
+      tail.find(covered) ?? head.find(covered) ?? head.findLast(legacy) ?? tail.findLast(legacy);
+    if (target?.kind !== "thought") return { tail, head, reconciled: false };
+    const replace = (items: StreamItem[]): StreamItem[] => {
+      if (!items.some((item) => item === target || covered(item))) return items;
+      return items.flatMap((item): StreamItem[] => {
+        if (item !== target) return covered(item) ? [] : [item];
+        return [
+          {
+            ...target,
+            text,
+            timelineCursor: { epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
+            timestamp: unit.timestamp,
+            status: items === tail ? "ready" : target.status,
+          },
+        ];
+      });
+    };
+    return { tail: replace(tail), head: replace(head), reconciled: true };
+  }
+
+  function baselineReconcileOverlappingProjectedStreamItems(params: {
+    tail: StreamItem[];
+    head: StreamItem[];
+    units: TimelineUnit[];
+    epoch: string;
+    currentEndSeq: number | undefined;
+  }): { tail: StreamItem[]; head: StreamItem[]; reconciledUnits: Set<TimelineUnit> } {
+    let tail = params.tail;
+    let head = params.head;
+    const reconciledUnits = new Set<TimelineUnit>();
+    if (params.currentEndSeq === undefined) return { tail, head, reconciledUnits };
+
+    for (const unit of params.units) {
+      let reconciled = baselineReconcileAssistant({
+        tail,
+        head,
+        unit,
+        epoch: params.epoch,
+        currentEndSeq: params.currentEndSeq,
+      });
+      if (!reconciled.reconciled) {
+        reconciled = baselineReconcileReasoning({
+          tail,
+          head,
+          unit,
+          epoch: params.epoch,
+          currentEndSeq: params.currentEndSeq,
+        });
+      }
+      tail = reconciled.tail;
+      head = reconciled.head;
+      if (reconciled.reconciled) reconciledUnits.add(unit);
+    }
+    return { tail, head, reconciledUnits };
+  }
+
+  it("matches baseline on large overlapping unit windows (N=1,200) without mutating inputs", () => {
+    const epoch = "epoch-overlap-large";
+    const count = 1_200;
+    const currentEndSeq = count * 4;
+    const tail: StreamItem[] = [];
+    const head: StreamItem[] = [];
+    const units: TimelineUnit[] = [];
+
+    for (let i = 0; i < count; i += 1) {
+      const seq = i * 2 + 1;
+      const ts = new Date(1_700_000_000_000 + seq * 1000);
+      const bucket = i % 5;
+      if (bucket === 0) {
+        const msgId = `msg-${i}`;
+        tail.push({
+          kind: "assistant_message",
+          id: `t-a-${i}`,
+          messageId: msgId,
+          text: `Chunk ${i}`,
+          timestamp: ts,
+          timelineCursor: { epoch, seq, anchorSeq: seq },
+        });
+        if (i % 10 === 0) {
+          head.push({
+            kind: "assistant_message",
+            id: `h-a-${i}`,
+            messageId: msgId,
+            text: `Chunk ${i} live`,
+            timestamp: new Date(ts.getTime() + 100),
+            timelineCursor: { epoch, seq: currentEndSeq + 1, anchorSeq: seq },
+          });
+        }
+        units.push({
+          seq,
+          seqEnd: currentEndSeq + i + 1,
+          sourceSeqRanges: [{ startSeq: seq, endSeq: currentEndSeq + i + 1 }],
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", messageId: msgId, text: `Chunk ${i} live final` },
+          },
+          timestamp: new Date(ts.getTime() + 200),
+        });
+      } else if (bucket === 1) {
+        const prefix =
+          i % 2 === 0
+            ? `Short ${i}`
+            : `Long streaming prefix #${i} exceeding sixty-four characters to exercise long prefix buckets`;
+        tail.push({
+          kind: "assistant_message",
+          id: `t-anoid-${i}`,
+          text: prefix,
+          timestamp: ts,
+          timelineCursor: { epoch, seq, anchorSeq: seq },
+        });
+        units.push({
+          seq,
+          seqEnd: currentEndSeq + i + 1,
+          sourceSeqRanges: [{ startSeq: seq, endSeq: currentEndSeq + i + 1 }],
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", text: `${prefix} + more` },
+          },
+          timestamp: new Date(ts.getTime() + 200),
+        });
+      } else if (bucket === 2) {
+        const msgId = `steer-${i}`;
+        tail.push({
+          kind: "assistant_message",
+          id: `t-steer-${i}`,
+          messageId: msgId,
+          text: `Pre ${i}`,
+          timestamp: ts,
+          timelineCursor: { epoch, seq, anchorSeq: seq },
+        });
+        head.push({
+          kind: "assistant_message",
+          id: `h-steer-${i}`,
+          messageId: msgId,
+          text: `Post ${i}`,
+          timestamp: new Date(ts.getTime() + 100),
+          timelineCursor: { epoch, seq: currentEndSeq + i + 2, anchorSeq: seq },
+        });
+        units.push({
+          seq,
+          seqEnd: currentEndSeq + i + 2,
+          sourceSeqRanges: [
+            { startSeq: seq, endSeq: seq + 1 },
+            { startSeq: currentEndSeq + i + 1, endSeq: currentEndSeq + i + 2 },
+          ],
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", messageId: msgId, text: `Pre ${i} + Post ${i}` },
+          },
+          timestamp: new Date(ts.getTime() + 200),
+        });
+      } else if (bucket === 3) {
+        const prefix =
+          i % 2 === 0
+            ? `Think ${i}`
+            : `Long reasoning prefix #${i} exceeding sixty-four characters to exercise thought prefix buckets`;
+        tail.push({
+          kind: "thought",
+          id: `t-th-${i}`,
+          text: prefix,
+          timestamp: ts,
+          status: "loading",
+          timelineCursor: { epoch, seq, anchorSeq: seq },
+        });
+        units.push({
+          seq,
+          seqEnd: currentEndSeq + i + 1,
+          sourceSeqRanges: [{ startSeq: seq, endSeq: currentEndSeq + i + 1 }],
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "reasoning", text: `${prefix} done` },
+          },
+          timestamp: new Date(ts.getTime() + 200),
+        });
+      } else {
+        tail.push(createUserMessage({ id: `t-u-${i}`, text: `Prompt ${i}`, timestamp: ts }));
+      }
+    }
+
+    const tailBefore = tail.slice();
+    const headBefore = head.slice();
+    const expected = baselineReconcileOverlappingProjectedStreamItems({
+      tail,
+      head,
+      units,
+      epoch,
+      currentEndSeq,
+    });
+    const actual = reconcileOverlappingProjectedStreamItems({
+      tail,
+      head,
+      units,
+      epoch,
+      currentEndSeq,
+    });
+
+    expect(tail).toEqual(tailBefore);
+    expect(head).toEqual(headBefore);
+    expect(actual.tail).toEqual(expected.tail);
+    expect(actual.head).toEqual(expected.head);
+    expect(actual.reconciledUnits).toEqual(expected.reconciledUnits);
+  });
+
+  it("preserves exact last-match precedence for duplicate assistant and reasoning items", () => {
+    const epoch = "epoch-dups";
+    const currentEndSeq = 100;
+    const t0 = new Date(1_700_000_000_000);
+    const longPrefix =
+      "Shared long reasoning and assistant prefix that is comfortably longer than sixty-four bytes";
+
+    const tail: StreamItem[] = [
+      // Duplicate messageId items in tail (only the second is in range [20, 30])
+      {
+        kind: "assistant_message",
+        id: "dup-msg-1",
+        messageId: "dup-id",
+        text: "first",
+        timestamp: t0,
+        timelineCursor: { epoch, seq: 5, anchorSeq: 5 },
+      },
+      {
+        kind: "assistant_message",
+        id: "dup-msg-2",
+        messageId: "dup-id",
+        text: "second",
+        timestamp: t0,
+        timelineCursor: { epoch, seq: 25, anchorSeq: 25 },
+      },
+      // MessageId match followed by a later assistant_message WITHOUT messageId whose text is a prefix
+      {
+        kind: "assistant_message",
+        id: "has-id-earlier",
+        messageId: "prefer-later-prefix",
+        text: "unrelated",
+        timestamp: t0,
+        timelineCursor: { epoch, seq: 40, anchorSeq: 40 },
+      },
+      {
+        kind: "assistant_message",
+        id: "no-id-later",
+        text: "Hel",
+        timestamp: t0,
+        timelineCursor: { epoch, seq: 45, anchorSeq: 45 },
+      },
+      // Duplicate thoughts (short, empty, and long)
+      {
+        kind: "thought",
+        id: "th-short-1",
+        text: "step",
+        timestamp: t0,
+        status: "loading",
+        timelineCursor: { epoch, seq: 50, anchorSeq: 50 },
+      },
+      {
+        kind: "thought",
+        id: "th-short-2",
+        text: "step",
+        timestamp: t0,
+        status: "loading",
+        timelineCursor: { epoch, seq: 55, anchorSeq: 55 },
+      },
+      {
+        kind: "thought",
+        id: "th-long-1",
+        text: longPrefix,
+        timestamp: t0,
+        status: "loading",
+        timelineCursor: { epoch, seq: 60, anchorSeq: 60 },
+      },
+      {
+        kind: "thought",
+        id: "th-long-2",
+        text: longPrefix,
+        timestamp: t0,
+        status: "loading",
+        timelineCursor: { epoch, seq: 65, anchorSeq: 65 },
+      },
+    ];
+
+    const head: StreamItem[] = [
+      {
+        kind: "assistant_message",
+        id: "head-steer-dup",
+        messageId: "dup-id",
+        text: "live suffix",
+        timestamp: t0,
+        timelineCursor: { epoch, seq: 110, anchorSeq: 25 },
+      },
+    ];
+
+    const units: TimelineUnit[] = [
+      // 1. Steer bridge matches dup-msg-2 in tail and removes head-steer-dup in head
+      {
+        seq: 25,
+        seqEnd: 112,
+        sourceSeqRanges: [
+          { startSeq: 20, endSeq: 30 },
+          { startSeq: 105, endSeq: 112 },
+        ],
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "assistant_message", messageId: "dup-id", text: "second + live" },
+        },
+        timestamp: new Date(t0.getTime() + 1000),
+      },
+      // 2. Truthy projectedMessageId must still pick later no-id-later because its text is a prefix
+      {
+        seq: 45,
+        seqEnd: 120,
+        sourceSeqRanges: [{ startSeq: 40, endSeq: 120 }],
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: {
+            type: "assistant_message",
+            messageId: "prefer-later-prefix",
+            text: "Hello world",
+          },
+        },
+        timestamp: new Date(t0.getTime() + 2000),
+      },
+      // 3. Follow-up unit updates the same slot now carrying messageId "prefer-later-prefix"
+      {
+        seq: 45,
+        seqEnd: 125,
+        sourceSeqRanges: [{ startSeq: 40, endSeq: 125 }],
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: {
+            type: "assistant_message",
+            messageId: "prefer-later-prefix",
+            text: "Hello world!!!",
+          },
+        },
+        timestamp: new Date(t0.getTime() + 3000),
+      },
+      // 4. Short thought matches the LAST "step" (th-short-2)
+      {
+        seq: 55,
+        seqEnd: 130,
+        sourceSeqRanges: [{ startSeq: 50, endSeq: 130 }],
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "reasoning", text: "step 2 completed" },
+        },
+        timestamp: new Date(t0.getTime() + 4000),
+      },
+      // 5. Subsequent short thought "step 1" must NOT match th-short-2 (now "step 2 completed"), so falls back to th-short-1
+      {
+        seq: 50,
+        seqEnd: 131,
+        sourceSeqRanges: [{ startSeq: 50, endSeq: 131 }],
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "reasoning", text: "step 1 completed" },
+        },
+        timestamp: new Date(t0.getTime() + 4500),
+      },
+      // 6. Long thought matches the LAST longPrefix (th-long-2)
+      {
+        seq: 65,
+        seqEnd: 135,
+        sourceSeqRanges: [{ startSeq: 60, endSeq: 135 }],
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "reasoning", text: `${longPrefix} -> final` },
+        },
+        timestamp: new Date(t0.getTime() + 5000),
+      },
+    ];
+
+    const expected = baselineReconcileOverlappingProjectedStreamItems({
+      tail,
+      head,
+      units,
+      epoch,
+      currentEndSeq,
+    });
+    const actual = reconcileOverlappingProjectedStreamItems({
+      tail,
+      head,
+      units,
+      epoch,
+      currentEndSeq,
+    });
+
+    expect(actual.tail).toEqual(expected.tail);
+    expect(actual.head).toEqual(expected.head);
+    expect(actual.reconciledUnits).toEqual(expected.reconciledUnits);
+
+    // No-op call preserves exact input array references
+    const noop = reconcileOverlappingProjectedStreamItems({
+      tail,
+      head,
+      units: [],
+      epoch,
+      currentEndSeq,
+    });
+    expect(noop.tail).toBe(tail);
+    expect(noop.head).toBe(head);
+  });
+});
+
+describe("retireForPage equivalence", () => {
+  function baselineRetireForPage(input: {
+    payload: { epoch: string; retirements?: TimelineRetirement[] };
+    tail: StreamItem[];
+    head: StreamItem[];
+  }): { tail: StreamItem[]; head: StreamItem[] } {
+    let tail = input.tail;
+    let head = input.head;
+    for (const retirement of input.payload.retirements ?? []) {
+      const isRetired = (item: StreamItem) => {
+        const position = item.timelineCursor;
+        return (
+          position?.epoch === input.payload.epoch &&
+          position.anchorSeq >= retirement.retireFromSeq &&
+          position.anchorSeq < retirement.seq
+        );
+      };
+      const nextTail = tail.filter((item) => !isRetired(item));
+      const nextHead = head.filter((item) => !isRetired(item));
+      tail = nextTail.length === tail.length ? tail : nextTail;
+      head = nextHead.length === head.length ? head : nextHead;
+    }
+    return { tail, head };
+  }
+
+  it("matches baseline on multi-retirement pages with overlapping, adjacent, unsorted, and empty ranges", () => {
+    const epoch = "epoch-retire-multi";
+    const tail: StreamItem[] = [];
+    const head: StreamItem[] = [];
+
+    for (let i = 0; i < 1_200; i += 1) {
+      const seq = i * 2 + 1;
+      const itemEpoch = i > 0 && i % 17 === 0 ? "other-epoch" : epoch;
+      tail.push({
+        kind: "assistant_message",
+        id: `r-tail-${i}`,
+        text: `Tail ${i}`,
+        timestamp: new Date(1_700_000_000_000 + seq * 1000),
+        ...(i > 0 && i % 23 === 0
+          ? {}
+          : { timelineCursor: { epoch: itemEpoch, seq: seq + 10, anchorSeq: seq } }),
+      });
+    }
+    for (let i = 0; i < 120; i += 1) {
+      const seq = 2_400 + i * 2 + 1;
+      head.push({
+        kind: "assistant_message",
+        id: `r-head-${i}`,
+        text: `Head ${i}`,
+        timestamp: new Date(1_700_000_000_000 + seq * 1000),
+        timelineCursor: { epoch, seq, anchorSeq: seq },
+      });
+    }
+
+    const retirements: TimelineRetirement[] = [
+      // Empty & inverted ranges (should be ignored)
+      { retireFromSeq: 50, seq: 50 },
+      { retireFromSeq: 90, seq: 80 },
+      // Overlapping & adjacent ranges
+      { retireFromSeq: 100, seq: 140 },
+      { retireFromSeq: 120, seq: 160 },
+      { retireFromSeq: 160, seq: 200 },
+      // Exact boundary checks around anchorSeq 1 and 3
+      { retireFromSeq: 1, seq: 3 },
+      // Many disjoint unsorted ranges across tail and head
+      ...Array.from({ length: 45 }, (_, idx) => ({
+        retireFromSeq: 2_500 - idx * 50,
+        seq: 2_500 - idx * 50 + 15,
+      })),
+    ];
+
+    const expected = baselineRetireForPage({
+      payload: { epoch, retirements },
+      tail,
+      head,
+    });
+    const actual = retireForPage({
+      payload: { epoch, retirements },
+      tail,
+      head,
+    });
+
+    expect(actual).toEqual(expected);
+    // Boundary check: anchorSeq === 1 retired, anchorSeq === 3 kept
+    expect(actual.tail.some((item) => item.id === "r-tail-0")).toBe(false);
+    expect(actual.tail.some((item) => item.id === "r-tail-1")).toBe(true);
+  });
+
+  it("preserves exact array identity when nothing is retired", () => {
+    const epoch = "epoch-retire-noop";
+    const tail: StreamItem[] = [
+      {
+        kind: "assistant_message",
+        id: "t-1",
+        text: "Keep",
+        timestamp: new Date(1_700_000_000_000),
+        timelineCursor: { epoch, seq: 10, anchorSeq: 10 },
+      },
+      {
+        kind: "user_message",
+        id: "t-local",
+        text: "Local send without cursor",
+        timestamp: new Date(1_700_000_001_000),
+      },
+    ];
+    const head: StreamItem[] = [
+      {
+        kind: "assistant_message",
+        id: "h-1",
+        text: "Keep head",
+        timestamp: new Date(1_700_000_002_000),
+        timelineCursor: { epoch, seq: 20, anchorSeq: 20 },
+      },
+    ];
+
+    const cases: Array<TimelineRetirement[] | undefined> = [
+      undefined,
+      [],
+      [{ retireFromSeq: 10, seq: 10 }],
+      [{ retireFromSeq: 11, seq: 20 }],
+      [
+        { retireFromSeq: 1, seq: 10 },
+        { retireFromSeq: 11, seq: 20 },
+        { retireFromSeq: 21, seq: 30 },
+      ],
+    ];
+
+    for (const retirements of cases) {
+      const res = retireForPage({ payload: { epoch, retirements }, tail, head });
+      expect(res.tail).toBe(tail);
+      expect(res.head).toBe(head);
+    }
+
+    const wrongEpoch = retireForPage({
+      payload: { epoch: "other-epoch", retirements: [{ retireFromSeq: 0, seq: 100 }] },
+      tail,
+      head,
+    });
+    expect(wrongEpoch.tail).toBe(tail);
+    expect(wrongEpoch.head).toBe(head);
   });
 });

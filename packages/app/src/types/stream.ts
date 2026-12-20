@@ -62,13 +62,15 @@ function createAssistantItemId(
   text: string,
   timestamp: Date,
   reservedItemIds?: ReadonlySet<string>,
+  hydratedIds?: ReadonlySet<string>,
 ): string {
   if (!messageId) {
     return createUniqueTimelineId(state, "assistant", text, timestamp);
   }
 
   const isOccupied = (id: string) =>
-    reservedItemIds?.has(id) === true || state.some((item) => item.id === id);
+    reservedItemIds?.has(id) === true ||
+    (hydratedIds?.has(id) ?? state.some((item) => item.id === id));
   if (!isOccupied(messageId)) {
     return messageId;
   }
@@ -358,6 +360,18 @@ function produceUserMessage(
   if (!existing || existing.kind !== "user_message") {
     throw new Error("User message upsert matched a non-user row");
   }
+  const merged = mergeUserMessage(existing, incoming, presentationPolicy);
+  if (merged === existing) return { items, index, message: existing, matched: true };
+  const next = [...items];
+  next[index] = merged;
+  return { items: next, index, message: merged, matched: true };
+}
+
+function mergeUserMessage(
+  existing: UserMessageItem,
+  incoming: UserMessageItem,
+  presentationPolicy: UserMessagePresentationPolicy,
+): UserMessageItem {
   const presentation = presentationPolicy === "incoming" ? incoming : existing;
   const fallback = presentationPolicy === "incoming" ? existing : incoming;
   const merged = createUserMessage({
@@ -370,11 +384,9 @@ function produceUserMessage(
     ...advanceTimelinePosition(existing.timelineCursor, incoming.timelineCursor),
   });
   if (areUserMessagesEqual(existing, merged)) {
-    return { items, index, message: existing, matched: true };
+    return existing;
   }
-  const next = [...items];
-  next[index] = merged;
-  return { items: next, index, message: merged, matched: true };
+  return merged;
 }
 
 export interface UserMessageStreamUpsertInput {
@@ -577,8 +589,10 @@ function isAfterCanonicalCoverage(
   );
 }
 
-function removeUserMessageAt(items: UserMessageItem[], index: number): UserMessageItem[] {
-  return [...items.slice(0, index), ...items.slice(index + 1)];
+function indexTailPrompt(index: Map<string, number[]>, key: string, position: number): void {
+  const positions = index.get(key);
+  if (positions) positions.push(position);
+  else index.set(key, [position]);
 }
 
 // Older starts can stay unmatched in history after an interrupted attempt.
@@ -586,106 +600,403 @@ function newestLoadingCompactionIndex(items: StreamItem[]): number {
   return items.findLastIndex((item) => item.kind === "compaction" && item.status === "loading");
 }
 
-function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): StreamItem[] | null {
-  if (retained.kind === "plugin") {
-    return replaceTimelineIdentityItem(tail, retained);
+function firstUnmatchedPrompt(
+  tail: Array<UserMessageItem | undefined>,
+  positions: number[] | undefined,
+): number {
+  if (!positions) return Infinity;
+  for (let cursor = positions.length - 1; cursor >= 0; cursor--) {
+    const position = positions[cursor]!;
+    if (tail[position]) return position;
+    positions.pop();
   }
-  if (!retained.timelineCursor) {
-    return null;
+  return Infinity;
+}
+
+function takeMatchingTailPrompt(
+  tail: Array<UserMessageItem | undefined>,
+  index: Map<string, number[]>,
+  incoming: UserMessageItem,
+): UserMessageItem | undefined {
+  const { clientMessageId, messageId, text } = incoming;
+  let position = Infinity;
+  if (clientMessageId && index.has("c:")) {
+    const matching = tail.findIndex(
+      (row) => row !== undefined && matchesUserMessage(row, incoming, "canonical-incoming"),
+    );
+    if (matching >= 0) position = matching;
+  } else if (clientMessageId) {
+    position = firstUnmatchedPrompt(tail, index.get(`c:${clientMessageId}`));
+  } else if (messageId !== undefined) {
+    position = Math.min(
+      firstUnmatchedPrompt(tail, index.get(`p:${messageId}`)),
+      firstUnmatchedPrompt(tail, index.get(`l:${messageId}`)),
+      firstUnmatchedPrompt(tail, index.get(`t:${text}`)),
+    );
   }
-  if (isAgentToolCallItem(retained)) {
-    const identity = agentToolCallIdentity({
-      callId: retained.payload.data.callId,
-      turnId: retained.turnId,
-    });
-    const tailIndex = findExistingTimelineIdentityIndex(tail, identity);
-    const existing = tail[tailIndex];
-    if (tailIndex < 0 || !existing || !isAgentToolCallItem(existing)) {
-      return null;
+  if (position === Infinity) return undefined;
+  const row = tail[position];
+  tail[position] = undefined;
+  return row;
+}
+
+export interface CanonicalUserMessageIndex {
+  readonly removedCount: number;
+  take(
+    incoming: UserMessageItem,
+    presentation?: UserMessagePresentationPolicy,
+  ): { index: number; message: UserMessageItem } | null;
+  compact(items: StreamItem[]): StreamItem[];
+}
+
+export function createCanonicalUserMessageIndex(
+  items: readonly StreamItem[],
+): CanonicalUserMessageIndex {
+  let hasAny = false;
+  let hasEmptyClientIdLegacy = false;
+  let byClientId: Map<string, number[]> | undefined;
+  let byMessageId: Map<string, number[]> | undefined;
+  let noClientByMessageId: Map<string, number[]> | undefined;
+  let legacyByClientId: Map<string, number[]> | undefined;
+  let legacyByText: Map<string, number[]> | undefined;
+
+  // Index from right to left so the lowest unconsumed index is always at the end.
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (!item || item.kind !== "user_message") continue;
+    hasAny = true;
+    if (item.clientMessageId) {
+      byClientId ??= new Map();
+      indexTailPrompt(byClientId, item.clientMessageId, i);
     }
-    const next = [...tail];
-    next[tailIndex] = mergeAgentToolCallItem(
+    if (item.messageId) {
+      byMessageId ??= new Map();
+      indexTailPrompt(byMessageId, item.messageId, i);
+      if (!item.clientMessageId) {
+        noClientByMessageId ??= new Map();
+        indexTailPrompt(noClientByMessageId, item.messageId, i);
+      }
+    } else if (item.clientMessageId !== undefined && item.messageId === undefined) {
+      if (item.clientMessageId === "") {
+        hasEmptyClientIdLegacy = true;
+      }
+      legacyByClientId ??= new Map();
+      legacyByText ??= new Map();
+      indexTailPrompt(legacyByClientId, item.clientMessageId, i);
+      indexTailPrompt(legacyByText, item.text, i);
+    }
+  }
+
+  let removed: Uint8Array | null = null;
+  let removedCount = 0;
+
+  const firstAvailable = (positions: number[] | undefined): number => {
+    if (!positions) return Infinity;
+    for (let cursor = positions.length - 1; cursor >= 0; cursor -= 1) {
+      const position = positions[cursor]!;
+      if (!removed || removed[position] === 0) {
+        return position;
+      }
+      positions.pop();
+    }
+    return Infinity;
+  };
+
+  const scanFallbackPosition = (incoming: UserMessageItem): number => {
+    for (let i = 0; i < items.length; i += 1) {
+      if (removed && removed[i] === 1) continue;
+      const candidate = items[i];
+      if (
+        candidate &&
+        candidate.kind === "user_message" &&
+        matchesUserMessage(candidate, incoming, "canonical-incoming")
+      ) {
+        return i;
+      }
+    }
+    return Infinity;
+  };
+
+  const findMatchPosition = (incoming: UserMessageItem): number => {
+    if (incoming.clientMessageId) {
+      if (hasEmptyClientIdLegacy && incoming.messageId !== undefined) {
+        return scanFallbackPosition(incoming);
+      }
+      let position = firstAvailable(byClientId?.get(incoming.clientMessageId));
+      if (incoming.messageId) {
+        const candidate = firstAvailable(noClientByMessageId?.get(incoming.messageId));
+        if (candidate < position) position = candidate;
+      }
+      return position;
+    }
+
+    let position = incoming.messageId
+      ? firstAvailable(byMessageId?.get(incoming.messageId))
+      : Infinity;
+    if (incoming.messageId !== undefined) {
+      const legacyIdPos = firstAvailable(legacyByClientId?.get(incoming.messageId));
+      if (legacyIdPos < position) position = legacyIdPos;
+      const legacyTextPos = firstAvailable(legacyByText?.get(incoming.text));
+      if (legacyTextPos < position) position = legacyTextPos;
+    }
+    return position;
+  };
+
+  return {
+    get removedCount() {
+      return removedCount;
+    },
+    take(incoming, presentation = "existing") {
+      if (!hasAny) return null;
+      const position = findMatchPosition(incoming);
+      if (position === Infinity) return null;
+      const existing = items[position];
+      if (!existing || existing.kind !== "user_message") {
+        throw new Error("User message upsert matched a non-user row");
+      }
+      if (!removed) {
+        removed = new Uint8Array(items.length);
+      }
+      removed[position] = 1;
+      removedCount += 1;
+      return {
+        index: position,
+        message: mergeUserMessage(existing, incoming, presentation),
+      };
+    },
+    compact(currentItems) {
+      if (removedCount === 0 || !removed) {
+        return currentItems;
+      }
+      const next: StreamItem[] = [];
+      for (let i = 0; i < currentItems.length; i += 1) {
+        if (removed[i] === 0) {
+          next.push(currentItems[i]!);
+        }
+      }
+      return next;
+    },
+  };
+}
+
+function agentToolCallIndexKey(callId: string, turnId: string | undefined): string {
+  return turnId ? `1:${turnId.length}:${turnId}:${callId}` : `0:${callId}`;
+}
+
+function pluginItemIndexKey(pluginId: string, pluginItemId: string): string {
+  return `${pluginId.length}:${pluginId}:${pluginItemId}`;
+}
+
+interface ReplacementTailLifecycleIndex {
+  pluginIndex?: Map<string, number>;
+  toolCallIndex?: Map<string, number>;
+  loadingCompactionIndexes?: number[];
+  loadingCompactionCursor: number;
+}
+
+function scanRetainedHeadLifecycleNeeds(retainedHead: readonly StreamItem[]): {
+  plugin: boolean;
+  toolCall: boolean;
+  compaction: boolean;
+} {
+  let plugin = false;
+  let toolCall = false;
+  let compaction = false;
+  for (let i = 0; i < retainedHead.length; i += 1) {
+    const item = retainedHead[i]!;
+    if (item.kind === "plugin") {
+      plugin = true;
+    } else if (item.timelineCursor && isAgentToolCallItem(item)) {
+      toolCall = true;
+    } else if (item.timelineCursor && item.kind === "compaction" && item.status === "completed") {
+      compaction = true;
+    }
+  }
+  return { plugin, toolCall, compaction };
+}
+
+function buildReplacementTailLifecycleIndex(
+  tail: readonly StreamItem[],
+  retainedHead: readonly StreamItem[],
+): ReplacementTailLifecycleIndex {
+  const needs = scanRetainedHeadLifecycleNeeds(retainedHead);
+  const index: ReplacementTailLifecycleIndex = { loadingCompactionCursor: 0 };
+  if (!needs.plugin && !needs.toolCall && !needs.compaction) {
+    return index;
+  }
+  if (needs.plugin) index.pluginIndex = new Map();
+  if (needs.toolCall) index.toolCallIndex = new Map();
+  if (needs.compaction) index.loadingCompactionIndexes = [];
+
+  for (let i = 0; i < tail.length; i += 1) {
+    const entry = tail[i]!;
+    if (index.pluginIndex && entry.kind === "plugin") {
+      const key = pluginItemIndexKey(entry.pluginId, entry.pluginItemId);
+      if (!index.pluginIndex.has(key)) index.pluginIndex.set(key, i);
+    } else if (index.toolCallIndex && isAgentToolCallItem(entry)) {
+      const key = agentToolCallIndexKey(entry.payload.data.callId, entry.turnId);
+      if (!index.toolCallIndex.has(key)) index.toolCallIndex.set(key, i);
+    } else if (
+      index.loadingCompactionIndexes &&
+      entry.kind === "compaction" &&
+      entry.status === "loading"
+    ) {
+      index.loadingCompactionIndexes.push(i);
+    }
+  }
+  return index;
+}
+
+function mergeRetainedPluginIntoTail(
+  tail: StreamItem[],
+  pluginIndex: Map<string, number> | undefined,
+  retained: PluginTimelineStreamItem,
+  ensureMutableTail: () => StreamItem[],
+): boolean {
+  const tailIndex = pluginIndex?.get(pluginItemIndexKey(retained.pluginId, retained.pluginItemId));
+  const existing = tailIndex !== undefined ? tail[tailIndex] : undefined;
+  if (tailIndex === undefined || !existing || existing.kind !== "plugin") return false;
+  ensureMutableTail()[tailIndex] = {
+    ...retained,
+    ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
+  };
+  return true;
+}
+
+function mergeRetainedCompactionIntoTail(
+  tail: StreamItem[],
+  index: ReplacementTailLifecycleIndex,
+  retained: CompactionItem,
+  ensureMutableTail: () => StreamItem[],
+): boolean {
+  const indexes = index.loadingCompactionIndexes;
+  if (!indexes || index.loadingCompactionCursor >= indexes.length) return false;
+  // Older starts can stay unmatched in history after an interrupted attempt.
+  const tailIndex = indexes[indexes.length - 1 - index.loadingCompactionCursor]!;
+  const existing = tail[tailIndex];
+  if (!existing || existing.kind !== "compaction" || existing.status !== "loading") return false;
+  ensureMutableTail()[tailIndex] = {
+    ...existing,
+    ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
+    status: "completed",
+    trigger: retained.trigger ?? existing.trigger,
+    preTokens: retained.preTokens ?? existing.preTokens,
+  };
+  index.loadingCompactionCursor += 1;
+  return true;
+}
+
+function tryMergeRetainedLifecycleItemIntoTail(
+  tail: StreamItem[],
+  index: ReplacementTailLifecycleIndex,
+  retained: StreamItem,
+  ensureMutableTail: () => StreamItem[],
+): boolean {
+  if (retained.kind === "plugin") {
+    return mergeRetainedPluginIntoTail(tail, index.pluginIndex, retained, ensureMutableTail);
+  }
+  if (!retained.timelineCursor) return false;
+
+  if (isAgentToolCallItem(retained)) {
+    const tailIndex = index.toolCallIndex?.get(
+      agentToolCallIndexKey(retained.payload.data.callId, retained.turnId),
+    );
+    const existing = tailIndex !== undefined ? tail[tailIndex] : undefined;
+    if (tailIndex === undefined || !existing || !isAgentToolCallItem(existing)) return false;
+    ensureMutableTail()[tailIndex] = mergeAgentToolCallItem(
       existing,
       retained.payload.data,
       retained.timestamp,
       retained.timelineCursor,
     );
-    return next;
+    return true;
   }
+
   if (retained.kind === "todo_list") {
     const tailIndex = tail.length - 1;
     const existing = tail[tailIndex];
     if (!existing || existing.kind !== "todo_list" || existing.provider !== retained.provider) {
-      return null;
+      return false;
     }
-    const next = [...tail];
-    next[tailIndex] = {
+    ensureMutableTail()[tailIndex] = {
       ...existing,
       ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
       timestamp: retained.timestamp,
       items: retained.items,
     };
-    return next;
+    return true;
   }
+
   if (retained.kind === "compaction" && retained.status === "completed") {
-    const tailIndex = newestLoadingCompactionIndex(tail);
-    const existing = tail[tailIndex];
-    if (tailIndex < 0 || !existing || existing.kind !== "compaction") {
-      return null;
-    }
-    const next = [...tail];
-    next[tailIndex] = {
-      ...existing,
-      ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
-      status: "completed",
-      trigger: retained.trigger ?? existing.trigger,
-      preTokens: retained.preTokens ?? existing.preTokens,
-    };
-    return next;
+    return mergeRetainedCompactionIntoTail(tail, index, retained, ensureMutableTail);
   }
-  return null;
+
+  return false;
 }
 
-function replaceTimelineIdentityItem(
-  items: StreamItem[],
-  retained: PluginTimelineStreamItem,
-): StreamItem[] | null {
-  const identity = streamTimelineItemIdentity(retained);
-  if (identity === null) return null;
-  const index = findExistingTimelineIdentityIndex(items, identity);
-  const existing = items[index];
-  if (index < 0 || !existing || existing.kind !== "plugin") return null;
-  const next = [...items];
-  next[index] = {
-    ...retained,
-    ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
-  };
-  return next;
-}
-
-function reconcileReplacementHeadAgainstTail(
+export function reconcileReplacementHeadAgainstTail(
   tail: StreamItem[],
   retainedHead: StreamItem[],
 ): { tail: StreamItem[]; head: StreamItem[] } {
-  let reconciledTail = tail;
-  const reconciledHeadIndexes = new Set<number>();
-  for (const [headIndex, item] of retainedHead.entries()) {
-    const nextTail = mergeRetainedLifecycleItem(reconciledTail, item);
-    if (!nextTail) {
-      continue;
-    }
-    reconciledTail = nextTail;
-    reconciledHeadIndexes.add(headIndex);
+  if (retainedHead.length === 0) {
+    return { tail, head: retainedHead };
   }
 
-  const tailIds = new Set(reconciledTail.map((item) => item.id));
+  const tailIndex = buildReplacementTailLifecycleIndex(tail, retainedHead);
+  let reconciledTail = tail;
+  let tailCloned = false;
+  const ensureMutableTail = (): StreamItem[] => {
+    if (!tailCloned) {
+      reconciledTail = tail.slice();
+      tailCloned = true;
+    }
+    return reconciledTail;
+  };
+
+  let reconciledHeadFlags: Uint8Array | undefined;
+  let reconciledHeadCount = 0;
+  for (let headIndex = 0; headIndex < retainedHead.length; headIndex += 1) {
+    if (
+      tryMergeRetainedLifecycleItemIntoTail(
+        reconciledTail,
+        tailIndex,
+        retainedHead[headIndex]!,
+        ensureMutableTail,
+      )
+    ) {
+      reconciledHeadFlags ??= new Uint8Array(retainedHead.length);
+      reconciledHeadFlags[headIndex] = 1;
+      reconciledHeadCount += 1;
+    }
+  }
+
+  if (reconciledHeadCount === retainedHead.length) {
+    return { tail: reconciledTail, head: [] };
+  }
+
+  let tailIds: Set<string> | undefined;
+  const remainingHead: StreamItem[] = [];
+  for (let i = 0; i < retainedHead.length; i += 1) {
+    if (reconciledHeadFlags?.[i] === 1) continue;
+    const item = retainedHead[i]!;
+    if (item.kind === "assistant_message") {
+      remainingHead.push(item);
+      continue;
+    }
+    if (!tailIds) {
+      tailIds = new Set<string>();
+      for (let t = 0; t < reconciledTail.length; t += 1) {
+        tailIds.add(reconciledTail[t]!.id);
+      }
+    }
+    if (!tailIds.has(item.id)) {
+      remainingHead.push(item);
+    }
+  }
+
   return {
     tail: reconciledTail,
-    head: retainedHead.filter(
-      (item, index) =>
-        !reconciledHeadIndexes.has(index) &&
-        (item.kind === "assistant_message" || !tailIds.has(item.id)),
-    ),
+    head: remainingHead,
   };
 }
 
@@ -790,7 +1101,18 @@ function collectPendingProviderSwitches(
   head: readonly StreamItem[],
 ): Map<string, ProviderSwitchItem> {
   const byClientId = new Map<string, ProviderSwitchItem>();
-  for (const item of [...tail, ...head]) {
+  for (let i = 0; i < tail.length; i += 1) {
+    const item = tail[i]!;
+    if (
+      item.kind === "provider_switch" &&
+      item.pendingClientMessageId !== undefined &&
+      item.timelineCursor === undefined
+    ) {
+      byClientId.set(item.pendingClientMessageId, item);
+    }
+  }
+  for (let i = 0; i < head.length; i += 1) {
+    const item = head[i]!;
     if (
       item.kind === "provider_switch" &&
       item.pendingClientMessageId !== undefined &&
@@ -821,6 +1143,25 @@ function appendPendingProviderSwitchIfUncommitted(
   }
 }
 
+function buildTailPromptIndex(
+  unmatchedTailMessages: readonly (UserMessageItem | undefined)[],
+): Map<string, number[]> {
+  const promptIndex = new Map<string, number[]>();
+  // Index from right to left so the next unconsumed position is always last.
+  for (let position = unmatchedTailMessages.length - 1; position >= 0; position--) {
+    const row = unmatchedTailMessages[position];
+    if (!row || row.clientMessageId === undefined) continue;
+    indexTailPrompt(promptIndex, `c:${row.clientMessageId}`, position);
+    if (row.messageId) {
+      indexTailPrompt(promptIndex, `p:${row.messageId}`, position);
+    } else if (row.messageId === undefined) {
+      indexTailPrompt(promptIndex, `l:${row.clientMessageId}`, position);
+      indexTailPrompt(promptIndex, `t:${row.text}`, position);
+    }
+  }
+  return promptIndex;
+}
+
 export function replaceWithCanonicalStream(
   input: CanonicalStreamReplacementInput,
 ): CanonicalStreamReplacementResult {
@@ -829,11 +1170,12 @@ export function replaceWithCanonicalStream(
     input.previousTail,
     input.previousHead,
   );
-  let unmatchedTailMessages = input.previousTail.filter(
+  const unmatchedTailMessages: Array<UserMessageItem | undefined> = input.previousTail.filter(
     (item): item is UserMessageItem =>
       item.kind === "user_message" && item.clientMessageId !== undefined,
   );
-  let nextHead = input.previousHead;
+  const promptIndex = buildTailPromptIndex(unmatchedTailMessages);
+  const headUserIndex = createCanonicalUserMessageIndex(input.previousHead);
   const nextTail: StreamItem[] = [];
   const acknowledgedClientMessageIds = new Set<string>();
 
@@ -843,25 +1185,19 @@ export function replaceWithCanonicalStream(
       continue;
     }
 
-    const tailResult = produceUserMessage(unmatchedTailMessages, item, null, "existing");
-    if (tailResult.matched) {
-      unmatchedTailMessages = removeUserMessageAt(unmatchedTailMessages, tailResult.index);
-      nextTail.push(tailResult.message);
-      if (tailResult.message.clientMessageId) {
-        acknowledgedClientMessageIds.add(tailResult.message.clientMessageId);
-      }
+    const previousPrompt = takeMatchingTailPrompt(unmatchedTailMessages, promptIndex, item);
+    if (previousPrompt) {
+      const message = mergeUserMessage(previousPrompt, item, "existing");
+      nextTail.push(message);
+      if (message.clientMessageId) acknowledgedClientMessageIds.add(message.clientMessageId);
       continue;
     }
 
-    const headResult = produceUserMessage(nextHead, item, null, "existing");
-    if (headResult.matched) {
-      nextHead = [
-        ...headResult.items.slice(0, headResult.index),
-        ...headResult.items.slice(headResult.index + 1),
-      ];
-      nextTail.push(headResult.message);
-      if (headResult.message.clientMessageId) {
-        acknowledgedClientMessageIds.add(headResult.message.clientMessageId);
+    const headMatch = headUserIndex.take(item, "existing");
+    if (headMatch) {
+      nextTail.push(headMatch.message);
+      if (headMatch.message.clientMessageId) {
+        acknowledgedClientMessageIds.add(headMatch.message.clientMessageId);
       }
       continue;
     }
@@ -869,8 +1205,10 @@ export function replaceWithCanonicalStream(
     nextTail.push(item);
   }
 
+  const compactedHead = headUserIndex.compact(input.previousHead);
   const retainedTailMessages: UserMessageItem[] = [];
   for (const local of unmatchedTailMessages) {
+    if (!local) continue;
     const preserveLocal = input.preserveContinuity
       ? isUnreconciledLocalUserMessage(local)
       : local.clientMessageId !== undefined && sendingClientMessageIds.has(local.clientMessageId);
@@ -885,7 +1223,8 @@ export function replaceWithCanonicalStream(
       retainedTailMessages.push(local);
     }
   }
-  nextHead = [...retainedTailMessages, ...nextHead];
+  const nextHead =
+    retainedTailMessages.length > 0 ? [...retainedTailMessages, ...compactedHead] : compactedHead;
 
   const replacement = preserveReplacementHead(
     nextTail,
@@ -1196,21 +1535,12 @@ function findContinuedAssistantIndex(
     : -1;
 }
 
-function appendAssistantMessage(
+function findAssistantAppendIndex(
   state: StreamItem[],
-  text: string,
-  timestamp: Date,
   source: StreamUpdateSource,
-  messageId?: string,
-  reservedItemIds?: ReadonlySet<string>,
-  timelineCursor?: TimelinePosition,
-  turnId?: string,
-): StreamItem[] {
-  const { chunk, hasContent } = normalizeChunk(text);
-  if (!chunk) {
-    return state;
-  }
-
+  messageId: string | undefined,
+  turnId: string | undefined,
+): number {
   const lastIndex = state.length - 1;
   const last = state[lastIndex];
   let index = -1;
@@ -1222,7 +1552,26 @@ function appendAssistantMessage(
   } else if (source === "live" && messageId !== undefined) {
     index = findContinuedAssistantIndex(state, messageId, turnId);
   }
+  return index;
+}
 
+function appendAssistantMessage(
+  state: StreamItem[],
+  text: string,
+  timestamp: Date,
+  source: StreamUpdateSource,
+  messageId?: string,
+  reservedItemIds?: ReadonlySet<string>,
+  timelineCursor?: TimelinePosition,
+  turnId?: string,
+  hydrationIds?: Set<string>,
+): StreamItem[] {
+  const { chunk, hasContent } = normalizeChunk(text);
+  if (!chunk) {
+    return state;
+  }
+
+  const index = findAssistantAppendIndex(state, source, messageId, turnId);
   const previous = state[index];
   if (previous?.kind === "assistant_message") {
     const updated: AssistantMessageItem = {
@@ -1230,7 +1579,12 @@ function appendAssistantMessage(
       text: `${previous.text}${chunk}`,
       timestamp,
       ...advanceTimelinePosition(previous.timelineCursor, timelineCursor),
+      ...(turnId ? { turnId } : {}),
     };
+    if (hydrationIds) {
+      state[index] = updated;
+      return state;
+    }
     return [...state.slice(0, index), updated, ...state.slice(index + 1)];
   }
 
@@ -1239,7 +1593,14 @@ function appendAssistantMessage(
   }
 
   const idSeed = chunk.trim() || chunk;
-  const entryId = createAssistantItemId(state, messageId, idSeed, timestamp, reservedItemIds);
+  const entryId = createAssistantItemId(
+    state,
+    messageId,
+    idSeed,
+    timestamp,
+    reservedItemIds,
+    hydrationIds,
+  );
   const item: AssistantMessageItem = {
     kind: "assistant_message",
     id: entryId,
@@ -1247,7 +1608,13 @@ function appendAssistantMessage(
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
+    ...(turnId ? { turnId } : {}),
   };
+  if (hydrationIds) {
+    hydrationIds.add(item.id);
+    state.push(item);
+    return state;
+  }
   return [...state, item];
 }
 
@@ -1269,6 +1636,7 @@ function appendThought(
   timestamp: Date,
   timelineCursor?: TimelinePosition,
   turnId?: string,
+  hydrationIds?: Set<string>,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   const last = state[state.length - 1];
@@ -1280,6 +1648,10 @@ function appendThought(
       timestamp,
       status: "loading",
     };
+    if (hydrationIds) {
+      state[state.length - 1] = updated;
+      return state;
+    }
     return [...state.slice(0, -1), updated];
   }
 
@@ -1291,11 +1663,17 @@ function appendThought(
   const item: ThoughtItem = {
     kind: "thought",
     id: createUniqueTimelineId(state, "thought", idSeed, timestamp),
+    ...(hydrationIds && turnId ? { turnId } : {}),
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
     status: "loading",
   };
+  if (hydrationIds) {
+    hydrationIds.add(item.id);
+    state.push(item);
+    return state;
+  }
   return [...state, item];
 }
 
@@ -1337,8 +1715,41 @@ function agentToolCallIdentity(input: AgentToolCallIdentityInput): string {
   return `turn:${encodeURIComponent(input.turnId)}/${encodeURIComponent(input.callId)}`;
 }
 
-function findExistingTimelineIdentityIndex(state: StreamItem[], identity: string): number {
-  return state.findIndex((entry) => streamTimelineItemIdentity(entry) === identity);
+function findExistingAgentToolCallIndex(
+  state: StreamItem[],
+  callId: string,
+  turnId: string | undefined,
+): number {
+  const normalizedTurnId = turnId || undefined;
+  for (let i = 0; i < state.length; i += 1) {
+    const entry = state[i]!;
+    if (
+      isAgentToolCallItem(entry) &&
+      entry.payload.data.callId === callId &&
+      (entry.turnId || undefined) === normalizedTurnId
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findExistingPluginTimelineIndex(
+  state: StreamItem[],
+  pluginId: string,
+  pluginItemId: string,
+): number {
+  for (let i = 0; i < state.length; i += 1) {
+    const entry = state[i]!;
+    if (
+      entry.kind === "plugin" &&
+      entry.pluginId === pluginId &&
+      entry.pluginItemId === pluginItemId
+    ) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function hasNonEmptyObject(value: unknown): boolean {
@@ -1492,8 +1903,16 @@ function isUnchangedAgentToolCall(existing: AgentToolCallItem, merged: AgentTool
   );
 }
 
+interface HistoryIndex {
+  toolPositions: Map<string, number>;
+  ids?: Set<string>;
+  prompts?: { keys: Set<string>; legacyText: Set<string> };
+  pendingThoughtStart?: number;
+}
+
 interface AppendAgentToolCallInput {
   state: StreamItem[];
+  hydrationIndex?: HistoryIndex;
   data: AgentToolCallData;
   timestamp: Date;
   turnId?: string;
@@ -1501,9 +1920,15 @@ interface AppendAgentToolCallInput {
 }
 
 function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
-  const { state, data, timestamp, turnId, timelineCursor } = input;
-  const identity = agentToolCallIdentity({ callId: data.callId, turnId });
-  const existingIndex = findExistingTimelineIdentityIndex(state, identity);
+  const { state, data, timestamp, turnId, timelineCursor, hydrationIndex } = input;
+  let identity: string | undefined;
+  let existingIndex: number;
+  if (hydrationIndex) {
+    identity = agentToolCallIdentity({ callId: data.callId, turnId });
+    existingIndex = hydrationIndex.toolPositions.get(identity) ?? -1;
+  } else {
+    existingIndex = findExistingAgentToolCallIndex(state, data.callId, turnId);
+  }
 
   if (existingIndex >= 0) {
     const existing = state[existingIndex];
@@ -1516,11 +1941,12 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
       return state;
     }
 
-    const next = [...state];
+    const next = hydrationIndex ? state : [...state];
     next[existingIndex] = merged;
     return next;
   }
 
+  identity ??= agentToolCallIdentity({ callId: data.callId, turnId });
   const item: ToolCallItem = {
     kind: "tool_call",
     id: `agent_tool_${identity}`,
@@ -1536,6 +1962,12 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
     },
   };
 
+  if (hydrationIndex) {
+    hydrationIndex.toolPositions.set(identity, state.length);
+    hydrationIndex.ids?.add(item.id);
+    state.push(item);
+    return state;
+  }
   return [...state, item];
 }
 
@@ -1569,7 +2001,7 @@ function appendPluginTimelineItem(
     timestamp,
     ...(timelineCursor ? { timelineCursor } : {}),
   };
-  const existingIndex = findExistingTimelineIdentityIndex(state, identity);
+  const existingIndex = findExistingPluginTimelineIndex(state, item.pluginId, item.id);
   if (existingIndex < 0) return [...state, nextItem];
   const existing = state[existingIndex];
   if (!existing || existing.kind !== "plugin") return state;
@@ -1701,6 +2133,7 @@ function reduceTimelineToolCall(
   >,
   timestamp: Date,
   timelineCursor?: TimelinePosition,
+  hydrationIndex?: HistoryIndex,
 ): StreamItem[] {
   const normalizedToolName = item.name
     .trim()
@@ -1745,6 +2178,7 @@ function reduceTimelineToolCall(
 
   return appendAgentToolCall({
     state,
+    hydrationIndex,
     data: {
       provider: event.provider,
       callId: item.callId,
@@ -2016,15 +2450,148 @@ function applyTimelineTurnId(
   items: StreamItem[],
   event: Extract<AgentStreamEventPayload, { type: "timeline" }>,
 ): StreamItem[] {
-  if (!event.turnId || items === previous) return items;
+  const clientMessageId =
+    event.item.type === "user_message" ? event.item.clientMessageId : undefined;
+  if (clientMessageId) {
+    return reconcileCanonicalUserTurnMembership(items, clientMessageId, event.turnId);
+  }
+
+  const turnId = event.turnId;
+  if (!turnId || items === previous) return items;
   // Assign membership only to rows written by this event, before finalizing
   // unrelated reasoning rows. Late lifecycle updates can replace an earlier row.
-  const needsTurnId = (item: StreamItem, index: number) =>
-    item !== previous[index] && item.turnId !== event.turnId;
-  // Rows written by this event usually carry the turn already; then there is nothing to copy.
-  if (!items.some(needsTurnId)) return items;
-  return items.map((item, index) =>
-    needsTurnId(item, index) ? ({ ...item, turnId: event.turnId } as StreamItem) : item,
+  let next: StreamItem[] | null = null;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    if (item !== previous[index] && item.turnId !== turnId) {
+      if (next === null) {
+        next = items.slice();
+      }
+      next[index] = { ...item, turnId } as StreamItem;
+    }
+  }
+  return next ?? items;
+}
+
+function reconcileCanonicalUserTurnMembership(
+  items: StreamItem[],
+  clientMessageId: string,
+  turnId: string | undefined,
+): StreamItem[] {
+  const index = items.findIndex(
+    (item) => item.kind === "user_message" && item.clientMessageId === clientMessageId,
+  );
+  const matched = items[index];
+  if (!matched || matched.kind !== "user_message" || matched.turnId === turnId) {
+    return items;
+  }
+
+  // A canonical user row is authoritative for membership. This replaces a
+  // provisional optimistic turn and clears it for daemons that do not emit IDs.
+  const next = turnId
+    ? { ...matched, turnId }
+    : (() => {
+        const { turnId: _, ...withoutTurnId } = matched;
+        return withoutTurnId;
+      })();
+  return [...items.slice(0, index), next, ...items.slice(index + 1)];
+}
+
+function indexTimelinePositions(items: StreamItem[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const [position, item] of items.entries()) {
+    const identity = streamTimelineItemIdentity(item);
+    if (identity !== null && !positions.has(identity)) positions.set(identity, position);
+  }
+  return positions;
+}
+
+function indexHydratedPrompts(items: StreamItem[]): NonNullable<HistoryIndex["prompts"]> {
+  const keys = new Set<string>();
+  const legacyText = new Set<string>();
+  for (const row of items) {
+    if (row.kind !== "user_message") continue;
+    if (row.messageId) keys.add(row.messageId);
+    if (row.clientMessageId) {
+      keys.add(row.clientMessageId);
+      if (!row.messageId) legacyText.add(row.text);
+    }
+  }
+  return { keys, legacyText };
+}
+
+function appendDistinctHydratedPrompt(
+  hydrated: StreamItem[],
+  index: HistoryIndex,
+  event: Extract<AgentStreamEventPayload, { type: "timeline" }>,
+  timestamp: Date,
+  timelineCursor: TimelinePosition | undefined,
+): boolean {
+  if (event.turnMetrics?.length || event.item.type !== "user_message") return false;
+  const { item, turnId } = event;
+  const { messageId, clientMessageId } = item;
+  if (!messageId && !clientMessageId) return false;
+  const { keys, legacyText } = (index.prompts ??= indexHydratedPrompts(hydrated));
+  if ((messageId && keys.has(messageId)) || (clientMessageId && keys.has(clientMessageId))) {
+    return false;
+  }
+  const { canonical, hasContent } = buildCanonicalUserMessage({
+    tail: hydrated,
+    head: [],
+    item,
+    turnId,
+    timestamp,
+    timelineCursor,
+  });
+  // Old daemon rows can confirm a client-only prompt by matching its text.
+  if (!hasContent || (!clientMessageId && legacyText.has(canonical.text))) return false;
+
+  hydrated.push(canonical);
+  if (messageId) keys.add(messageId);
+  if (clientMessageId) {
+    keys.add(clientMessageId);
+    if (!messageId) legacyText.add(canonical.text);
+  }
+  index.ids?.add(canonical.id);
+  return true;
+}
+
+function applyIndexedCanonicalStep(
+  hydrated: StreamItem[],
+  index: HistoryIndex | null,
+  event: AgentStreamEventPayload,
+  timestamp: Date,
+  timelineCursor: TimelinePosition | undefined,
+  source: StreamUpdateSource | undefined,
+): boolean {
+  if (!index || source !== "canonical" || event.type !== "timeline") return false;
+  if (event.item.type === "reasoning") {
+    if (event.turnMetrics?.length) return false;
+    index.ids ??= new Set(hydrated.map((row) => row.id));
+    index.pendingThoughtStart ??= Math.max(0, hydrated.length - 1);
+    appendThought(hydrated, event.item.text, timestamp, timelineCursor, event.turnId, index.ids);
+    return true;
+  }
+
+  if (index.pendingThoughtStart !== undefined) {
+    for (let position = index.pendingThoughtStart; position < hydrated.length; position++) {
+      const row = hydrated[position]!;
+      if (row.kind === "thought") hydrated[position] = markThoughtReady(row);
+    }
+    index.pendingThoughtStart = undefined;
+  }
+  return appendDistinctHydratedPrompt(hydrated, index, event, timestamp, timelineCursor);
+}
+
+function appendedHydratedPrompt(
+  event: AgentStreamEventPayload,
+  previousLength: number,
+  nextLength: number,
+): boolean {
+  return (
+    event.type === "timeline" &&
+    event.item.type === "user_message" &&
+    nextLength === previousLength + 1
   );
 }
 
@@ -2039,9 +2606,60 @@ export function hydrateStreamState(
   }>,
   options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
 ): StreamItem[] {
-  const hydrated = events.reduce<StreamItem[]>((state, { event, timestamp, timelineCursor }) => {
-    return reduceStreamUpdate(state, event, timestamp, { ...options, timelineCursor });
-  }, []);
+  let hydrated: StreamItem[] = [];
+  let index: HistoryIndex | null = null;
+  for (const { event, timestamp, timelineCursor } of events) {
+    if (
+      applyIndexedCanonicalStep(hydrated, index, event, timestamp, timelineCursor, options?.source)
+    ) {
+      continue;
+    }
+    if (
+      event.type !== "timeline" ||
+      event.turnMetrics?.length ||
+      (event.item.type !== "tool_call" && event.item.type !== "assistant_message")
+    ) {
+      const next = reduceStreamUpdate(hydrated, event, timestamp, { ...options, timelineCursor });
+      // A newly appended user row preserves every indexed position. A reconciled row may change ID.
+      if (index && appendedHydratedPrompt(event, hydrated.length, next.length)) {
+        index.ids?.add(next[next.length - 1]!.id);
+        index.prompts = undefined;
+      } else {
+        index = null;
+      }
+      hydrated = next;
+      continue;
+    }
+
+    // Hydration owns this array. Consecutive tool and text events can append in place.
+    if (!index) {
+      hydrated = finalizeActiveThoughts(hydrated);
+      index = { toolPositions: indexTimelinePositions(hydrated) };
+    }
+    if (event.item.type === "assistant_message") {
+      index.ids ??= new Set(hydrated.map((item) => item.id));
+      hydrated = appendAssistantMessage(
+        hydrated,
+        event.item.text,
+        timestamp,
+        options?.source ?? "live",
+        event.item.messageId,
+        options?.reservedItemIds,
+        timelineCursor,
+        event.turnId,
+        index.ids,
+      );
+      continue;
+    }
+    const next = applyTimelineTurnId(
+      hydrated,
+      reduceTimelineToolCall(hydrated, event, event.item, timestamp, timelineCursor, index),
+      event,
+    );
+    // Todo tools can write other row kinds through the ordinary immutable reducer.
+    if (next !== hydrated) index = null;
+    hydrated = next;
+  }
 
   return finalizeActiveThoughts(hydrated);
 }
@@ -2105,12 +2723,17 @@ function getIncomingAssistantMessageId(event: AgentStreamEventPayload): string |
  * Marks thoughts as "ready" since they're no longer being streamed.
  */
 function finalizeHeadItems(head: StreamItem[]): StreamItem[] {
-  return head.map((item) => {
+  let next: StreamItem[] | null = null;
+  for (let i = 0; i < head.length; i += 1) {
+    const item = head[i]!;
     if (item.kind === "thought" && item.status !== "ready") {
-      return markThoughtReady(item);
+      if (next === null) {
+        next = head.slice();
+      }
+      next[i] = markThoughtReady(item);
     }
-    return item;
-  });
+  }
+  return next ?? head;
 }
 
 function getActiveAssistantHeadIndex(head: StreamItem[]): number {
@@ -2154,6 +2777,8 @@ function getTailResumeIndex(params: {
     : -1;
 }
 
+const SMALL_FLUSH_THRESHOLD = 4;
+
 /**
  * Flush head items to tail, avoiding duplicates.
  */
@@ -2163,7 +2788,47 @@ export function flushHeadToTail(tail: StreamItem[], head: StreamItem[]): StreamI
   }
 
   const finalized = finalizeHeadItems(head);
-  const tailIds = new Set(tail.map((item) => item.id));
+  if (finalized.length === 1) {
+    const only = finalized[0]!;
+    const onlyId = only.id;
+    for (let i = 0; i < tail.length; i += 1) {
+      if (tail[i]!.id === onlyId) {
+        return tail;
+      }
+    }
+    return [...tail, only];
+  }
+
+  if (finalized.length <= SMALL_FLUSH_THRESHOLD) {
+    let duplicateMask = 0;
+    const allDuplicateMask = (1 << finalized.length) - 1;
+    for (let i = 0; i < tail.length; i += 1) {
+      const tailId = tail[i]!.id;
+      for (let j = 0; j < finalized.length; j += 1) {
+        if ((duplicateMask & (1 << j)) === 0 && finalized[j]!.id === tailId) {
+          duplicateMask |= 1 << j;
+        }
+      }
+      if (duplicateMask === allDuplicateMask) {
+        return tail;
+      }
+    }
+    if (duplicateMask === 0) {
+      return [...tail, ...finalized];
+    }
+    const newItems: StreamItem[] = [];
+    for (let j = 0; j < finalized.length; j += 1) {
+      if ((duplicateMask & (1 << j)) === 0) {
+        newItems.push(finalized[j]!);
+      }
+    }
+    return [...tail, ...newItems];
+  }
+
+  const tailIds = new Set<string>();
+  for (let i = 0; i < tail.length; i += 1) {
+    tailIds.add(tail[i]!.id);
+  }
   const newItems = finalized.filter((item) => !tailIds.has(item.id));
 
   if (newItems.length === 0) {

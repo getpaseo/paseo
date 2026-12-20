@@ -828,6 +828,7 @@ function normalizeAgentIds(agentIds: string[]): string[] {
 }
 
 function sameAgentIds(left: string[], right: string[]): boolean {
+  if (left === right) return true;
   return left.length === right.length && left.every((agentId, index) => agentId === right[index]);
 }
 
@@ -869,7 +870,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   } | null = null;
   let disposed = false;
   let desired: string[] = [];
+  let desiredSet = new Set<string>();
   let acknowledged: string[] = [];
+  let acknowledgedSet = new Set<string>();
   let membershipGeneration = 0;
   let membershipNeedsRetry = false;
   let freshnessCheckOwed = false;
@@ -878,18 +881,104 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   // Membership then survives hiding, workspace switches, backgrounding and reconnect;
   // only closing the tab or ending the session takes it out.
   let openedAgentIds: string[] = [];
+  let openedAgentIdSet = new Set<string>();
 
-  const visibleAgentIds = () => normalizeAgentIds([...sources.values()].flat());
+  let cachedVisibleIds: string[] | null = null;
+  let cachedVisibleSet: Set<string> | null = null;
+  let anyVisibleCatchUpPending: boolean | null = null;
+  let cachedInFlightHiddenCount: number | null = null;
+
+  const invalidateVisibleCache = () => {
+    cachedVisibleIds = null;
+    cachedVisibleSet = null;
+    anyVisibleCatchUpPending = null;
+    cachedInFlightHiddenCount = null;
+  };
+
+  const ensureVisibleCache = () => {
+    if (cachedVisibleIds !== null && cachedVisibleSet !== null) {
+      return { ids: cachedVisibleIds, set: cachedVisibleSet };
+    }
+    if (sources.size === 0) {
+      cachedVisibleIds = [];
+      cachedVisibleSet = new Set();
+      return { ids: cachedVisibleIds, set: cachedVisibleSet };
+    }
+    if (sources.size === 1) {
+      const only = sources.values().next().value!;
+      cachedVisibleIds = only;
+      cachedVisibleSet = new Set(only);
+      return { ids: cachedVisibleIds, set: cachedVisibleSet };
+    }
+    const set = new Set<string>();
+    for (const agentIds of sources.values()) {
+      for (const agentId of agentIds) {
+        if (agentId) set.add(agentId);
+      }
+    }
+    const ids = [...set].sort();
+    cachedVisibleIds = ids;
+    cachedVisibleSet = set;
+    return { ids, set };
+  };
+
+  const visibleAgentIds = () => ensureVisibleCache().ids;
+  const getVisibleSet = () => ensureVisibleCache().set;
+
+  const setCatchUp = (agentId: string, state: CatchUpState) => {
+    catchUps.set(agentId, state);
+    if (getVisibleSet().has(agentId)) anyVisibleCatchUpPending = null;
+  };
+
+  const deleteCatchUp = (agentId: string) => {
+    if (catchUps.delete(agentId) && getVisibleSet().has(agentId)) {
+      anyVisibleCatchUpPending = null;
+    }
+  };
+
+  const hasPendingVisibleCatchUp = (): boolean => {
+    if (anyVisibleCatchUpPending !== null) return anyVisibleCatchUpPending;
+    const visible = visibleAgentIds();
+    for (const id of visible) {
+      if (!desiredSet.has(id)) continue;
+      const status = catchUps.get(id)?.status;
+      if (status === undefined || status === "running") {
+        anyVisibleCatchUpPending = true;
+        return true;
+      }
+    }
+    anyVisibleCatchUpPending = false;
+    return false;
+  };
+
+  const getInFlightHiddenCount = (): number => {
+    if (cachedInFlightHiddenCount !== null) return cachedInFlightHiddenCount;
+    const visibleSet = getVisibleSet();
+    let hidden = 0;
+    for (const attempt of inFlightCatchUps) {
+      if (!visibleSet.has(attempt.agentId)) hidden += 1;
+    }
+    cachedInFlightHiddenCount = hidden;
+    return hidden;
+  };
 
   const rememberOpenedAgentIds = (agentIds: string[]) => {
     if (agentIds.length === 0) return;
+    let hasNew = false;
+    for (const agentId of agentIds) {
+      if (agentId && !openedAgentIdSet.has(agentId)) {
+        hasNew = true;
+        break;
+      }
+    }
+    if (!hasNew) return;
     const next = normalizeAgentIds([...openedAgentIds, ...agentIds]);
-    if (sameAgentIds(next, openedAgentIds)) return;
     openedAgentIds = next;
+    openedAgentIdSet = new Set(next);
   };
 
-  const isAcknowledged = (agentId: string) => acknowledged.includes(agentId);
-  const isDesired = (agentId: string) => desired.includes(agentId);
+  const isAcknowledged = (agentId: string) => acknowledgedSet.has(agentId);
+  const isDesired = (agentId: string) => desiredSet.has(agentId);
   const canCatchUp = (agentId: string) =>
     !disposed && connected && isDesired(agentId) && isAcknowledged(agentId);
   const ownsCatchUp = (agentId: string, generation: number) =>
@@ -982,7 +1071,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const cancelCatchUp = (agentId: string) => {
     catchUpGenerations.set(agentId, (catchUpGenerations.get(agentId) ?? 0) + 1);
-    catchUps.delete(agentId);
+    deleteCatchUp(agentId);
     pendingCatchUps.delete(agentId);
   };
 
@@ -1006,12 +1095,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (page.outcome === "overflow") {
         await ports.fetchLatestTail(agentId);
         if (!ownsCatchUp(agentId, generation)) return;
-        catchUps.set(agentId, { generation, status: "complete" });
+        setCatchUp(agentId, { generation, status: "complete" });
         setVisibilityCatchUpReady(agentId);
         return;
       }
       if (page.outcome === "discarded") {
-        catchUps.set(agentId, { generation, status: "complete" });
+        setCatchUp(agentId, { generation, status: "complete" });
         return;
       }
       if (page.hasNewer && page.endCursor) {
@@ -1032,13 +1121,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (page.hasNewer) {
         throw new Error(`Timeline page for ${agentId} hasNewer without an end cursor`);
       }
-      catchUps.set(agentId, { generation, status: "complete" });
+      setCatchUp(agentId, { generation, status: "complete" });
       if (!pendingCatchUps.has(agentId)) setVisibilityCatchUpReady(agentId);
     } catch (error) {
       if (catchUps.get(agentId)?.generation === generation) {
         // The parked follow-up belongs to the failed attempt. A retry owns the next request.
         pendingCatchUps.delete(agentId);
-        catchUps.set(agentId, { generation, status: "error", request });
+        setCatchUp(agentId, { generation, status: "error", request });
         setVisibilityCatchUpError([agentId], error);
         ports.reportError(error);
       }
@@ -1064,24 +1153,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   // Existing streams and retries continue; only initial hidden catch-ups wait.
   const shouldWaitForVisibleCatchUp = (agentId: string) => {
     if (!active || catchUps.has(agentId)) return false;
-    const visible = visibleAgentIds();
-    return (
-      !visible.includes(agentId) &&
-      visible.some((id) => {
-        const status = catchUps.get(id)?.status;
-        return isDesired(id) && (status === undefined || status === "running");
-      })
-    );
+    return !getVisibleSet().has(agentId) && hasPendingVisibleCatchUp();
   };
 
   const hiddenCatchUpSlotsAreFull = (agentId: string) => {
-    const visible = new Set(visibleAgentIds());
-    if (visible.has(agentId)) return false;
-    let hidden = 0;
-    for (const attempt of inFlightCatchUps) {
-      if (!visible.has(attempt.agentId)) hidden += 1;
-    }
-    return hidden >= MAX_HIDDEN_CATCH_UPS;
+    if (getVisibleSet().has(agentId)) return false;
+    return getInFlightHiddenCount() >= MAX_HIDDEN_CATCH_UPS;
   };
 
   const startCatchUp = (
@@ -1122,10 +1199,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
     const generation = (catchUpGenerations.get(agentId) ?? 0) + 1;
     catchUpGenerations.set(agentId, generation);
-    catchUps.set(agentId, { generation, status: "running", request: nextRequest });
+    setCatchUp(agentId, { generation, status: "running", request: nextRequest });
     pendingCatchUps.delete(agentId);
     const attempt = { agentId };
     inFlightCatchUps.add(attempt);
+    if (cachedInFlightHiddenCount !== null && !getVisibleSet().has(agentId)) {
+      cachedInFlightHiddenCount += 1;
+    }
     if (current?.status === "error" && !manualRetries.has(agentId)) {
       visibilityCatchUpErrors.delete(agentId);
       markCatchUpOwed(agentId);
@@ -1138,17 +1218,26 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       nextRequest,
       nextRequest.kind === "resume" || !applied,
     ).finally(() => {
-      inFlightCatchUps.delete(attempt);
+      if (
+        inFlightCatchUps.delete(attempt) &&
+        cachedInFlightHiddenCount !== null &&
+        !getVisibleSet().has(attempt.agentId)
+      ) {
+        cachedInFlightHiddenCount -= 1;
+      }
       startAcknowledgedCatchUps();
     });
   };
 
   const startAcknowledgedCatchUps = () => {
-    const visible = visibleAgentIds();
-    const ordered = [
-      ...visible.filter(isAcknowledged),
-      ...acknowledged.filter((id) => !visible.includes(id)),
-    ];
+    const { ids: visible, set: visibleSet } = ensureVisibleCache();
+    const ordered: string[] = [];
+    for (const id of visible) {
+      if (acknowledgedSet.has(id)) ordered.push(id);
+    }
+    for (const id of acknowledged) {
+      if (!visibleSet.has(id)) ordered.push(id);
+    }
     for (const agentId of ordered) {
       const pendingCatchUp = pendingCatchUps.get(agentId);
       const current = catchUps.get(agentId);
@@ -1189,7 +1278,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const completeCurrentCatchUp = (agentId: string) => {
     const generation = (catchUpGenerations.get(agentId) ?? 0) + 1;
     catchUpGenerations.set(agentId, generation);
-    catchUps.set(agentId, { generation, status: "complete" });
+    setCatchUp(agentId, { generation, status: "complete" });
     ports.applyCurrentTimeline(agentId);
     setVisibilityCatchUpReady(agentId);
   };
@@ -1212,13 +1301,14 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     disposed || !connected || generation !== membershipGeneration;
 
   const askDaemonAboutFreshness = (checked: string[]) => {
+    const checkedSet = new Set(checked);
     for (const agentId of checked) {
       endOpenCatchUpQuiet(agentId);
       startFreshnessCheck(agentId);
       startFreshnessCheckDelay(agentId);
     }
     for (const [agentId, check] of freshnessChecks.entries()) {
-      if (checked.includes(agentId)) continue;
+      if (checkedSet.has(agentId)) continue;
       const shouldKeepOpenQuiet = check.reason === "open" && check.quiet;
       endFreshnessCheck(agentId);
       if (shouldKeepOpenQuiet) startOpenCatchUpQuiet(agentId);
@@ -1257,6 +1347,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (isReconcileSuperseded(generation)) return;
       membershipNeedsRetry = true;
       acknowledged = [];
+      acknowledgedSet = new Set();
       for (const agentId of checked) endFreshnessCheck(agentId);
       for (const agentId of requested) cancelCatchUp(agentId);
       setVisibilityCatchUpError(requested, error);
@@ -1265,6 +1356,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
     if (isReconcileSuperseded(generation)) return;
     acknowledged = requested;
+    acknowledgedSet = new Set(requested);
     applyFreshnessAnswer(checked, timelines);
     startAcknowledgedCatchUps();
   };
@@ -1303,9 +1395,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       return;
     }
 
+    const nextDesiredSet = new Set(nextDesired);
     const released: string[] = [];
     for (const agentId of desired) {
-      if (!nextDesired.includes(agentId)) {
+      if (!nextDesiredSet.has(agentId)) {
         cancelCatchUp(agentId);
         endFreshnessCheck(agentId);
         endOpenCatchUpQuiet(agentId);
@@ -1317,7 +1410,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       }
     }
     for (const agentId of nextDesired) {
-      if (!desired.includes(agentId)) {
+      if (!desiredSet.has(agentId)) {
         markCatchUpOwed(agentId);
         visibilityCatchUpErrors.delete(agentId);
         manualRetries.delete(agentId);
@@ -1326,6 +1419,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       }
     }
     desired = nextDesired;
+    desiredSet = nextDesiredSet;
+    anyVisibleCatchUpPending = null;
     ports.replaceDemandedAgentIds(desired);
     membershipGeneration += 1;
     for (const agentId of released) ports.onCatchUpEnded(agentId);
@@ -1348,25 +1443,39 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   };
 
   const publishVisibleMembership = () => {
-    const visible = visibleAgentIds();
-    const kept = openedAgentIds.filter(
-      (agentId) => visible.includes(agentId) || !ports.isArchived(agentId),
-    );
-    if (kept.length !== openedAgentIds.length) {
-      for (const agentId of openedAgentIds) {
-        if (kept.includes(agentId)) continue;
+    const { ids: visible, set: visibleSet } = ensureVisibleCache();
+    const kept: string[] = [];
+    const dropped: string[] = [];
+    for (const agentId of openedAgentIds) {
+      if (visibleSet.has(agentId) || !ports.isArchived(agentId)) {
+        kept.push(agentId);
+      } else {
+        dropped.push(agentId);
+      }
+    }
+    if (dropped.length > 0) {
+      for (const agentId of dropped) {
         loadedCache.delete(agentId);
         cacheLoads.delete(agentId);
+        openedAgentIdSet.delete(agentId);
       }
       openedAgentIds = kept;
     }
-    commitDesiredMembership(normalizeAgentIds([...openedAgentIds, ...visible]));
+    let allVisibleOpened = true;
+    for (const agentId of visible) {
+      if (!openedAgentIdSet.has(agentId)) {
+        allVisibleOpened = false;
+        break;
+      }
+    }
+    commitDesiredMembership(
+      allVisibleOpened ? openedAgentIds : normalizeAgentIds([...openedAgentIds, ...visible]),
+    );
   };
 
   return {
     isVisible(agentId) {
-      for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
-      return false;
+      return getVisibleSet().has(agentId);
     },
     archiveChanged() {
       publishVisibleMembership();
@@ -1389,13 +1498,22 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       const next = openedAgentIds.filter((agentId) => openTabs.has(agentId));
       if (sameAgentIds(next, openedAgentIds)) return;
       openedAgentIds = next;
+      openedAgentIdSet = new Set(next);
       publishVisibleMembership();
     },
     replaceVisibleAgentIds(sourceId, agentIds) {
-      const previouslyVisible = new Set(visibleAgentIds());
+      const previouslyVisible = getVisibleSet();
       const normalized = normalizeAgentIds(agentIds);
-      if (normalized.length === 0) sources.delete(sourceId);
-      else sources.set(sourceId, normalized);
+      const currentSource = sources.get(sourceId);
+      const sourceChanged =
+        normalized.length === 0
+          ? currentSource !== undefined
+          : !currentSource || !sameAgentIds(normalized, currentSource);
+      if (sourceChanged) {
+        if (normalized.length === 0) sources.delete(sourceId);
+        else sources.set(sourceId, normalized);
+        invalidateVisibleCache();
+      }
       rememberOpenedAgentIds(normalized);
       publishVisibleMembership();
       if (active) {
@@ -1426,7 +1544,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
           !pendingCatchUps.has(agentId) &&
           ports.readCursor(agentId)
         ) {
-          catchUps.delete(agentId);
+          deleteCatchUp(agentId);
           startFreshnessCheck(agentId, "resume");
           freshnessCheckOwed = true;
           continue;
@@ -1447,6 +1565,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         void observation?.handle.release().catch(ports.reportError);
         observation = null;
         acknowledged = [];
+        acknowledgedSet = new Set();
         membershipGeneration += 1;
         freshnessCheckOwed = false;
         endAllFreshnessChecks();
@@ -1479,12 +1598,16 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       observation = null;
       membershipNeedsRetry = false;
       sources.clear();
+      invalidateVisibleCache();
       membershipGeneration += 1;
       for (const agentId of desired) cancelCatchUp(agentId);
       desired = [];
+      desiredSet = new Set();
       ports.replaceDemandedAgentIds([]);
       acknowledged = [];
+      acknowledgedSet = new Set();
       openedAgentIds = [];
+      openedAgentIdSet = new Set();
       loadedCache.clear();
       cacheLoads.clear();
       visibilityCatchUpPending.clear();
