@@ -12,8 +12,10 @@ import X from "lucide-react-native/icons/x";
 import {
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import type { TabMenuContext } from "@/screens/workspace/tabs/tab-strip";
 import { FileTabMenu } from "@/screens/workspace/use-file-tab-menu";
@@ -48,6 +50,7 @@ interface TabMenuProps extends TabMenuContext {
 /** The context menu of one workspace tab. */
 export function TabMenu({
   tab,
+  name,
   paneId,
   index,
   tabCount,
@@ -100,7 +103,16 @@ export function TabMenu({
       }),
     [commands, handleRename, index, labels, onReloadAgent, paneId, tab, tabCount],
   );
-  const content = { workspace, tab, testId: contextMenuTestId, entries: menuEntries };
+  const testIdentity =
+    tab.target.kind === "new_tab" ? tab.tabId : buildDeterministicWorkspaceTabId(tab.target);
+  const content = {
+    workspace,
+    tab,
+    name,
+    testIdentity,
+    testId: contextMenuTestId,
+    entries: menuEntries,
+  };
 
   if (menuEntries.some((entry) => entry.kind === "file-panel-open-with")) {
     return <FileTabMenuContent {...content} />;
@@ -111,6 +123,8 @@ export function TabMenu({
 interface TabMenuContentProps {
   workspace: WorkspaceRef;
   tab: WorkspaceTabDescriptor;
+  name: string;
+  testIdentity: string;
   testId: string;
   entries: readonly WorkspaceTabMenuEntry[];
 }
@@ -124,6 +138,8 @@ function FileTabMenuContent(props: TabMenuContentProps) {
 function renderTabMenuContent({
   workspace,
   tab,
+  name,
+  testIdentity,
   testId,
   entries,
   openWith,
@@ -133,8 +149,11 @@ function renderTabMenuContent({
       align="start"
       minWidth={DROPDOWN_WIDTH}
       pages={openWith?.pages}
+      scrollable
       testID={testId}
     >
+      <ContextMenuLabel testID={`workspace-tab-title-${testIdentity}`}>{name}</ContextMenuLabel>
+      <ContextMenuSeparator />
       {entries.map((entry) => {
         if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
         if (entry.kind === "file-actions") {

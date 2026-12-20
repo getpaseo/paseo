@@ -1,14 +1,11 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
-  createContext,
-  useContext,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Pressable,
@@ -16,6 +13,7 @@ import {
   View,
   type LayoutChangeEvent,
   type PointerEvent as RNPointerEvent,
+  type ScrollView,
 } from "react-native";
 import Columns2 from "lucide-react-native/icons/columns-2";
 import Rows2 from "lucide-react-native/icons/rows-2";
@@ -43,6 +41,10 @@ import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
+import type {
+  WorkspaceTabLayoutResult,
+  WorkspaceTabPriority,
+} from "@/screens/workspace/workspace-tab-layout";
 import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
 import {
   WorkspaceTabIcon,
@@ -99,6 +101,7 @@ const TAB_MODIFIED_DOT_SIZE = 8;
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
 const TAB_MAX_WIDTH = 160;
+const TOUCH_ACTIVE_TAB_MAX_WIDTH = 240;
 const TAB_CLOSE_BUTTON_RESERVED_WIDTH = 0;
 const TAB_LABEL_LAYOUT_ALLOWANCE = 4;
 
@@ -315,6 +318,7 @@ export interface TabStripItem {
 }
 
 export interface TabMenuContext {
+  name: string;
   index: number;
   tabCount: number;
   /** For a menu row that covers the tab without the pointer leaving it. */
@@ -747,7 +751,7 @@ function TabChip({
           </View>
         ) : null}
 
-        {renderMenu(tab, { index, tabCount, dismissHover })}
+        {renderMenu(tab, { index, tabCount, dismissHover, name })}
       </ContextMenu>
     </View>
   );
@@ -897,6 +901,7 @@ export function TabStrip({
   const isCompact = useIsCompactFormFactor();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabScrollBoundary = useHorizontalScrollBoundary();
+  const { onContentSizeChange } = tabScrollBoundary;
   const expectedTabKeys = useMemo(
     () => new Set([...tabs.map((item) => item.tab.key), ...pendingTabKeys]),
     [pendingTabKeys, tabs],
@@ -964,16 +969,17 @@ export function TabStrip({
     });
   }, [tabLabels, tabs, trackSnapshot]);
 
+  const { activeTab, activeTabKey, prioritizeActiveTab } = useMemo(
+    () => resolveActiveTabFocus(displayedTabs, isCompact),
+    [displayedTabs, isCompact],
+  );
   const { layout } = useWorkspaceTabLayout({
+    activeTab,
     tabLabelWidths: trackSnapshot?.labelWidths ?? [],
     viewportWidthOverride: tabsContainerWidth > 0 ? tabsContainerWidth : null,
     metrics: layoutMetrics,
     compact: isCompact,
   });
-  const activeTabKey = useMemo(() => {
-    const activeTab = displayedTabs.find((item) => item.isActive);
-    return activeTab ? tabKeyExtractor(activeTab) : null;
-  }, [displayedTabs]);
   const tabsScrollRef = useWorkspaceTabsScroll(
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
@@ -986,6 +992,15 @@ export function TabStrip({
       tabsScrollRef.current?.scrollTo({ x: 0, animated: false });
     }
   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
+
+  const handleTabsContentSizeChange = useActiveTabReveal({
+    activeTab,
+    layout,
+    prioritizeActiveTab,
+    tabsContainerWidth,
+    tabsScrollRef,
+    onContentSizeChange,
+  });
 
   const handleDragEnd = useCallback(
     (nextTabs: TabStripItem[]) => {
@@ -1122,7 +1137,7 @@ export function TabStrip({
           contentContainerStyle={styles.tabsContent}
           showsHorizontalScrollIndicator={false}
           onLayout={tabScrollBoundary.onLayout}
-          onContentSizeChange={tabScrollBoundary.onContentSizeChange}
+          onContentSizeChange={handleTabsContentSizeChange}
           onScroll={tabScrollBoundary.onScroll}
           scrollEventThrottle={16}
         >
@@ -1171,6 +1186,61 @@ export function TabStrip({
     <RenderProfile id="TabStrip">
       <TabRowHover.Provider value={rowHover}>{row}</TabRowHover.Provider>
     </RenderProfile>
+  );
+}
+
+function resolveActiveTabFocus(displayedTabs: TabStripItem[], isCompact: boolean) {
+  const prioritizeActiveTab = isNative && !isCompact;
+  const activeTabIndex = displayedTabs.findIndex((item) => item.isActive);
+  const activeTab: WorkspaceTabPriority | null =
+    prioritizeActiveTab && activeTabIndex >= 0
+      ? { index: activeTabIndex, maxWidth: TOUCH_ACTIVE_TAB_MAX_WIDTH }
+      : null;
+  const activeTabKey = activeTabIndex >= 0 ? tabKeyExtractor(displayedTabs[activeTabIndex]!) : null;
+  return { activeTab, activeTabKey, prioritizeActiveTab };
+}
+
+function useActiveTabReveal({
+  activeTab,
+  layout,
+  prioritizeActiveTab,
+  tabsContainerWidth,
+  tabsScrollRef,
+  onContentSizeChange,
+}: {
+  activeTab: WorkspaceTabPriority | null;
+  layout: WorkspaceTabLayoutResult;
+  prioritizeActiveTab: boolean;
+  tabsContainerWidth: number;
+  tabsScrollRef: RefObject<ScrollView | null>;
+  onContentSizeChange: (width: number) => void;
+}) {
+  const activeTabOffset = useMemo(() => {
+    if (!activeTab) return 0;
+    return layout.items
+      .slice(0, activeTab.index)
+      .reduce((offset, item) => offset + item.width + TAB_CHIP_GAP, 0);
+  }, [activeTab, layout.items]);
+  const revealActiveTab = useCallback(() => {
+    if (!prioritizeActiveTab || tabsContainerWidth <= 0) return;
+    const x = layout.requiresHorizontalScrollFallback ? activeTabOffset : 0;
+    tabsScrollRef.current?.scrollTo({ x, animated: false });
+  }, [
+    activeTabOffset,
+    layout.requiresHorizontalScrollFallback,
+    prioritizeActiveTab,
+    tabsContainerWidth,
+    tabsScrollRef,
+  ]);
+  useEffect(() => {
+    revealActiveTab();
+  }, [revealActiveTab]);
+  return useCallback(
+    (width: number) => {
+      onContentSizeChange(width);
+      revealActiveTab();
+    },
+    [revealActiveTab, onContentSizeChange],
   );
 }
 function TabSlot({
