@@ -1,4 +1,4 @@
-use crate::interaction::{record_origin, release_origin, release_scroll, InteractionState};
+use crate::interaction::{publish_origin, release_scroll, InteractionState, PaintedOrigin};
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
 use crate::selection::{BlockSource, Highlights};
@@ -370,14 +370,6 @@ fn horizontal_scroller(
         })
 }
 
-struct OriginGuard(i32);
-
-impl Drop for OriginGuard {
-    fn drop(&mut self) {
-        release_origin(self.0);
-    }
-}
-
 /// Sits at the content's top left and records where that lands in the window,
 /// which is what places a right click inside the document.
 struct OriginProbe {
@@ -432,10 +424,12 @@ impl Element for OriginProbe {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        record_origin(self.tag, bounds.origin);
         if let Some(global_id) = id {
-            window.with_element_state::<OriginGuard, _>(global_id, |prev, _| {
-                ((), prev.unwrap_or_else(|| OriginGuard(self.tag)))
+            window.with_element_state::<PaintedOrigin, _>(global_id, |prev, _| {
+                let origin = prev.unwrap_or_default();
+                origin.set(bounds.origin);
+                publish_origin(self.tag, &origin);
+                ((), origin)
             });
         }
     }

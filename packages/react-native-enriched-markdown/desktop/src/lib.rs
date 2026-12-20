@@ -40,7 +40,7 @@ struct CacheMap<K, V> {
     order: VecDeque<K>,
 }
 
-impl<K: Clone + Eq + Hash, V: Clone> CacheMap<K, V> {
+impl<K: Clone + Eq + Hash, V> CacheMap<K, V> {
     fn new(max_entries: usize) -> Self {
         Self {
             max_entries,
@@ -49,8 +49,8 @@ impl<K: Clone + Eq + Hash, V: Clone> CacheMap<K, V> {
         }
     }
 
-    fn get(&self, key: &K) -> Option<V> {
-        self.entries.get(key).cloned()
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
     }
 
     fn insert(&mut self, key: K, value: V) {
@@ -91,6 +91,7 @@ fn snapshot_for(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&content_hash)
+        .cloned()
     {
         return Some(hit);
     }
@@ -125,7 +126,7 @@ fn layout_cached(snapshot: &MarkdownSnapshot, max_width: Option<f32>) -> Arc<Lai
         let found = widths.iter().find(|(width, _)| *width == key);
         found.map(|(_, doc)| doc.clone())
     };
-    if let Some(hit) = lock().get(&snapshot.content_hash).as_ref().and_then(find) {
+    if let Some(hit) = lock().get(&snapshot.content_hash).and_then(find) {
         return hit;
     }
     #[cfg(test)]
@@ -135,7 +136,10 @@ fn layout_cached(snapshot: &MarkdownSnapshot, max_width: Option<f32>) -> Arc<Lai
     // One lock from read to write: measure and render run on different threads,
     // and either may have kept a width while this one was laying out.
     let mut cache = lock();
-    let mut widths = cache.get(&snapshot.content_hash).unwrap_or_default();
+    let mut widths = cache
+        .get(&snapshot.content_hash)
+        .cloned()
+        .unwrap_or_default();
     if let Some(kept) = find(&widths) {
         return kept;
     }
@@ -268,7 +272,8 @@ impl MarkdownRenderer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&node.tag)
-            .filter(|entry| Arc::ptr_eq(&entry.props, &node.props));
+            .filter(|entry| Arc::ptr_eq(&entry.props, &node.props))
+            .cloned();
         let snapshot = match mounted {
             Some(entry) if entry.width_key == width_key => return Some(entry.doc),
             Some(entry) => entry.snapshot,
