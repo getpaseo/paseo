@@ -313,7 +313,9 @@ test.describe("Rewind sheet", () => {
     }
   });
 
-  test("rewinds the latest turn from the Command Center", async ({ page }) => {
+  test("rewinds the latest turn from the Command Center and hides rewind for attachment-only turns", async ({
+    page,
+  }) => {
     const firstPrompt = "Keep this earlier turn.";
     const latestPrompt = "Edit this latest turn.";
     const session = await seedMockAgentWorkspace({
@@ -325,19 +327,39 @@ test.describe("Rewind sheet", () => {
     try {
       await openAgentRoute(page, session);
       await expectComposerVisible(page);
-      await submitMessage(page, latestPrompt);
-      await expectUserMessageVisible(page, latestPrompt);
-      await session.client.waitForFinish(session.agentId);
 
-      const palette = await searchRewindActions(page);
-      await expect(rewindAction(palette, "Rewind files")).toBeVisible();
-      await expect(rewindAction(palette, "Rewind conversation and files")).toBeVisible();
-      await rewindAction(palette, "Rewind conversation").click();
+      await test.step("rewinds the latest turn from the Command Center", async () => {
+        await submitMessage(page, latestPrompt);
+        await expectUserMessageVisible(page, latestPrompt);
+        await session.client.waitForFinish(session.agentId);
 
-      await expectUserMessageVisible(page, firstPrompt);
-      await expect(userMessage(page, latestPrompt)).toHaveCount(0);
-      await expectComposerText(page, latestPrompt);
-      await expectComposerFocused(page);
+        const palette = await searchRewindActions(page);
+        await expect(rewindAction(palette, "Rewind files")).toBeVisible();
+        await expect(rewindAction(palette, "Rewind conversation and files")).toBeVisible();
+        await rewindAction(palette, "Rewind conversation").click();
+
+        await expectUserMessageVisible(page, firstPrompt);
+        await expect(userMessage(page, latestPrompt)).toHaveCount(0);
+        await expectComposerText(page, latestPrompt);
+        await expectComposerFocused(page);
+      });
+
+      await test.step("hides rewind when the latest prompt only contains an attachment", async () => {
+        const palette = await searchRewindActions(page);
+        await expect(rewindAction(palette, "Rewind conversation")).toBeVisible();
+        await closeCommandCenter(page);
+
+        await attachComposerTestImage(page);
+        await submitMessageWithButton(page, "");
+        const imagePrompt = page.getByTestId("user-message").filter({
+          has: page.getByRole("button", { name: "Open image attachment" }),
+        });
+        await expect(imagePrompt).toHaveAttribute("aria-busy", "false");
+        await session.client.waitForFinish(session.agentId);
+
+        const reopened = await searchRewindActions(page);
+        await expect(reopened.getByText("No matches", { exact: true })).toBeVisible();
+      });
     } finally {
       await session.cleanup();
     }
@@ -380,84 +402,69 @@ test.describe("Rewind sheet", () => {
     }
   });
 
-  test("hides rewind when the latest prompt only contains an attachment", async ({ page }) => {
+  test("restores images and files after rewind with text and attachments only", async ({
+    page,
+  }) => {
     const session = await seedMockAgentWorkspace({
-      repoPrefix: "rewind-image-only-e2e-",
-      title: "Rewind image-only prompt",
-      initialPrompt: "Earlier text prompt.",
+      repoPrefix: "rewind-attachments-e2e-",
+      title: "Rewind attachments",
     });
-
     try {
       await openAgentRoute(page, session);
       await expectComposerVisible(page);
-      const palette = await searchRewindActions(page);
-      await expect(rewindAction(palette, "Rewind conversation")).toBeVisible();
-      await closeCommandCenter(page);
 
-      await attachComposerTestImage(page);
-      await submitMessageWithButton(page, "");
-      const imagePrompt = page.getByTestId("user-message").filter({
-        has: page.getByRole("button", { name: "Open image attachment" }),
-      });
-      await expect(imagePrompt).toHaveAttribute("aria-busy", "false");
-      await session.client.waitForFinish(session.agentId);
+      const cases = [
+        { label: "with text", prompt: "Review these attachments", expectedCount: 1 },
+        { label: "attachments only", prompt: "", expectedCount: 2 },
+      ];
+      for (const { label, prompt, expectedCount } of cases) {
+        await test.step(`restores images and files after rewind (${label})`, async () => {
+          await attachComposerTestImage(page);
+          await attachFileFromMenu(page, {
+            name: "notes.txt",
+            mimeType: "text/plain",
+            buffer: Buffer.from("Review notes"),
+          });
+          await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
+          await expect(page.getByTestId("composer-file-attachment-pill")).toContainText(
+            "notes.txt",
+          );
+          await fillComposerDraft(page, prompt);
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await expectUserMessageCount(page, expectedCount);
+          await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+          await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);
+          await expectAcceptedImage(page, session);
 
-      const reopened = await searchRewindActions(page);
-      await expect(reopened.getByText("No matches", { exact: true })).toBeVisible();
+          const sentMessage = page.getByTestId("user-message").last();
+          await sentMessage.getByText("notes.txt", { exact: true }).hover();
+          await sentMessage.getByTestId("rewind-menu-trigger").click();
+          await selectRewindOption(page, "Rewind conversation");
+          await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
+          await expectComposerText(page, prompt);
+          await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
+          await expect(page.getByTestId("composer-file-attachment-pill")).toContainText(
+            "notes.txt",
+          );
+
+          await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await expect(page.getByTestId("user-message").last()).toContainText("notes.txt");
+          await expect(
+            page
+              .getByTestId("user-message")
+              .last()
+              .getByRole("button", { name: "Open image attachment" }),
+          ).toBeVisible();
+          await expectAcceptedImage(page, session);
+          await expectComposerText(page, "");
+          await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+          await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);
+        });
+      }
     } finally {
       await session.cleanup();
     }
   });
-
-  for (const prompt of ["Review these attachments", ""]) {
-    test(`restores images and files after rewind (${prompt ? "with text" : "attachments only"})`, async ({
-      page,
-    }) => {
-      const session = await seedMockAgentWorkspace({
-        repoPrefix: "rewind-attachments-e2e-",
-        title: "Rewind attachments",
-      });
-      try {
-        await openAgentRoute(page, session);
-        await expectComposerVisible(page);
-        await attachComposerTestImage(page);
-        await attachFileFromMenu(page, {
-          name: "notes.txt",
-          mimeType: "text/plain",
-          buffer: Buffer.from("Review notes"),
-        });
-        await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
-        await expect(page.getByTestId("composer-file-attachment-pill")).toContainText("notes.txt");
-        await fillComposerDraft(page, prompt);
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
-        await expect(page.getByTestId("user-message")).toHaveCount(1);
-        await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
-        await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);
-        await expectAcceptedImage(page, session);
-        await page.getByTestId("user-message").getByText("notes.txt", { exact: true }).hover();
-        await page.getByTestId("rewind-menu-trigger").click();
-        await selectRewindOption(page, "Rewind conversation");
-        await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-        await expectComposerText(page, prompt);
-        await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
-        await expect(page.getByTestId("composer-file-attachment-pill")).toContainText("notes.txt");
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
-        await expect(page.getByTestId("user-message").last()).toContainText("notes.txt");
-        await expect(
-          page
-            .getByTestId("user-message")
-            .last()
-            .getByRole("button", { name: "Open image attachment" }),
-        ).toBeVisible();
-        await expectAcceptedImage(page, session);
-        await expectComposerText(page, "");
-        await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
-        await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);
-      } finally {
-        await session.cleanup();
-      }
-    });
-  }
 
   test("rewinds and restores text when an uploaded image is unreadable", async ({ page }) => {
     const session = await seedMockAgentWorkspace({
@@ -589,58 +596,60 @@ test.describe("Rewind sheet", () => {
     }
   });
 
-  const existingDrafts = [
-    {
-      name: "typed text",
-      text: "Keep this draft.",
-      fileCount: 0,
-      prepare: (page: Page) => fillComposerDraft(page, "Keep this draft."),
-    },
-    {
-      name: "an uploaded file",
-      text: "",
-      fileCount: 1,
-      prepare: async (page: Page) => {
-        await attachFileFromMenu(page, {
-          name: "draft.txt",
-          mimeType: "text/plain",
-          buffer: Buffer.from("Keep this draft file"),
-        });
-        await expectAttachmentPill(page, "composer-file-attachment-pill");
-      },
-    },
-  ];
-
-  for (const draft of existingDrafts) {
-    test(`preserves a draft containing ${draft.name} when rewinding a sent image`, async ({
-      page,
-    }) => {
-      const prompt = "Review this image before rewind.";
-      const session = await seedMockAgentWorkspace({
-        repoPrefix: "rewind-keeps-draft-e2e-",
-        title: "Rewind with an existing draft",
-      });
-      try {
-        await openAgentRoute(page, session);
-        await expectComposerVisible(page);
-        await attachComposerTestImage(page);
-        await expectAttachmentPill(page, "composer-image-attachment-pill");
-        await submitMessageWithButton(page, prompt);
-        await expectAcceptedImage(page, session);
-        await draft.prepare(page);
-
-        await rewindMessageWithImage(page, prompt);
-        await expectUserMessageCount(page, 0);
-        await expectComposerText(page, draft.text);
-        await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
-        await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(
-          draft.fileCount,
-        );
-      } finally {
-        await session.cleanup();
-      }
+  test("preserves an existing draft containing typed text or an uploaded file when rewinding a sent image", async ({
+    page,
+  }) => {
+    const prompt = "Review this image before rewind.";
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "rewind-keeps-draft-e2e-",
+      title: "Rewind with an existing draft",
     });
-  }
+    const existingDrafts = [
+      {
+        name: "typed text",
+        text: "Keep this draft.",
+        fileCount: 0,
+        prepare: (targetPage: Page) => fillComposerDraft(targetPage, "Keep this draft."),
+      },
+      {
+        name: "an uploaded file",
+        text: "",
+        fileCount: 1,
+        prepare: async (targetPage: Page) => {
+          await attachFileFromMenu(targetPage, {
+            name: "draft.txt",
+            mimeType: "text/plain",
+            buffer: Buffer.from("Keep this draft file"),
+          });
+          await expectAttachmentPill(targetPage, "composer-file-attachment-pill");
+        },
+      },
+    ];
+    try {
+      await openAgentRoute(page, session);
+      await expectComposerVisible(page);
+
+      for (const draft of existingDrafts) {
+        await test.step(`preserves ${draft.name}`, async () => {
+          await attachComposerTestImage(page);
+          await expectAttachmentPill(page, "composer-image-attachment-pill");
+          await submitMessageWithButton(page, prompt);
+          await expectAcceptedImage(page, session);
+          await draft.prepare(page);
+
+          await rewindMessageWithImage(page, prompt);
+          await expectUserMessageCount(page, 0);
+          await expectComposerText(page, draft.text);
+          await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+          await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(
+            draft.fileCount,
+          );
+        });
+      }
+    } finally {
+      await session.cleanup();
+    }
+  });
 
   test("surfaces rewind failures without crashing the page", async ({ page }) => {
     const firstPrompt = "emit 1 coalesced agent stream updates for failed rewind turn.";

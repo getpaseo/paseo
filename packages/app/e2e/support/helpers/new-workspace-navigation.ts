@@ -33,6 +33,7 @@ import {
 } from "./new-workspace-launch";
 import { switchWorkspaceViaSidebar, waitForSidebarHydration } from "./workspace-ui";
 import { dropFileOnComposer, expectAttachmentPill } from "./composer";
+import { parseWsJsonFrame } from "./ws-frames";
 
 const PROMPT = "Hello from the navigation guard";
 const NEXT_PROMPT = "Keep this newer draft";
@@ -59,6 +60,18 @@ export async function verifyDelayedWorkspaceCreation(
   const profileSeed = await seedTerminalProfiles([PROFILE]);
   const delay = await delayBrowserWorkspaceCreatedResponse(page);
   const serverId = getServerId();
+  let terminalResponseReceived = false;
+  const onWebSocket = (socket: {
+    on(event: "framereceived", listener: (data: { payload: string | Buffer }) => void): void;
+  }) => {
+    socket.on("framereceived", ({ payload }) => {
+      const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(payload);
+      if (envelope?.type === "session" && envelope.message?.type === "create_terminal_response") {
+        terminalResponseReceived = true;
+      }
+    });
+  };
+  page.on("websocket", onWebSocket);
   let localWorkspaceId: string | undefined;
   let createdDirectory: string | undefined;
   let newDraftRoute = "";
@@ -98,11 +111,6 @@ export async function verifyDelayedWorkspaceCreation(
         const url = new URL(page.url());
         newDraftRoute = url.pathname + url.search;
       }
-      // Recording pacing only; the response is held deterministically above.
-      if (process.env.E2E_RECORD_VIDEO === "1") {
-        await page.mouse.move(1100, 80);
-        await page.waitForTimeout(1500);
-      }
       delay.release();
     });
 
@@ -116,8 +124,18 @@ export async function verifyDelayedWorkspaceCreation(
       await expect
         .poll(() => countWorkspaceTerminals(client, created.id))
         .toBe(launch === "terminal" ? 1 : 0);
-      // A negative navigation assertion needs an observation window after completion.
-      await page.waitForTimeout(5000);
+      // Wait for the browser to apply the released creation response (and terminal reply, if any)
+      // before asserting that the navigation guard kept the user on the chosen route.
+      await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${created.id}`)).toBeVisible(
+        { timeout: 30_000 },
+      );
+      if (launch === "terminal") {
+        await expect.poll(() => terminalResponseReceived, { timeout: 30_000 }).toBe(true);
+      }
+      // Verify the submit handler released its pending state without navigating away.
+      if (destination === "new-draft") {
+        await expectNewWorkspaceDraft(page, NEXT_PROMPT);
+      }
       const expectedRoute =
         destination === "new-draft"
           ? newDraftRoute
@@ -126,7 +144,6 @@ export async function verifyDelayedWorkspaceCreation(
               destination === "stay" ? created.id : project.workspaceId,
             );
       await expectAppRoute(page, expectedRoute);
-      if (destination === "new-draft") await expectNewWorkspaceDraft(page, NEXT_PROMPT);
       if (launch === "chat") {
         expect(delay.agentRequests).toHaveLength(1);
         const upload = delay.agentRequests[0]?.attachments?.find(
@@ -182,16 +199,13 @@ export async function verifyDelayedWorkspaceCreation(
         await openNewWorkspaceComposer(page, project);
         await expectNewWorkspaceDraft(page, destination === "new-draft" ? NEXT_PROMPT : "");
       }
-      if (process.env.E2E_RECORD_VIDEO === "1") {
-        await page.mouse.move(1100, 80);
-        await page.waitForTimeout(1500);
-      }
     });
   } catch (error) {
     await page.screenshot({ path: test.info().outputPath("before-cleanup.png") });
     console.error(error);
     throw error;
   } finally {
+    page.off("websocket", onWebSocket);
     delay.release();
     if (createdDirectory) await archiveWorkspaceFromDaemon(client, createdDirectory);
     if (localWorkspaceId) await archiveLocalWorkspaceFromDaemon(client, localWorkspaceId);
