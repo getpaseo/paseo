@@ -1,23 +1,28 @@
 import { test, expect, beforeEach, afterEach } from "vitest";
-import {
-  mkdtempSync,
-  writeFileSync,
-  existsSync,
-  rmSync,
-  readFileSync,
-  realpathSync,
-  mkdirSync,
-} from "fs";
+import { writeFileSync, existsSync, readFileSync, realpathSync, mkdirSync } from "fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "os";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { deriveWorktreeProjectHash } from "../../utils/worktree.js";
 import { isPlatform } from "../../test-utils/platform.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
+}
+
+async function createRepo(): Promise<string> {
+  return (await createGitFixture()).dir;
+}
+
+function commitFiles(repoRoot: string, files: Record<string, string>): void {
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(path.join(repoRoot, name), content);
+  }
+  execFileSync("git", ["add", "."], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync("git", ["commit", "-m", "add test files"], { cwd: repoRoot, stdio: "pipe" });
 }
 
 async function waitForPathExists(options: {
@@ -81,34 +86,30 @@ interface GitCommandOptions {
 }
 
 async function mergeFeatureIntoBaseWorktree(baseName: string): Promise<void> {
-  const directory = realpathSync(tmpCwd());
+  const directory = tmpCwd();
   const base = path.join(directory, baseName);
   const feature = path.join(directory, "feature");
   function git({ cwd, args }: GitCommandOptions): string {
     return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
   }
-  try {
-    mkdirSync(base);
-    git({ cwd: base, args: ["init", "-b", "main"] });
-    git({ cwd: base, args: ["config", "user.name", "Paseo Test"] });
-    git({ cwd: base, args: ["config", "user.email", "test@paseo.local"] });
-    git({ cwd: base, args: ["config", "commit.gpgsign", "false"] });
-    git({ cwd: base, args: ["config", "core.autocrlf", "false"] });
-    git({ cwd: base, args: ["commit", "--allow-empty", "-m", "base"] });
-    git({ cwd: base, args: ["worktree", "add", "-b", "feature", feature] });
-    writeFileSync(path.join(feature, "feature.txt"), "feature payload\n");
-    git({ cwd: feature, args: ["add", "feature.txt"] });
-    git({ cwd: feature, args: ["commit", "-m", "feature"] });
-    const featureCommit = git({ cwd: feature, args: ["rev-parse", "HEAD"] }).trim();
+  mkdirSync(base);
+  git({ cwd: base, args: ["init", "-b", "main"] });
+  git({ cwd: base, args: ["config", "user.name", "Paseo Test"] });
+  git({ cwd: base, args: ["config", "user.email", "test@paseo.local"] });
+  git({ cwd: base, args: ["config", "commit.gpgsign", "false"] });
+  git({ cwd: base, args: ["config", "core.autocrlf", "false"] });
+  git({ cwd: base, args: ["commit", "--allow-empty", "-m", "base"] });
+  git({ cwd: base, args: ["worktree", "add", "-b", "feature", feature] });
+  writeFileSync(path.join(feature, "feature.txt"), "feature payload\n");
+  git({ cwd: feature, args: ["add", "feature.txt"] });
+  git({ cwd: feature, args: ["commit", "-m", "feature"] });
+  const featureCommit = git({ cwd: feature, args: ["rev-parse", "HEAD"] }).trim();
 
-    const merged = await ctx.client.checkoutMerge(feature, { baseRef: "main" });
-    expect(merged).toMatchObject({ success: true, error: null });
-    expect(git({ cwd: base, args: ["rev-parse", "HEAD"] }).trim()).toBe(featureCommit);
-    expect(readFileSync(path.join(base, "feature.txt"), "utf8")).toBe("feature payload\n");
-    expect(git({ cwd: feature, args: ["symbolic-ref", "--short", "HEAD"] }).trim()).toBe("feature");
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const merged = await ctx.client.checkoutMerge(feature, { baseRef: "main" });
+  expect(merged).toMatchObject({ success: true, error: null });
+  expect(git({ cwd: base, args: ["rev-parse", "HEAD"] }).trim()).toBe(featureCommit);
+  expect(readFileSync(path.join(base, "feature.txt"), "utf8")).toBe("feature payload\n");
+  expect(git({ cwd: feature, args: ["symbolic-ref", "--short", "HEAD"] }).trim()).toBe("feature");
 }
 
 test.skipIf(isPlatform("win32")).each(["base\ncheckout", "base "])(
@@ -122,48 +123,26 @@ test.each(["base checkout", "中文 checkout"])(
 );
 
 test("merges into a local base branch without another worktree", async () => {
-  const cwd = realpathSync(tmpCwd());
+  const cwd = await createRepo();
   function git(args: string[]): string {
     return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
   }
-  try {
-    git(["init", "-b", "main"]);
-    git(["config", "user.name", "Paseo Test"]);
-    git(["config", "user.email", "test@paseo.local"]);
-    git(["config", "commit.gpgsign", "false"]);
-    git(["commit", "--allow-empty", "-m", "base"]);
-    git(["checkout", "-b", "feature"]);
-    writeFileSync(path.join(cwd, "feature.txt"), "feature payload\n");
-    git(["add", "feature.txt"]);
-    git(["commit", "-m", "feature"]);
-    const featureCommit = git(["rev-parse", "HEAD"]).trim();
+  git(["checkout", "-b", "feature"]);
+  writeFileSync(path.join(cwd, "feature.txt"), "feature payload\n");
+  git(["add", "feature.txt"]);
+  git(["commit", "-m", "feature"]);
+  const featureCommit = git(["rev-parse", "HEAD"]).trim();
 
-    const merged = await ctx.client.checkoutMerge(cwd, { baseRef: "main" });
-    expect(merged).toMatchObject({ success: true, error: null });
-    expect(git(["rev-parse", "main"]).trim()).toBe(featureCommit);
-    expect(git(["symbolic-ref", "--short", "HEAD"]).trim()).toBe("feature");
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  const merged = await ctx.client.checkoutMerge(cwd, { baseRef: "main" });
+  expect(merged).toMatchObject({ success: true, error: null });
+  expect(git(["rev-parse", "main"]).trim()).toBe(featureCommit);
+  expect(git(["symbolic-ref", "--short", "HEAD"]).trim()).toBe("feature");
 });
 
 test("returns diff for modified file in git repo", async () => {
-  const cwd = tmpCwd();
-
-  // Initialize git repo
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  // Create and commit a file
+  const cwd = await createRepo();
   const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "original content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  commitFiles(cwd, { "test.txt": "original content\n" });
 
   // Modify the file (creates unstaged changes)
   writeFileSync(testFile, "modified content\n");
@@ -174,33 +153,16 @@ test("returns diff for modified file in git repo", async () => {
   const file = result.files.find((entry) => entry.path === "test.txt");
   expect(file).toBeTruthy();
   expect(file?.hunks.length).toBeGreaterThan(0);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("returns empty diff when no changes", async () => {
-  const cwd = tmpCwd();
-
-  // Initialize git repo with clean state
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  // Create and commit a file
-  const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  const cwd = await createRepo();
+  commitFiles(cwd, { "test.txt": "content\n" });
 
   const result = await ctx.client.getCheckoutDiff(cwd, { mode: "uncommitted" });
 
   expect(result.error).toBeNull();
   expect(result.files).toEqual([]);
-
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("returns error for non-git directory", async () => {
@@ -212,8 +174,6 @@ test("returns error for non-git directory", async () => {
   expect(result.files).toEqual([]);
   expect(result.error).toBeTruthy();
   expect(result.error?.code).toBe("NOT_GIT_REPO");
-
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 // POSIX-only: asserts repo-root containment across macOS /var symlink normalization.
@@ -265,28 +225,13 @@ test.skipIf(isPlatform("win32"))(
 
     // Cleanup
     await ctx.client.deleteAgent(agent.id);
-    rmSync(cwd, { recursive: true, force: true });
   },
   60000,
 ); // 1 minute timeout
 
 test("returns clean state when no uncommitted changes", async () => {
-  const cwd = tmpCwd();
-
-  // Initialize git repo with clean state
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  // Create and commit a file (no uncommitted changes)
-  const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  const cwd = await createRepo();
+  commitFiles(cwd, { "test.txt": "content\n" });
 
   // Create agent in the git repo
   const agent = await ctx.client.createAgent({
@@ -309,7 +254,6 @@ test("returns clean state when no uncommitted changes", async () => {
 
   // Cleanup
   await ctx.client.deleteAgent(agent.id);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("returns isGit false for non-git directory", async () => {
@@ -334,38 +278,15 @@ test("returns isGit false for non-git directory", async () => {
 
   // Cleanup
   await ctx.client.deleteAgent(agent.id);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("runs paseo.json setup asynchronously and reports workspace status", async () => {
-  const repoRoot = tmpCwd();
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-  writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-  execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+  const repoRoot = await createRepo();
   const setupCommand =
     'while [ ! -f "$PASEO_WORKTREE_PATH/allow-setup" ]; do sleep 0.05; done; echo "done" > "$PASEO_WORKTREE_PATH/setup-done.txt"';
-  writeFileSync(
-    path.join(repoRoot, "paseo.json"),
-    JSON.stringify({ worktree: { setup: [setupCommand] } }),
-  );
-  execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'add paseo.json'", {
-    cwd: repoRoot,
-    stdio: "pipe",
+  commitFiles(repoRoot, {
+    "file.txt": "hello\n",
+    "paseo.json": JSON.stringify({ worktree: { setup: [setupCommand] } }),
   });
 
   const agent = await withTimeout({
@@ -394,34 +315,16 @@ test("runs paseo.json setup asynchronously and reports workspace status", async 
   expect(existsSync(path.join(agent.cwd, "setup-done.txt"))).toBe(true);
 
   await ctx.client.deleteAgent(agent.id);
-  rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);
 
 test("bootstraps configured worktree terminals after setup succeeds", async () => {
   await withShell("/bin/sh", async () => {
-    const repoRoot = tmpCwd();
-
-    const { execSync } = await import("child_process");
-    execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.email 'test@test.com'", {
-      cwd: repoRoot,
-      stdio: "pipe",
-    });
-    execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-    writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-    execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-      cwd: repoRoot,
-      stdio: "pipe",
-    });
-    execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+    const repoRoot = await createRepo();
     const setupCommand =
       'while [ ! -f "$PASEO_WORKTREE_PATH/allow-setup" ]; do sleep 0.05; done; echo "done" > "$PASEO_WORKTREE_PATH/setup-done.txt"; echo "$PASEO_WORKTREE_PORT" > "$PASEO_WORKTREE_PATH/setup-port.txt"';
-    writeFileSync(
-      path.join(repoRoot, "paseo.json"),
-      JSON.stringify({
+    commitFiles(repoRoot, {
+      "file.txt": "hello\n",
+      "paseo.json": JSON.stringify({
         worktree: {
           setup: [setupCommand],
           terminals: [
@@ -435,11 +338,6 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
           ],
         },
       }),
-    );
-    execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgsign=false commit -m 'add setup and terminals'", {
-      cwd: repoRoot,
-      stdio: "pipe",
     });
 
     const agent = await withTimeout({
@@ -516,34 +414,16 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
     expect(manualTerminalPort).toBe(setupPort);
 
     await ctx.client.deleteAgent(agent.id);
-    rmSync(repoRoot, { recursive: true, force: true });
   });
 }, 60000);
 
 test("reports workspace setup failures without deleting the created worktree", async () => {
-  const repoRoot = tmpCwd();
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-  writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-  execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+  const repoRoot = await createRepo();
   const setupCommand =
     'echo "started" > "$PASEO_WORKTREE_PATH/setup-start.txt"; sleep 0.1; echo "boom" 1>&2; exit 7';
-  writeFileSync(
-    path.join(repoRoot, "paseo.json"),
-    JSON.stringify({
+  commitFiles(repoRoot, {
+    "file.txt": "hello\n",
+    "paseo.json": JSON.stringify({
       worktree: {
         setup: [setupCommand],
         terminals: [
@@ -554,11 +434,6 @@ test("reports workspace setup failures without deleting the created worktree", a
         ],
       },
     }),
-  );
-  execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'add failing setup'", {
-    cwd: repoRoot,
-    stdio: "pipe",
   });
 
   const agent = await withTimeout({
@@ -590,25 +465,12 @@ test("reports workspace setup failures without deleting the created worktree", a
   }
 
   await ctx.client.deleteAgent(agent.id);
-  rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);
 
 test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", async () => {
-  const cwd = tmpCwd();
+  const cwd = await createRepo();
+  commitFiles(cwd, { "test.txt": "content\n" });
   const projectHash = await deriveWorktreeProjectHash(cwd);
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
 
   const agent = await ctx.client.createAgent({
     provider: "codex",
@@ -627,32 +489,14 @@ test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", as
   expect(existsSync(agent.cwd)).toBe(true);
 
   await ctx.client.deleteAgent(agent.id);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000);
 
 test("archiving a worktree shuts down terminals and removes its final workspace backing", async () => {
-  const repoRoot = tmpCwd();
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-  writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-  execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+  const repoRoot = await createRepo();
   const teardownMarkerPath = path.join(repoRoot, "teardown-marker.txt");
-  writeFileSync(
-    path.join(repoRoot, "paseo.json"),
-    JSON.stringify({
+  commitFiles(repoRoot, {
+    "file.txt": "hello\n",
+    "paseo.json": JSON.stringify({
       worktree: {
         terminals: [
           {
@@ -663,11 +507,6 @@ test("archiving a worktree shuts down terminals and removes its final workspace 
         teardown: [`echo "$PASEO_WORKTREE_PATH" > "${teardownMarkerPath}"`],
       },
     }),
-  );
-  execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'add worktree terminal + teardown'", {
-    cwd: repoRoot,
-    stdio: "pipe",
   });
 
   const agent = await withTimeout({
@@ -712,8 +551,6 @@ test("archiving a worktree shuts down terminals and removes its final workspace 
 
   const afterArchiveDirectories = ctx.daemon.daemon.terminalManager.listDirectories();
   expect(afterArchiveDirectories).not.toContain(agent.cwd);
-
-  rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);
 
 async function waitForWorkspaceSetup(workspaceId: string, status: "completed" | "failed") {
