@@ -13,4 +13,7 @@ export type {
   PromptReplaceOptions,
   PromptSelection,
   PromptSnapshot,
+  PromptToken,
+  PromptTokenizer,
+  PromptTokenKind,
 } from "./prompt/types";

@@ -67,6 +67,16 @@ Paseo wraps local agent [providers](/docs/providers) such as Claude Code, Codex,
 - Launched agents inherit the OS user's permissions and can read any files or environment variables available to that user. Use a dedicated OS user, Docker container, or VM when you need a stricter filesystem boundary.
 - For git forges, Paseo talks only to known cloud forges or self-hosted endpoints that the forge CLI is already authenticated against.
 
+## Mobile push notifications
+
+Mobile push notifications go directly from your daemon to Expo (`exp.host`), which forwards them through Apple APNs or Google FCM. They do not travel over the end-to-end encrypted [relay](/docs/security/relay-encryption).
+
+By default, these push payloads include short previews such as permission tool details, terminal names and paths, plugin notification text, and, when enabled, assistant message snippets. Desktop and web notifications stay local over the end-to-end encrypted WebSocket, and F-Droid builds exclude push services.
+
+To keep sensitive text and paths off push servers, enable **Settings → Notifications → Hide notification previews** in the mobile app. The daemon then strips previews and paths before sending, leaving only generic alert titles and routing identifiers (plus `pluginId` and the target `open` identifier for plugin notifications).
+
+The daemon does the stripping, so every daemon you connect must run a version that supports this setting. An older daemon ignores it and still sends full previews. The app shows a warning when a connected daemon is too old.
+
 ## Docker and Hub
 
 ### Docker isolation boundary

@@ -257,7 +257,11 @@ async function installTypingProbe(page, target) {
       });
     };
     element.addEventListener("keydown", onKeydown, true);
-    element.addEventListener("input", onInput);
+    // The editor applies Shift+Enter as its own change, with no `input` event, so its samples end
+    // on the change to the editor's content. A textarea reports every change through `input`.
+    const contentObserver = new MutationObserver(onInput);
+    if (element instanceof HTMLTextAreaElement) element.addEventListener("input", onInput);
+    else contentObserver.observe(element, { childList: true, characterData: true, subtree: true });
     globalThis.__PASEO_TYPING_BENCHMARK__ = {
       get receivedKeys() {
         return sequence;
@@ -277,6 +281,7 @@ async function installTypingProbe(page, target) {
     globalThis.__PASEO_TYPING_BENCHMARK_CLEANUP__ = () => {
       element.removeEventListener("keydown", onKeydown, true);
       element.removeEventListener("input", onInput);
+      contentObserver.disconnect();
       longTaskObserver.disconnect();
       eventObserver.disconnect();
     };

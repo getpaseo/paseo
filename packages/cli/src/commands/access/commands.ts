@@ -6,6 +6,7 @@ import {
   type AccessPermissionPreset,
   type AccessPolicy,
 } from "@getpaseo/protocol/access";
+import { composeInviteLinks, type InviteLinks } from "@getpaseo/protocol/invite-links";
 import type {
   CommandError,
   CommandOptions,
@@ -16,13 +17,13 @@ import type {
 import { renderTable } from "../../output/table.js";
 import { parseDuration } from "../../utils/duration.js";
 import {
+  type AccessStatus,
   accessCommandError,
   openAccessControl,
   parseRevokeTarget,
   type AccessControl,
   type RevokeTarget,
 } from "./control.js";
-import { composeInviteLinks, type InviteLinks } from "./invite-links.js";
 
 async function withAccessControl<T>(
   options: CommandOptions,
@@ -48,7 +49,7 @@ export interface AccessPolicyView {
   mode: AccessPolicy["mode"];
   relayRequiresAuth: boolean;
   updatedAt: string;
-  account: { id: string; label: string };
+  account: AccessStatus["account"];
   /** The daemon is stopped; the policy was read or written in `paseo.db`. */
   offline: boolean;
   /** Remote sessions closed because the policy changed. Only set by `protect`. */
@@ -94,7 +95,7 @@ const policySchema: OutputSchema<AccessPolicyView> = {
 
 function toPolicyView(input: {
   control: AccessControl;
-  state: { policy: AccessPolicy; account: { id: string; label: string } };
+  state: AccessStatus;
   disconnectedSessionCount?: number;
 }): AccessPolicyView {
   const { control, state, disconnectedSessionCount } = input;
@@ -102,7 +103,7 @@ function toPolicyView(input: {
     mode: state.policy.mode,
     relayRequiresAuth: state.policy.relayRequiresAuth,
     updatedAt: state.policy.updatedAt,
-    account: { id: state.account.id, label: state.account.label },
+    account: { id: state.account.id, service: state.account.service, label: state.account.label },
     offline: control.offline,
     ...(disconnectedSessionCount !== undefined ? { disconnectedSessionCount } : {}),
   };
@@ -284,7 +285,7 @@ export interface AccessListDevice {
 export interface AccessListAccount {
   id: string;
   label: string;
-  kind: AccessAccountEntry["kind"];
+  service: boolean;
   devices: AccessListDevice[];
 }
 
@@ -308,7 +309,7 @@ function toListView(snapshot: {
     accounts: snapshot.accounts.map((account) => ({
       id: account.id,
       label: account.label,
-      kind: account.kind,
+      service: account.service,
       devices: (account.credentials ?? []).map((device) => ({
         id: device.id,
         label: device.label,
@@ -323,6 +324,13 @@ function toListView(snapshot: {
       expiresAt: invitation.expiresAt,
     })),
   };
+}
+
+function describeAccountType(account: AccessListAccount): "owner" | "user" | "service" {
+  if (account.id === "owner") {
+    return "owner";
+  }
+  return account.service ? "service" : "user";
 }
 
 const listSchema: OutputSchema<AccessListView> = {
@@ -340,7 +348,7 @@ const listSchema: OutputSchema<AccessListView> = {
             columns: [
               { header: "ACCOUNT", field: "id" },
               { header: "NAME", field: "label" },
-              { header: "KIND", field: "kind" },
+              { header: "TYPE", field: describeAccountType },
               { header: "DEVICES", field: (account) => account.devices.length },
             ],
           },

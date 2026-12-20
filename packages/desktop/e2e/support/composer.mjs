@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { installComposerTextReader } from "../../../app/e2e/support/composer-text.mjs";
 
-/** The composer's text. The editor lays out one paragraph per line. */
+/** The composer's text, each pill as the source text it stands for. */
 export async function readComposerText(composer) {
   await composer.page().evaluate(installComposerTextReader);
   return composer.evaluate((editor) => window.__readComposerText(editor));

@@ -489,6 +489,36 @@ describe("PluginService", () => {
     await service.stopAllPlugins();
   });
 
+  it("fails a plugin whose provider declares instance hooks without a command", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const directory = await createPlugin(
+      "provider-instance-without-command",
+      `export default function contribute(server) {
+  server.registerProvider({
+    id: "plugin-agent",
+    label: "Plugin agent",
+    instance: { resolveInstance: () => ({ env: { A: "1" } }) },
+    async connect() { throw new Error("not opened by this test"); },
+  });
+  return () => {};
+}`,
+    );
+    const service = createService(home);
+
+    await service.start();
+    await service.installDirectory({ path: directory }).catch(() => undefined);
+
+    expect(service.getProviderRegistrations()).toEqual([]);
+    expect(await service.listPlugins()).toMatchObject([
+      {
+        status: "failed",
+        error: "Plugin provider plugin-agent declares instance hooks and so requires a command",
+      },
+    ]);
+    await service.stopAllPlugins();
+  });
+
   it("carries a provider's launch-wrap declaration from the plugin process to its definition", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);

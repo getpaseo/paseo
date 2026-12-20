@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import pino from "pino";
 import type {
   AccessAccountEntry,
+  AccessAccountSummary,
   AccessInvitationRequest,
   AccessInvitationSummary,
   AccessPolicy,
@@ -24,7 +25,7 @@ export interface OfflineRevokeTarget {
  * recognise them with {@link isAccessError}.
  */
 export interface OfflineAccess {
-  getStatus(): { policy: AccessPolicy; account: { id: string; label: string } };
+  getStatus(): { policy: AccessPolicy; account: AccessAccountSummary };
   setPolicy(input: { mode?: AccessPolicy["mode"]; relayRequiresAuth?: boolean }): {
     policy: AccessPolicy;
   };
@@ -74,7 +75,7 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
   const owner: AccessCallerContext = {
     accountId: "owner",
     permissions: OWNER_PERMISSIONS,
-    isLocalIpc: true,
+    transport: "local_ipc",
   };
   return {
     getStatus() {

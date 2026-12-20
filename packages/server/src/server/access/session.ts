@@ -152,15 +152,12 @@ export class AccessSession {
         this.listAccounts(message, caller);
         return;
       case "access.account.update.request": {
-        const updated = this.accessService.updateAccount(caller, {
-          accountId: message.accountId,
-          label: message.label,
-          permissions: message.permissions,
-        });
+        const { type: _type, requestId, ...update } = message;
+        const updated = this.accessService.updateAccount(caller, update);
         this.emit({
           type: "access.account.update.response",
           payload: {
-            requestId: message.requestId,
+            requestId,
             account: updated.account,
           },
         });

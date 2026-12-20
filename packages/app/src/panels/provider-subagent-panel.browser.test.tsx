@@ -10,13 +10,11 @@ import {
 } from "@/composer/editing-session";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
   createPaneFocusContextValue,
   PaneFocusProvider,
   PaneProvider,
-  type PaneContextValue,
 } from "@/panels/pane-context";
 import {
   HostRuntimeStore,
@@ -28,23 +26,18 @@ import { useSessionStore } from "@/stores/session-store";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
-import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { providerSubagentPanelRegistration } from "./provider-subagent-panel";
+import { testPane, type TestPane } from "@/test/pane";
 
 beforeEach(() => vi.stubGlobal("React", React));
 
 const SERVER_ID = "server-1";
 const WORKSPACE_ID = "ws-1";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
-const WORKSPACE_MODEL = createWorkspaceScreenModel(
-  WORKSPACE_REF,
-  createWorkspaceHostPort({ onUserAction: () => {} }),
-);
+const WORKSPACE_MODEL = createTestWorkspaceScreenModel(WORKSPACE_REF);
 const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,
-  buildContent: () => {
-    throw new Error("Unexpected sheet build");
-  },
 };
 const noop = () => undefined;
 const queryClient = new QueryClient();
@@ -53,23 +46,15 @@ const PANE_FOCUS_VALUE = createPaneFocusContextValue({
   isPaneFocused: true,
 });
 const EMPTY_TAB_IDS: string[] = [];
-const ARCHIVED_PANE: PaneContextValue = {
+const ARCHIVED_PANE = testPane({
   workspace: WORKSPACE_REF,
-  host: "main",
   tabId: "provider_subagent_parent-1_archived-parent-subagent",
   target: {
     kind: "provider_subagent",
     parentAgentId: "parent-1",
     subagentId: "archived-parent-subagent",
   },
-  openTab: noop,
-  openPreferredTarget: noop,
-  closeCurrentTab: noop,
-  retargetCurrentTab: noop,
-  setCurrentTabState: noop,
-  openFileInWorkspace: noop,
-  openImportSheet: noop,
-};
+});
 
 function WorkspaceProviders({
   runtimeStore,
@@ -98,21 +83,19 @@ function WorkspaceProviders({
   );
 }
 
-function PaneProviders({ pane, children }: { pane: PaneContextValue; children: ReactNode }) {
+function PaneProviders({ pane, children }: { pane: TestPane; children: ReactNode }) {
   return (
-    <DiffDocumentWorkspaceCacheProvider>
-      <AssistantFileLinkResolverProvider workspaceRoot="/work/app" onOpenWorkspaceFile={noop}>
-        <WorkspaceProvider workspace={WORKSPACE_REF}>
-          <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
-            <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-              <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-                <PaneProvider value={pane}>{children}</PaneProvider>
-              </PaneFocusProvider>
-            </SheetPaneHostProvider>
-          </WorkspaceScreenModelProvider>
-        </WorkspaceProvider>
-      </AssistantFileLinkResolverProvider>
-    </DiffDocumentWorkspaceCacheProvider>
+    <AssistantFileLinkResolverProvider workspaceRoot="/work/app" onOpenWorkspaceFile={noop}>
+      <WorkspaceProvider workspace={WORKSPACE_REF}>
+        <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
+          <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+            <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+              <PaneProvider {...pane}>{children}</PaneProvider>
+            </PaneFocusProvider>
+          </SheetPaneHostProvider>
+        </WorkspaceScreenModelProvider>
+      </WorkspaceProvider>
+    </AssistantFileLinkResolverProvider>
   );
 }
 
