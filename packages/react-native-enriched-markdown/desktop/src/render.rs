@@ -181,27 +181,13 @@ pub fn render_document(
                     .w(px(inner_w))
                     .h(px(code_h));
                 if view.scrolls {
-                    let (scroll_handle, scroll_gen) = interaction.acquire_scroll(node_tag, idx);
-                    code_box = code_box.child(
-                        div()
-                            .id(("md-code-scroll", ((node_tag as u64) << 24) | idx as u64))
-                            .w(px(inner_w))
-                            .h(px(code_h))
-                            .overflow_x_scroll()
-                            .overflow_y_hidden()
-                            .track_scroll(&scroll_handle)
-                            .child(div().w(px(code_w)).h(px(code_h)).child(code_canvas))
-                            .child(ScrollLifecycle {
-                                id: (
-                                    "md-code-scroll-guard",
-                                    ((node_tag as u64) << 24) | idx as u64,
-                                )
-                                    .into(),
-                                tag: node_tag,
-                                item_idx: idx,
-                                generation: scroll_gen,
-                            }),
-                    );
+                    code_box = code_box.child(horizontal_scroller(
+                        interaction,
+                        node_tag,
+                        idx,
+                        (inner_w, code_h),
+                        div().w(px(code_w)).h(px(code_h)).child(code_canvas),
+                    ));
                 } else {
                     code_box = code_box.child(code_canvas);
                 }
@@ -263,28 +249,13 @@ pub fn render_document(
                     .border_color(border_c);
 
                 if table.scrolls() {
-                    let (scroll_handle, scroll_gen) =
-                        interaction.acquire_scroll(node_tag, idx);
-                    outer = outer.child(
-                        div()
-                            .id(("md-table-scroll", ((node_tag as u64) << 24) | idx as u64))
-                            .w(px(table.width.max(0.0)))
-                            .h(px(table.height.max(0.0)))
-                            .overflow_x_scroll()
-                            .overflow_y_hidden()
-                            .track_scroll(&scroll_handle)
-                            .child(content)
-                            .child(ScrollLifecycle {
-                                id: (
-                                    "md-table-scroll-guard",
-                                    ((node_tag as u64) << 24) | idx as u64,
-                                )
-                                    .into(),
-                                tag: node_tag,
-                                item_idx: idx,
-                                generation: scroll_gen,
-                            }),
-                    );
+                    outer = outer.child(horizontal_scroller(
+                        interaction,
+                        node_tag,
+                        idx,
+                        (table.width.max(0.0), table.height.max(0.0)),
+                        content,
+                    ));
                 } else {
                     outer = outer.child(content);
                 }
@@ -369,6 +340,33 @@ pub fn render_document(
     }
 
     root.into_any_element()
+}
+
+/// `content` in a sideways scroller whose offset hit testing reads. The guard
+/// drops that offset when the scroller leaves the tree.
+fn horizontal_scroller(
+    interaction: &InteractionState,
+    tag: i32,
+    item_idx: usize,
+    (width, height): (f32, f32),
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let (handle, generation) = interaction.acquire_scroll(tag, item_idx);
+    let key = ((tag as u64) << 24) | item_idx as u64;
+    div()
+        .id(("md-scroll", key))
+        .w(px(width))
+        .h(px(height))
+        .overflow_x_scroll()
+        .overflow_y_hidden()
+        .track_scroll(&handle)
+        .child(content)
+        .child(ScrollLifecycle {
+            id: ("md-scroll-guard", key).into(),
+            tag,
+            item_idx,
+            generation,
+        })
 }
 
 struct ScrollGuard {

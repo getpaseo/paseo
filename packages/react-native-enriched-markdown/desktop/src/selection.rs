@@ -509,8 +509,11 @@ fn copy_text(blocks: &[TextBlock<'_>], start: TextPos, end: TextPos) -> String {
         let text = block.text();
         let range = floor_boundary(&text, from)..floor_boundary(&text, to);
         let piece = text_with_image_alts(&text, block.atoms, range);
+        // A selection that only touches the end of its first block or the start
+        // of its last takes nothing from it. A blank cell is taken whole, and
+        // keeps its column.
         let is_edge = index == start.block || index == end.block;
-        if start.block != end.block && is_edge && piece.is_empty() {
+        if start.block != end.block && is_edge && piece.is_empty() && block.len() > 0 {
             continue;
         }
         if wrote_any {
@@ -614,10 +617,7 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
             }
             LaidOutItem::Table(table) => {
                 let scrolls = table.scrolls();
-                let mut row_top = f32::NAN;
                 for (cell_idx, cell) in table.cells.iter().enumerate() {
-                    let starts_row = cell.y != row_top;
-                    row_top = cell.y;
                     let (width, height) = cell.text_size();
                     blocks.push(TextBlock {
                         source: BlockSource::TableCell {
@@ -637,7 +637,11 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                         height,
                         box_scroll: scrolls.then_some(item_idx),
                         text_scroll: scrolls.then_some(item_idx),
-                        join: if starts_row { Join::Newline } else { Join::Tab },
+                        join: if cell.starts_row {
+                            Join::Newline
+                        } else {
+                            Join::Tab
+                        },
                     });
                 }
             }
@@ -1034,6 +1038,23 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_cell_at_either_end_of_a_selection_keeps_its_column() {
+        let row = |first: &str, second: &str| {
+            json!({ "type": "TableRow", "children": [
+                { "type": "TableCell", "children": [text(first)] },
+                { "type": "TableCell", "children": [text(second)] },
+            ]})
+        };
+        let doc = doc_of(json!([{ "type": "Table", "children": [
+            { "type": "TableHead", "children": [row("", "Role")] },
+            { "type": "TableBody", "children": [row("Ada", "")] },
+        ]}]));
+        let state = SelectionState::default();
+        state.select_all(TAG, &doc);
+        assert_eq!(selected(&state, &doc).as_deref(), Some("\tRole\nAda\t"));
+    }
+
+    #[test]
     fn select_all_covers_every_block() {
         let doc = doc_of(json!([paragraph("alpha"), paragraph("omega")]));
         let state = SelectionState::default();
@@ -1174,6 +1195,7 @@ mod tests {
     fn a_scrolled_table_maps_the_pointer_to_the_cell_underneath() {
         use crate::layout::{LaidOutTable, LaidOutTableCell};
         let cell = |x: f32, label: &str| LaidOutTableCell {
+            starts_row: x == 0.0,
             x,
             y: 0.0,
             width: 100.0,

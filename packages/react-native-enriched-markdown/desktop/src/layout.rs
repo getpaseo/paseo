@@ -158,6 +158,9 @@ impl LaidOutCodeBlock {
 
 #[derive(Clone, Debug)]
 pub struct LaidOutTableCell {
+    /// The first cell of its row. Cells are stored flat, so copy reads the row
+    /// breaks from here.
+    pub starts_row: bool,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -1698,7 +1701,7 @@ impl<'a> LayoutEngine<'a> {
                     }
 
                     let mut cur_x = x;
-                    for (cell, cw, tw, th) in measured_cells {
+                    for (col_idx, (cell, cw, tw, th)) in measured_cells.into_iter().enumerate() {
                         let text_w = match cell.align {
                             RichTextAlign::Center | RichTextAlign::Right => {
                                 (cw - pad_x * 2.0).max(tw)
@@ -1722,6 +1725,7 @@ impl<'a> LayoutEngine<'a> {
                             }
                         }
                         laid_cells.push(LaidOutTableCell {
+                            starts_row: col_idx == 0,
                             x: cur_x,
                             y: cur_y,
                             width: cw,
