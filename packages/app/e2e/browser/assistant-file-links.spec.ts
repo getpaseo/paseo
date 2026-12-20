@@ -6,17 +6,14 @@ import { commandCenterSection, openCommandCenter } from "../support/helpers/comm
 import {
   downloadFileFromPreview,
   expectFileTabOpen,
+  RED_PIXEL,
+  visibleFileEditor,
   visibleFilePane,
 } from "../support/helpers/file-explorer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-
-const RED_PIXEL = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=",
-  "base64",
-);
 
 const CONTEXT_MENU_REPLY = [
   "Read [the report](data/report.csv), the [settings](.config/nested/file-55.json),",
@@ -50,8 +47,13 @@ async function seedAgentWithFileLink(input: LinkedFile) {
       "</user-prompt>",
     ].join("\n"),
   });
-  await writeFile(path.join(session.cwd, input.fileName), input.content, "utf8");
-  return session;
+  try {
+    await writeFile(path.join(session.cwd, input.fileName), input.content, "utf8");
+    return session;
+  } catch (error) {
+    await session.cleanup();
+    throw error;
+  }
 }
 
 async function seedLinkedContextMenuFiles() {
@@ -61,20 +63,25 @@ async function seedLinkedContextMenuFiles() {
     initialPrompt: "Show the links",
     featureValues: { mockAssistantResponse: CONTEXT_MENU_REPLY },
   });
-  await mkdir(path.join(agent.cwd, "data"), { recursive: true });
-  await writeFile(path.join(agent.cwd, "data/report.csv"), "name,total\nalpha,1\n");
-  await mkdir(path.join(agent.cwd, ".config/nested"), { recursive: true });
-  // Enough siblings that the target row starts outside the tree's viewport.
-  await Promise.all(
-    Array.from({ length: 60 }, (_, index) =>
-      writeFile(
-        path.join(agent.cwd, `.config/nested/file-${String(index).padStart(2, "0")}.json`),
-        "{}\n",
+  try {
+    await mkdir(path.join(agent.cwd, "data"), { recursive: true });
+    await writeFile(path.join(agent.cwd, "data/report.csv"), "name,total\nalpha,1\n");
+    await mkdir(path.join(agent.cwd, ".config/nested"), { recursive: true });
+    // Enough siblings that the target row starts outside the tree's viewport.
+    await Promise.all(
+      Array.from({ length: 60 }, (_, index) =>
+        writeFile(
+          path.join(agent.cwd, `.config/nested/file-${String(index).padStart(2, "0")}.json`),
+          "{}\n",
+        ),
       ),
-    ),
-  );
-  await agent.client.waitForFinish(agent.agentId, 30_000);
-  return agent;
+    );
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    return agent;
+  } catch (error) {
+    await agent.cleanup();
+    throw error;
+  }
 }
 
 async function openAssistantMarkdownLink(page: Page, name: string): Promise<void> {
@@ -328,10 +335,7 @@ test.describe("Assistant file links", () => {
         page.getByTestId("file-source-editor").locator(".cm-line", { hasText: "line42 = 42" }),
       ).toBeVisible();
 
-      const sourceEditor = page
-        .getByTestId("file-source-editor")
-        .filter({ visible: true })
-        .locator(".cm-content");
+      const sourceEditor = visibleFileEditor(page);
       await sourceEditor.click();
       await sourceEditor.press("ControlOrMeta+Home");
       await expect(page.getByLabel(/^Line 1, column \d+$/)).toBeVisible();

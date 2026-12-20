@@ -4,6 +4,7 @@ import { expect, test, type Page } from "../support/fixtures";
 import {
   expandFolder,
   expectFileTabOpen,
+  expectFileText,
   openFileExplorer,
   openFileFromExplorer,
   openWorkspaceFile,
@@ -35,10 +36,6 @@ function fileCallout(page: Page) {
 
 function acceptNextDialog(page: Page): void {
   page.once("dialog", (dialog) => dialog.accept());
-}
-
-async function expectFileText(filePath: string, expected: string): Promise<void> {
-  await expect.poll(() => readFile(filePath, "utf8")).toBe(expected);
 }
 
 async function expectResubscribed(
@@ -107,6 +104,36 @@ async function expectFileCalloutWasRendered(page: Page, title: string): Promise<
   await expect
     .poll(() => recordedFileCallouts(page))
     .toEqual(expect.arrayContaining([expect.stringContaining(title)]));
+}
+
+async function recordPreSaveReplay(page: Page, staleText: string): Promise<void> {
+  await page.evaluate((text) => {
+    const editor = document.querySelector('[data-testid="file-source-editor"] .cm-content');
+    if (!editor) throw new Error("Missing visible source editor");
+    const replays: string[] = [];
+    const record = () => {
+      const current = editor.textContent ?? "";
+      if (current.includes(text)) replays.push(current);
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(editor, { childList: true, subtree: true, characterData: true });
+    Object.assign(globalThis, {
+      __PASEO_REPLAYED_PRE_SAVE__: replays,
+      __PASEO_REPLAY_OBSERVER__: observer,
+    });
+  }, staleText);
+}
+
+async function expectNoPreSaveReplay(page: Page): Promise<void> {
+  const replays = await page.evaluate(() => {
+    const state = globalThis as typeof globalThis & {
+      __PASEO_REPLAYED_PRE_SAVE__?: string[];
+      __PASEO_REPLAY_OBSERVER__?: MutationObserver;
+    };
+    state.__PASEO_REPLAY_OBSERVER__?.disconnect();
+    return state.__PASEO_REPLAYED_PRE_SAVE__ ?? [];
+  });
+  expect(replays).toEqual([]);
 }
 
 async function expectNoFileCalloutWasRendered(page: Page): Promise<void> {
@@ -399,12 +426,11 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect.poll(() => sourceScroller.evaluate(hasHorizontalOverflow)).toBe(true);
   });
 
-  test("autosaves, saves immediately, resolves conflicts, and restores live updates after reconnect", async ({
+  test("autosaves, resolves conflicts, and preserves edits across tab churn", async ({
     page,
     withWorkspace,
   }) => {
     test.setTimeout(120_000);
-    const gate = await installDaemonWebSocketGate(page);
     const workspace = await withWorkspace({ prefix: "file-editing-source-" });
     const sourcePath = path.join(workspace.repoPath, "source.ts");
     await writeFile(sourcePath, "const initial = 1;\n", "utf8");
@@ -430,12 +456,6 @@ test.describe("CodeMirror workspace file editing", () => {
       await expect(page.getByLabel("Editor status clean")).toBeVisible({ timeout: 5_000 });
       await expect(page.getByTestId("workspace-tab-modified-file_source.ts")).not.toBeVisible();
       await expectFileText(sourcePath, "const autosaved = 2;\n");
-    });
-
-    await test.step("saves immediately on Control+s", async () => {
-      await replaceFileEditorText(page, "const immediate = 3;\n");
-      await visibleFileEditor(page).press("Control+s");
-      await expectFileText(sourcePath, "const immediate = 3;\n");
     });
 
     await test.step("applies external disk updates when clean", async () => {
@@ -465,15 +485,47 @@ test.describe("CodeMirror workspace file editing", () => {
       await page.getByRole("button", { name: "Reload", exact: true }).click();
       await expect(visibleFileEditor(page)).toContainText("const diskWins = 8;");
     });
+  });
 
-    await test.step("restores live file updates after reconnect", async () => {
-      const subscriptionCount = gate.getClientRequestCount("fs.file.subscribe.request");
-      await gate.drop();
-      gate.restore();
-      await expectResubscribed(gate, subscriptionCount);
-      await writeFile(sourcePath, "const afterReconnect = 9;\n", "utf8");
-      await expect(visibleFileEditor(page)).toContainText("const afterReconnect = 9;");
+  test("saves immediately on Control+s before autosave fires", async ({ page, withWorkspace }) => {
+    await page.clock.install({ time: Date.now() });
+    const workspace = await withWorkspace({ prefix: "file-editing-save-shortcut-" });
+    const sourcePath = path.join(workspace.repoPath, "shortcut.ts");
+    await writeFile(sourcePath, "const initial = 1;\n", "utf8");
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "shortcut.ts");
+    await expect(visibleFileEditor(page)).toContainText("const initial = 1;");
+
+    const pausedAt = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(pausedAt + 1_000);
+    await replaceFileEditorText(page, "const immediate = 3;\n");
+    await page.clock.runFor(200);
+    expect(await readFile(sourcePath, "utf8")).toBe("const initial = 1;\n");
+
+    await visibleFileEditor(page).press("Control+s");
+    await page.clock.runFor(200);
+    await expectFileText(sourcePath, "const immediate = 3;\n");
+    await page.clock.resume();
+  });
+
+  test("restores live file updates after reconnect", async ({ page, withWorkspace }) => {
+    test.setTimeout(90_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const relativePath = "reconnect.ts";
+    const filePath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-reconnect-",
+      relativePath,
+      content: "const beforeReconnect = 1;\n",
     });
+    await expect(visibleFileEditor(page)).toContainText("const beforeReconnect = 1;");
+    await gate.waitForFileSubscription(relativePath);
+
+    const subscriptionCount = gate.getClientRequestCount("fs.file.subscribe.request");
+    await gate.drop();
+    gate.restore();
+    await expectResubscribed(gate, subscriptionCount);
+    await writeFile(filePath, "const afterReconnect = 2;\n", "utf8");
+    await expect(visibleFileEditor(page)).toContainText("const afterReconnect = 2;");
   });
 
   test("preserves a UTF-8 BOM and uses the first line separator after saving", async ({
@@ -624,9 +676,13 @@ test.describe("Workspace file change conflicts", () => {
     await replaceFileEditorText(page, "const saved = true;\n");
     await expect.poll(() => readFile(filePath, "utf8")).toContain("const saved = true;");
     await gate.waitForHeldReadyFileUpdate();
+    await recordPreSaveReplay(page, "const before = true;");
     gate.releaseHeldReadyFileUpdate();
+    // Flush the FIFO WebSocket with a follow-up clean disk update after the released echo.
+    await writeFile(filePath, "const afterRefresh = true;\n", "utf8");
+    await expect(visibleFileEditor(page)).toContainText("const afterRefresh = true;");
 
-    await expect(visibleFileEditor(page)).toContainText("const saved = true;");
+    await expectNoPreSaveReplay(page);
     await expect(fileCallout(page)).toHaveCount(0);
     await expectNoFileCalloutWasRendered(page);
   });

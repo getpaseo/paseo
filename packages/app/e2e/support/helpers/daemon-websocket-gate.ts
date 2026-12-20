@@ -384,6 +384,15 @@ function recordClientRequest(
   directoryStarts.total[directory] += 1;
 }
 
+function isFileReadRequestForPath(request: ClientRequest | null, path: string | null): boolean {
+  return (
+    path !== null &&
+    request?.type === "file_explorer_request" &&
+    request.mode === "file" &&
+    request.path === path
+  );
+}
+
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
 export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
   let acceptingConnections = true;
@@ -822,11 +831,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         clientRequests.set(request.type, requests);
       }
       if (handleRoutedRequest(ws, server, assembled.frames, request)) return;
-      if (
-        request?.type === "file_explorer_request" &&
-        request.mode === "file" &&
-        request.path === fileReadPathToHold
-      ) {
+      if (isFileReadRequestForPath(request, fileReadPathToHold)) {
         heldFileReads.push(() => sendWsFrames(server, assembled.frames));
         resolveHeldFileRead?.();
         return;
@@ -913,6 +918,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       const key = `${path}:${status}`;
       if (observedFileUpdates.has(key)) return Promise.resolve();
       return new Promise((resolve) => fileUpdateWaiters.set(key, resolve));
+    },
+    getFileReadCount(path: string): number {
+      return (clientRequests.get("file_explorer_request") ?? []).filter((request) =>
+        isFileReadRequestForPath(request, path),
+      ).length;
     },
     holdFileReads(path: string): void {
       fileReadPathToHold = path;

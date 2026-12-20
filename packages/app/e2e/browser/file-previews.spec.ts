@@ -5,9 +5,11 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import {
   expandFolder,
   expectFileTabOpen,
+  expectFileText,
   openFileExplorer,
   openFileFromExplorer,
   openWorkspaceFile,
+  RED_PIXEL,
   replaceFileEditorText,
   selectFileView,
   visibleFileEditor,
@@ -16,10 +18,6 @@ import {
 import { dragChipTo } from "../support/helpers/workspace-tabs";
 import type { WithWorkspace } from "../support/helpers/with-workspace";
 
-const RED_PIXEL = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=",
-  "base64",
-);
 const BLUE_PIXEL = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
@@ -39,12 +37,6 @@ function htmlPreview(page: Page) {
   };
 }
 
-function htmlPreviewFrame(page: Page) {
-  const frame = page.frames().find((candidate) => candidate.url().startsWith("data:text/html"));
-  if (!frame) throw new Error("The HTML preview frame is not loaded.");
-  return frame;
-}
-
 async function followHtmlPreviewLink(page: Page, name: string): Promise<void> {
   await htmlPreview(page).document.getByRole("link", { name, exact: true }).click();
 }
@@ -61,16 +53,6 @@ async function expectPageHandlesFragment(
   ).not.toBeInViewport();
   expect(await preview.document.locator("body").evaluate(() => location.hash)).toBe("");
   expect(await preview.document.locator("body").evaluate(() => window.scrollY)).toBe(0);
-}
-
-/** How many times the app has read the file's contents from the daemon. */
-function fileReadCount(
-  gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
-  fileName: string,
-): number {
-  return gate
-    .getClientRequests("file_explorer_request")
-    .filter((request) => request.mode === "file" && String(request.path).endsWith(fileName)).length;
 }
 
 async function expectMarkdownImageLoaded(page: Page, name: string): Promise<void> {
@@ -122,10 +104,12 @@ async function panZoomedImage(page: Page, viewportTestId: string): Promise<void>
  */
 async function viewScroll(page: Page, view: FileView, offset?: number): Promise<number> {
   if (view === "html preview") {
-    return htmlPreviewFrame(page).evaluate((target) => {
-      if (target !== undefined) window.scrollTo(0, target);
-      return window.scrollY;
-    }, offset);
+    return htmlPreview(page)
+      .document.locator("body")
+      .evaluate((_body, target) => {
+        if (target !== undefined) window.scrollTo(0, target);
+        return window.scrollY;
+      }, offset);
   }
   return page.evaluate(
     (input) => {
@@ -174,10 +158,6 @@ async function scrollDown(page: Page, view: FileView): Promise<number> {
 
 async function expectOffsetKept(page: Page, view: FileView, offset: number): Promise<void> {
   await expect.poll(() => viewScroll(page, view), { timeout: 5_000 }).toBe(offset);
-}
-
-async function expectFileText(filePath: string, expected: string): Promise<void> {
-  await expect.poll(() => readFile(filePath, "utf8")).toBe(expected);
 }
 
 async function expectWidthGreaterThan(
@@ -236,12 +216,13 @@ test.describe("Markdown and image previews", () => {
     });
 
     await test.step("switches to Source without reading the file again", async () => {
-      const reads = fileReadCount(gate, "notes.md");
+      const reads = gate.getFileReadCount("notes.md");
+      expect(reads).toBeGreaterThan(0);
       await selectFileView(page, "Source");
       await expect(page.getByTestId("file-source-editor")).toBeVisible();
       await expect(visibleFileEditor(page)).toContainText("# Updated heading");
       await expect(toolbar.getByLabel("Line 1, column 1")).toBeVisible();
-      expect(fileReadCount(gate, "notes.md")).toBe(reads);
+      expect(gate.getFileReadCount("notes.md")).toBe(reads);
     });
 
     await test.step("shows Source edits in Preview and saves them to disk", async () => {
@@ -257,18 +238,11 @@ test.describe("Markdown and image previews", () => {
     });
   });
 
-  test("zooms, pans, and refreshes raster images and previews SVG", async ({
-    page,
-    withWorkspace,
-  }) => {
+  test("zooms, pans, and refreshes raster images", async ({ page, withWorkspace }) => {
     test.setTimeout(90_000);
     const workspace = await withWorkspace({ prefix: "file-image-preview-" });
     const imagePath = path.join(workspace.repoPath, "pixel.png");
     await writeFile(imagePath, RED_PIXEL);
-    await writeFile(
-      path.join(workspace.repoPath, "shape.svg"),
-      await readFile(path.resolve(__dirname, "../mobile/fixtures/native-preview.svg")),
-    );
     await workspace.navigateTo();
     await openWorkspaceFile(page, "pixel.png");
 
@@ -276,36 +250,42 @@ test.describe("Markdown and image previews", () => {
     const image = filePane.locator("img");
     const imageCanvas = page.getByTestId("image-file-preview-canvas");
 
-    await test.step("zooms, pans, and refreshes the raster image on disk change", async () => {
-      await expect(image).toBeVisible();
-      await expect(imageCanvas).toBeVisible();
-      await imageCanvas.hover();
-      const transformedContent = imageCanvas.locator(":scope > div").first();
-      const fittedImageBox = await transformedContent.boundingBox();
-      expect(fittedImageBox).not.toBeNull();
-      const imageCanvasBox = await imageCanvas.boundingBox();
-      expect(imageCanvasBox).not.toBeNull();
-      await page.getByTestId("zoomable-viewport-toolbar").hover();
-      const zoomIn = page.getByRole("button", { name: "Zoom in", exact: true });
-      await zoomIn.click();
-      await expectWidthGreaterThan(transformedContent, fittedImageBox!.width * 1.2);
-      await zoomIn.click();
-      await zoomIn.click();
-      await zoomIn.click();
-      await zoomIn.click();
-      await expectWidthGreaterThan(transformedContent, imageCanvasBox!.width + 200);
-      await panZoomedImage(page, "image-file-preview");
-      const initialSource = await image.getAttribute("src");
-      await writeFile(imagePath, BLUE_PIXEL);
-      await expectAttributeChanged(image, "src", initialSource);
-    });
+    await expect(image).toBeVisible();
+    await expect(imageCanvas).toBeVisible();
+    await imageCanvas.hover();
+    const transformedContent = imageCanvas.locator(":scope > div").first();
+    const fittedImageBox = await transformedContent.boundingBox();
+    expect(fittedImageBox).not.toBeNull();
+    const imageCanvasBox = await imageCanvas.boundingBox();
+    expect(imageCanvasBox).not.toBeNull();
+    await page.getByTestId("zoomable-viewport-toolbar").hover();
+    const zoomIn = page.getByRole("button", { name: "Zoom in", exact: true });
+    await zoomIn.click();
+    await expectWidthGreaterThan(transformedContent, fittedImageBox!.width * 1.2);
+    await zoomIn.click();
+    await zoomIn.click();
+    await zoomIn.click();
+    await zoomIn.click();
+    await expectWidthGreaterThan(transformedContent, imageCanvasBox!.width + 200);
+    await panZoomedImage(page, "image-file-preview");
+    const initialSource = await image.getAttribute("src");
+    await writeFile(imagePath, BLUE_PIXEL);
+    await expectAttributeChanged(image, "src", initialSource);
+  });
 
-    await test.step("renders the SVG preview at its intrinsic width", async () => {
-      await openWorkspaceFile(page, "shape.svg");
-      await expect(imageCanvas).toBeVisible();
-      await expect(image).toBeVisible();
-      await expect(image).toHaveJSProperty("naturalWidth", 240);
-    });
+  test("renders an SVG preview at its intrinsic width", async ({ page, withWorkspace }) => {
+    const workspace = await withWorkspace({ prefix: "file-svg-preview-" });
+    await writeFile(
+      path.join(workspace.repoPath, "shape.svg"),
+      await readFile(path.resolve(__dirname, "../mobile/fixtures/native-preview.svg")),
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "shape.svg");
+
+    const image = visibleFilePane(page).locator("img");
+    await expect(page.getByTestId("image-file-preview-canvas")).toBeVisible();
+    await expect(image).toBeVisible();
+    await expect(image).toHaveJSProperty("naturalWidth", 240);
   });
 
   test("renders local relative images inside Markdown preview", async ({ page, withWorkspace }) => {
@@ -576,7 +556,16 @@ window.addEventListener('click', function(event) {
 window.addEventListener('hashchange', function () { document.querySelector('output').textContent = location.hash || '(empty)'; });
 function modifiedClick(event) {
   if (event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
-    document.getElementById('modified').textContent = String(event.defaultPrevented);
+    const label = event.button === 1
+      ? 'middle'
+      : event.ctrlKey
+        ? 'Control'
+        : event.metaKey
+          ? 'Meta'
+          : event.shiftKey
+            ? 'Shift'
+            : 'Alt';
+    document.getElementById('modified').textContent = label + ':' + String(event.defaultPrevented);
     event.preventDefault();
   }
 }
@@ -623,12 +612,19 @@ window.addEventListener('contextmenu', modifiedClick);
     await expect(preview.document.locator("output").first()).toHaveText("(empty)");
     expect(await body.evaluate(() => window.scrollY)).toBe(0);
 
+    const modifiedOutput = preview.document.locator("#modified");
     for (const modifier of ["Control", "Meta", "Shift", "Alt"] as const) {
+      await modifiedOutput.evaluate((element) => {
+        element.textContent = "waiting";
+      });
       await nested.click({ modifiers: [modifier] });
-      await expect(preview.document.locator("#modified")).toHaveText("false");
+      await expect(modifiedOutput).toHaveText(`${modifier}:false`);
     }
+    await modifiedOutput.evaluate((element) => {
+      element.textContent = "waiting";
+    });
     await nested.click({ button: "middle" });
-    await expect(preview.document.locator("#modified")).toHaveText("false");
+    await expect(modifiedOutput).toHaveText("middle:false");
     expect(await body.evaluate(() => location.hash)).toBe("");
     expect(await body.evaluate(() => window.scrollY)).toBe(0);
   });

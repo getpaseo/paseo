@@ -1,5 +1,11 @@
+import { readFile } from "node:fs/promises";
 import { expect, type Download, type Page } from "@playwright/test";
 import { openFilesPanel } from "./workspace-tabs";
+
+export const RED_PIXEL = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=",
+  "base64",
+);
 
 export function fileExplorerTree(page: Page) {
   return page.getByTestId("file-explorer-tree-scroll");
@@ -65,6 +71,10 @@ export async function selectFileView(page: Page, view: "Preview" | "Source"): Pr
   });
   await option.click();
   await expect(option).toHaveAttribute("aria-selected", "true");
+}
+
+export async function expectFileText(filePath: string, expected: string): Promise<void> {
+  await expect.poll(() => readFile(filePath, "utf8")).toBe(expected);
 }
 
 export async function downloadFileFromExplorer(page: Page, fileName: string): Promise<Download> {
