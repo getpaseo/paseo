@@ -67,7 +67,7 @@ import type {
   PluginWorktreeManagerCapabilities,
 } from "./plugin-process-protocol.js";
 import {
-  PluginProcessMessageSchema,
+  parsePluginProcessMessage,
   TunnelProviderStatusSchema,
 } from "./plugin-process-protocol.js";
 import {
@@ -122,6 +122,7 @@ const MAX_LOG_ENTRIES = 500;
 const MAX_LOG_BYTES = 256 * 1024;
 const MAX_LOG_LINE_BYTES = 16 * 1024;
 const SOFT_SHUTDOWN_TIMEOUT_MS = 2_000;
+const PLUGIN_ID_COLLATOR = new Intl.Collator();
 
 interface PluginOutputStream {
   on(event: "data", listener: (chunk: Buffer | string) => void): this;
@@ -242,18 +243,37 @@ interface PluginRuntimeDependencies {
 }
 
 interface PluginLogTail {
-  entries: PluginLogEntry[];
+  entries: Array<PluginLogEntry | undefined>;
+  entryBytes: Uint32Array;
+  head: number;
+  count: number;
   bytes: number;
   nextSequence: number;
 }
 
+interface PluginOutputStreamState {
+  readonly stream: PluginLogEntry["stream"];
+  chunks: Buffer[];
+  pendingBytes: number;
+  overflowed: boolean;
+  lastActivity: number;
+}
+
 class PluginOutputCapture {
-  private readonly pending = new Map<PluginLogEntry["stream"], Buffer>([
-    ["stdout", Buffer.alloc(0)],
-    ["stderr", Buffer.alloc(0)],
-  ]);
-  private readonly overflowed = new Set<PluginLogEntry["stream"]>();
-  private readonly lastActivity = new Map<PluginLogEntry["stream"], number>();
+  private readonly stdout: PluginOutputStreamState = {
+    stream: "stdout",
+    chunks: [],
+    pendingBytes: 0,
+    overflowed: false,
+    lastActivity: 0,
+  };
+  private readonly stderr: PluginOutputStreamState = {
+    stream: "stderr",
+    chunks: [],
+    pendingBytes: 0,
+    overflowed: false,
+    lastActivity: 0,
+  };
   private activitySequence = 0;
   private flushed = false;
 
@@ -269,47 +289,81 @@ class PluginOutputCapture {
   private write(stream: PluginLogEntry["stream"], chunk: Buffer | string): void {
     if (this.flushed) return;
     const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const state = stream === "stdout" ? this.stdout : this.stderr;
     let offset = 0;
     while (offset < data.length) {
       const newline = data.indexOf(0x0a, offset);
+      if (newline !== -1 && state.pendingBytes === 0 && !state.overflowed) {
+        const lineLength = newline - offset;
+        const overflowed = lineLength > MAX_LOG_LINE_BYTES;
+        let keptLength = overflowed ? MAX_LOG_LINE_BYTES : lineLength;
+        if (!overflowed && keptLength > 0 && data[offset + keptLength - 1] === 0x0d) {
+          keptLength -= 1;
+        }
+        const message = keptLength === 0 ? "" : data.toString("utf8", offset, offset + keptLength);
+        this.emit(stream, message);
+        offset = newline + 1;
+        continue;
+      }
       const end = newline === -1 ? data.length : newline;
-      this.append(stream, data.subarray(offset, end));
+      this.append(state, data.subarray(offset, end));
       if (newline === -1) return;
-      this.emitLine(stream);
+      this.emitLine(state);
       offset = newline + 1;
     }
   }
 
-  private append(stream: PluginLogEntry["stream"], chunk: Buffer): void {
-    if (chunk.length > 0) this.lastActivity.set(stream, ++this.activitySequence);
-    const current = this.pending.get(stream) ?? Buffer.alloc(0);
-    const remaining = MAX_LOG_LINE_BYTES - current.length;
-    if (chunk.length > remaining) this.overflowed.add(stream);
-    if (remaining <= 0) return;
-    this.pending.set(stream, Buffer.concat([current, chunk.subarray(0, remaining)]));
+  private append(state: PluginOutputStreamState, chunk: Buffer): void {
+    if (chunk.length > 0) state.lastActivity = ++this.activitySequence;
+    const remaining = MAX_LOG_LINE_BYTES - state.pendingBytes;
+    if (chunk.length > remaining) state.overflowed = true;
+    if (remaining <= 0 || chunk.length === 0) return;
+    const slice = chunk.length <= remaining ? chunk : chunk.subarray(0, remaining);
+    state.chunks.push(slice);
+    state.pendingBytes += slice.length;
   }
 
-  private emitLine(stream: PluginLogEntry["stream"]): void {
-    let line = this.pending.get(stream) ?? Buffer.alloc(0);
-    if (!this.overflowed.has(stream) && line.at(-1) === 0x0d) line = line.subarray(0, -1);
-    this.emit(stream, line.toString("utf8"));
-    this.pending.set(stream, Buffer.alloc(0));
-    this.overflowed.delete(stream);
-    this.lastActivity.delete(stream);
+  private emitLine(state: PluginOutputStreamState): void {
+    let message: string;
+    if (state.pendingBytes === 0) {
+      message = "";
+    } else if (state.chunks.length === 1) {
+      const only = state.chunks[0]!;
+      const end =
+        !state.overflowed && only[only.length - 1] === 0x0d ? only.length - 1 : only.length;
+      message = end === 0 ? "" : only.toString("utf8", 0, end);
+    } else {
+      const combined = Buffer.concat(state.chunks, state.pendingBytes);
+      const end =
+        !state.overflowed && combined[combined.length - 1] === 0x0d
+          ? combined.length - 1
+          : combined.length;
+      message = end === 0 ? "" : combined.toString("utf8", 0, end);
+    }
+    state.chunks.length = 0;
+    state.pendingBytes = 0;
+    state.overflowed = false;
+    state.lastActivity = 0;
+    this.emit(state.stream, message);
   }
 
   private flush(): void {
     if (this.flushed) return;
     this.flushed = true;
-    const pendingStreams = (["stdout", "stderr"] as const)
-      .filter(
-        (stream) => (this.pending.get(stream)?.length ?? 0) > 0 || this.overflowed.has(stream),
-      )
-      .sort(
-        (left, right) => (this.lastActivity.get(left) ?? 0) - (this.lastActivity.get(right) ?? 0),
-      );
-    for (const stream of pendingStreams) {
-      this.emitLine(stream);
+    const hasStdout = this.stdout.pendingBytes > 0 || this.stdout.overflowed;
+    const hasStderr = this.stderr.pendingBytes > 0 || this.stderr.overflowed;
+    if (hasStdout && hasStderr) {
+      if (this.stdout.lastActivity <= this.stderr.lastActivity) {
+        this.emitLine(this.stdout);
+        this.emitLine(this.stderr);
+      } else {
+        this.emitLine(this.stderr);
+        this.emitLine(this.stdout);
+      }
+    } else if (hasStdout) {
+      this.emitLine(this.stdout);
+    } else if (hasStderr) {
+      this.emitLine(this.stderr);
     }
   }
 }
@@ -552,7 +606,7 @@ export class PluginRuntime {
         clientBundleHash,
         requirements,
       }))
-      .sort((left, right) => left.id.localeCompare(right.id));
+      .sort((left, right) => PLUGIN_ID_COLLATOR.compare(left.id, right.id));
   }
 
   getProviderRegistrations(pluginId: string): readonly PluginProviderMetadata[] {
@@ -832,14 +886,19 @@ export class PluginRuntime {
   }
 
   getLogs(pluginId: string): PluginLogEntry[] {
-    return (
-      this.logTails.get(pluginId)?.entries.map((entry) => ({
+    const tail = this.logTails.get(pluginId);
+    if (!tail || tail.count === 0) return [];
+    const entries = Array.from<PluginLogEntry>({ length: tail.count });
+    for (let index = 0; index < tail.count; index += 1) {
+      const entry = tail.entries[(tail.head + index) % MAX_LOG_ENTRIES]!;
+      entries[index] = {
         sequence: entry.sequence,
         timestamp: entry.timestamp,
         stream: entry.stream,
         message: entry.message,
-      })) ?? []
-    );
+      };
+    }
+    return entries;
   }
 
   clearLogs(pluginId: string): void {
@@ -1401,7 +1460,7 @@ export class PluginRuntime {
             reject(error);
           };
           child.on("message", (rawMessage) => {
-            const parsed = PluginProcessMessageSchema.safeParse(rawMessage);
+            const parsed = parsePluginProcessMessage(rawMessage);
             if (!parsed.success) {
               const error = new Error(
                 `Plugin ${pluginId} sent an invalid message: ${parsed.error.message}`,
@@ -2022,10 +2081,22 @@ export class PluginRuntime {
   }
 
   private appendLog(pluginId: string, stream: PluginLogEntry["stream"], message: string): void {
-    const boundedMessage = Buffer.from(message).subarray(0, MAX_LOG_LINE_BYTES).toString("utf8");
+    let boundedMessage = message;
+    let messageBytes = Buffer.byteLength(message);
+    if (messageBytes > MAX_LOG_LINE_BYTES) {
+      boundedMessage = Buffer.from(message).subarray(0, MAX_LOG_LINE_BYTES).toString("utf8");
+      messageBytes = Buffer.byteLength(boundedMessage);
+    }
     let tail = this.logTails.get(pluginId);
     if (!tail) {
-      tail = { entries: [], bytes: 0, nextSequence: 1 };
+      tail = {
+        entries: Array.from<PluginLogEntry | undefined>({ length: MAX_LOG_ENTRIES }),
+        entryBytes: new Uint32Array(MAX_LOG_ENTRIES),
+        head: 0,
+        count: 0,
+        bytes: 0,
+        nextSequence: 1,
+      };
       this.logTails.set(pluginId, tail);
     }
     const entry: PluginLogEntry = {
@@ -2034,12 +2105,24 @@ export class PluginRuntime {
       stream,
       message: boundedMessage,
     };
-    tail.entries.push(entry);
-    tail.bytes += Buffer.byteLength(boundedMessage);
-    while (tail.entries.length > MAX_LOG_ENTRIES || tail.bytes > MAX_LOG_BYTES) {
-      const removed = tail.entries.shift();
-      if (!removed) break;
-      tail.bytes -= Buffer.byteLength(removed.message);
+    if (tail.count === MAX_LOG_ENTRIES) {
+      tail.bytes -= tail.entryBytes[tail.head]!;
+      tail.entries[tail.head] = entry;
+      tail.entryBytes[tail.head] = messageBytes;
+      tail.head = (tail.head + 1) % MAX_LOG_ENTRIES;
+      tail.bytes += messageBytes;
+    } else {
+      const writeIndex = (tail.head + tail.count) % MAX_LOG_ENTRIES;
+      tail.entries[writeIndex] = entry;
+      tail.entryBytes[writeIndex] = messageBytes;
+      tail.count += 1;
+      tail.bytes += messageBytes;
+    }
+    while (tail.count > 0 && tail.bytes > MAX_LOG_BYTES) {
+      tail.bytes -= tail.entryBytes[tail.head]!;
+      tail.entries[tail.head] = undefined;
+      tail.head = (tail.head + 1) % MAX_LOG_ENTRIES;
+      tail.count -= 1;
     }
     this.logger.info({ pluginId, ...entry }, "Plugin output");
   }
