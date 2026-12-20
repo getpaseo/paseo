@@ -384,6 +384,44 @@ function recordClientRequest(
   directoryStarts.total[directory] += 1;
 }
 
+function isFileReadRequestForPath(request: ClientRequest | null, path: string | null): boolean {
+  return (
+    path !== null &&
+    request?.type === "file_explorer_request" &&
+    request.mode === "file" &&
+    request.path === path
+  );
+}
+
+function readFileSubscriptionPath(message: ServerMessage | null): string | null {
+  return message?.type === "fs.file.subscribe.response" &&
+    typeof message.payload?.initial?.path === "string"
+    ? message.payload.initial.path
+    : null;
+}
+
+function createKeyedWaiters() {
+  const waitersByKey = new Map<string, Set<() => void>>();
+  return {
+    wait(key: string): Promise<void> {
+      return new Promise((resolve) => {
+        let waiters = waitersByKey.get(key);
+        if (!waiters) {
+          waiters = new Set();
+          waitersByKey.set(key, waiters);
+        }
+        waiters.add(resolve);
+      });
+    },
+    notify(key: string): void {
+      const waiters = waitersByKey.get(key);
+      if (!waiters) return;
+      waitersByKey.delete(key);
+      for (const resolve of waiters) resolve();
+    },
+  };
+}
+
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
 export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
   let acceptingConnections = true;
@@ -399,7 +437,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const heldTimelineResponseWaiters = new Set<() => void>();
   const clientRequestRoutes: ClientRequestRouteRule[] = [];
   const answeredRequestIds = new Set<string>();
-  const responseWaiters = new Map<string, Set<() => void>>();
+  const responseWaiters = createKeyedWaiters();
   const deliverServerFrames = (
     browser: WebSocketRoute,
     frames: Array<string | Buffer>,
@@ -407,12 +445,13 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   ): void => {
     sendWsFrames(browser, frames);
     recordResponseRequestId(serverMessage);
+    const subscribedPath = readFileSubscriptionPath(serverMessage as ServerMessage | null);
+    if (subscribedPath) {
+      forwardedFileSubscriptions.add(subscribedPath);
+      forwardedFileSubscriptionWaiters.notify(subscribedPath);
+    }
     const listingPath = readDirectoryListingPath(serverMessage);
-    if (!listingPath) return;
-    const waiters = forwardedDirectoryListingWaiters.get(listingPath);
-    if (!waiters) return;
-    forwardedDirectoryListingWaiters.delete(listingPath);
-    for (const resolve of waiters) resolve();
+    if (listingPath) forwardedDirectoryListingWaiters.notify(listingPath);
   };
   const handleRoutedRequest = (
     ws: WebSocketRoute,
@@ -492,10 +531,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     }
     if (!responseRequestId) return;
     answeredRequestIds.add(responseRequestId);
-    const waiters = responseWaiters.get(responseRequestId);
-    if (!waiters) return;
-    for (const resolve of waiters) resolve();
-    responseWaiters.delete(responseRequestId);
+    responseWaiters.notify(responseRequestId);
   };
   const maybeRewriteHello = (server: WebSocketRoute, text: string | null): boolean => {
     if (!reconnectWithFreshClient || text === null) return false;
@@ -549,14 +585,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       },
       async waitForResponse(requestId: string): Promise<void> {
         if (answeredRequestIds.has(requestId)) return;
-        await new Promise<void>((resolve) => {
-          let waiters = responseWaiters.get(requestId);
-          if (!waiters) {
-            waiters = new Set();
-            responseWaiters.set(requestId, waiters);
-          }
-          waiters.add(resolve);
-        });
+        await responseWaiters.wait(requestId);
       },
     };
   };
@@ -600,7 +629,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
-  const forwardedDirectoryListingWaiters = new Map<string, Set<() => void>>();
+  const forwardedDirectoryListingWaiters = createKeyedWaiters();
   const suppressedServerMessageTypes = new Set<string>();
   const suppressedAgentStreamEventTypes = new Set<string>();
   const suppressedAgentStreamItemTypes = new Set<string>();
@@ -621,8 +650,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const agentStreamEventCounts = new Map<string, number>();
   const agentStreamItemCounts = new Map<string, number>();
   const serverMessageWaiters = new Set<() => void>();
-  const subscribedFilePaths = new Set<string>();
-  const fileSubscriptionWaiters = new Map<string, () => void>();
+  const forwardedFileSubscriptions = new Set<string>();
+  const forwardedFileSubscriptionWaiters = createKeyedWaiters();
   const observedFileUpdates = new Set<string>();
   const fileUpdateWaiters = new Map<string, () => void>();
   let fileReadPathToHold: string | null = null;
@@ -663,15 +692,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
 
   const observeFileMessage = (message: ServerMessage | null): void => {
-    if (
-      message?.type === "fs.file.subscribe.response" &&
-      typeof message.payload?.initial?.path === "string"
-    ) {
-      const path = message.payload.initial.path;
-      subscribedFilePaths.add(path);
-      fileSubscriptionWaiters.get(path)?.();
-      fileSubscriptionWaiters.delete(path);
-    }
     if (message) recordFileUpdate(message);
   };
 
@@ -822,11 +842,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         clientRequests.set(request.type, requests);
       }
       if (handleRoutedRequest(ws, server, assembled.frames, request)) return;
-      if (
-        request?.type === "file_explorer_request" &&
-        request.mode === "file" &&
-        request.path === fileReadPathToHold
-      ) {
+      if (isFileReadRequestForPath(request, fileReadPathToHold)) {
         heldFileReads.push(() => sendWsFrames(server, assembled.frames));
         resolveHeldFileRead?.();
         return;
@@ -906,13 +922,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
 
   return {
     waitForFileSubscription(path: string): Promise<void> {
-      if (subscribedFilePaths.has(path)) return Promise.resolve();
-      return new Promise((resolve) => fileSubscriptionWaiters.set(path, resolve));
+      if (forwardedFileSubscriptions.has(path)) return Promise.resolve();
+      return forwardedFileSubscriptionWaiters.wait(path);
+    },
+    waitForNextFileSubscription(path: string): Promise<void> {
+      return forwardedFileSubscriptionWaiters.wait(path);
     },
     waitForFileUpdate(path: string, status: "ready" | "missing" | "error"): Promise<void> {
       const key = `${path}:${status}`;
       if (observedFileUpdates.has(key)) return Promise.resolve();
       return new Promise((resolve) => fileUpdateWaiters.set(key, resolve));
+    },
+    getFileReadCount(path: string): number {
+      return (clientRequests.get("file_explorer_request") ?? []).filter((request) =>
+        isFileReadRequestForPath(request, path),
+      ).length;
     },
     holdFileReads(path: string): void {
       fileReadPathToHold = path;
@@ -1030,14 +1054,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       );
     },
     waitForNextDirectoryListingResponse(directoryPath: string): Promise<void> {
-      return new Promise((resolve) => {
-        let waiters = forwardedDirectoryListingWaiters.get(directoryPath);
-        if (!waiters) {
-          waiters = new Set();
-          forwardedDirectoryListingWaiters.set(directoryPath, waiters);
-        }
-        waiters.add(resolve);
-      });
+      return forwardedDirectoryListingWaiters.wait(directoryPath);
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };
