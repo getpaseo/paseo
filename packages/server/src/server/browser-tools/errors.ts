@@ -1,7 +1,9 @@
 import { z } from "zod";
-import type {
-  BrowserAutomationErrorCode,
-  BrowserAutomationExecuteResponse,
+import {
+  BrowserAutomationErrorCodeSchema,
+  BrowserAutomationErrorSchema,
+  type BrowserAutomationErrorCode,
+  type BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 
 export const BrowserHostTargetSchema = z
@@ -14,17 +16,19 @@ export const BrowserHostTargetSchema = z
 
 export type BrowserHostTarget = z.infer<typeof BrowserHostTargetSchema>;
 
+export const BrowserToolsErrorSchema = BrowserAutomationErrorSchema.extend({
+  code: z.enum([...BrowserAutomationErrorCodeSchema.options, "browser_host_ambiguous"]),
+  browserHosts: z.array(BrowserHostTargetSchema).optional(),
+});
+
+export type BrowserToolsErrorPayload = z.infer<typeof BrowserToolsErrorSchema>;
+
 type BrowserHostResponse = BrowserAutomationExecuteResponse["payload"];
 type BrowserHostSuccess = Extract<BrowserHostResponse, { ok: true }>;
 type BrowserHostResult = BrowserHostSuccess["result"];
 type NewTabResult = Extract<BrowserHostResult, { command: "new_tab" }>;
 type ListTabsResult = Extract<BrowserHostResult, { command: "list_tabs" }>;
 type BrowserHostFailure = Extract<BrowserHostResponse, { ok: false }>;
-
-export type BrowserToolsErrorPayload = Omit<BrowserHostFailure["error"], "code"> & {
-  code: BrowserAutomationErrorCode | "browser_host_ambiguous";
-  browserHosts?: BrowserHostTarget[];
-};
 
 export type BrowserToolsResponsePayload =
   | (Omit<BrowserHostSuccess, "result"> & {

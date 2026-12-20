@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { createTempDirSync, removeTempDirSync } from "../../../../../test-utils/temp-dir.js";
+import { createTempDirSync } from "../../../../../test-utils/temp-dir.js";
 import {
   renderPiPaseoToolsExtensionBridge,
   type PiPaseoToolExtensionConfig,
@@ -109,8 +109,6 @@ export default function testExtension(pi) {
   };
 
   return {
-    tempDir: dir,
-    cleanup: () => removeTempDirSync(dir),
     registeredTools,
     getActiveTools: () => [...activeTools],
     setActiveCalls,

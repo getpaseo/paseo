@@ -16,13 +16,11 @@ import {
   serializePiPaseoTools,
   startPiPaseoToolBridge,
   type PiPaseoToolBridge,
-  type PiPaseoToolExtensionConfig,
 } from "./host-tools.js";
-import { loadPiExtensionBridge, type FakePiToolInfo } from "./test-utils/extension-bridge.js";
+import { loadPiExtensionBridge } from "./test-utils/extension-bridge.js";
 
 const bridges: PiPaseoToolBridge[] = [];
 const extraServers: Server[] = [];
-const cleanups: Array<() => void> = [];
 
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
@@ -35,9 +33,6 @@ afterEach(async () => {
         }),
     ),
   );
-  for (const cleanup of cleanups.splice(0)) {
-    cleanup();
-  }
 });
 
 function createTool(
@@ -76,21 +71,6 @@ function createCatalog(
       return tool.handler(input, context ?? {});
     },
   };
-}
-
-async function loadExtensionBridge(
-  config: PiPaseoToolExtensionConfig,
-  options?: {
-    existingTools?: readonly FakePiToolInfo[];
-    initialActiveTools?: readonly string[];
-    restoredActiveToolsBeforeSessionStart?: readonly string[];
-    omitToolApi?: boolean;
-    omitRegisterTool?: boolean;
-  },
-) {
-  const loaded = await loadPiExtensionBridge(config, options);
-  cleanups.push(loaded.cleanup);
-  return loaded;
 }
 
 describe("serializePiPaseoTools", () => {
@@ -385,7 +365,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [
         { name: "tool_search", reachesTools: () => "all" },
         { name: "codemode", reachesTools: () => [] },
@@ -423,7 +403,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "codemode", reachesTools: () => [] }],
     });
 
@@ -446,7 +426,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "tool_search" }, { name: "codemode" }],
     });
 
@@ -475,7 +455,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig, {
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "tool_search", reachesTools: () => "all" }],
       initialActiveTools: ["read", "bash"],
     });
@@ -485,7 +465,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     expect(speakTool?.namespace).toBeUndefined();
 
     // Simulate Pi restoring a branch where `speak` had been removed earlier, so it isn't active.
-    const piRestoredWithoutSpeak = await loadExtensionBridge(bridge!.extensionConfig, {
+    const piRestoredWithoutSpeak = await loadPiExtensionBridge(bridge!.extensionConfig, {
       existingTools: [{ name: "tool_search", reachesTools: () => "all" }],
       restoredActiveToolsBeforeSessionStart: ["read", "bash"],
     });
@@ -504,11 +484,11 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     bridges.push(bridge!);
 
-    const noToolApi = await loadExtensionBridge(bridge!.extensionConfig, { omitToolApi: true });
+    const noToolApi = await loadPiExtensionBridge(bridge!.extensionConfig, { omitToolApi: true });
     expect(noToolApi.registeredTools).toHaveLength(1);
     await expect(noToolApi.emit("session_start")).resolves.toBeUndefined();
 
-    const noRegister = await loadExtensionBridge(bridge!.extensionConfig, {
+    const noRegister = await loadPiExtensionBridge(bridge!.extensionConfig, {
       omitRegisterTool: true,
     });
     expect(noRegister.registeredTools).toHaveLength(0);
@@ -530,7 +510,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
       throw new Error("Expected TCP server address");
     }
 
-    const ext = await loadExtensionBridge({
+    const ext = await loadPiExtensionBridge({
       baseUrl: `http://127.0.0.1:${address.port}`,
       token: "test-token",
       namespace: { ...PI_PASEO_TOOL_NAMESPACE },
@@ -597,14 +577,23 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
             },
           }),
         }),
+        createTool({
+          name: "other_image_tool",
+          outputSchema: { ok: z.boolean() },
+          handler: async () => ({
+            content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+            structuredContent: { ok: true },
+          }),
+        }),
       ]),
       logger: createTestLogger(),
     });
     bridges.push(bridge!);
 
-    const ext = await loadExtensionBridge(bridge!.extensionConfig);
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
     const archiveTool = ext.registeredTools.find((tool) => tool.name === "archive_workspace")!;
     const screenshotTool = ext.registeredTools.find((tool) => tool.name === "browser_screenshot")!;
+    const otherImageTool = ext.registeredTools.find((tool) => tool.name === "other_image_tool")!;
 
     expect(archiveTool.outputSchema).toMatchObject({
       type: "object",
@@ -623,6 +612,9 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
           },
         },
       },
+    });
+    expect(otherImageTool.outputSchema).not.toMatchObject({
+      properties: { image: expect.anything() },
     });
 
     const archiveResult = await archiveTool.execute("call-err", {});
@@ -646,5 +638,8 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
         image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
       },
     });
+
+    const otherImageResult = await otherImageTool.execute("call-other", {});
+    expect(otherImageResult.structuredContent).toEqual({ ok: true });
   });
 });

@@ -6,6 +6,7 @@ import {
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
 import {
   BrowserHostTargetSchema,
+  BrowserToolsErrorSchema,
   type BrowserHostTarget,
   type BrowserToolsResponsePayload,
 } from "./errors.js";
@@ -78,14 +79,7 @@ const BrowserListHostsOutputSchema = {
 const BrowserToolOutputSchema = {
   ok: z.boolean(),
   result: z.unknown().optional(),
-  error: z
-    .object({
-      code: z.string(),
-      message: z.string(),
-      retryable: z.boolean(),
-      browserHosts: z.array(BrowserHostTargetSchema).optional(),
-    })
-    .optional(),
+  error: BrowserToolsErrorSchema.optional(),
   dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
   context: z
     .object({

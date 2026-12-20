@@ -7,7 +7,7 @@ import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
 import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
-import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
+import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { BrowserToolsBroker } from "../../../browser-tools/broker.js";
 import type { AttachedAgentTool } from "../../../plugins/agent-tools.js";
@@ -140,8 +140,16 @@ beforeAll(async () => {
   const pkgRoot = resolvePiCodingAgentPackageRoot();
   if (!pkgRoot) return;
   const executePath = path.join(pkgRoot, "dist", "extensions", "codemode", "execute.js");
-  if (!existsSync(executePath)) return;
-  piCodemode = (await import(pathToFileURL(executePath).href)) as PiCodemodeExecuteModule;
+  if (!existsSync(executePath)) {
+    throw new Error(
+      `Installed @earendil-works/pi-coding-agent package at ${pkgRoot} is missing ${executePath}`,
+    );
+  }
+  const mod = (await import(pathToFileURL(executePath).href)) as Partial<PiCodemodeExecuteModule>;
+  if (typeof mod.executeCodemode !== "function") {
+    throw new Error(`Expected executeCodemode export in ${executePath}`);
+  }
+  piCodemode = { executeCodemode: mod.executeCodemode };
 });
 
 beforeEach((context) => {
@@ -159,7 +167,6 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
   test("returns native structured objects for built-ins, browser_*, and structured plugins, strings for text plugins, and rejects on isError: true", async () => {
     const logger = createTestLogger();
     const stateDir = createTempDirSync("paseo-pi-codemode-state-");
-    cleanups.push(() => removeTempDirSync(stateDir));
     const repoCwd = path.join(stateDir, "repo");
 
     const pluginTools: AttachedAgentTool[] = [
@@ -352,7 +359,6 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
       existingTools: [{ name: "codemode", reachesTools: () => [] }],
       initialActiveTools: ["read", "bash", "codemode"],
     });
-    cleanups.push(ext.cleanup);
     await ext.emit("session_start");
 
     const byName = new Map(ext.registeredTools.map((tool) => [tool.name, tool]));
