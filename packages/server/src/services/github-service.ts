@@ -4,7 +4,6 @@ import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
   describeGitHubChangeRequest,
   githubChangeRequestHost,
-  githubCheckRunRecency,
   readGitHubChangeRequests,
   resolveGitHubChangeRequest,
 } from "./github-change-requests.js";
@@ -237,13 +236,13 @@ const PullRequestStatusContextNodeSchema = z.object({
   createdAt: z.string().nullable().optional(),
 });
 
-const PullRequestStatusCheckRollupNodeSchema = z.discriminatedUnion("__typename", [
+export const PullRequestStatusCheckRollupNodeSchema = z.discriminatedUnion("__typename", [
   PullRequestCheckRunNodeSchema,
   PullRequestStatusContextNodeSchema,
 ]);
 
-const PullRequestStatusCheckRollupArraySchema = z.array(z.unknown());
-const LegacyPullRequestStatusCheckRollupSchema = z.object({
+export const PullRequestStatusCheckRollupArraySchema = z.array(z.unknown());
+export const LegacyPullRequestStatusCheckRollupSchema = z.object({
   contexts: z.array(z.unknown()),
 });
 
@@ -300,7 +299,7 @@ const GitHubActionsJobsSchema = z.object({
   jobs: z.array(GitHubActionsJobSchema).catch([]),
 });
 
-const PullRequestReviewDecisionSchema = z
+export const PullRequestReviewDecisionSchema = z
   .enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"])
   .nullable()
   .catch(null);
@@ -683,7 +682,7 @@ const BatchPollPrNodeSchema = z.object({
   isInMergeQueue: z.boolean().optional().catch(false),
 });
 
-const BatchPollRepositorySchema = GitHubDefaultBranchSchema.extend({
+export const BatchPollRepositorySchema = GitHubDefaultBranchSchema.extend({
   owner: z.object({ login: z.string().optional() }).nullable().optional().catch(null),
   isFork: z.boolean().optional().catch(false),
   parent: z
@@ -725,7 +724,7 @@ const BatchChecksCommitSchema = z.object({
   }),
 });
 
-const BatchChecksRepositorySchema = z.object({
+export const BatchChecksRepositorySchema = z.object({
   pullRequest: z
     .object({
       commits: z.object({ nodes: z.array(BatchChecksCommitSchema) }),
@@ -737,7 +736,7 @@ const BatchChecksRepositorySchema = z.object({
 // checkSuite.workflowRun.workflow.name; the gh CLI flattens it to workflowName.
 // Batch results are remapped to the CLI shape so parseStatusCheckRollup stays
 // the single rollup parser for both paths.
-const BatchCheckRunContextSchema = z.object({
+export const BatchCheckRunContextSchema = z.object({
   __typename: z.literal("CheckRun"),
   databaseId: z.number().nullable().optional(),
   name: z.string(),
@@ -762,6 +761,7 @@ const BatchCheckRunContextSchema = z.object({
 
 type BatchPollPrNode = z.infer<typeof BatchPollPrNodeSchema>;
 type BatchPollRepository = z.infer<typeof BatchPollRepositorySchema>;
+type BatchChecksRepository = z.infer<typeof BatchChecksRepositorySchema>;
 
 function isUnsupportedMergeQueueField(error: unknown): boolean {
   return (
@@ -918,18 +918,382 @@ ${aliases.join("\n")}
 }`;
 }
 
-function toBatchStatusCheckRollupNode(node: unknown): unknown {
-  const parsed = BatchCheckRunContextSchema.safeParse(node);
-  if (!parsed.success) {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isNullableOptionalString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isNullableOptionalNumber(value: unknown): value is number | null | undefined {
+  return value === undefined || value === null || isFiniteNumber(value);
+}
+
+function parseGitHubDefaultBranch(
+  value: unknown,
+): z.infer<typeof GitHubDefaultBranchSchema> | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  const ref = value.defaultBranchRef;
+  if (ref === undefined) {
+    return "defaultBranchRef" in value ? { defaultBranchRef: undefined } : {};
+  }
+  if (ref === null) {
+    return { defaultBranchRef: null };
+  }
+  if (!isPlainObject(ref) || typeof ref.name !== "string") {
+    return null;
+  }
+  return { defaultBranchRef: { name: ref.name } };
+}
+
+function copyOptionalBooleanCatchFalse<K extends string>(
+  target: Partial<Record<K, boolean | undefined>>,
+  source: Record<string, unknown>,
+  key: K,
+): void {
+  const value = source[key];
+  if (value === undefined) {
+    if (key in source) {
+      target[key] = undefined;
+    }
+  } else {
+    target[key] = typeof value === "boolean" ? value : false;
+  }
+}
+
+function copyOptionalNullableStringCatchNull<K extends string>(
+  target: Partial<Record<K, string | null | undefined>>,
+  source: Record<string, unknown>,
+  key: K,
+): void {
+  const value = source[key];
+  if (value === undefined) {
+    if (key in source) {
+      target[key] = undefined;
+    }
+  } else {
+    target[key] = value === null || typeof value === "string" ? value : null;
+  }
+}
+
+function copyOptionalPresent<T extends Record<string, unknown>>(
+  target: T,
+  source: Record<string, unknown>,
+  key: keyof T & string,
+  value: T[keyof T & string],
+): void {
+  if (value !== undefined || key in source) {
+    target[key] = value;
+  }
+}
+
+function parseHeadRepositoryOwner(
+  value: unknown,
+): { ok: true; value: BatchPollPrNode["headRepositoryOwner"] } | { ok: false } {
+  if (value === undefined || value === null) {
+    return { ok: true, value };
+  }
+  if (!isPlainObject(value)) {
+    return { ok: false };
+  }
+  const login = value.login;
+  if (login !== undefined && typeof login !== "string") {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    value: login !== undefined || "login" in value ? { login } : {},
+  };
+}
+
+function parseGitHubAutoMergeRequest(value: unknown): z.infer<typeof GitHubAutoMergeRequestSchema> {
+  if (value === null || !isPlainObject(value)) {
+    return null;
+  }
+  const result: {
+    enabledAt?: string | null;
+    mergeMethod?: string | null;
+    enabledBy?: { login?: string | null } | null;
+  } = {};
+  copyOptionalNullableStringCatchNull(result, value, "enabledAt");
+  copyOptionalNullableStringCatchNull(result, value, "mergeMethod");
+  if (value.enabledBy === undefined) {
+    if ("enabledBy" in value) {
+      result.enabledBy = undefined;
+    }
+  } else if (value.enabledBy === null || !isPlainObject(value.enabledBy)) {
+    result.enabledBy = null;
+  } else {
+    const enabledBy: { login?: string | null } = {};
+    copyOptionalNullableStringCatchNull(enabledBy, value.enabledBy, "login");
+    result.enabledBy = enabledBy;
+  }
+  return result;
+}
+
+function parseBatchPollPrNode(value: unknown): BatchPollPrNode | null {
+  if (!isPlainObject(value) || !isFiniteNumber(value.number)) {
+    return null;
+  }
+  if (
+    (value.updatedAt !== undefined && typeof value.updatedAt !== "string") ||
+    !isNullableOptionalString(value.mergedAt)
+  ) {
+    return null;
+  }
+  const headOwner = parseHeadRepositoryOwner(value.headRepositoryOwner);
+  if (!headOwner.ok) {
+    return null;
+  }
+
+  const mergeable =
+    value.mergeable === "MERGEABLE" ||
+    value.mergeable === "CONFLICTING" ||
+    value.mergeable === "UNKNOWN"
+      ? value.mergeable
+      : "UNKNOWN";
+
+  const result: BatchPollPrNode = {
+    number: value.number,
+    url: typeof value.url === "string" ? value.url : "",
+    title: typeof value.title === "string" ? value.title : "",
+    state: typeof value.state === "string" ? value.state : "",
+    baseRefName: typeof value.baseRefName === "string" ? value.baseRefName : "",
+    headRefName: typeof value.headRefName === "string" ? value.headRefName : "",
+    headRefOid: typeof value.headRefOid === "string" ? value.headRefOid : "",
+    mergeable,
+  };
+
+  copyOptionalBooleanCatchFalse(result, value, "isDraft");
+  copyOptionalPresent(result, value, "updatedAt", value.updatedAt);
+  copyOptionalPresent(result, value, "mergedAt", value.mergedAt);
+  copyOptionalPresent(result, value, "reviewDecision", value.reviewDecision);
+  copyOptionalPresent(result, value, "headRepositoryOwner", headOwner.value);
+  copyOptionalNullableStringCatchNull(result, value, "mergeStateStatus");
+  if (value.autoMergeRequest === undefined) {
+    if ("autoMergeRequest" in value) {
+      result.autoMergeRequest = undefined;
+    }
+  } else {
+    result.autoMergeRequest = parseGitHubAutoMergeRequest(value.autoMergeRequest);
+  }
+  copyOptionalBooleanCatchFalse(result, value, "viewerCanEnableAutoMerge");
+  copyOptionalBooleanCatchFalse(result, value, "viewerCanDisableAutoMerge");
+  copyOptionalBooleanCatchFalse(result, value, "viewerCanMergeAsAdmin");
+  copyOptionalBooleanCatchFalse(result, value, "viewerCanUpdateBranch");
+  copyOptionalBooleanCatchFalse(result, value, "isMergeQueueEnabled");
+  copyOptionalBooleanCatchFalse(result, value, "isInMergeQueue");
+  return result;
+}
+
+function parseBatchPollOwner(value: unknown): BatchPollRepository["owner"] {
+  if (value === null || !isPlainObject(value)) {
+    return null;
+  }
+  if (value.login !== undefined && typeof value.login !== "string") {
+    return null;
+  }
+  return value.login !== undefined || "login" in value ? { login: value.login } : {};
+}
+
+function parseBatchPollParent(value: unknown): BatchPollRepository["parent"] {
+  if (
+    isPlainObject(value) &&
+    typeof value.name === "string" &&
+    isPlainObject(value.owner) &&
+    typeof value.owner.login === "string"
+  ) {
+    return {
+      owner: { login: value.owner.login },
+      name: value.name,
+    };
+  }
+  return null;
+}
+
+export function parseBatchPollRepository(value: unknown): BatchPollRepository | null {
+  const defaultBranch = parseGitHubDefaultBranch(value);
+  if (!defaultBranch || !isPlainObject(value)) {
+    return null;
+  }
+
+  const pullRequests = value.pullRequests;
+  if (!isPlainObject(pullRequests) || !Array.isArray(pullRequests.nodes)) {
+    return null;
+  }
+  const parsedNodes: BatchPollPrNode[] = [];
+  for (let i = 0; i < pullRequests.nodes.length; i++) {
+    const parsedNode = parseBatchPollPrNode(pullRequests.nodes[i]);
+    if (!parsedNode) {
+      return null;
+    }
+    parsedNodes.push(parsedNode);
+  }
+
+  const result: BatchPollRepository = {
+    ...defaultBranch,
+    pullRequests: { nodes: parsedNodes },
+  };
+  if (value.owner === undefined) {
+    if ("owner" in value) {
+      result.owner = undefined;
+    }
+  } else {
+    result.owner = parseBatchPollOwner(value.owner);
+  }
+  copyOptionalBooleanCatchFalse(result, value, "isFork");
+  if (value.parent === undefined) {
+    if ("parent" in value) {
+      result.parent = undefined;
+    }
+  } else {
+    result.parent = parseBatchPollParent(value.parent);
+  }
+  copyOptionalBooleanCatchFalse(result, value, "autoMergeAllowed");
+  copyOptionalBooleanCatchFalse(result, value, "mergeCommitAllowed");
+  copyOptionalBooleanCatchFalse(result, value, "squashMergeAllowed");
+  copyOptionalBooleanCatchFalse(result, value, "rebaseMergeAllowed");
+  copyOptionalNullableStringCatchNull(result, value, "viewerDefaultMergeMethod");
+  return result;
+}
+
+export function parseBatchChecksRepository(value: unknown): BatchChecksRepository | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  const pullRequest = value.pullRequest;
+  if (pullRequest === null) {
+    return { pullRequest: null };
+  }
+  if (!isPlainObject(pullRequest)) {
+    return null;
+  }
+  const commits = pullRequest.commits;
+  if (!isPlainObject(commits) || !Array.isArray(commits.nodes)) {
+    return null;
+  }
+  const parsedCommits: NonNullable<BatchChecksRepository["pullRequest"]>["commits"]["nodes"] = [];
+  for (let i = 0; i < commits.nodes.length; i++) {
+    const entry = commits.nodes[i];
+    if (!isPlainObject(entry) || !isPlainObject(entry.commit)) {
+      return null;
+    }
+    const rollup = entry.commit.statusCheckRollup;
+    if (rollup === undefined) {
+      parsedCommits.push({
+        commit: "statusCheckRollup" in entry.commit ? { statusCheckRollup: undefined } : {},
+      });
+    } else if (rollup === null) {
+      parsedCommits.push({
+        commit: { statusCheckRollup: null },
+      });
+    } else {
+      if (
+        !isPlainObject(rollup) ||
+        !isPlainObject(rollup.contexts) ||
+        !Array.isArray(rollup.contexts.nodes)
+      ) {
+        return null;
+      }
+      parsedCommits.push({
+        commit: {
+          statusCheckRollup: {
+            contexts: { nodes: rollup.contexts.nodes.slice() },
+          },
+        },
+      });
+    }
+  }
+  return {
+    pullRequest: {
+      commits: {
+        nodes: parsedCommits,
+      },
+    },
+  };
+}
+
+function parseBatchCheckSuite(
+  checkSuite: unknown,
+): { workflowName: string | null; workflowRunDatabaseId: number | null } | null {
+  if (checkSuite === undefined || checkSuite === null) {
+    return { workflowName: null, workflowRunDatabaseId: null };
+  }
+  if (!isPlainObject(checkSuite)) {
+    return null;
+  }
+  const workflowRun = checkSuite.workflowRun;
+  if (workflowRun === undefined || workflowRun === null) {
+    return { workflowName: null, workflowRunDatabaseId: null };
+  }
+  if (!isPlainObject(workflowRun)) {
+    return null;
+  }
+  const runDbId = workflowRun.databaseId;
+  if (!isNullableOptionalNumber(runDbId)) {
+    return null;
+  }
+  const workflow = workflowRun.workflow;
+  let workflowName: string | null = null;
+  if (workflow !== undefined && workflow !== null) {
+    if (!isPlainObject(workflow) || !isNullableOptionalString(workflow.name)) {
+      return null;
+    }
+    workflowName = workflow.name ?? null;
+  }
+  return {
+    workflowName,
+    workflowRunDatabaseId: runDbId ?? null,
+  };
+}
+
+function hasValidBatchCheckRunFields(node: Record<string, unknown>): boolean {
+  return (
+    isNullableOptionalNumber(node.databaseId) &&
+    isNullableOptionalString(node.status) &&
+    isNullableOptionalString(node.conclusion) &&
+    isNullableOptionalString(node.detailsUrl) &&
+    isNullableOptionalString(node.startedAt) &&
+    isNullableOptionalString(node.completedAt)
+  );
+}
+
+export function toBatchStatusCheckRollupNode(node: unknown): unknown {
+  if (!isPlainObject(node)) {
+    return node;
+  }
+  if (node.__typename !== "CheckRun" || typeof node.name !== "string") {
     // StatusContext nodes already match the CLI rollup shape.
     return node;
   }
-  const { checkSuite, ...rest } = parsed.data;
-  return {
-    ...rest,
-    workflowName: checkSuite?.workflowRun?.workflow?.name ?? null,
-    checkSuite: { workflowRun: { databaseId: checkSuite?.workflowRun?.databaseId ?? null } },
+  if (!hasValidBatchCheckRunFields(node)) {
+    return node;
+  }
+  const suite = parseBatchCheckSuite(node.checkSuite);
+  if (!suite) {
+    return node;
+  }
+
+  const result: Record<string, unknown> = {
+    __typename: "CheckRun",
   };
+  copyOptionalPresent(result, node, "databaseId", node.databaseId);
+  result.name = node.name;
+  copyOptionalPresent(result, node, "status", node.status);
+  copyOptionalPresent(result, node, "conclusion", node.conclusion);
+  copyOptionalPresent(result, node, "detailsUrl", node.detailsUrl);
+  copyOptionalPresent(result, node, "startedAt", node.startedAt);
+  copyOptionalPresent(result, node, "completedAt", node.completedAt);
+  result.workflowName = suite.workflowName;
+  result.checkSuite = { workflowRun: { databaseId: suite.workflowRunDatabaseId } };
+  return result;
 }
 
 function extractGraphqlBatchAliases(body: unknown): Record<string, unknown> | null {
@@ -1085,8 +1449,6 @@ interface CreateGitHubServiceOptions {
   metadataReader?: GitMetadataReader;
 }
 
-type PullRequestCheckRunNode = z.infer<typeof PullRequestCheckRunNodeSchema>;
-type PullRequestStatusContextNode = z.infer<typeof PullRequestStatusContextNodeSchema>;
 type CurrentPullRequestStatusItem = z.infer<typeof CurrentPullRequestStatusSchema>;
 type GitHubPullRequestFactsGraphql = z.infer<typeof GitHubPullRequestFactsGraphqlSchema>;
 type GitHubPullRequestFactsRepository = NonNullable<
@@ -2331,8 +2693,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     };
     for (const [index, entry] of input.entries.entries()) {
       const aliasValue = input.aliases[batchAlias(index)];
-      const repository = aliasValue ? BatchPollRepositorySchema.safeParse(aliasValue) : null;
-      if (!repository?.success) {
+      const repository = aliasValue ? parseBatchPollRepository(aliasValue) : null;
+      if (!repository) {
         updatePollTargetAfterError(
           entry.target,
           new GitHubCommandError({
@@ -2344,45 +2706,40 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         );
         continue;
       }
-      if (repository.data.isFork && repository.data.parent) {
-        const forkOwner = repository.data.owner?.login ?? entry.owner;
+      if (repository.isFork && repository.parent) {
+        const forkOwner = repository.owner?.login ?? entry.owner;
         pollRepositoryRedirects.set(batchRepositoryRedirectKey(entry), {
-          owner: repository.data.parent.owner.login,
-          name: repository.data.parent.name,
+          owner: repository.parent.owner.login,
+          name: repository.parent.name,
           headRepositoryOwner: forkOwner,
         });
         distribution.redirected.push(entry);
         continue;
       }
-      const node = selectBatchPollNode(entry, repository.data);
+      const node = selectBatchPollNode(entry, repository);
       if (!node) {
         // Legacy fallback covers the two ways "no match" can be wrong: a fork
         // whose PR lives in the parent repository, and a full candidate page —
         // ten newer same-named fork PRs can crowd the checkout's own PR out of
         // the first:N window, so absence is only conclusive on a partial page.
-        if (
-          repository.data.isFork ||
-          repository.data.pullRequests.nodes.length >= BATCH_PR_CANDIDATE_LIMIT
-        ) {
+        if (repository.isFork || repository.pullRequests.nodes.length >= BATCH_PR_CANDIDATE_LIMIT) {
           distribution.legacyFallback.push(entry.target);
         } else {
           finalizeBatchPollTarget({
             entry,
             node: null,
-            repository: repository.data,
+            repository,
             rollup: null,
             startedAt: input.startedAt,
           });
         }
         continue;
       }
-      if (
-        isTerminalOnDefaultBranch(entry, node, repository.data, input.aliases[`origin${index}`])
-      ) {
+      if (isTerminalOnDefaultBranch(entry, node, repository, input.aliases[`origin${index}`])) {
         finalizeBatchPollTarget({
           entry,
           node: null,
-          repository: repository.data,
+          repository,
           rollup: null,
           startedAt: input.startedAt,
         });
@@ -2397,7 +2754,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         finalizeBatchPollTarget({
           entry,
           node,
-          repository: repository.data,
+          repository,
           rollup: cachedRollup.rollup,
           startedAt: input.startedAt,
         });
@@ -2405,7 +2762,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         distribution.pendingChecks.push({
           entry,
           node,
-          repository: repository.data,
+          repository,
           cacheKey: frozenKey,
         });
       }
@@ -2425,7 +2782,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     const origin =
       entry.owner === entry.originOwner && entry.name === entry.originName
         ? repository
-        : GitHubDefaultBranchSchema.safeParse(originAlias).data;
+        : parseGitHubDefaultBranch(originAlias);
     return isOnDefaultBranch(entry.target, origin?.defaultBranchRef?.name);
   }
 
@@ -2519,8 +2876,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
 
     for (const [index, item] of pending.entries()) {
       const aliasValue = aliasData[batchAlias(index)];
-      const parsed = aliasValue ? BatchChecksRepositorySchema.safeParse(aliasValue) : null;
-      if (!parsed?.success || !parsed.data.pullRequest) {
+      const parsed = aliasValue ? parseBatchChecksRepository(aliasValue) : null;
+      if (!parsed?.pullRequest) {
         updatePollTargetAfterError(
           item.entry.target,
           new GitHubCommandError({
@@ -2533,7 +2890,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         continue;
       }
       const contexts =
-        parsed.data.pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+        parsed.pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
       finalizeBatchPullRequestChecks(item, contexts, startedAt);
     }
   }
@@ -3687,6 +4044,16 @@ function stableStringify(value: unknown): string {
   return JSON.stringify(sortJsonValue(value));
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
+}
+
 function sortJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(sortJsonValue);
@@ -3694,10 +4061,12 @@ function sortJsonValue(value: unknown): unknown {
   if (!value || typeof value !== "object") {
     return value;
   }
-  const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort(compareCodeUnits);
   const sorted: Record<string, unknown> = {};
-  for (const [key, entryValue] of entries) {
-    sorted[key] = sortJsonValue(entryValue);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    sorted[key] = sortJsonValue(record[key]);
   }
   return sorted;
 }
@@ -4899,63 +5268,164 @@ function parseGitHubPullRequestRepo(url: string): { owner: string; name: string 
 }
 
 export function parseStatusCheckRollup(value: unknown, nowMs = Date.now()): PullRequestCheck[] {
-  const directContexts = PullRequestStatusCheckRollupArraySchema.safeParse(value);
-  if (!directContexts.success) {
-    const legacyContexts = LegacyPullRequestStatusCheckRollupSchema.safeParse(value);
-    if (!legacyContexts.success) {
-      return [];
-    }
-    return parseStatusCheckRollup(legacyContexts.data.contexts, nowMs);
+  let contexts: unknown[];
+  if (Array.isArray(value)) {
+    contexts = value;
+  } else if (isPlainObject(value) && Array.isArray(value.contexts)) {
+    contexts = value.contexts;
+  } else {
+    return [];
   }
 
-  const dedupedChecks = new Map<string, PullRequestCheck & { recency: number }>();
-  for (const entry of directContexts.data) {
-    const parsed = PullRequestStatusCheckRollupNodeSchema.safeParse(entry);
-    if (!parsed.success) {
+  const dedupedChecks = new Map<string, { check: PullRequestCheck; recency: number }>();
+  for (let i = 0; i < contexts.length; i++) {
+    const entry = contexts[i];
+    if (!isPlainObject(entry)) {
       continue;
     }
-    const check = buildPullRequestCheck(parsed.data, nowMs);
-    if (!check) {
+    const typename = entry.__typename;
+    let built: { check: PullRequestCheck; recency: number } | null;
+    if (typename === "CheckRun") {
+      built = parseAndBuildCheckRun(entry, nowMs);
+    } else if (typename === "StatusContext") {
+      built = parseAndBuildStatusContext(entry);
+    } else {
       continue;
     }
-    const existing = dedupedChecks.get(check.name);
-    if (!existing || check.recency > existing.recency) {
-      dedupedChecks.set(check.name, check);
+    if (!built) {
+      continue;
+    }
+    const existing = dedupedChecks.get(built.check.name);
+    if (!existing || built.recency > existing.recency) {
+      dedupedChecks.set(built.check.name, built);
     }
   }
 
-  return Array.from(dedupedChecks.values(), ({ recency: _recency, ...check }) => check);
+  const result: PullRequestCheck[] = [];
+  for (const item of dedupedChecks.values()) {
+    result.push(item.check);
+  }
+  return result;
 }
 
-function buildPullRequestCheck(
-  context: z.infer<typeof PullRequestStatusCheckRollupNodeSchema>,
+function hasValidCheckRunRollupFields(entry: Record<string, unknown>): boolean {
+  return (
+    typeof entry.name === "string" &&
+    isNullableOptionalNumber(entry.databaseId) &&
+    isNullableOptionalString(entry.workflowName) &&
+    isNullableOptionalString(entry.conclusion) &&
+    isNullableOptionalString(entry.status) &&
+    isNullableOptionalString(entry.detailsUrl) &&
+    isNullableOptionalString(entry.startedAt) &&
+    isNullableOptionalString(entry.completedAt)
+  );
+}
+
+/** Returns `null` when `checkSuite` is structurally invalid, `undefined` when absent, or the workflow run ID. */
+function parseCheckSuiteWorkflowRunId(checkSuite: unknown): number | undefined | null {
+  if (checkSuite === undefined || checkSuite === null) {
+    return undefined;
+  }
+  if (!isPlainObject(checkSuite)) {
+    return null;
+  }
+  const workflowRun = checkSuite.workflowRun;
+  if (workflowRun === undefined || workflowRun === null) {
+    return undefined;
+  }
+  if (!isPlainObject(workflowRun)) {
+    return null;
+  }
+  const runDbId = workflowRun.databaseId;
+  if (!isNullableOptionalNumber(runDbId)) {
+    return null;
+  }
+  return typeof runDbId === "number" ? runDbId : undefined;
+}
+
+/**
+ * Validate a CheckRun rollup node structurally and build its PullRequestCheck.
+ * How long the check ran for: a finished run measures to its completion; a run still
+ * going measures to now, so a client can say how long it has been waiting instead of
+ * showing nothing. Raw timestamps never reach the client, so this is where the choice
+ * between the two has to be made.
+ */
+function parseAndBuildCheckRun(
+  entry: Record<string, unknown>,
   nowMs: number,
-): (PullRequestCheck & { recency: number }) | null {
-  if (context.__typename === "CheckRun") {
-    return {
-      name: context.name,
-      status: mapCheckRunStatus(context.status, context.conclusion),
-      url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
-      ...(typeof context.workflowName === "string" && context.workflowName.trim().length > 0
-        ? { workflow: context.workflowName }
-        : {}),
-      ...(typeof context.databaseId === "number" ? { checkRunId: context.databaseId } : {}),
-      ...(typeof context.checkSuite?.workflowRun?.databaseId === "number"
-        ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
-        : {}),
-      ...formatCheckRunDuration(context, nowMs),
-      recency: githubCheckRunRecency(context),
-    };
+): { check: PullRequestCheck; recency: number } | null {
+  if (!hasValidCheckRunRollupFields(entry)) {
+    return null;
   }
-  if (context.__typename === "StatusContext") {
-    return {
-      name: context.context,
-      status: mapStatusContextState(context.state),
-      url: typeof context.targetUrl === "string" ? context.targetUrl : null,
-      recency: getStatusContextRecency(context),
-    };
+  const workflowRunId = parseCheckSuiteWorkflowRunId(entry.checkSuite);
+  if (workflowRunId === null) {
+    return null;
   }
-  return null;
+
+  const name = entry.name as string;
+  const databaseId = entry.databaseId as number | null | undefined;
+  const workflowName = entry.workflowName as string | null | undefined;
+  const detailsUrl = entry.detailsUrl as string | null | undefined;
+  const startedAt = entry.startedAt as string | null | undefined;
+  const completedAt = entry.completedAt as string | null | undefined;
+
+  const check: PullRequestCheck = {
+    name,
+    status: mapCheckRunStatus(entry.status, entry.conclusion),
+    url: typeof detailsUrl === "string" ? detailsUrl : null,
+  };
+  if (typeof workflowName === "string" && workflowName.trim().length > 0) {
+    check.workflow = workflowName;
+  }
+  if (typeof databaseId === "number") {
+    check.checkRunId = databaseId;
+  }
+  if (workflowRunId !== undefined) {
+    check.workflowRunId = workflowRunId;
+  }
+
+  const startedAtMs = startedAt ? parseOptionalTime(startedAt) : 0;
+  let completedAtMs = -1;
+  if (startedAtMs > 0) {
+    completedAtMs = completedAt ? parseOptionalTime(completedAt) : 0;
+    const endedAt = completedAtMs > 0 ? completedAtMs : nowMs;
+    if (endedAt >= startedAtMs) {
+      check.duration = formatDurationSeconds(Math.floor((endedAt - startedAtMs) / 1_000));
+    }
+  }
+
+  let recency: number;
+  if (workflowRunId !== undefined) {
+    recency = workflowRunId;
+  } else if (completedAt !== undefined && completedAt !== null) {
+    recency = completedAtMs >= 0 ? completedAtMs : parseOptionalTime(completedAt);
+  } else {
+    recency = startedAtMs;
+  }
+
+  return { check, recency };
+}
+
+function parseAndBuildStatusContext(
+  entry: Record<string, unknown>,
+): { check: PullRequestCheck; recency: number } | null {
+  const { context, state, targetUrl, createdAt } = entry;
+  if (
+    typeof context !== "string" ||
+    !isNullableOptionalString(state) ||
+    !isNullableOptionalString(targetUrl) ||
+    !isNullableOptionalString(createdAt)
+  ) {
+    return null;
+  }
+  return {
+    check: {
+      name: context,
+      status: mapStatusContextState(state),
+      url: typeof targetUrl === "string" ? targetUrl : null,
+    },
+    recency: parseOptionalTime(createdAt ?? null),
+  };
 }
 
 function mapCheckRunStatus(status: unknown, conclusion: unknown): PullRequestCheckStatus {
@@ -4994,59 +5464,30 @@ function mapStatusContextState(state: unknown): PullRequestCheckStatus {
   }
 }
 
-/**
- * How long the check ran for. A finished run measures to its completion; a run still
- * going measures to now, so a client can say how long it has been waiting instead of
- * showing nothing. Raw timestamps never reach the client, so this is where the choice
- * between the two has to be made.
- */
-function formatCheckRunDuration(
-  context: PullRequestCheckRunNode,
-  nowMs: number,
-): { duration?: string } {
-  const startedAt = parseOptionalTime(context.startedAt ?? null);
-  if (startedAt <= 0) {
-    return {};
-  }
-  const completedAt = parseOptionalTime(context.completedAt ?? null);
-  const endedAt = completedAt > 0 ? completedAt : nowMs;
-  if (endedAt < startedAt) {
-    return {};
-  }
-  const durationSeconds = Math.floor((endedAt - startedAt) / 1_000);
-  return { duration: formatDurationSeconds(durationSeconds) };
-}
-
 function formatDurationSeconds(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3_600);
   const minutes = Math.floor((totalSeconds % 3_600) / 60);
   const seconds = totalSeconds % 60;
-  const parts: string[] = [];
   if (hours > 0) {
-    parts.push(`${hours}h`);
+    if (minutes > 0) {
+      return seconds > 0 ? `${hours}h ${minutes}m ${seconds}s` : `${hours}h ${minutes}m`;
+    }
+    return seconds > 0 ? `${hours}h ${seconds}s` : `${hours}h`;
   }
   if (minutes > 0) {
-    parts.push(`${minutes}m`);
+    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
   }
-  if (seconds > 0 || parts.length === 0) {
-    parts.push(`${seconds}s`);
-  }
-  return parts.join(" ");
-}
-
-function getStatusContextRecency(context: PullRequestStatusContextNode): number {
-  return parseOptionalTime(context.createdAt ?? null);
+  return `${seconds}s`;
 }
 
 function mapReviewDecision(value: unknown): PullRequestReviewDecision {
-  const reviewDecision = PullRequestReviewDecisionSchema.parse(value);
-  if (reviewDecision === "APPROVED") {
+  if (value === "APPROVED") {
     return "approved";
   }
-  if (reviewDecision === "CHANGES_REQUESTED") {
+  if (value === "CHANGES_REQUESTED") {
     return "changes_requested";
   }
-  if (reviewDecision === "REVIEW_REQUIRED") {
+  if (value === "REVIEW_REQUIRED") {
     return "pending";
   }
   return null;

@@ -290,13 +290,115 @@ function getMimeType(filename: string): string {
   }
 }
 
-function matchesPattern(filename: string, pattern: string): boolean {
-  if (pattern.includes("*")) {
-    // Convert glob pattern to regex
-    const regexPattern = pattern.replace(/\./g, "\\.").replace(/\*/g, ".*");
-    return new RegExp(`^${regexPattern}$`).test(filename);
+type CompiledIconPattern =
+  | { readonly kind: "exact"; readonly pattern: string }
+  | {
+      readonly kind: "single-glob";
+      readonly prefix: string;
+      readonly suffix: string;
+      readonly minLen: number;
+    }
+  | { readonly kind: "regex"; readonly regex: RegExp };
+
+const compiledPatternCache = new Map<string, CompiledIconPattern>();
+
+function compileIconPattern(pattern: string): CompiledIconPattern {
+  const cached = compiledPatternCache.get(pattern);
+  if (cached) {
+    return cached;
   }
-  return filename === pattern;
+
+  let compiled: CompiledIconPattern;
+  const starIndex = pattern.indexOf("*");
+  if (starIndex === -1) {
+    compiled = { kind: "exact", pattern };
+  } else if (pattern.indexOf("*", starIndex + 1) === -1) {
+    const prefix = pattern.slice(0, starIndex);
+    const suffix = pattern.slice(starIndex + 1);
+    compiled = {
+      kind: "single-glob",
+      prefix,
+      suffix,
+      minLen: prefix.length + suffix.length,
+    };
+  } else {
+    const regexPattern = pattern.replace(/\./g, "\\.").replace(/\*/g, ".*");
+    compiled = { kind: "regex", regex: new RegExp(`^${regexPattern}$`) };
+  }
+
+  compiledPatternCache.set(pattern, compiled);
+  return compiled;
+}
+
+const COMPILED_ICON_PATTERNS: readonly CompiledIconPattern[] =
+  ICON_PATTERNS.map(compileIconPattern);
+
+function getCompiledPatterns(patterns: readonly string[]): readonly CompiledIconPattern[] {
+  if (patterns === ICON_PATTERNS) {
+    return COMPILED_ICON_PATTERNS;
+  }
+  return patterns.map(compileIconPattern);
+}
+
+function matchesCompiledPattern(filename: string, compiled: CompiledIconPattern): boolean {
+  switch (compiled.kind) {
+    case "exact":
+      return filename === compiled.pattern;
+    case "single-glob":
+      return (
+        filename.length >= compiled.minLen &&
+        filename.startsWith(compiled.prefix) &&
+        filename.endsWith(compiled.suffix)
+      );
+    case "regex":
+      return compiled.regex.test(filename);
+  }
+}
+
+export function matchesPattern(filename: string, pattern: string): boolean {
+  return matchesCompiledPattern(filename, compileIconPattern(pattern));
+}
+
+export function collectIconCandidatePaths(
+  dir: string,
+  entries: readonly string[],
+  patterns: readonly string[] = ICON_PATTERNS,
+): string[] {
+  if (entries.length === 0 || patterns.length === 0) {
+    return [];
+  }
+
+  const compiledPatterns = getCompiledPatterns(patterns);
+  const candidatePaths: string[] = [];
+  let entrySet: Set<string> | null = null;
+
+  for (let pIdx = 0; pIdx < compiledPatterns.length; pIdx++) {
+    const compiled = compiledPatterns[pIdx]!;
+    if (compiled.kind === "exact") {
+      entrySet ??= new Set(entries);
+      if (entrySet.has(compiled.pattern)) {
+        candidatePaths.push(join(dir, compiled.pattern));
+      }
+    } else if (compiled.kind === "single-glob") {
+      const { prefix, suffix, minLen } = compiled;
+      for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+        const entry = entries[eIdx]!;
+        if (entry.length >= minLen && entry.startsWith(prefix) && entry.endsWith(suffix)) {
+          candidatePaths.push(join(dir, entry));
+        }
+      }
+    } else {
+      const { regex } = compiled;
+      for (let eIdx = 0; eIdx < entries.length; eIdx++) {
+        const entry = entries[eIdx]!;
+        if (regex.test(entry)) {
+          candidatePaths.push(join(dir, entry));
+        }
+      }
+    }
+  }
+
+  return candidatePaths;
 }
 
 async function isExistingFile(fullPath: string, daemonState?: DaemonStateGuard): Promise<boolean> {

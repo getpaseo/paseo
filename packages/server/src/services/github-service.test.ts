@@ -4,14 +4,23 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BatchCheckRunContextSchema,
+  BatchChecksRepositorySchema,
+  BatchPollRepositorySchema,
   GitHubAuthenticationError,
   GitHubCliMissingError,
   GitHubCommandError,
   GITHUB_POLL_ALIGNMENT_MS,
+  LegacyPullRequestStatusCheckRollupSchema,
+  PullRequestStatusCheckRollupArraySchema,
+  PullRequestStatusCheckRollupNodeSchema,
   computeGithubNextInterval,
   createGitHubService,
+  parseBatchChecksRepository,
+  parseBatchPollRepository,
   parseStatusCheckRollup,
   probeGitHubHost,
+  toBatchStatusCheckRollupNode,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
   type CurrentPullRequestStatus,
@@ -7160,5 +7169,350 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
         remoteUrl: "https://github.com/fork-b/widgets.git",
       }),
     ).resolves.toBe("upstream-b/widgets");
+  });
+});
+
+describe("zero-Zod structural parser parity", () => {
+  const FIXED_NOW_MS = Date.parse("2026-06-01T12:00:00Z");
+
+  function baselineToBatchNode(node: unknown): unknown {
+    const parsed = BatchCheckRunContextSchema.safeParse(node);
+    if (!parsed.success) {
+      return node;
+    }
+    const { checkSuite, ...rest } = parsed.data;
+    return {
+      ...rest,
+      workflowName: checkSuite?.workflowRun?.workflow?.name ?? null,
+      checkSuite: { workflowRun: { databaseId: checkSuite?.workflowRun?.databaseId ?? null } },
+    };
+  }
+
+  it("matches Zod node filtering for CheckRun, StatusContext, legacy wrapper, and malformed entries", () => {
+    const rawEntries: unknown[] = [
+      {
+        __typename: "CheckRun",
+        databaseId: 101,
+        name: "build",
+        workflowName: "CI",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        detailsUrl: "https://github.com/acme/repo/runs/101",
+        startedAt: "2026-06-01T11:50:00Z",
+        completedAt: "2026-06-01T11:52:00Z",
+        checkSuite: { workflowRun: { databaseId: 500 } },
+      },
+      {
+        __typename: "CheckRun",
+        databaseId: 102,
+        name: "build",
+        workflowName: "CI",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        detailsUrl: "https://github.com/acme/repo/runs/102",
+        startedAt: "2026-06-01T11:55:00Z",
+        completedAt: "2026-06-01T11:57:30Z",
+        checkSuite: { workflowRun: { databaseId: 501 } },
+      },
+      {
+        __typename: "CheckRun",
+        name: "lint",
+        workflowName: "   ",
+        status: "IN_PROGRESS",
+        conclusion: null,
+        detailsUrl: null,
+        startedAt: "2026-06-01T11:58:00Z",
+        completedAt: null,
+        checkSuite: null,
+      },
+      {
+        __typename: "StatusContext",
+        context: "vercel/preview",
+        state: "PENDING",
+        targetUrl: "https://vercel.com/1",
+        createdAt: "2026-06-01T11:50:00Z",
+      },
+      {
+        __typename: "StatusContext",
+        context: "vercel/preview",
+        state: "SUCCESS",
+        targetUrl: "https://vercel.com/2",
+        createdAt: "2026-06-01T11:59:00Z",
+      },
+      {
+        __typename: "StatusContext",
+        context: "deploy/check",
+        state: "ERROR",
+        targetUrl: null,
+        createdAt: null,
+      },
+      // Unknown and malformed nodes that must be skipped
+      null,
+      undefined,
+      42,
+      "CheckRun",
+      [],
+      { __typename: "UnknownType", name: "x" },
+      { __typename: "CheckRun" },
+      { __typename: "CheckRun", name: 123 },
+      { __typename: "CheckRun", name: "bad-id", databaseId: Number.NaN },
+      { __typename: "CheckRun", name: "bad-inf", databaseId: Number.POSITIVE_INFINITY },
+      { __typename: "CheckRun", name: "bad-status", status: 99 },
+      { __typename: "CheckRun", name: "bad-suite", checkSuite: "oops" },
+      { __typename: "CheckRun", name: "bad-run", checkSuite: { workflowRun: [] } },
+      {
+        __typename: "CheckRun",
+        name: "bad-run-id",
+        checkSuite: { workflowRun: { databaseId: "1" } },
+      },
+      { __typename: "StatusContext" },
+      { __typename: "StatusContext", context: 7 },
+      { __typename: "StatusContext", context: "bad-state", state: false },
+      { __typename: "StatusContext", context: "bad-url", targetUrl: 123 },
+      { __typename: "StatusContext", context: "bad-created", createdAt: {} },
+    ];
+
+    const zodValidEntries = PullRequestStatusCheckRollupArraySchema.parse(rawEntries).filter(
+      (entry) => PullRequestStatusCheckRollupNodeSchema.safeParse(entry).success,
+    );
+    expect(zodValidEntries).toHaveLength(6);
+
+    const directResult = parseStatusCheckRollup(rawEntries, FIXED_NOW_MS);
+    const legacyResult = parseStatusCheckRollup({ contexts: rawEntries }, FIXED_NOW_MS);
+    expect(
+      LegacyPullRequestStatusCheckRollupSchema.safeParse({ contexts: rawEntries }).success,
+    ).toBe(true);
+    expect(legacyResult).toEqual(directResult);
+    expect(directResult).toEqual([
+      {
+        name: "build",
+        status: "success",
+        url: "https://github.com/acme/repo/runs/102",
+        workflow: "CI",
+        checkRunId: 102,
+        workflowRunId: 501,
+        duration: "2m 30s",
+      },
+      {
+        name: "lint",
+        status: "pending",
+        url: null,
+        duration: "2m",
+      },
+      {
+        name: "vercel/preview",
+        status: "success",
+        url: "https://vercel.com/2",
+      },
+      {
+        name: "deploy/check",
+        status: "failure",
+        url: null,
+      },
+    ]);
+
+    expect(parseStatusCheckRollup(null, FIXED_NOW_MS)).toEqual([]);
+    expect(parseStatusCheckRollup({ contexts: "not-an-array" }, FIXED_NOW_MS)).toEqual([]);
+    expect(parseStatusCheckRollup("invalid", FIXED_NOW_MS)).toEqual([]);
+  });
+
+  it("matches BatchCheckRunContextSchema in toBatchStatusCheckRollupNode", () => {
+    const cases: unknown[] = [
+      {
+        __typename: "CheckRun",
+        databaseId: 77,
+        name: "unit",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        detailsUrl: "https://github.com/acme/repo/runs/77",
+        startedAt: "2026-06-01T11:00:00Z",
+        completedAt: "2026-06-01T11:01:00Z",
+        checkSuite: {
+          workflowRun: {
+            databaseId: 9001,
+            workflow: { name: "Tests" },
+          },
+        },
+        extraIgnoredField: "should-be-stripped",
+      },
+      {
+        __typename: "CheckRun",
+        name: "minimal",
+        databaseId: undefined,
+        checkSuite: { workflowRun: null },
+      },
+      {
+        __typename: "CheckRun",
+        name: "null-suite",
+        checkSuite: null,
+      },
+      {
+        __typename: "StatusContext",
+        context: "ci/external",
+        state: "SUCCESS",
+        targetUrl: "https://ci.example/1",
+        createdAt: "2026-06-01T11:00:00Z",
+      },
+      {
+        __typename: "CheckRun",
+        name: "bad-workflow",
+        checkSuite: { workflowRun: { workflow: 42 } },
+      },
+      { __typename: "CheckRun", name: "bad-db-id", databaseId: Number.NaN },
+      { __typename: "Unknown", name: "ignored" },
+      null,
+      "primitive",
+    ];
+
+    for (const input of cases) {
+      expect(toBatchStatusCheckRollupNode(input)).toEqual(baselineToBatchNode(input));
+    }
+  });
+
+  it("matches BatchPollRepositorySchema on valid, defaulted, and malformed payloads", () => {
+    const payloads: unknown[] = [
+      {
+        defaultBranchRef: { name: "main" },
+        owner: { login: "acme" },
+        isFork: true,
+        parent: { owner: { login: "upstream" }, name: "repo" },
+        autoMergeAllowed: true,
+        mergeCommitAllowed: true,
+        squashMergeAllowed: false,
+        rebaseMergeAllowed: true,
+        viewerDefaultMergeMethod: "SQUASH",
+        pullRequests: {
+          nodes: [
+            {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              title: "Optimize polling",
+              state: "OPEN",
+              isDraft: false,
+              baseRefName: "main",
+              headRefName: "feat/opt",
+              headRefOid: "abc123",
+              updatedAt: "2026-06-01T11:00:00Z",
+              mergedAt: null,
+              mergeable: "MERGEABLE",
+              reviewDecision: "APPROVED",
+              headRepositoryOwner: { login: "acme" },
+              mergeStateStatus: "CLEAN",
+              autoMergeRequest: {
+                enabledAt: "2026-06-01T10:00:00Z",
+                mergeMethod: "SQUASH",
+                enabledBy: { login: "alice" },
+              },
+              viewerCanEnableAutoMerge: true,
+              viewerCanDisableAutoMerge: false,
+              viewerCanMergeAsAdmin: true,
+              viewerCanUpdateBranch: false,
+              isMergeQueueEnabled: false,
+              isInMergeQueue: false,
+              extraField: "stripped",
+            },
+          ],
+        },
+      },
+      // Catch/default coercion and explicit undefined keys
+      {
+        defaultBranchRef: null,
+        owner: { login: 999 },
+        isFork: "not-a-bool",
+        parent: { owner: { login: 123 }, name: "bad" },
+        autoMergeAllowed: undefined,
+        mergeCommitAllowed: null,
+        viewerDefaultMergeMethod: 42,
+        pullRequests: {
+          nodes: [
+            {
+              number: 7,
+              url: null,
+              title: 123,
+              state: undefined,
+              isDraft: "no",
+              baseRefName: false,
+              headRefName: null,
+              headRefOid: {},
+              mergeable: "INVALID_ENUM",
+              mergeStateStatus: 123,
+              autoMergeRequest: {
+                enabledAt: 123,
+                mergeMethod: undefined,
+                enabledBy: { login: 456 },
+              },
+              viewerCanEnableAutoMerge: "yes",
+              isInMergeQueue: undefined,
+            },
+          ],
+        },
+      },
+      // Malformed payloads that must return null
+      null,
+      [],
+      { defaultBranchRef: { name: 123 }, pullRequests: { nodes: [] } },
+      { pullRequests: { nodes: "not-array" } },
+      { pullRequests: { nodes: [{ number: Number.NaN }] } },
+      { pullRequests: { nodes: [{ number: 1, updatedAt: 123 }] } },
+      { pullRequests: { nodes: [{ number: 1, mergedAt: 123 }] } },
+      { pullRequests: { nodes: [{ number: 1, headRepositoryOwner: { login: 5 } }] } },
+    ];
+
+    for (const payload of payloads) {
+      const expected = BatchPollRepositorySchema.safeParse(payload);
+      const actual = parseBatchPollRepository(payload);
+      if (expected.success) {
+        expect(actual).toStrictEqual(expected.data);
+      } else {
+        expect(actual).toBeNull();
+      }
+    }
+  });
+
+  it("matches BatchChecksRepositorySchema on valid and malformed payloads", () => {
+    const payloads: unknown[] = [
+      {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        { __typename: "CheckRun", name: "test" },
+                        { __typename: "StatusContext", context: "lint" },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+      { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: null } }] } } },
+      { pullRequest: { commits: { nodes: [{ commit: {} }] } } },
+      { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: undefined } }] } } },
+      { pullRequest: null },
+      // Malformed payloads
+      null,
+      {},
+      { pullRequest: { commits: { nodes: "bad" } } },
+      {
+        pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: {} } } }] } },
+      },
+      { pullRequest: { commits: { nodes: [{ commit: null }] } } },
+    ];
+
+    for (const payload of payloads) {
+      const expected = BatchChecksRepositorySchema.safeParse(payload);
+      const actual = parseBatchChecksRepository(payload);
+      if (expected.success) {
+        expect(actual).toStrictEqual(expected.data);
+      } else {
+        expect(actual).toBeNull();
+      }
+    }
   });
 });

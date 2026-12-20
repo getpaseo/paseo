@@ -5,11 +5,13 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import {
+  collectIconCandidatePaths,
   findProjectIcon,
   getProjectIcon,
   ICON_PATTERNS,
   PRIORITY_DIRS,
   IGNORED_DIRS,
+  matchesPattern,
   MONOREPO_PACKAGE_DIRS,
 } from "./project-icon.js";
 
@@ -603,6 +605,203 @@ describe("getProjectIcon", () => {
         data: squarePng.toString("base64"),
         mimeType: "image/png",
       });
+    });
+  });
+});
+
+function baselineMatchesPattern(filename: string, pattern: string): boolean {
+  if (pattern.includes("*")) {
+    const regexPattern = pattern.replace(/\./g, "\\.").replace(/\*/g, ".*");
+    return new RegExp(`^${regexPattern}$`).test(filename);
+  }
+  return filename === pattern;
+}
+
+function baselineCollectIconCandidatePaths(
+  dir: string,
+  entries: readonly string[],
+  patterns: readonly string[] = ICON_PATTERNS,
+): string[] {
+  const candidatePaths: string[] = [];
+  for (const pattern of patterns) {
+    for (const entry of entries) {
+      if (baselineMatchesPattern(entry, pattern)) {
+        candidatePaths.push(join(dir, entry));
+      }
+    }
+  }
+  return candidatePaths;
+}
+
+function buildNoiseEntries(count: number): string[] {
+  const entries: string[] = [];
+  const exts = [".ts", ".tsx", ".js", ".css", ".png", ".svg", ".json", ".md"];
+  for (let i = 0; i < count; i++) {
+    const ext = exts[i % exts.length]!;
+    entries.push(`asset-${String(i).padStart(4, "0")}${ext}`);
+  }
+  return entries;
+}
+
+describe("precompiled pattern matching and candidate collection equivalence", () => {
+  it("matchesPattern is 100% equivalent to baseline across exact, single-glob, and multi-glob patterns", () => {
+    const patterns = [
+      ...ICON_PATTERNS,
+      "a*a",
+      "*",
+      "*.svg",
+      "prefix-*",
+      "*-icon-*.png",
+      "app-*-v*-icon.*.svg",
+    ];
+    const filenames = [
+      "",
+      "a",
+      "aa",
+      "aba",
+      "favicon.svg",
+      "favicon.png",
+      "favicon.png.bak",
+      "my-favicon.png",
+      "favicon-.png",
+      "favicon-32x32.png",
+      "favicon-32x32Xpng",
+      "favicon-dark.svg",
+      "apple-touch-icon.png",
+      "apple-touch-icon-180x180.png",
+      "android-chrome-192x192.png",
+      "mstile-150x150.png",
+      "icon-.png",
+      "icon-192.png",
+      "logo.svg",
+      "logo.png",
+      "favicon.ico",
+      "favico.ico",
+      "prefix-",
+      "prefix-123",
+      "my-icon-large.png",
+      "my-icon-largeXpng",
+      "app-web-v2-icon.dark.svg",
+      "app-web-v2-iconXdarkXsvg",
+    ];
+
+    for (const pattern of patterns) {
+      for (const filename of filenames) {
+        expect(matchesPattern(filename, pattern)).toBe(baselineMatchesPattern(filename, pattern));
+      }
+    }
+  });
+
+  it.each([200, 500, 1000])(
+    "collectIconCandidatePaths matches baseline for %i-entry dirs across exact, wildcard, tie, and miss cases",
+    (noiseCount) => {
+      const dir = "/repo/public";
+      const baseNoise = buildNoiseEntries(noiseCount);
+
+      const cases: Array<{ name: string; entries: string[]; patterns?: readonly string[] }> = [
+        {
+          name: "miss",
+          entries: baseNoise,
+        },
+        {
+          name: "exact early hit",
+          entries: [...baseNoise.slice(0, 100), "favicon.svg", ...baseNoise.slice(100)],
+        },
+        {
+          name: "exact late hit",
+          entries: [...baseNoise, "favico.ico"],
+        },
+        {
+          name: "single wildcard hit",
+          entries: [
+            ...baseNoise.slice(0, 50),
+            "android-chrome-512x512.png",
+            ...baseNoise.slice(50),
+          ],
+        },
+        {
+          name: "priority tie across exact and wildcard patterns",
+          entries: [
+            "favicon.ico",
+            ...baseNoise.slice(0, 40),
+            "mstile-150x150.png",
+            "favicon-96x96.png",
+            ...baseNoise.slice(40, 120),
+            "favicon-32x32.png",
+            "logo.svg",
+            "icon-512.png",
+            "icon-192.png",
+            ...baseNoise.slice(120),
+            "favicon.png",
+            "favicon-16x16.png",
+          ],
+        },
+        {
+          name: "custom multi-star and single-star mixed patterns",
+          entries: [
+            "brand-dark-icon.png",
+            ...baseNoise.slice(0, 60),
+            "app-v1-icon-light.png",
+            "exact-brand.svg",
+            ...baseNoise.slice(60),
+            "app-v2-icon-dark.png",
+          ],
+          patterns: ["exact-brand.svg", "brand-*.png", "app-*-icon-*.png"],
+        },
+      ];
+
+      for (const testCase of cases) {
+        const patterns = testCase.patterns ?? ICON_PATTERNS;
+        const expected = baselineCollectIconCandidatePaths(dir, testCase.entries, patterns);
+        const actual = collectIconCandidatePaths(dir, testCase.entries, patterns);
+        expect(actual, `${testCase.name} (${noiseCount} entries)`).toEqual(expected);
+      }
+    },
+  );
+
+  it("handles empty entries and empty patterns", () => {
+    expect(collectIconCandidatePaths("/repo", [], ICON_PATTERNS)).toEqual([]);
+    expect(collectIconCandidatePaths("/repo", ["favicon.svg"], [])).toEqual([]);
+  });
+
+  describe("findProjectIcon large directory resolution", () => {
+    let tempDir: string;
+
+    beforeEach(() => {
+      tempDir = createTempDir();
+    });
+
+    afterEach(() => {
+      rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it("resolves exact, wildcard, tie-with-directory-skip, and miss in 250-entry directories", async () => {
+      const publicDir = join(tempDir, "public");
+      mkdirSync(publicDir);
+
+      // Populate 250 non-icon files
+      for (let i = 0; i < 250; i++) {
+        writeFileSync(join(publicDir, `chunk-${String(i).padStart(3, "0")}.js`), "x");
+      }
+
+      // Miss case
+      expect(await findProjectIcon(tempDir)).toBeNull();
+
+      // Wildcard hit
+      writeFileSync(join(publicDir, "android-chrome-192x192.png"), "png");
+      expect(await findProjectIcon(tempDir)).toBe(join(publicDir, "android-chrome-192x192.png"));
+
+      // Higher-priority wildcard beats lower-priority wildcard
+      writeFileSync(join(publicDir, "favicon-32x32.png"), "png");
+      expect(await findProjectIcon(tempDir)).toBe(join(publicDir, "favicon-32x32.png"));
+
+      // Tie where highest-priority exact name is a directory (must skip and fall back to next candidate)
+      mkdirSync(join(publicDir, "favicon.svg"));
+      expect(await findProjectIcon(tempDir)).toBe(join(publicDir, "favicon-32x32.png"));
+
+      // Exact match higher than wildcard wins
+      writeFileSync(join(publicDir, "favicon.png"), "png");
+      expect(await findProjectIcon(tempDir)).toBe(join(publicDir, "favicon.png"));
     });
   });
 });

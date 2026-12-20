@@ -567,3 +567,251 @@ test("parallel directory scan enforces maxWatchedDirectories without leaking wat
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("classification queue drains large bursts in exact FIFO order across compactions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-classify-burst-"));
+  const paths = createObserverPaths(process.platform);
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  let active = true;
+  const startedPaths: string[] = [];
+  const createdPaths: string[] = [];
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: (type, path) => {
+        if (type === "create") createdPaths.push(path);
+      },
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_directory, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
+      } as never;
+    },
+    {
+      stat: (async (...args: Parameters<typeof stat>) => {
+        const target = String(args[0]);
+        const options = args[1] as { bigint?: boolean } | undefined;
+        if (target === root) return stat(...args);
+        if (options?.bigint) {
+          return { isDirectory: () => false, dev: 0n, ino: 0n } as Awaited<ReturnType<typeof stat>>;
+        }
+        startedPaths.push(target);
+        await Promise.resolve();
+        return { isDirectory: () => false } as Awaited<ReturnType<typeof stat>>;
+      }) as typeof stat,
+    },
+  );
+  try {
+    await backend.start();
+    const total = 2_500;
+    const expected = Array.from({ length: total }, (_, index) => join(root, `burst-${index}.js`));
+    for (let index = 0; index < total; index += 1) {
+      notifications.emit("change", "rename", `burst-${index}.js`);
+    }
+    expect(backend.getDiagnostics().pendingClassificationCount).toBe(total);
+    await expect.poll(() => backend.getDiagnostics().pendingClassificationCount).toBe(0);
+    expect(startedPaths).toEqual(expected);
+    expect(createdPaths).toEqual(expected);
+  } finally {
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("discardIgnoredClassifications preserves FIFO order and skips consumed head entries after partial drain", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-classify-discard-head-"));
+  const ignored = join(root, "generated");
+  const paths = createObserverPaths(process.platform);
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  let active = true;
+  let ignoreGenerated = false;
+  const startedPaths: string[] = [];
+  const pendingResolvers: Array<() => void> = [];
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: (path) => ignoreGenerated && paths.isInside(ignored, path),
+      isIgnoredRoot: (path) => ignoreGenerated && path === ignored,
+      isPathInside: paths.isInside,
+      queueEvent: () => {},
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_directory, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
+      } as never;
+    },
+    {
+      stat: (async (...args: Parameters<typeof stat>) => {
+        const target = String(args[0]);
+        const options = args[1] as { bigint?: boolean } | undefined;
+        if (target === root) return stat(...args);
+        if (options?.bigint) {
+          return { isDirectory: () => false, dev: 0n, ino: 0n } as Awaited<ReturnType<typeof stat>>;
+        }
+        startedPaths.push(target);
+        await new Promise<void>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+        return { isDirectory: () => false } as Awaited<ReturnType<typeof stat>>;
+      }) as typeof stat,
+    },
+  );
+  const flushNext = async (count: number) => {
+    let remaining = count;
+    while (remaining > 0) {
+      const batch = Math.min(remaining, pendingResolvers.length);
+      if (batch === 0) break;
+      for (let i = 0; i < batch; i += 1) {
+        pendingResolvers.shift()?.();
+      }
+      remaining -= batch;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
+  try {
+    await backend.start();
+    // 32 in-flight + 40 queued prefix + 200 interleaved (100 ignored, 100 kept).
+    for (let i = 0; i < 72; i += 1) {
+      notifications.emit("change", "rename", `prefix-${i}.js`);
+    }
+    for (let i = 0; i < 100; i += 1) {
+      notifications.emit("change", "rename", `generated/ignored-${i}.js`);
+      notifications.emit("change", "rename", `kept-${i}.js`);
+    }
+    // Drain 40 items so classificationQueueHead advances to 40 (< 64 compaction threshold).
+    await flushNext(40);
+    expect(startedPaths).toHaveLength(72);
+    expect(backend.getDiagnostics().pendingClassificationCount).toBe(232);
+
+    ignoreGenerated = true;
+    const updatePromise = backend.updateIgnore();
+    // Release the 32 in-flight prefix items so updateIgnore's Promise.allSettled(inFlight) settles.
+    await flushNext(32);
+    await updatePromise;
+
+    // Drain all remaining kept items.
+    while (pendingResolvers.length > 0 || backend.getDiagnostics().pendingClassificationCount > 0) {
+      await flushNext(pendingResolvers.length || 32);
+    }
+
+    const expected = [
+      ...Array.from({ length: 72 }, (_, i) => join(root, `prefix-${i}.js`)),
+      ...Array.from({ length: 100 }, (_, i) => join(root, `kept-${i}.js`)),
+    ];
+    expect(startedPaths).toEqual(expected);
+    expect(backend.getDiagnostics().pendingClassificationCount).toBe(0);
+  } finally {
+    active = false;
+    while (pendingResolvers.length > 0) pendingResolvers.shift()?.();
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("linux classification queue enforces exact MAX_QUEUED_CLASSIFICATIONS boundary after partial drain", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-classify-boundary-"));
+  const paths = createObserverPaths(process.platform);
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  let active = true;
+  let failure: Error | null = null;
+  const pendingResolvers: Array<() => void> = [];
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: () => {},
+      fail: (error) => {
+        active = false;
+        failure = error;
+      },
+    },
+    paths,
+    (_directory, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
+      } as never;
+    },
+    {
+      stat: (async (...args: Parameters<typeof stat>) => {
+        const target = String(args[0]);
+        const options = args[1] as { bigint?: boolean } | undefined;
+        if (target === root) return stat(...args);
+        if (options?.bigint) {
+          return { isDirectory: () => false, dev: 0n, ino: 0n } as Awaited<ReturnType<typeof stat>>;
+        }
+        await new Promise<void>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+        return { isDirectory: () => false } as Awaited<ReturnType<typeof stat>>;
+      }) as typeof stat,
+    },
+  );
+  try {
+    await backend.start();
+    // 32 in-flight + 50 queued.
+    for (let i = 0; i < 82; i += 1) {
+      notifications.emit("change", "rename", `warmup-${i}.js`);
+    }
+    // Drain 40 (32 + 8) so head = 40 (< 64 compaction threshold), leaving 32 in-flight and 10 queued.
+    for (let i = 0; i < 32; i += 1) {
+      pendingResolvers.shift()?.();
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 8; i += 1) {
+      pendingResolvers.shift()?.();
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(backend.getDiagnostics().pendingClassificationCount).toBe(42);
+
+    // Fill to the exact cap of 16,384 queued items (raw array length is 16,424 with head = 40).
+    for (let i = 0; i < 16_384 - 10; i += 1) {
+      notifications.emit("change", "rename", `fill-${i}.js`);
+    }
+    expect(active).toBe(true);
+    expect(failure).toBeNull();
+    expect(backend.getDiagnostics().pendingClassificationCount).toBe(16_384 + 32);
+
+    // One more item crosses MAX_QUEUED_CLASSIFICATIONS and must fail loudly.
+    notifications.emit("change", "rename", "overflow.js");
+    expect(active).toBe(false);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as unknown as Error).message).toMatch(/exceeded 16384 queued classifications/);
+  } finally {
+    active = false;
+    while (pendingResolvers.length > 0) pendingResolvers.shift()?.();
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

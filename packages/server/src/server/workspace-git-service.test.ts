@@ -20,12 +20,14 @@ import type {
 import {
   BACKGROUND_GIT_FETCH_INTERVAL_MS,
   BACKGROUND_GIT_FETCH_MAX_BACKOFF_MS,
+  PriorityConcurrencyLimit,
   WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS,
   WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
   WORKSPACE_GIT_REFRESH_CONCURRENCY,
   WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS,
   WorkspaceGitServiceImpl,
   computeBackgroundGitFetchDelayMs,
+  sameWorkspaceGitRuntimeSnapshot,
   type WorkspaceGitRuntimeSnapshot,
   workspaceFolderExists,
 } from "./workspace-git-service.js";
@@ -4418,6 +4420,806 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
       pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
       await service.dispose();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("PriorityConcurrencyLimit", () => {
+  class BaselinePriorityConcurrencyLimit<K> {
+    private readonly queues: Array<
+      Array<{ key: K; priority: number; run: () => void; reject: (error: Error) => void }>
+    > = [[], [], []];
+    private readonly queuedByKey = new Map<
+      K,
+      { key: K; priority: number; run: () => void; reject: (error: Error) => void }
+    >();
+    private active = 0;
+
+    constructor(private readonly concurrency: number) {}
+
+    get activeCount(): number {
+      return this.active;
+    }
+
+    get pendingCount(): number {
+      return this.queuedByKey.size;
+    }
+
+    run<T>(key: K, priority: number, fn: () => Promise<T> | T): Promise<T> {
+      return new Promise<T>((resolveTask, reject) => {
+        const execute = () => {
+          this.active += 1;
+          Promise.resolve()
+            .then(fn)
+            .then(resolveTask, reject)
+            .finally(() => {
+              this.active -= 1;
+              this.drain();
+            });
+        };
+
+        if (this.active < this.concurrency) {
+          execute();
+          return;
+        }
+
+        const task = { key, priority, run: execute, reject };
+        this.queues[priority]!.push(task);
+        this.queuedByKey.set(key, task);
+      });
+    }
+
+    promote(key: K, nextPriority: number): void {
+      const task = this.queuedByKey.get(key);
+      if (!task || task.priority <= nextPriority) {
+        return;
+      }
+      const previousQueue = this.queues[task.priority]!;
+      const index = previousQueue.indexOf(task);
+      if (index >= 0) {
+        previousQueue.splice(index, 1);
+      }
+      task.priority = nextPriority;
+      this.queues[nextPriority]!.push(task);
+    }
+
+    clearQueue(): void {
+      for (const queue of this.queues) {
+        while (queue.length > 0) {
+          const task = queue.shift()!;
+          this.queuedByKey.delete(task.key);
+          const error = new Error("The queue was cleared");
+          error.name = "AbortError";
+          task.reject(error);
+        }
+      }
+      this.queuedByKey.clear();
+    }
+
+    private drain(): void {
+      while (this.active < this.concurrency) {
+        const next = this.shiftHighestPriority();
+        if (!next) return;
+        this.queuedByKey.delete(next.key);
+        next.run();
+      }
+    }
+
+    private shiftHighestPriority() {
+      for (const queue of this.queues) {
+        if (queue.length > 0) {
+          return queue.shift();
+        }
+      }
+      return undefined;
+    }
+  }
+
+  test("drains queued tasks in priority order with FIFO order within each lane", async () => {
+    const limiter = new PriorityConcurrencyLimit<string>(2);
+    const gate0 = createDeferred<void>();
+    const gate1 = createDeferred<void>();
+    const order: string[] = [];
+
+    const active0 = limiter.run("active-0", 2, async () => {
+      order.push("active-0");
+      await gate0.promise;
+      return "active-0";
+    });
+    const active1 = limiter.run("active-1", 2, async () => {
+      order.push("active-1");
+      await gate1.promise;
+      return "active-1";
+    });
+
+    expect(limiter.activeCount).toBe(2);
+    expect(limiter.pendingCount).toBe(0);
+
+    const queued = [
+      limiter.run("obs-1", 2, () => {
+        order.push("obs-1");
+      }),
+      limiter.run("init-1", 1, () => {
+        order.push("init-1");
+      }),
+      limiter.run("obs-2", 2, () => {
+        order.push("obs-2");
+      }),
+      limiter.run("demand-1", 0, () => {
+        order.push("demand-1");
+      }),
+      limiter.run("init-2", 1, () => {
+        order.push("init-2");
+      }),
+      limiter.run("demand-2", 0, () => {
+        order.push("demand-2");
+      }),
+    ];
+
+    expect(limiter.activeCount).toBe(2);
+    expect(limiter.pendingCount).toBe(6);
+
+    gate0.resolve();
+    gate1.resolve();
+    await Promise.all([active0, active1, ...queued]);
+
+    expect(order).toEqual([
+      "active-0",
+      "active-1",
+      "demand-1",
+      "demand-2",
+      "init-1",
+      "init-2",
+      "obs-1",
+      "obs-2",
+    ]);
+    expect(limiter.activeCount).toBe(0);
+    expect(limiter.pendingCount).toBe(0);
+  });
+
+  test("promote moves queued tasks to higher priority lanes while preserving FIFO order and ignoring no-ops", async () => {
+    const limiter = new PriorityConcurrencyLimit<string>(1);
+    const gate = createDeferred<void>();
+    const order: string[] = [];
+
+    const active = limiter.run("active", 1, async () => {
+      order.push("active");
+      await gate.promise;
+    });
+
+    const pObs1 = limiter.run("obs-1", 2, () => {
+      order.push("obs-1");
+    });
+    const pObs2 = limiter.run("obs-2", 2, () => {
+      order.push("obs-2");
+    });
+    const pObs3 = limiter.run("obs-3", 2, () => {
+      order.push("obs-3");
+    });
+    const pInit1 = limiter.run("init-1", 1, () => {
+      order.push("init-1");
+    });
+    const pDemand1 = limiter.run("demand-1", 0, () => {
+      order.push("demand-1");
+    });
+
+    // Multi-step promotion: obs-2 moves 2 -> 1 (after init-1), then 1 -> 0 (after demand-1).
+    limiter.promote("obs-2", 1);
+    limiter.promote("obs-2", 0);
+    // Single-step promotion: obs-3 moves 2 -> 1 (after init-1).
+    limiter.promote("obs-3", 1);
+    // No-op promotions: missing key, already active, same priority, lower priority.
+    limiter.promote("missing", 0);
+    limiter.promote("active", 0);
+    limiter.promote("obs-2", 0);
+    limiter.promote("obs-2", 2);
+    limiter.promote("init-1", 2);
+
+    expect(limiter.pendingCount).toBe(5);
+
+    gate.resolve();
+    await Promise.all([active, pObs1, pObs2, pObs3, pInit1, pDemand1]);
+
+    expect(order).toEqual(["active", "demand-1", "obs-2", "init-1", "obs-3", "obs-1"]);
+    expect(limiter.activeCount).toBe(0);
+    expect(limiter.pendingCount).toBe(0);
+  });
+
+  test("clearQueue aborts only queued tasks, leaves active tasks running, and allows subsequent work", async () => {
+    const limiter = new PriorityConcurrencyLimit<string>(1);
+    const gate = createDeferred<string>();
+    const started: string[] = [];
+    const rejectedOrder: string[] = [];
+
+    const active = limiter.run("active", 0, async () => {
+      started.push("active");
+      return gate.promise;
+    });
+
+    const q1 = limiter
+      .run("obs-1", 2, () => {
+        started.push("obs-1");
+      })
+      .catch((error: Error) => {
+        rejectedOrder.push(`obs-1:${error.name}:${error.message}`);
+      });
+    const q2 = limiter
+      .run("demand-1", 0, () => {
+        started.push("demand-1");
+      })
+      .catch((error: Error) => {
+        rejectedOrder.push(`demand-1:${error.name}:${error.message}`);
+      });
+    const q3 = limiter
+      .run("init-1", 1, () => {
+        started.push("init-1");
+      })
+      .catch((error: Error) => {
+        rejectedOrder.push(`init-1:${error.name}:${error.message}`);
+      });
+
+    expect(limiter.activeCount).toBe(1);
+    expect(limiter.pendingCount).toBe(3);
+
+    limiter.clearQueue();
+    expect(limiter.activeCount).toBe(1);
+    expect(limiter.pendingCount).toBe(0);
+
+    await Promise.all([q1, q2, q3]);
+    expect(rejectedOrder).toEqual([
+      "demand-1:AbortError:The queue was cleared",
+      "init-1:AbortError:The queue was cleared",
+      "obs-1:AbortError:The queue was cleared",
+    ]);
+
+    const afterClear = limiter.run("after-clear", 1, () => {
+      started.push("after-clear");
+      return "ok";
+    });
+    expect(limiter.pendingCount).toBe(1);
+
+    gate.resolve("active-done");
+    await expect(active).resolves.toBe("active-done");
+    await expect(afterClear).resolves.toBe("ok");
+    expect(started).toEqual(["active", "after-clear"]);
+    expect(limiter.activeCount).toBe(0);
+    expect(limiter.pendingCount).toBe(0);
+  });
+
+  test("continues draining queued tasks when an active task throws", async () => {
+    const limiter = new PriorityConcurrencyLimit<string>(1);
+    const gate = createDeferred<void>();
+    const order: string[] = [];
+
+    const failing = limiter.run("fail", 0, async () => {
+      order.push("fail");
+      await gate.promise;
+      throw new Error("boom");
+    });
+    const next = limiter.run("next", 2, () => {
+      order.push("next");
+      return 42;
+    });
+
+    gate.resolve();
+    await expect(failing).rejects.toThrow("boom");
+    await expect(next).resolves.toBe(42);
+    expect(order).toEqual(["fail", "next"]);
+    expect(limiter.activeCount).toBe(0);
+    expect(limiter.pendingCount).toBe(0);
+  });
+
+  test("matches baseline array implementation across mixed enqueue, promote, drain, and clearQueue workload", async () => {
+    const runWorkload = async (
+      limiter: PriorityConcurrencyLimit<string> | BaselinePriorityConcurrencyLimit<string>,
+    ) => {
+      const gates = Array.from({ length: 4 }, () => createDeferred<void>());
+      const executed: string[] = [];
+      const aborted: string[] = [];
+
+      const activePromises: Array<Promise<void>> = [];
+      for (let i = 0; i < gates.length; i += 1) {
+        const gate = gates[i]!;
+        activePromises.push(
+          limiter.run(`gate-${i}`, 0, async () => {
+            executed.push(`gate-${i}`);
+            await gate.promise;
+          }),
+        );
+      }
+
+      // Enqueue 600 tasks across priorities 0, 1, 2
+      const queuedPromises: Array<Promise<void>> = [];
+      for (let i = 0; i < 600; i += 1) {
+        const key = `ws-${i}`;
+        const priority = i % 3;
+        queuedPromises.push(
+          limiter
+            .run(key, priority, () => {
+              executed.push(key);
+            })
+            .catch((error: Error) => {
+              aborted.push(`${key}:${error.name}`);
+            }),
+        );
+      }
+
+      // Promote a deterministic subset in multiple waves (2 -> 1, 2 -> 0, 1 -> 0, plus no-ops)
+      for (let i = 599; i >= 0; i -= 5) {
+        limiter.promote(`ws-${i}`, 1);
+      }
+      for (let i = 0; i < 600; i += 7) {
+        limiter.promote(`ws-${i}`, 0);
+      }
+      for (let i = 0; i < 600; i += 11) {
+        limiter.promote(`ws-${i}`, 2);
+      }
+
+      const pendingBeforeDrain = limiter.pendingCount;
+      for (const gate of gates) gate.resolve();
+      await Promise.all([...activePromises, ...queuedPromises]);
+
+      // Second phase: enqueue 150 tasks behind a gate, promote some, then clearQueue
+      const phase2Gate = createDeferred<void>();
+      const phase2Active = limiter.run("phase2-gate", 0, async () => {
+        executed.push("phase2-gate");
+        await phase2Gate.promise;
+      });
+      const phase2Extra: Array<Promise<void>> = [];
+      for (let i = 0; i < 3; i += 1) {
+        phase2Extra.push(
+          limiter.run(`phase2-gate-${i}`, 0, async () => {
+            executed.push(`phase2-gate-${i}`);
+            await phase2Gate.promise;
+          }),
+        );
+      }
+
+      const phase2Queued: Array<Promise<void>> = [];
+      for (let i = 0; i < 150; i += 1) {
+        const key = `p2-${i}`;
+        phase2Queued.push(
+          limiter
+            .run(key, i % 3, () => {
+              executed.push(key);
+            })
+            .catch((error: Error) => {
+              aborted.push(`${key}:${error.name}`);
+            }),
+        );
+      }
+      for (let i = 0; i < 150; i += 4) {
+        limiter.promote(`p2-${i}`, 0);
+      }
+      const pendingBeforeClear = limiter.pendingCount;
+      limiter.clearQueue();
+      const pendingAfterClear = limiter.pendingCount;
+
+      phase2Gate.resolve();
+      await Promise.all([phase2Active, ...phase2Extra, ...phase2Queued]);
+
+      return {
+        pendingBeforeDrain,
+        pendingBeforeClear,
+        pendingAfterClear,
+        activeAtEnd: limiter.activeCount,
+        pendingAtEnd: limiter.pendingCount,
+        executed,
+        aborted,
+      };
+    };
+
+    const baselineResult = await runWorkload(new BaselinePriorityConcurrencyLimit<string>(4));
+    const optimizedResult = await runWorkload(new PriorityConcurrencyLimit<string>(4));
+    expect(optimizedResult).toEqual(baselineResult);
+  });
+});
+
+describe("sameWorkspaceGitRuntimeSnapshot", () => {
+  function createRichSnapshot(): WorkspaceGitRuntimeSnapshot {
+    return {
+      cwd: REPO_CWD,
+      git: {
+        isGit: true,
+        repoRoot: REPO_CWD,
+        mainRepoRoot: REPO_CWD,
+        currentBranch: "feat/perf",
+        headSha: "abc1234567890",
+        remoteUrl: "git@github.com:org/repo.git",
+        isPaseoOwnedWorktree: true,
+        isDirty: true,
+        baseRef: "origin/main",
+        baseRefExact: "refs/remotes/origin/main",
+        comparisonBaseRef: "origin/main",
+        defaultBaseRef: "origin/main",
+        baseRefBranch: {
+          remote: "origin",
+          branch: "main",
+          isCurrent: false,
+        },
+        aheadBehind: { ahead: 3, behind: 1 },
+        upstreamRef: "origin/feat/perf",
+        aheadOfOrigin: 2,
+        behindOfOrigin: 0,
+        upstreamState: "tracked",
+        hasRemote: true,
+        pullRemote: "origin",
+        pushRemote: "origin",
+        firstPushRemote: "origin",
+        diffStat: { additions: 42, deletions: 7 },
+      },
+      forge: {
+        featuresEnabled: true,
+        authState: "authenticated",
+        forge: "github",
+        pullRequest: {
+          number: 123,
+          repoOwner: "org",
+          repoName: "repo",
+          projectPath: "org/repo",
+          url: "https://github.com/org/repo/pull/123",
+          title: "Improve snapshot dedup",
+          state: "OPEN",
+          baseRefName: "main",
+          headRefName: "feat/perf",
+          headSha: "abc1234567890",
+          isMerged: false,
+          isDraft: false,
+          mergeable: "MERGEABLE",
+          checks: [
+            {
+              name: "unit-tests",
+              status: "success",
+              url: "https://github.com/org/repo/runs/1",
+              workflow: "CI",
+              duration: "1m 12s",
+              checkRunId: 1001,
+              workflowRunId: 2001,
+              traits: ["required", "linux"],
+            },
+            {
+              name: "lint",
+              status: "pending",
+              url: null,
+            },
+          ],
+          checksStatus: "pending",
+          reviewDecision: "approved",
+          forgeSpecific: {
+            forge: "github",
+            mergeStateStatus: "CLEAN",
+            autoMergeRequest: {
+              enabledAt: "2026-01-01T00:00:00Z",
+              mergeMethod: "SQUASH",
+              enabledBy: "alice",
+            },
+            labels: ["perf", "server"],
+          },
+        },
+        error: { message: "transient warning" },
+      },
+      forgeWeb: {
+        host: "github.com",
+        referenceRepository: "upstream/repo",
+      },
+    };
+  }
+
+  function expectMatchesJsonStringify(
+    a: WorkspaceGitRuntimeSnapshot,
+    b: WorkspaceGitRuntimeSnapshot,
+    label: string,
+  ): void {
+    const expected = JSON.stringify(a) === JSON.stringify(b);
+    expect(sameWorkspaceGitRuntimeSnapshot(a, b), `forward: ${label}`).toBe(expected);
+    expect(sameWorkspaceGitRuntimeSnapshot(b, a), `reverse: ${label}`).toBe(expected);
+  }
+
+  test("returns true for same reference and deep clones", () => {
+    const a = createRichSnapshot();
+    const b = createRichSnapshot();
+    expect(sameWorkspaceGitRuntimeSnapshot(a, a)).toBe(true);
+    expect(sameWorkspaceGitRuntimeSnapshot(a, b)).toBe(true);
+    expectMatchesJsonStringify(a, b, "deep clone");
+  });
+
+  test("matches JSON.stringify for undefined vs omitted keys and null distinctions", () => {
+    const omitted: WorkspaceGitRuntimeSnapshot = {
+      cwd: REPO_CWD,
+      git: {
+        isGit: true,
+        repoRoot: REPO_CWD,
+        mainRepoRoot: REPO_CWD,
+        currentBranch: "main",
+        remoteUrl: null,
+        isPaseoOwnedWorktree: false,
+        isDirty: false,
+        baseRef: null,
+        defaultBaseRef: null,
+        baseRefBranch: null,
+        aheadBehind: null,
+        upstreamRef: null,
+        aheadOfOrigin: null,
+        behindOfOrigin: null,
+        upstreamState: "none",
+        hasRemote: false,
+        pullRemote: null,
+        pushRemote: null,
+        firstPushRemote: null,
+        diffStat: null,
+      },
+      forge: {
+        featuresEnabled: false,
+        authState: "no_remote",
+        pullRequest: {
+          url: "https://github.com/org/repo/pull/1",
+          title: "PR",
+          state: "OPEN",
+          baseRefName: "main",
+          headRefName: "feat",
+          isMerged: false,
+          forgeSpecific: { forge: "github" },
+        },
+        error: null,
+      },
+    };
+
+    const explicitUndefined: WorkspaceGitRuntimeSnapshot = {
+      cwd: REPO_CWD,
+      git: {
+        ...omitted.git,
+        headSha: undefined,
+        baseRefExact: undefined,
+        comparisonBaseRef: undefined,
+      },
+      forge: {
+        ...omitted.forge,
+        forge: undefined,
+        pullRequest: {
+          ...omitted.forge.pullRequest!,
+          number: undefined,
+          repoOwner: undefined,
+          repoName: undefined,
+          projectPath: undefined,
+          headSha: undefined,
+          isDraft: undefined,
+          mergeable: undefined,
+          checks: undefined,
+          checksStatus: undefined,
+          reviewDecision: undefined,
+          forgeSpecific: { forge: "github", extra: undefined },
+        },
+      },
+      forgeWeb: undefined,
+    };
+
+    expectMatchesJsonStringify(omitted, explicitUndefined, "omitted vs explicit undefined");
+    expect(sameWorkspaceGitRuntimeSnapshot(omitted, explicitUndefined)).toBe(true);
+
+    const nullVsUndefinedCases: Array<[string, WorkspaceGitRuntimeSnapshot]> = [
+      [
+        "git.baseRefExact null vs undefined",
+        { ...omitted, git: { ...omitted.git, baseRefExact: null } },
+      ],
+      [
+        "git.comparisonBaseRef null vs undefined",
+        { ...omitted, git: { ...omitted.git, comparisonBaseRef: null } },
+      ],
+      [
+        "forge.forge empty string vs undefined",
+        { ...omitted, forge: { ...omitted.forge, forge: "" } },
+      ],
+      [
+        "pr.checks empty array vs undefined",
+        {
+          ...omitted,
+          forge: {
+            ...omitted.forge,
+            pullRequest: { ...omitted.forge.pullRequest!, checks: [] },
+          },
+        },
+      ],
+      [
+        "pr.reviewDecision null vs undefined",
+        {
+          ...omitted,
+          forge: {
+            ...omitted.forge,
+            pullRequest: { ...omitted.forge.pullRequest!, reviewDecision: null },
+          },
+        },
+      ],
+      [
+        "pr.isDraft false vs undefined",
+        {
+          ...omitted,
+          forge: {
+            ...omitted.forge,
+            pullRequest: { ...omitted.forge.pullRequest!, isDraft: false },
+          },
+        },
+      ],
+      [
+        "pr.forgeSpecific extra null vs omitted",
+        {
+          ...omitted,
+          forge: {
+            ...omitted.forge,
+            pullRequest: {
+              ...omitted.forge.pullRequest!,
+              forgeSpecific: { forge: "github", extra: null },
+            },
+          },
+        },
+      ],
+      [
+        "forgeWeb.referenceRepository omitted vs explicit undefined",
+        {
+          ...omitted,
+          forgeWeb: { host: "github.com" },
+        },
+      ],
+    ];
+
+    for (const [label, variant] of nullVsUndefinedCases) {
+      expectMatchesJsonStringify(omitted, variant, label);
+    }
+
+    const webOmitted: WorkspaceGitRuntimeSnapshot = {
+      ...omitted,
+      forgeWeb: { host: "github.com" },
+    };
+    const webExplicitUndef: WorkspaceGitRuntimeSnapshot = {
+      ...omitted,
+      forgeWeb: { host: "github.com", referenceRepository: undefined },
+    };
+    expectMatchesJsonStringify(
+      webOmitted,
+      webExplicitUndef,
+      "forgeWeb.referenceRepository omitted vs undefined",
+    );
+    expect(sameWorkspaceGitRuntimeSnapshot(webOmitted, webExplicitUndef)).toBe(true);
+
+    const checkTraitsOmitted = createRichSnapshot();
+    delete checkTraitsOmitted.forge.pullRequest!.checks![0]!.traits;
+    const checkTraitsUndef = createRichSnapshot();
+    checkTraitsUndef.forge.pullRequest!.checks![0]!.traits = undefined;
+    const checkTraitsEmpty = createRichSnapshot();
+    checkTraitsEmpty.forge.pullRequest!.checks![0]!.traits = [];
+    expectMatchesJsonStringify(checkTraitsOmitted, checkTraitsUndef, "traits omitted vs undefined");
+    expectMatchesJsonStringify(checkTraitsOmitted, checkTraitsEmpty, "traits omitted vs empty");
+  });
+
+  test("matches JSON.stringify for non-finite numbers and forgeSpecific edge values", () => {
+    const base = createRichSnapshot();
+    const withNaN = createRichSnapshot();
+    withNaN.git.aheadOfOrigin = Number.NaN;
+    const withNull = createRichSnapshot();
+    withNull.git.aheadOfOrigin = null;
+    expectMatchesJsonStringify(withNaN, withNull, "aheadOfOrigin NaN vs null");
+    expect(sameWorkspaceGitRuntimeSnapshot(withNaN, withNull)).toBe(true);
+
+    const prNumNaN = createRichSnapshot();
+    prNumNaN.forge.pullRequest!.number = Number.NaN;
+    const prNumInf = createRichSnapshot();
+    prNumInf.forge.pullRequest!.number = Number.POSITIVE_INFINITY;
+    const prNumUndef = createRichSnapshot();
+    prNumUndef.forge.pullRequest!.number = undefined;
+    expectMatchesJsonStringify(prNumNaN, prNumInf, "pr.number NaN vs Infinity");
+    expectMatchesJsonStringify(prNumNaN, prNumUndef, "pr.number NaN vs undefined");
+
+    const fsArrNull = createRichSnapshot();
+    fsArrNull.forge.pullRequest!.forgeSpecific = { forge: "github", arr: [null, 1] };
+    const fsArrUndef = createRichSnapshot();
+    fsArrUndef.forge.pullRequest!.forgeSpecific = {
+      forge: "github",
+      arr: [undefined, 1],
+    };
+    expectMatchesJsonStringify(fsArrNull, fsArrUndef, "forgeSpecific array null vs undefined");
+    expect(sameWorkspaceGitRuntimeSnapshot(fsArrNull, fsArrUndef)).toBe(true);
+    expectMatchesJsonStringify(base, fsArrNull, "forgeSpecific different shape");
+  });
+
+  test("detects every single-field mutation across all nested branches", () => {
+    const base = createRichSnapshot();
+
+    const mutators: Array<[string, (s: WorkspaceGitRuntimeSnapshot) => void]> = [
+      ["cwd", (s) => (s.cwd = "/other/repo")],
+      ["git.isGit", (s) => (s.git.isGit = false)],
+      ["git.repoRoot", (s) => (s.git.repoRoot = "/other")],
+      ["git.mainRepoRoot", (s) => (s.git.mainRepoRoot = "/other")],
+      ["git.currentBranch", (s) => (s.git.currentBranch = "main")],
+      ["git.headSha", (s) => (s.git.headSha = "def9876543210")],
+      ["git.headSha removed", (s) => delete s.git.headSha],
+      ["git.remoteUrl", (s) => (s.git.remoteUrl = "git@github.com:org/other.git")],
+      ["git.isPaseoOwnedWorktree", (s) => (s.git.isPaseoOwnedWorktree = false)],
+      ["git.isDirty", (s) => (s.git.isDirty = false)],
+      ["git.baseRef", (s) => (s.git.baseRef = "origin/develop")],
+      ["git.baseRefExact", (s) => (s.git.baseRefExact = "refs/heads/main")],
+      ["git.comparisonBaseRef", (s) => (s.git.comparisonBaseRef = "origin/develop")],
+      ["git.defaultBaseRef", (s) => (s.git.defaultBaseRef = "origin/master")],
+      ["git.baseRefBranch null", (s) => (s.git.baseRefBranch = null)],
+      ["git.baseRefBranch.remote", (s) => (s.git.baseRefBranch!.remote = "upstream")],
+      ["git.baseRefBranch.branch", (s) => (s.git.baseRefBranch!.branch = "develop")],
+      ["git.baseRefBranch.isCurrent", (s) => (s.git.baseRefBranch!.isCurrent = true)],
+      ["git.aheadBehind null", (s) => (s.git.aheadBehind = null)],
+      ["git.aheadBehind.ahead", (s) => (s.git.aheadBehind!.ahead = 4)],
+      ["git.aheadBehind.behind", (s) => (s.git.aheadBehind!.behind = 2)],
+      ["git.upstreamRef", (s) => (s.git.upstreamRef = "origin/other")],
+      ["git.aheadOfOrigin", (s) => (s.git.aheadOfOrigin = 3)],
+      ["git.behindOfOrigin", (s) => (s.git.behindOfOrigin = 1)],
+      ["git.upstreamState", (s) => (s.git.upstreamState = "gone")],
+      ["git.hasRemote", (s) => (s.git.hasRemote = false)],
+      ["git.pullRemote", (s) => (s.git.pullRemote = "upstream")],
+      ["git.pushRemote", (s) => (s.git.pushRemote = "upstream")],
+      ["git.firstPushRemote", (s) => (s.git.firstPushRemote = "upstream")],
+      ["git.diffStat null", (s) => (s.git.diffStat = null)],
+      ["git.diffStat.additions", (s) => (s.git.diffStat!.additions = 43)],
+      ["git.diffStat.deletions", (s) => (s.git.diffStat!.deletions = 8)],
+      ["forge.featuresEnabled", (s) => (s.forge.featuresEnabled = false)],
+      ["forge.authState", (s) => (s.forge.authState = "unauthenticated")],
+      ["forge.forge", (s) => (s.forge.forge = "gitlab")],
+      ["forge.error null", (s) => (s.forge.error = null)],
+      ["forge.error.message", (s) => (s.forge.error!.message = "other error")],
+      ["forge.pullRequest null", (s) => (s.forge.pullRequest = null)],
+      ["pr.number", (s) => (s.forge.pullRequest!.number = 124)],
+      ["pr.repoOwner", (s) => (s.forge.pullRequest!.repoOwner = "other")],
+      ["pr.repoName", (s) => (s.forge.pullRequest!.repoName = "other")],
+      ["pr.projectPath", (s) => (s.forge.pullRequest!.projectPath = "other/repo")],
+      ["pr.url", (s) => (s.forge.pullRequest!.url = "https://github.com/org/repo/pull/124")],
+      ["pr.title", (s) => (s.forge.pullRequest!.title = "Updated title")],
+      ["pr.state", (s) => (s.forge.pullRequest!.state = "MERGED")],
+      ["pr.baseRefName", (s) => (s.forge.pullRequest!.baseRefName = "develop")],
+      ["pr.headRefName", (s) => (s.forge.pullRequest!.headRefName = "feat/other")],
+      ["pr.headSha", (s) => (s.forge.pullRequest!.headSha = "fff000")],
+      ["pr.isMerged", (s) => (s.forge.pullRequest!.isMerged = true)],
+      ["pr.isDraft", (s) => (s.forge.pullRequest!.isDraft = true)],
+      ["pr.mergeable", (s) => (s.forge.pullRequest!.mergeable = "CONFLICTING")],
+      ["pr.checksStatus", (s) => (s.forge.pullRequest!.checksStatus = "success")],
+      ["pr.reviewDecision", (s) => (s.forge.pullRequest!.reviewDecision = "changes_requested")],
+      ["pr.checks length", (s) => s.forge.pullRequest!.checks!.pop()],
+      ["pr.checks[0].name", (s) => (s.forge.pullRequest!.checks![0]!.name = "other")],
+      ["pr.checks[0].status", (s) => (s.forge.pullRequest!.checks![0]!.status = "failure")],
+      [
+        "pr.checks[0].url",
+        (s) => (s.forge.pullRequest!.checks![0]!.url = "https://github.com/org/repo/runs/2"),
+      ],
+      ["pr.checks[0].workflow", (s) => (s.forge.pullRequest!.checks![0]!.workflow = "Release")],
+      ["pr.checks[0].duration", (s) => (s.forge.pullRequest!.checks![0]!.duration = "2m 00s")],
+      ["pr.checks[0].checkRunId", (s) => (s.forge.pullRequest!.checks![0]!.checkRunId = 1002)],
+      [
+        "pr.checks[0].workflowRunId",
+        (s) => (s.forge.pullRequest!.checks![0]!.workflowRunId = 2002),
+      ],
+      ["pr.checks[0].traits element", (s) => (s.forge.pullRequest!.checks![0]!.traits![1] = "mac")],
+      ["pr.checks[0].traits length", (s) => s.forge.pullRequest!.checks![0]!.traits!.push("fast")],
+      ["pr.forgeSpecific removed", (s) => delete s.forge.pullRequest!.forgeSpecific],
+      [
+        "pr.forgeSpecific top-level field",
+        (s) => (s.forge.pullRequest!.forgeSpecific!.mergeStateStatus = "BLOCKED"),
+      ],
+      [
+        "pr.forgeSpecific nested object field",
+        (s) =>
+          ((
+            s.forge.pullRequest!.forgeSpecific!.autoMergeRequest as Record<string, unknown>
+          ).mergeMethod = "REBASE"),
+      ],
+      [
+        "pr.forgeSpecific array element",
+        (s) => ((s.forge.pullRequest!.forgeSpecific!.labels as string[])[0] = "bug"),
+      ],
+      ["pr.forgeSpecific extra key", (s) => (s.forge.pullRequest!.forgeSpecific!.extraFlag = true)],
+      ["forgeWeb removed", (s) => delete s.forgeWeb],
+      ["forgeWeb.host", (s) => (s.forgeWeb!.host = "gitlab.com")],
+      ["forgeWeb.referenceRepository", (s) => (s.forgeWeb!.referenceRepository = "other/repo")],
+    ];
+
+    for (const [label, mutate] of mutators) {
+      const mutated = createRichSnapshot();
+      mutate(mutated);
+      expect(sameWorkspaceGitRuntimeSnapshot(base, mutated), `should detect ${label}`).toBe(false);
+      expectMatchesJsonStringify(base, mutated, label);
     }
   });
 });

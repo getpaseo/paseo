@@ -520,10 +520,21 @@ interface PriorityQueuedTask<K> {
   priority: number;
   run: () => void;
   reject: (error: Error) => void;
+  prev: PriorityQueuedTask<K> | null;
+  next: PriorityQueuedTask<K> | null;
 }
 
-class PriorityConcurrencyLimit<K> {
-  private readonly queues: Array<PriorityQueuedTask<K>[]> = [[], [], []];
+interface PriorityLane<K> {
+  head: PriorityQueuedTask<K> | null;
+  tail: PriorityQueuedTask<K> | null;
+}
+
+export class PriorityConcurrencyLimit<K> {
+  private readonly queues: Array<PriorityLane<K>> = [
+    { head: null, tail: null },
+    { head: null, tail: null },
+    { head: null, tail: null },
+  ];
   private readonly queuedByKey = new Map<K, PriorityQueuedTask<K>>();
   private active = 0;
 
@@ -560,8 +571,10 @@ class PriorityConcurrencyLimit<K> {
         priority,
         run: execute,
         reject,
+        prev: null,
+        next: null,
       };
-      this.queues[priority]!.push(task);
+      this.pushToLane(this.queues[priority]!, task);
       this.queuedByKey.set(key, task);
     });
   }
@@ -571,21 +584,24 @@ class PriorityConcurrencyLimit<K> {
     if (!task || task.priority <= nextPriority) {
       return;
     }
-    const previousQueue = this.queues[task.priority]!;
-    const index = previousQueue.indexOf(task);
-    if (index >= 0) {
-      previousQueue.splice(index, 1);
-    }
+    this.removeFromLane(this.queues[task.priority]!, task);
     task.priority = nextPriority;
-    this.queues[nextPriority]!.push(task);
+    this.pushToLane(this.queues[nextPriority]!, task);
   }
 
   clearQueue(): void {
+    let abortError: RefreshQueueAbortError | null = null;
     for (const queue of this.queues) {
-      while (queue.length > 0) {
-        const task = queue.shift()!;
-        this.queuedByKey.delete(task.key);
-        task.reject(new RefreshQueueAbortError());
+      let task = queue.head;
+      queue.head = null;
+      queue.tail = null;
+      while (task !== null) {
+        const next = task.next;
+        task.prev = null;
+        task.next = null;
+        abortError ??= new RefreshQueueAbortError();
+        task.reject(abortError);
+        task = next;
       }
     }
     this.queuedByKey.clear();
@@ -600,10 +616,46 @@ class PriorityConcurrencyLimit<K> {
     }
   }
 
+  private pushToLane(lane: PriorityLane<K>, task: PriorityQueuedTask<K>): void {
+    task.prev = lane.tail;
+    task.next = null;
+    if (lane.tail !== null) {
+      lane.tail.next = task;
+    } else {
+      lane.head = task;
+    }
+    lane.tail = task;
+  }
+
+  private removeFromLane(lane: PriorityLane<K>, task: PriorityQueuedTask<K>): void {
+    if (task.prev !== null) {
+      task.prev.next = task.next;
+    } else if (lane.head === task) {
+      lane.head = task.next;
+    }
+    if (task.next !== null) {
+      task.next.prev = task.prev;
+    } else if (lane.tail === task) {
+      lane.tail = task.prev;
+    }
+    task.prev = null;
+    task.next = null;
+  }
+
   private shiftHighestPriority(): PriorityQueuedTask<K> | undefined {
     for (const queue of this.queues) {
-      if (queue.length > 0) {
-        return queue.shift();
+      const head = queue.head;
+      if (head !== null) {
+        const next = head.next;
+        queue.head = next;
+        if (next !== null) {
+          next.prev = null;
+        } else {
+          queue.tail = null;
+        }
+        head.prev = null;
+        head.next = null;
+        return head;
       }
     }
     return undefined;
@@ -650,6 +702,292 @@ function retainedSnapshotMatchesGit(
     retained.git.currentBranch === latestGit.currentBranch &&
     retained.git.headSha === latestGit.headSha
   );
+}
+
+export function sameWorkspaceGitRuntimeSnapshot(
+  a: WorkspaceGitRuntimeSnapshot,
+  b: WorkspaceGitRuntimeSnapshot,
+): boolean {
+  if (a === b) return true;
+  return (
+    a.cwd === b.cwd &&
+    sameWorkspaceGitState(a.git, b.git) &&
+    sameWorkspaceForgeState(a.forge, b.forge) &&
+    sameForgeWeb(a.forgeWeb, b.forgeWeb)
+  );
+}
+
+function sameWorkspaceGitState(
+  a: WorkspaceGitRuntimeSnapshot["git"],
+  b: WorkspaceGitRuntimeSnapshot["git"],
+): boolean {
+  if (a === b) return true;
+  return sameWorkspaceGitIdentity(a, b) && sameWorkspaceGitRefsAndStatus(a, b);
+}
+
+function sameWorkspaceGitIdentity(
+  a: WorkspaceGitRuntimeSnapshot["git"],
+  b: WorkspaceGitRuntimeSnapshot["git"],
+): boolean {
+  return (
+    a.isGit === b.isGit &&
+    a.repoRoot === b.repoRoot &&
+    a.mainRepoRoot === b.mainRepoRoot &&
+    a.currentBranch === b.currentBranch &&
+    a.headSha === b.headSha &&
+    a.remoteUrl === b.remoteUrl &&
+    a.isPaseoOwnedWorktree === b.isPaseoOwnedWorktree &&
+    a.isDirty === b.isDirty &&
+    a.hasRemote === b.hasRemote &&
+    a.pullRemote === b.pullRemote &&
+    a.pushRemote === b.pushRemote &&
+    a.firstPushRemote === b.firstPushRemote
+  );
+}
+
+function sameWorkspaceGitRefsAndStatus(
+  a: WorkspaceGitRuntimeSnapshot["git"],
+  b: WorkspaceGitRuntimeSnapshot["git"],
+): boolean {
+  return (
+    a.baseRef === b.baseRef &&
+    a.baseRefExact === b.baseRefExact &&
+    a.comparisonBaseRef === b.comparisonBaseRef &&
+    a.defaultBaseRef === b.defaultBaseRef &&
+    sameBaseRefBranch(a.baseRefBranch, b.baseRefBranch) &&
+    sameAheadBehind(a.aheadBehind, b.aheadBehind) &&
+    a.upstreamRef === b.upstreamRef &&
+    jsonNullableNumberEquals(a.aheadOfOrigin, b.aheadOfOrigin) &&
+    jsonNullableNumberEquals(a.behindOfOrigin, b.behindOfOrigin) &&
+    a.upstreamState === b.upstreamState &&
+    sameDiffStat(a.diffStat, b.diffStat)
+  );
+}
+
+function sameBaseRefBranch(a: CheckoutBaseBranch | null, b: CheckoutBaseBranch | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return a.remote === b.remote && a.branch === b.branch && a.isCurrent === b.isCurrent;
+}
+
+function sameAheadBehind(
+  a: { ahead: number; behind: number } | null,
+  b: { ahead: number; behind: number } | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return jsonNullableNumberEquals(a.ahead, b.ahead) && jsonNullableNumberEquals(a.behind, b.behind);
+}
+
+function sameDiffStat(
+  a: { additions: number; deletions: number } | null,
+  b: { additions: number; deletions: number } | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    jsonNullableNumberEquals(a.additions, b.additions) &&
+    jsonNullableNumberEquals(a.deletions, b.deletions)
+  );
+}
+
+function sameWorkspaceForgeState(
+  a: WorkspaceGitRuntimeSnapshot["forge"],
+  b: WorkspaceGitRuntimeSnapshot["forge"],
+): boolean {
+  if (a === b) return true;
+  return (
+    a.featuresEnabled === b.featuresEnabled &&
+    a.authState === b.authState &&
+    a.forge === b.forge &&
+    sameForgeError(a.error, b.error) &&
+    samePullRequest(a.pullRequest, b.pullRequest)
+  );
+}
+
+function sameForgeError(
+  a: WorkspaceGitRuntimeSnapshot["forge"]["error"],
+  b: WorkspaceGitRuntimeSnapshot["forge"]["error"],
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return a.message === b.message;
+}
+
+function samePullRequest(
+  a: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"],
+  b: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"],
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    jsonOptionalNumberEquals(a.number, b.number) &&
+    a.repoOwner === b.repoOwner &&
+    a.repoName === b.repoName &&
+    a.projectPath === b.projectPath &&
+    a.url === b.url &&
+    a.title === b.title &&
+    a.state === b.state &&
+    a.baseRefName === b.baseRefName &&
+    a.headRefName === b.headRefName &&
+    a.headSha === b.headSha &&
+    a.isMerged === b.isMerged &&
+    a.isDraft === b.isDraft &&
+    a.mergeable === b.mergeable &&
+    a.checksStatus === b.checksStatus &&
+    a.reviewDecision === b.reviewDecision &&
+    samePullRequestChecks(a.checks, b.checks) &&
+    sameForgeSpecific(a.forgeSpecific, b.forgeSpecific)
+  );
+}
+
+function samePullRequestChecks(
+  a: readonly PullRequestCheck[] | undefined,
+  b: readonly PullRequestCheck[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  const len = a.length;
+  if (len !== b.length) return false;
+  for (let i = 0; i < len; i++) {
+    const itemA = a[i];
+    const itemB = b[i];
+    if (itemA === itemB) continue;
+    if (
+      itemA === undefined ||
+      itemB === undefined ||
+      itemA.name !== itemB.name ||
+      itemA.status !== itemB.status ||
+      itemA.url !== itemB.url ||
+      itemA.workflow !== itemB.workflow ||
+      itemA.duration !== itemB.duration ||
+      !jsonOptionalNumberEquals(itemA.checkRunId, itemB.checkRunId) ||
+      !jsonOptionalNumberEquals(itemA.workflowRunId, itemB.workflowRunId) ||
+      !sameOptionalStringArray(itemA.traits, itemB.traits)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameOptionalStringArray(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameForgeWeb(a: ForgeWeb | undefined, b: ForgeWeb | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.host === b.host && a.referenceRepository === b.referenceRepository;
+}
+
+function sameForgeSpecific(
+  a: ForgeSpecificStatusFacts | undefined,
+  b: ForgeSpecificStatusFacts | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return jsonValuesEqual(a, b);
+}
+
+function jsonNullableNumberEquals(a: number | null, b: number | null): boolean {
+  if (a === b) return true;
+  return (a === null || !Number.isFinite(a)) && (b === null || !Number.isFinite(b));
+}
+
+function jsonOptionalNumberEquals(a: number | undefined, b: number | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return !Number.isFinite(a) && !Number.isFinite(b);
+}
+
+function isJsonNullLike(value: unknown): boolean {
+  return value === null || (typeof value === "number" && !Number.isFinite(value));
+}
+
+function isJsonOmitted(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a === undefined || b === undefined) {
+    return isJsonNullLike(a) && isJsonNullLike(b);
+  }
+  const typeA = typeof a;
+  const typeB = typeof b;
+  if (typeA === "number" && typeB === "number") {
+    return !Number.isFinite(a) && !Number.isFinite(b);
+  }
+  if (typeA !== "object" || typeB !== "object") {
+    return false;
+  }
+
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const aHasToJson = typeof aObj.toJSON === "function";
+  const bHasToJson = typeof bObj.toJSON === "function";
+  if (aHasToJson || bHasToJson) {
+    const aJson = aHasToJson ? (aObj.toJSON as () => unknown)() : a;
+    const bJson = bHasToJson ? (bObj.toJSON as () => unknown)() : b;
+    return jsonValuesEqual(aJson, bJson);
+  }
+
+  const aIsArray = Array.isArray(a);
+  const bIsArray = Array.isArray(b);
+  if (aIsArray || bIsArray) {
+    return aIsArray && bIsArray && jsonArraysEqual(a, b);
+  }
+
+  return jsonObjectsEqual(aObj, bObj);
+}
+
+function jsonArraysEqual(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const elemA = a[i];
+    const elemB = b[i];
+    if (elemA === elemB) continue;
+    const nullA = isJsonNullLike(elemA) || isJsonOmitted(elemA);
+    const nullB = isJsonNullLike(elemB) || isJsonOmitted(elemB);
+    if (nullA || nullB) {
+      if (nullA && nullB) continue;
+      return false;
+    }
+    if (!jsonValuesEqual(elemA, elemB)) return false;
+  }
+  return true;
+}
+
+function jsonObjectsEqual(aObj: Record<string, unknown>, bObj: Record<string, unknown>): boolean {
+  let countA = 0;
+  for (const key in aObj) {
+    if (!Object.prototype.hasOwnProperty.call(aObj, key)) continue;
+    const valA = aObj[key];
+    if (isJsonOmitted(valA)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(bObj, key)) return false;
+    const valB = bObj[key];
+    if (isJsonOmitted(valB)) return false;
+    if (!jsonValuesEqual(valA, valB)) return false;
+  }
+
+  let countB = 0;
+  for (const key in bObj) {
+    if (!Object.prototype.hasOwnProperty.call(bObj, key)) continue;
+    if (isJsonOmitted(bObj[key])) continue;
+    countB++;
+  }
+
+  return countA === countB;
 }
 
 interface WorkspaceGitRefreshRequest {
@@ -806,7 +1144,8 @@ interface WorkspaceGitTarget {
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
   /** Handle settled once the scheduled initial refresh loads facts (or exits), so observation joins it without microtask timing. */
   pendingInitialFacts: PendingInitialFacts | null;
-  latestFingerprint: string | null;
+  lastEmittedSnapshot: WorkspaceGitRuntimeSnapshot | null;
+  snapshotRevision: number;
   lastShellOutAtMs: number | null;
   repoGitRoot: string | null;
   observationSetupPromise: Promise<void> | null;
@@ -1599,7 +1938,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
     const normalizedRef = ref.trim();
-    const key = JSON.stringify(["branch-validation", normalizedCwd, normalizedRef]);
+    const key = `${normalizedCwd.length}:${normalizedCwd}\0${normalizedRef}`;
     return this.readAuxiliaryCache(this.branchValidationCache, key, options, () =>
       this.deps.resolveBranchCheckout(normalizedCwd, normalizedRef),
     );
@@ -1610,7 +1949,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const normalizedCwd = resolve(cwd);
     const normalizedBranch = branch.trim();
     const ref = `refs/heads/${normalizedBranch}`;
-    const key = JSON.stringify(["local-branch", normalizedCwd, ref]);
+    const key = `${normalizedCwd.length}:${normalizedCwd}\0${ref}`;
     return this.readAuxiliaryCache(this.localBranchCache, key, options, async () => {
       const result = await this.localBranchGit(["rev-parse", "--verify", "--quiet", ref], {
         cwd: normalizedCwd,
@@ -1630,13 +1969,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const normalizedCwd = resolve(cwd);
     const query = options?.query ?? "";
     const limit = options?.limit;
-    const key = JSON.stringify([
-      "branch-suggestions",
-      normalizedCwd,
-      query,
-      limit ?? null,
-      options?.refMode,
-    ]);
+    const key = `${normalizedCwd.length}:${normalizedCwd}\0${query.length}:${query}\0${limit ?? ""}\0${options?.refMode === undefined ? "" : `:${options.refMode}`}`;
     return this.readAuxiliaryCache(this.branchSuggestionsCache, key, readOptions, () =>
       this.deps.listBranchSuggestions(normalizedCwd, options),
     );
@@ -1650,7 +1983,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
     const paseoOnly = options?.paseoOnly !== false;
-    const key = JSON.stringify(["stashes", normalizedCwd, paseoOnly]);
+    const key = `${paseoOnly ? "1" : "0"}\0${normalizedCwd}`;
     return this.readAuxiliaryCache(this.stashListCache, key, readOptions, async () => {
       const { stdout } = await this.stashListGit(["stash", "list", "--format=%gd%x00%s"], {
         cwd: normalizedCwd,
@@ -2107,7 +2440,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       latestMergeBase: null,
       factsPromise: null,
       pendingInitialFacts: null,
-      latestFingerprint: retained ? JSON.stringify(retained.snapshot) : null,
+      lastEmittedSnapshot: retained ? retained.snapshot : null,
+      snapshotRevision: 0,
       lastShellOutAtMs: null,
       repoGitRoot: null,
       observationSetupPromise: null,
@@ -2861,8 +3195,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     );
   }
 
-  // A refresh that throws is swallowed by refreshWorkspaceTarget and leaves the fingerprint
-  // alone, so it reads as a quiet tick and widens the gap. That is the intended outcome: a
+  // A refresh that throws is swallowed by refreshWorkspaceTarget and leaves the snapshot
+  // revision alone, so it reads as a quiet tick and widens the gap. That is the intended outcome: a
   // repository whose Git commands keep failing is the last one to retry every 5 seconds.
   private async refreshDegradedPollTarget(
     workspaceTarget: WorkspaceGitTarget,
@@ -2871,9 +3205,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (await this.suspendWorkspaceIfFolderMissing(workspaceTarget)) {
       return false;
     }
-    const fingerprintBefore = workspaceTarget.latestFingerprint;
+    const revisionBefore = workspaceTarget.snapshotRevision;
     await this.refreshWorkspaceTarget(workspaceTarget, request);
-    return workspaceTarget.latestFingerprint !== fingerprintBefore;
+    return workspaceTarget.snapshotRevision !== revisionBefore;
   }
 
   private async suspendWorkspaceIfFolderMissing(target: WorkspaceGitTarget): Promise<boolean> {
@@ -3457,7 +3791,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // `updateIgnore` have to be the same array, or a skipped update would
     // otherwise latch forever.
     const next = this.workingTreeIgnoreList(target);
-    if (this.haveSamePaths(new Set(target.appliedIgnoreList), new Set(next))) {
+    if (this.haveSameIgnoreList(target.appliedIgnoreList, next)) {
       return;
     }
     try {
@@ -3481,6 +3815,25 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     this.notifyWorkingTreeChanged(target, "working-tree-watch-reconfigured");
+  }
+
+  private haveSameIgnoreList(first: string[], second: string[]): boolean {
+    if (first === second) {
+      return true;
+    }
+    if (first.length === second.length) {
+      let sameOrder = true;
+      for (let i = 0; i < first.length; i += 1) {
+        if (first[i] !== second[i]) {
+          sameOrder = false;
+          break;
+        }
+      }
+      if (sameOrder) {
+        return true;
+      }
+    }
+    return this.haveSamePaths(new Set(first), new Set(second));
   }
 
   private haveSamePaths(first: Set<string>, second: Set<string>): boolean {
@@ -5717,12 +6070,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (this.hasAnyWorkspaceListeners(target)) {
       this.updateForgePrStatusPollForTarget(target);
     }
-    const fingerprint = JSON.stringify(snapshot);
-    const fingerprintMatches = target.latestFingerprint === fingerprint;
-    if (fingerprintMatches && !options?.forceEmit) {
+    const prevSnapshot = target.lastEmittedSnapshot;
+    const snapshotMatches =
+      prevSnapshot !== null && sameWorkspaceGitRuntimeSnapshot(prevSnapshot, snapshot);
+    if (snapshotMatches && !options?.forceEmit) {
       return;
     }
-    target.latestFingerprint = invalidatedInFlight ? null : fingerprint;
+    target.lastEmittedSnapshot = invalidatedInFlight ? null : snapshot;
+    target.snapshotRevision += Number(!snapshotMatches);
     for (const listener of this.snapshotUpdatedListeners) {
       try {
         listener(snapshot, { refreshed });

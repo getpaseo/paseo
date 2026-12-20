@@ -48,6 +48,9 @@ import {
   isPaseoWorktreePath,
   isDescendantPath,
   warmCheckoutShortstatInBackground,
+  countUntrackedAdditions,
+  countUntrackedFileLines,
+  PER_FILE_DIFF_MAX_BYTES,
 } from "./checkout-git.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
 import { resolveRepositoryDefaultBranch } from "./worktree-base-ref.js";
@@ -5239,5 +5242,103 @@ describe("discardChanges", () => {
 
     expect(readTextFile(join(repoDir, "foo[ab].txt"))).toBe("literal original\n");
     expect(readTextFile(join(repoDir, "fooa.txt"))).toBe("sibling changed\n");
+  });
+});
+
+describe("countUntrackedFileLines and countUntrackedAdditions", () => {
+  it("handles empty files, trailing vs non-trailing newlines, CRLF, bare CR, and UTF-8", async () => {
+    const dir = createTempDirSync("paseo-untracked-lines-");
+    try {
+      const cases: Array<[string, string | Buffer, number]> = [
+        ["empty.txt", "", 0],
+        ["single-no-nl.txt", "hello", 1],
+        ["single-nl.txt", "hello\n", 1],
+        ["only-nl.txt", "\n", 1],
+        ["only-crlf.txt", "\r\n", 1],
+        ["two-nl.txt", "\n\n", 2],
+        ["lf-trailing.txt", "a\nb\nc\n", 3],
+        ["lf-no-trailing.txt", "a\nb\nc", 3],
+        ["crlf-trailing.txt", "a\r\nb\r\nc\r\n", 3],
+        ["crlf-no-trailing.txt", "a\r\nb\r\nc", 3],
+        ["bare-cr.txt", "a\rb\rc", 1],
+        ["utf8-multibyte.txt", "héllo\n世界\n🚀", 3],
+      ];
+
+      // Reuse a single pooled buffer across files of different sizes to verify no stale-tail bleed.
+      const pooled = Buffer.allocUnsafe(64 * 1024);
+      for (const [name, content, expected] of cases) {
+        const filePath = join(dir, name);
+        writeFileSync(filePath, content);
+        expect(await countUntrackedFileLines(filePath, pooled), name).toBe(expected);
+      }
+    } finally {
+      removeTempDirSync(dir);
+    }
+  });
+
+  it("skips binary files, files exceeding PER_FILE_DIFF_MAX_BYTES, directories, and missing files", async () => {
+    const dir = createTempDirSync("paseo-untracked-binary-");
+    try {
+      const nullBytePath = join(dir, "null.bin");
+      writeFileSync(nullBytePath, Buffer.from("line1\nline2\0line3\n"));
+      expect(await countUntrackedFileLines(nullBytePath)).toBe(0);
+
+      const controlBytesPath = join(dir, "control.bin");
+      writeFileSync(controlBytesPath, Buffer.alloc(100, 0x01));
+      expect(await countUntrackedFileLines(controlBytesPath)).toBe(0);
+
+      const oversizedPath = join(dir, "oversized.txt");
+      writeFileSync(oversizedPath, "a\n".repeat(PER_FILE_DIFF_MAX_BYTES / 2 + 1));
+      expect(await countUntrackedFileLines(oversizedPath)).toBe(0);
+
+      const subDir = join(dir, "subdir");
+      mkdirSync(subDir);
+      expect(await countUntrackedFileLines(subDir)).toBe(0);
+
+      expect(await countUntrackedFileLines(join(dir, "does-not-exist.txt"))).toBe(0);
+    } finally {
+      removeTempDirSync(dir);
+    }
+  });
+
+  it("counts lines accurately across multi-chunk files (>64 KB) with and without trailing newline", async () => {
+    const dir = createTempDirSync("paseo-untracked-large-");
+    try {
+      const line = `${"x".repeat(99)}\n`; // 100 bytes per line
+      const withTrailing = join(dir, "large-trailing.txt");
+      writeFileSync(withTrailing, line.repeat(2000)); // 200 KB (> 3 x 64 KB chunks)
+      expect(await countUntrackedFileLines(withTrailing)).toBe(2000);
+
+      const withoutTrailing = join(dir, "large-no-trailing.txt");
+      writeFileSync(withoutTrailing, `${line.repeat(2000)}final-line`);
+      expect(await countUntrackedFileLines(withoutTrailing)).toBe(2001);
+
+      // Exact 64 KB boundary file ending in LF and not ending in LF.
+      const exactChunkLf = join(dir, "exact-64k-lf.txt");
+      writeFileSync(exactChunkLf, `${"a".repeat(63)}\n`.repeat(1024));
+      expect(await countUntrackedFileLines(exactChunkLf)).toBe(1024);
+
+      const exactChunkNoLf = join(dir, "exact-64k-nolf.txt");
+      writeFileSync(exactChunkNoLf, `${"a".repeat(63)}\n`.repeat(1023) + "b".repeat(64));
+      expect(await countUntrackedFileLines(exactChunkNoLf)).toBe(1024);
+
+      const crlfLarge = join(dir, "large-crlf.txt");
+      writeFileSync(crlfLarge, `${"y".repeat(98)}\r\n`.repeat(1500));
+      expect(await countUntrackedFileLines(crlfLarge)).toBe(1500);
+
+      const files = [
+        "large-trailing.txt",
+        "large-no-trailing.txt",
+        "exact-64k-lf.txt",
+        "exact-64k-nolf.txt",
+        "large-crlf.txt",
+      ];
+      const total = await countUntrackedAdditions(dir, {
+        runGitCommand: async () => ({ stdout: `${files.join("\0")}\0`, stderr: "" }),
+      });
+      expect(total).toEqual({ additions: 2000 + 2001 + 1024 + 1024 + 1500, complete: true });
+    } finally {
+      removeTempDirSync(dir);
+    }
   });
 });
