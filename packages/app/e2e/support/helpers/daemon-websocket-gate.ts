@@ -18,6 +18,7 @@ export interface ClientRequest {
   requestId?: unknown;
   query?: unknown;
   workspaceId?: unknown;
+  workspaceIds?: unknown;
   filter?: { archivedOnly?: unknown };
   direction?: unknown;
   subscribe?: unknown;
@@ -31,11 +32,13 @@ export interface ClientRequest {
   activeTurnBehavior?: unknown;
 }
 
-export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
+export type ClientRequestRouteDecision = "answer" | "refuse" | "hold" | "drop";
 
 export interface ClientRequestRouteHandle {
   /** Releases held requests onto the server and returns their non-null request IDs. */
   release(): string[];
+  /** Stops matching new requests on this route. */
+  remove(): void;
   /** Resolves once at least one held request (optionally carrying a `requestId`) is buffered. */
   waitForHeldRequest(options?: { requireRequestId?: boolean }): Promise<void>;
   /** Resolves once the server reply for `requestId` has been forwarded to the browser socket. */
@@ -382,6 +385,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         });
         for (const resolve of rule.heldWaiters) resolve();
         rule.heldWaiters.clear();
+        return true;
+      }
+      if (decision === "drop") {
+        activeSockets.delete(ws);
+        void ws.close({ code: 1008, reason: rule.error }).catch(() => undefined);
         return true;
       }
       try {
@@ -911,6 +919,28 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       pendingServerMessageHolds.set(serverMessageKey(type), {
         matches: (message) => message?.type === type,
       });
+    },
+    holdNextDirectoryListingResponse(directoryPath: string): void {
+      pendingServerMessageHolds.set(`directory-listing:${directoryPath}`, {
+        matches: (message) => {
+          if (message?.type !== "file_explorer_response") return false;
+          const payload = message.payload as { mode?: unknown; path?: unknown } | undefined;
+          return payload?.mode === "list" && payload?.path === directoryPath;
+        },
+      });
+    },
+    async waitForHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
+      const key = `directory-listing:${directoryPath}`;
+      while (!heldServerMessages.some((message) => message.key === key)) {
+        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
+      }
+    },
+    releaseHeldDirectoryListingResponse(directoryPath: string): void {
+      const key = `directory-listing:${directoryPath}`;
+      releaseFirstHeldMessage(
+        (message) => message.key === key,
+        `No held directory listing response for ${directoryPath}`,
+      );
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };
