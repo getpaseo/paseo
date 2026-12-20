@@ -1,6 +1,5 @@
 import { setProcessSpawnBackend } from "@getpaseo/plugin/internal/process-backend";
-import type { ChildProcess } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,22 +9,23 @@ import { createProcessLauncher } from "../process-launcher/index.js";
 import { flushGitCommandTrace } from "./git-command-trace.js";
 import { runGitCommand } from "./run-git-command.js";
 
-// The proxy launcher returns a child before its pid is known, and can then report
-// spawn, exit and close without yielding to promise continuations.
-function spawnProxiedChildThatClosesImmediately(pid: number): ChildProcess {
-  const child = Object.assign(new EventEmitter(), {
-    pid: undefined as number | undefined,
-    stdin: null,
-    stdout: new PassThrough(),
-    stderr: new PassThrough(),
-  });
-  process.nextTick(() => {
-    child.pid = pid;
-    child.emit("spawn");
-    child.emit("exit", 0, null);
-    child.emit("close", 0, null);
-  });
-  return child as unknown as ChildProcess;
+// Like a proxied child: no pid when returned, then spawn, exit and close arrive
+// without yielding to promise continuations.
+class ImmediatelyClosingChild extends ChildProcess {
+  override pid: number | undefined = undefined;
+  override stdin = null;
+  override stdout = new PassThrough();
+  override stderr = new PassThrough();
+
+  constructor(spawnedPid: number) {
+    super();
+    process.nextTick(() => {
+      this.pid = spawnedPid;
+      this.emit("spawn");
+      this.emit("exit", 0, null);
+      this.emit("close", 0, null);
+    });
+  }
 }
 
 describe("git command trace", () => {
@@ -38,21 +38,29 @@ describe("git command trace", () => {
     );
   });
 
-  it("writes one asynchronous settlement record for a real git process", async () => {
+  async function traceGitCommands() {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-git-trace-"));
     tempDirectories.push(directory);
     const tracePath = path.join(directory, "git.jsonl");
     vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
 
-    await runGitCommand(["--version"], { cwd: directory });
-    await flushGitCommandTrace();
+    return {
+      directory,
+      async readSingleEvent(): Promise<Record<string, unknown>> {
+        await flushGitCommandTrace();
+        const lines = (await readFile(tracePath, "utf8")).trim().split("\n");
+        expect(lines).toHaveLength(1);
+        return JSON.parse(lines[0]) as Record<string, unknown>;
+      },
+    };
+  }
 
-    const events = (await readFile(tracePath, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
+  it("writes one asynchronous settlement record for a real git process", async () => {
+    const { directory, readSingleEvent } = await traceGitCommands();
+
+    await runGitCommand(["--version"], { cwd: directory });
+
+    expect(await readSingleEvent()).toMatchObject({
       kind: "git_command",
       event: "settled",
       args: ["--version"],
@@ -75,37 +83,29 @@ describe("git command trace", () => {
   });
 
   it("records the pid of a proxied child that closes as soon as it spawns", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-git-trace-fast-exit-"));
-    tempDirectories.push(directory);
-    const tracePath = path.join(directory, "git-fast-exit.jsonl");
-    vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+    const { directory, readSingleEvent } = await traceGitCommands();
 
     setProcessSpawnBackend({
       ...createProcessLauncher({ mode: "direct" }),
-      spawn: () => spawnProxiedChildThatClosesImmediately(4242),
+      spawn: () => new ImmediatelyClosingChild(4242),
     });
     try {
       await runGitCommand(["--version"], { cwd: directory });
     } finally {
       setProcessSpawnBackend(null);
     }
-    await flushGitCommandTrace();
 
-    const events = (await readFile(tracePath, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ event: "settled", pid: 4242, outcome: "closed" });
+    expect(await readSingleEvent()).toMatchObject({
+      event: "settled",
+      pid: 4242,
+      outcome: "closed",
+    });
   });
 
   it.runIf(process.platform === "linux")(
     "records the spawned pid on the async spawn event when the proxy process launcher is active",
     async () => {
-      const directory = await mkdtemp(path.join(tmpdir(), "paseo-git-trace-proxy-"));
-      tempDirectories.push(directory);
-      const tracePath = path.join(directory, "git-proxy.jsonl");
-      vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+      const { directory, readSingleEvent } = await traceGitCommands();
 
       const launcher = createProcessLauncher({ mode: "proxy" });
       await launcher.start();
@@ -116,14 +116,8 @@ describe("git command trace", () => {
         setProcessSpawnBackend(null);
         await launcher.close();
       }
-      await flushGitCommandTrace();
 
-      const events = (await readFile(tracePath, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as Record<string, unknown>);
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
+      expect(await readSingleEvent()).toMatchObject({
         kind: "git_command",
         event: "settled",
         pid: expect.any(Number),

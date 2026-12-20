@@ -470,8 +470,10 @@ function executeGitCommand<Output>(
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
         spawnGitCommandTrace(commandTrace, child.pid);
-        // A proxied child has no pid yet, and can close before a promise continuation runs.
-        child.once("spawn", () => spawnGitCommandTrace(commandTrace, child.pid));
+        if (commandTrace && child.pid === undefined) {
+          // A proxied child can close before a promise continuation runs, so listen for spawn.
+          child.once("spawn", () => spawnGitCommandTrace(commandTrace, child.pid));
+        }
       } catch (error) {
         rejectSpawnFailure(error);
         return;
