@@ -251,7 +251,7 @@ test("a provider timeout retains ownership until a fresh probe succeeds without 
   const probe = deferred<boolean>();
   s.runtime.probe = () => probe.promise;
   const sweep = s.sweep(61);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersToNextTimerAsync();
   const result = await sweep;
   expect(result.collected).toEqual([]);
   expect(result.failures[0]?.error).toEqual(new Error("Runtime safety probe timed out for agent"));
