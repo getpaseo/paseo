@@ -40,6 +40,7 @@ import {
   type SeededWorkspace,
 } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { tapSettledRow, waitForSettledPosition } from "../support/helpers/sheet-layout";
 import {
   createAgentTabFromMenu,
   expectTerminalCloseControl,
@@ -288,6 +289,8 @@ async function readLauncherRowIds(panel: Locator): Promise<Array<string | null>>
 async function openTabSwitcher(page: Page): Promise<void> {
   await page.getByRole("button", { name: /Switch tabs/ }).click();
   await expect(page.getByRole("button", { name: "New terminal", exact: true })).toBeInViewport();
+  // Clicking into a sheet that is still sliding up makes Playwright scroll its clipped host.
+  await waitForSettledPosition(page.getByText("Workspace tabs", { exact: true }));
 }
 
 async function expectTabSwitcherClosed(page: Page): Promise<void> {
@@ -916,7 +919,7 @@ test.describe("Workspace tabs on a phone", () => {
         await expect(backdrop.first()).toBeVisible();
         const menu = `workspace-tab-menu-agent_${session.agentId}`;
         await page.getByTestId(`${menu}-trigger`).click();
-        await page.getByTestId(`${menu}-rename`).click();
+        await tapSettledRow(page.getByTestId(`${menu}-rename`));
         await renameTab(page, `workspace-tab-rename-modal-agent-${session.agentId}`, {
           title: renamed,
           expectedCurrentTitle: initialTitle,
@@ -960,7 +963,7 @@ test.describe("Workspace tabs on a phone", () => {
           .getByRole("button", { name: `Open menu for ${renamed}` })
           .first()
           .click();
-        await page.getByRole("menuitem", { name: "Close", exact: true }).click();
+        await tapSettledRow(page.getByRole("menuitem", { name: "Close", exact: true }));
 
         await expect(page.getByText("Agent archived", { exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveText("Undo");
@@ -973,7 +976,7 @@ test.describe("Workspace tabs on a phone", () => {
         await expect(backdrop).toHaveCount(0);
         await openCompactWorkspaceMenu(page);
         await expect(page.getByRole("menuitem", { name: /^Archived agents/ })).toBeVisible();
-        await page.getByTestId("workspace-header-reopen-closed-tab").click();
+        await tapSettledRow(page.getByTestId("workspace-header-reopen-closed-tab"));
         await expectAgentArchivedState(session.client, session.agentId, false);
         await expectTabCount(page, 3);
       });
