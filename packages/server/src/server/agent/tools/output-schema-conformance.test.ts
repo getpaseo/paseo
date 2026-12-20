@@ -38,7 +38,8 @@ import {
   serializePaseoToolOutputSchema,
   toPaseoToolOutputZodSchema,
 } from "./paseo-tool-serialization.js";
-import { BUILTIN_TOOL_METADATA } from "./tool-metadata.js";
+import type { AgentSession } from "../agent-sdk-types.js";
+import { BUILTIN_TOOL_METADATA, isToolAllowedInScope } from "./tool-metadata.js";
 
 const SERVER_ID = "server-local";
 const CALLER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -53,19 +54,30 @@ afterAll(() => {
   removeTempDirSync(REPO_CWD);
 });
 
-function createAgent(id: string, overrides: Partial<ManagedAgent> = {}): ManagedAgent {
+type IdleManagedAgent = Extract<ManagedAgent, { lifecycle: "idle" }>;
+
+function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): IdleManagedAgent {
+  const session = {} as AgentSession;
   return {
     id,
     provider: "codex",
     cwd: REPO_CWD,
     workspaceId: WORKSPACE_ID,
     lifecycle: "idle",
-    activeTurn: null,
+    activeForegroundTurnId: null,
+    activeTurnId: null,
+    activeTurnStartedAt: null,
+    pendingTurnClaim: null,
     currentModeId: "default",
     availableModes: [{ id: "default", label: "Default" }],
     labels: id === TARGET_AGENT_ID ? { "paseo.parent-agent-id": CALLER_AGENT_ID } : {},
     pendingPermissions: new Map(),
-    model: "gpt-5.4",
+    bufferedPermissionResolutions: new Map(),
+    inFlightPermissionResponses: new Set(),
+    policyAnsweredPermissions: new Set(),
+    foregroundTurnWaiters: new Set(),
+    finalizedForegroundTurnIds: new Set(),
+    unsubscribeSession: null,
     config: {
       provider: "codex",
       cwd: REPO_CWD,
@@ -76,10 +88,6 @@ function createAgent(id: string, overrides: Partial<ManagedAgent> = {}): Managed
     createdAt: new Date(NOW_ISO),
     updatedAt: new Date(NOW_ISO),
     lastUserMessageAt: null,
-    lastActivityAt: new Date(NOW_ISO),
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
     attention: { requiresAttention: false },
     capabilities: {
       supportsStreaming: true,
@@ -92,13 +100,11 @@ function createAgent(id: string, overrides: Partial<ManagedAgent> = {}): Managed
       supportsRewindFiles: false,
       supportsRewindBoth: false,
     },
-    session: { getActivity: () => ({ status: "idle" }) },
-    controls: undefined,
-    sessionMetrics: null,
+    session,
     metadata: {},
     persistence: null,
     ...overrides,
-  } as unknown as ManagedAgent;
+  };
 }
 
 function createWorkspaceRecord(
@@ -612,7 +618,7 @@ const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
 };
 
 const EXPECTED_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
-  .filter(([, meta]) => meta.group !== "browser")
+  .filter(([, meta]) => meta.group !== "browser" && isToolAllowedInScope(meta.scope, "agent"))
   .map(([name]) => name)
   .sort();
 
