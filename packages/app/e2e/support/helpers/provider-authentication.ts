@@ -146,12 +146,7 @@ export async function loseNextAuthenticationReply(
   journey: AuthenticationJourney,
   operation: "input" | "cancel",
 ) {
-  const lost = journey.gate.dropConnectionOnNextServerMessage(
-    `authentication.${operation}.response`,
-  );
-  await journey.page.reload();
-  await expectProviderAccount(journey.page);
-  return lost;
+  return journey.gate.dropConnectionOnNextServerMessage(`authentication.${operation}.response`);
 }
 async function storedReceipts(journey: AuthenticationJourney) {
   const stored = await journey.page.evaluate(() =>
@@ -187,8 +182,6 @@ export async function revoke(journey: AuthenticationJourney) {
 
 export async function holdNextAnswer(journey: AuthenticationJourney) {
   journey.gate.holdNextClientRequest("authentication.input.request");
-  await journey.page.reload();
-  await expectProviderAccount(journey.page);
   return {
     pending: journey.gate.waitForHeldClientRequest(),
     release: () => journey.gate.releaseHeldClientRequest(),
@@ -327,7 +320,5 @@ export async function injectUnknownAuthActionOnAttempt(journey: AuthenticationJo
     injected = true;
     return true;
   });
-  await journey.page.reload();
-  await expectProviderAccount(journey.page);
   return () => injected;
 }

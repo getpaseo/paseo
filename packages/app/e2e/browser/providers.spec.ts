@@ -104,19 +104,18 @@ interface ProviderRemovalDaemonClient {
   }>;
 }
 
-async function expectCatalogArtwork(page: Page, id: "devin" | "hermes" | "kiro", name: string) {
+async function expectCatalogArtwork(
+  page: Page,
+  id: "devin" | "hermes" | "kiro",
+  name: string,
+): Promise<string> {
   await findAcpCatalogProvider(page, name);
   const row = page.getByTestId(`provider-catalog-row-${id}`);
   await expect(row).toBeVisible();
   const icon = row.locator("svg").first();
   await expect(icon).toBeVisible();
-  await expect
-    .poll(() =>
-      icon
-        .locator("path")
-        .evaluateAll((paths) => paths.filter((p) => Boolean(p.getAttribute("d"))).length),
-    )
-    .toBeGreaterThan(0);
+  await expect.poll(() => icon.locator("*").count()).toBeGreaterThan(0);
+  return icon.evaluate((node) => node.innerHTML);
 }
 
 async function removeCustomProvider(client: ProviderRemovalDaemonClient): Promise<void> {
@@ -266,9 +265,12 @@ test.describe("Provider settings, catalog, and removal", () => {
     await openSettingsHostSection(page, getServerId(), "providers");
     await openAddProvider(page);
 
-    await expectCatalogArtwork(page, "devin", "Devin CLI");
-    await expectCatalogArtwork(page, "hermes", "Hermes");
-    await expectCatalogArtwork(page, "kiro", "Kiro CLI");
+    const icons = [
+      await expectCatalogArtwork(page, "devin", "Devin CLI"),
+      await expectCatalogArtwork(page, "hermes", "Hermes"),
+      await expectCatalogArtwork(page, "kiro", "Kiro CLI"),
+    ];
+    expect(new Set(icons).size).toBe(icons.length);
   });
 
   test("shows in-flight progress while adding a custom model and refreshing diagnostics", async ({
