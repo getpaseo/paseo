@@ -4295,11 +4295,15 @@ export class DaemonClientCore {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(
+    agentId: string,
+    options?: { refuseIfRunning?: boolean },
+  ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "archive_agent_request",
       agentId,
+      ...(options?.refuseIfRunning ? { refuseIfRunning: true } : {}),
       requestId,
     });
     const result = await this.sendRequest({

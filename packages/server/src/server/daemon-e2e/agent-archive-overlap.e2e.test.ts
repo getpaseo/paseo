@@ -109,3 +109,70 @@ test.each([
     }
   },
 );
+
+test("a non-forced archive refuses a run that started after the status check", async () => {
+  const artifactRoot = path.resolve(".artifacts");
+  mkdirSync(artifactRoot, { recursive: true });
+  const cwd = mkdtempSync(path.join(artifactRoot, "archive-refuse-running-"));
+  const turnStarted = Promise.withResolvers<void>();
+  const finishTurn = Promise.withResolvers<void>();
+  let interruptions = 0;
+  const provider = createTestAgentClient("codex", {
+    async beforeTurnComplete() {
+      turnStarted.resolve();
+      await finishTurn.promise;
+    },
+    onInterrupt() {
+      interruptions += 1;
+      finishTurn.resolve();
+    },
+  });
+  let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+  const clients: DaemonClient[] = [];
+  try {
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: path.join(cwd, "home"),
+      workDir: path.join(cwd, "static"),
+      pluginsEnabled: false,
+      agentClients: { codex: provider },
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    clients.push(client);
+    await client.connect();
+    const agent = await client.createAgent({ config: { provider: "codex", cwd } });
+
+    // The CLI's running check sees an idle agent, so it sends the archive request.
+    const statusCheck = await client.fetchAgent({ agentId: agent.id });
+    expect(statusCheck?.agent.status).not.toBe("running");
+
+    // A turn starts before the archive request reaches the daemon.
+    await client.sendMessage(agent.id, "Start a turn");
+    await turnStarted.promise;
+
+    let archiveError: unknown;
+    try {
+      await client.archiveAgent(agent.id, { refuseIfRunning: true });
+    } catch (error) {
+      archiveError = error;
+    }
+    expect(archiveError).toBeInstanceOf(Error);
+    expect(String(archiveError)).toContain("currently running");
+    expect(interruptions).toBe(0);
+
+    const afterRefusal = await client.fetchAgent({ agentId: agent.id });
+    expect(afterRefusal?.agent.archivedAt ?? null).toBeNull();
+    expect(afterRefusal?.agent.status).toBe("running");
+
+    finishTurn.resolve();
+    const settled = await client.waitForFinish(agent.id, 15000);
+    expect(settled.status).toBe("idle");
+
+    const archived = await client.archiveAgent(agent.id);
+    expect(archived.archivedAt).toBeTruthy();
+  } finally {
+    finishTurn.resolve();
+    await Promise.all(clients.map((client) => client.close()));
+    await daemon?.close();
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});

@@ -32,6 +32,9 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   readonly liveAgents = new Map<string, LifecycleAgentSnapshot>();
   readonly cancelledAgentIds: string[] = [];
   readonly archivedAgentIds: string[] = [];
+  readonly archivedAgentOptions: Array<
+    { actorAgentId?: string; refuseIfRunning?: boolean } | undefined
+  > = [];
   readonly closedAgentIds: string[] = [];
   readonly metadataUpdates: Array<{
     agentId: string;
@@ -64,8 +67,12 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       : ({ status: "not_running" } as const);
   }
 
-  async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgentForClient(
+    agentId: string,
+    options?: { actorAgentId?: string; refuseIfRunning?: boolean },
+  ): Promise<{ archivedAt: string }> {
     this.archivedAgentIds.push(agentId);
+    this.archivedAgentOptions.push(options);
     const archivedAt = "2026-05-10T10:00:00.000Z";
     const existing = this.storage.records.get(agentId);
     if (existing) this.storage.records.set(agentId, { ...existing, archivedAt });
@@ -216,6 +223,19 @@ describe("agent lifecycle commands", () => {
       record: { ...storedAgent("agent-1"), archivedAt: "2026-05-10T10:00:00.000Z" },
     });
     expect(manager.archivedAgentIds).toEqual(["agent-1"]);
+    expect(manager.archivedAgentOptions).toEqual([undefined]);
+  });
+
+  test("forwards refuseIfRunning to the manager", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    storage.records.set("agent-1", storedAgent("agent-1"));
+
+    await archiveAgentCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1", {
+      refuseIfRunning: true,
+    });
+    expect(manager.archivedAgentIds).toEqual(["agent-1"]);
+    expect(manager.archivedAgentOptions).toEqual([{ refuseIfRunning: true }]);
   });
 
   test("normalizes metadata updates and rejects empty updates", async () => {

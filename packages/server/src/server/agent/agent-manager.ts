@@ -333,6 +333,13 @@ export class AgentRunCancellationError extends Error {
   }
 }
 
+export class AgentArchiveRunningError extends Error {
+  constructor(readonly agentId: string) {
+    super(`Agent ${agentId} is currently running`);
+    this.name = "AgentArchiveRunningError";
+  }
+}
+
 export type AgentRunCancellationResult =
   | { status: "not_running" }
   | { status: "settled" }
@@ -611,7 +618,11 @@ export interface ArchivedQueueBoundary {
 
 interface LifecycleMutationTail {
   settled: Promise<void>;
-  archive?: { requestedArchivedAt?: string; result: Promise<{ archivedAt: string }> };
+  archive?: {
+    requestedArchivedAt?: string;
+    refuseIfRunning: boolean;
+    result: Promise<{ archivedAt: string }>;
+  };
 }
 
 export interface ProviderAvailability {
@@ -4112,38 +4123,53 @@ export class AgentManager {
 
   async archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; refuseIfRunning?: boolean },
   ): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, async () => {
-      const preClosure = this.capturePreClosureActiveState(agentId);
-      const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
-      try {
-        if (this.getAgent(agentId)) {
-          if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-          await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+    const refuseIfRunning = options?.refuseIfRunning === true;
+    return this.runAgentArchive(
+      agentId,
+      undefined,
+      async () => {
+        if (refuseIfRunning && this.hasInFlightRun(agentId)) {
+          throw new AgentArchiveRunningError(agentId);
         }
-        return await this.archiveAgentUnlocked(agentId, undefined, {
-          ...options,
-          preClosure,
-        });
-      } finally {
-        releaseArchiveGuard?.();
-      }
-    });
+        const preClosure = this.capturePreClosureActiveState(agentId);
+        const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+        try {
+          if (this.getAgent(agentId)) {
+            if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+            await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+          }
+          return await this.archiveAgentUnlocked(agentId, undefined, {
+            ...(options?.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
+            preClosure,
+          });
+        } finally {
+          releaseArchiveGuard?.();
+        }
+      },
+      refuseIfRunning,
+    );
   }
 
   private async runAgentArchive(
     agentId: string,
     requestedArchivedAt: string | undefined,
     archive: () => Promise<{ archivedAt: string }>,
+    refuseIfRunning = false,
   ): Promise<{ archivedAt: string }> {
     const current = this.lifecycleMutationTails.get(agentId)?.archive;
-    if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
+    if (
+      current &&
+      current.requestedArchivedAt === requestedArchivedAt &&
+      current.refuseIfRunning === refuseIfRunning
+    )
+      return current.result;
 
     // Only consecutive archives share a result. The timestamp is visible before
     // the child cascade finishes, so duplicates must also wait for that outcome.
     const { result, tail } = this.enqueueLifecycleMutation(agentId, archive);
-    tail.archive = { requestedArchivedAt, result };
+    tail.archive = { requestedArchivedAt, refuseIfRunning, result };
     return result;
   }
 

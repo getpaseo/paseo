@@ -1282,6 +1282,9 @@ export const DeleteAgentRequestMessageSchema = z.object({
 export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
+  // Checked inside the archive lifecycle mutation. Old daemons ignore the field and keep
+  // interrupting in-flight runs, so the CLI still checks the snapshot before sending.
+  refuseIfRunning: z.boolean().optional(),
   requestId: z.string(),
 });
 

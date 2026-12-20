@@ -178,6 +178,7 @@ import {
 } from "./workspace-labels/index.js";
 
 import {
+  AgentArchiveRunningError,
   AgentManager,
   AgentProviderSwitchStartError,
   AgentRunCancellationError,
@@ -4024,7 +4025,7 @@ export class Session {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.refuseIfRunning);
       case "agent.unarchive.request":
         return this.handleUnarchiveAgentRequest(msg.agentId, msg.requestId);
       case "close_items_request":
@@ -4624,24 +4625,45 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    refuseIfRunning?: boolean,
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
 
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
-
-    this.emit({
-      type: "agent_archived",
-      payload: {
+    try {
+      const { archivedAt } = await this.archiveAgentForClose(
         agentId,
-        archivedAt,
-        requestId,
-      },
-    });
+        refuseIfRunning ? { refuseIfRunning: true } : undefined,
+      );
+
+      this.emit({
+        type: "agent_archived",
+        payload: {
+          agentId,
+          archivedAt,
+          requestId,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof AgentArchiveRunningError)) throw error;
+      this.sessionLogger.info({ agentId }, "Refused to archive a running agent");
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: "archive_agent_request",
+          error: error.message,
+          code: "agent_running",
+        },
+      });
+    }
   }
 
   private async archiveAgentForClose(
     agentId: string,
-    options?: { emitWorkspaceUpdate?: boolean },
+    options?: { emitWorkspaceUpdate?: boolean; refuseIfRunning?: boolean },
   ): Promise<{ agentId: string; archivedAt: string; workspaceId: string | null }> {
     const { archivedAt, record: archivedRecord } = await archiveAgentCommand(
       {
@@ -4650,6 +4672,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
+      options?.refuseIfRunning ? { refuseIfRunning: true } : undefined,
     );
 
     let workspaceId = archivedRecord?.workspaceId ?? null;
