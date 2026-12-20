@@ -54,95 +54,12 @@ The orchestrator calls [`list_profiles`](/docs/reference/mcp#list_profiles), pic
 
 The bundled [Paseo skill](/docs/skills#paseo-paseo-reference) instructs agents to check saved profiles and read their notes before delegating. If no profile fits, it directs the agent to inspect configured [providers](/docs/providers) and models and tell you which fallback it used.
 
-## Pair custom modes with role instructions and permissions
+## Use a custom mode
 
-Combine a custom provider mode with an agent profile when a role needs its own tool rules and defaults.
+Profiles apply to the whole host. Paseo loads modes for the profile editor from the daemon user's home directory, so a mode defined only in a project won't appear in the editor.
 
-Because profiles are host-wide, Paseo loads profile choices from the daemon's home scope rather than a project workspace. Define a custom mode globally in the provider's config when you want it selectable in profiles and across workspaces. Project-local modes appear only inside that workspace.
-
-If a custom mode has no built-in permission tier (such as a custom OpenCode agent), Paseo treats it as unclassified for MCP callers: a constrained caller cannot launch or switch to it, though a caller already running in that mode on the same provider can stay in it.
-
-Keep each setting in the layer that owns it:
-
-| Layer                    | Scope                         | Purpose                                                                      |
-| ------------------------ | ----------------------------- | ---------------------------------------------------------------------------- |
-| Provider mode definition | Global or workspace           | Role defaults and tool rules enforced inside and outside Paseo.              |
-| Profile `systemPrompt`   | New Paseo sessions only       | Extra role instructions applied when starting a session.                     |
-| Profile `notes`          | Host-wide via `list_profiles` | Routing guidance for orchestrators. Put the task itself in the agent prompt. |
-| Profile `options`        | Per profile                   | Provider options such as OpenCode `auto_accept`.                             |
-
-### OpenCode example
-
-This example defines a global coordinator mode in OpenCode v2 (Paseo requires v2.0.10 or newer; verified on v2.5.1) and pairs it with a Paseo profile. It denies direct edit tools and native subagents, prompts on most shell commands, and avoids claiming strict read-only isolation.
-
-1. Create `~/.config/opencode/agents/coordinator.md`:
-
-   ```markdown
-   ---
-   description: Coordinator (edits and subagents denied; shell prompts except selected git inspection commands)
-   mode: primary
-   permissions:
-     - action: edit
-       resource: "*"
-       effect: deny
-     - action: subagent
-       resource: "*"
-       effect: deny
-     - action: shell
-       resource: "*"
-       effect: ask
-     - action: shell
-       resource: "git status"
-       effect: allow
-     - action: shell
-       resource: "git status *"
-       effect: allow
-     - action: shell
-       resource: "git diff *"
-       effect: allow
-     - action: shell
-       resource: "git log *"
-       effect: allow
-   ---
-
-   Summarize findings and delegate edits instead of modifying files directly.
-   ```
-
-   Configuration pitfalls:
-   - OpenCode evaluates rules last-match-wins, so put `shell: "*"` (`ask`) before the specific `allow` rules.
-   - Denying `subagent` keeps delegation on Paseo tools instead of OpenCode's native subagents.
-   - Permission rules are not an OS sandbox or strict read-only boundary. Approving a prompted shell command can still write files, wildcard patterns such as `git diff *` do not inspect flags (such as `--output`), and connected MCP tools keep their own permissions.
-   - OpenCode v2 agent Markdown uses `permissions` with `{ action, resource, effect }` and the names `shell` and `subagent`. OpenCode v1 (and Paseo's [`options.permission`](/docs/reference/sdk#opencode)) uses `bash` and `task`, which Paseo translates when talking to v2.
-
-2. Add a matching entry under `daemon.agentProfiles` in `$PASEO_HOME/config.json` (add `model` to pin one):
-
-   ```json
-   {
-     "daemon": {
-       "agentProfiles": [
-         {
-           "id": "coordinator",
-           "name": "Coordinator",
-           "provider": "opencode",
-           "modeId": "coordinator",
-           "options": {
-             "auto_accept": false
-           },
-           "systemPrompt": "Coordinate work and report concise decisions. Do not edit files directly.",
-           "notes": "Coordination and review routing (edits denied; most shell commands prompt). Do not select for repository edits."
-         }
-       ]
-     }
-   }
-   ```
-
-   `auto_accept: false` keeps `ask` prompts waiting for approval without overriding `deny`. Setting `auto_accept: true` approves tool permission prompts automatically; question forms still prompt.
-
-3. Check the compiled mode and reload Paseo:
-
-   ```bash
-   opencode debug agents --standalone
-   paseo reload
-   ```
-
-   Run `opencode debug agents --standalone` from a neutral directory to verify global discovery and rule order (run `opencode reload` if a background OpenCode service is active). `paseo reload` applies `daemon.agentProfiles` live; see [reloadable settings](/docs/reference/configuration#reloadable-settings). If a new global mode is missing from cached provider snapshots, refresh providers in Paseo or restart the daemon when idle.
+1. Follow the [OpenCode guide](/docs/providers/opencode#add-a-global-coordinator) to create a global `coordinator` mode.
+2. Open **Settings → Host → Agent profiles → New profile** and name it **Coordinator**.
+3. Choose **OpenCode** and the `coordinator` mode. Leave **Auto Accept** off so you can review shell commands.
+4. In **System prompt**, enter “Summarize review findings and delegate edits to other agents.” New sessions receive this instruction.
+5. In **When to use**, enter “Choose this profile to coordinate reviews. Use another profile for direct edits.” Orchestrators read this note when choosing a profile. Select **Save**.
