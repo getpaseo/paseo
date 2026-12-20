@@ -125,6 +125,7 @@ interface TerminalEmulatorRuntimeDisposables {
   removeFontListeners: () => void;
   removeFilePasteListener: () => void;
   removeMiddleClickListeners: () => void;
+  removeSelectionMouseListeners: () => void;
   removeUserInputListeners: () => void;
   restoreDocumentStyles: () => void;
   restoreViewportStyles: () => void;
@@ -811,6 +812,43 @@ export class TerminalEmulatorRuntime {
       terminalElement?.addEventListener("mouseup", cancelReportedMiddleRelease, true);
     }
 
+    // With mouse tracking on, Option+drag (Shift+drag off macOS) selects text.
+    // xterm drops a selection on any PTY input, so keep hover and right-click
+    // reports from the application while that selection shows. Without mouse
+    // tracking, keep xterm's Option+drag column selection and Option+click cursor moves.
+    let forcedPress = false;
+    let forcedSelection = false;
+    const selectionChangeDisposable = terminal.onSelectionChange(() => {
+      forcedSelection = forcedPress && terminal.hasSelection();
+      if (forcedSelection) {
+        forcedPress = false;
+      }
+    });
+    const isKeepingForcedSelection = (): boolean =>
+      forcedSelection && terminal.hasSelection() && terminal.modes.mouseTrackingMode !== "none";
+    const handleSelectionMouseDown = (event: MouseEvent): void => {
+      const tracking = terminal.modes.mouseTrackingMode !== "none";
+      terminal.options.macOptionClickForcesSelection = tracking;
+      terminal.options.altClickMovesCursor = !tracking;
+      terminal.options.rightClickSelectsWord = !tracking && this.options.isMac;
+      // macOS also opens the context menu on Ctrl+click.
+      const contextClick =
+        event.button === 2 || (this.options.isMac && event.button === 0 && event.ctrlKey);
+      if (contextClick && isKeepingForcedSelection()) {
+        event.preventDefault();
+        event.stopPropagation();
+      } else if (event.button === 0) {
+        forcedPress = tracking && (this.options.isMac ? event.altKey : event.shiftKey);
+      }
+    };
+    const handleSelectionMouseMove = (event: MouseEvent): void => {
+      if (event.buttons === 0 && isKeepingForcedSelection()) {
+        event.stopPropagation();
+      }
+    };
+    terminalElement?.addEventListener("mousedown", handleSelectionMouseDown, true);
+    terminalElement?.addEventListener("mousemove", handleSelectionMouseMove, true);
+
     const resizeObserver = new ResizeObserver(() => {
       fitAndEmitResize({ shouldClaim: false });
     });
@@ -897,6 +935,11 @@ export class TerminalEmulatorRuntime {
         terminalElement?.removeEventListener("mousedown", recordMiddlePress, true);
         terminalElement?.removeEventListener("mouseup", cancelReportedMiddleRelease, true);
       },
+      removeSelectionMouseListeners: () => {
+        selectionChangeDisposable.dispose();
+        terminalElement?.removeEventListener("mousedown", handleSelectionMouseDown, true);
+        terminalElement?.removeEventListener("mousemove", handleSelectionMouseMove, true);
+      },
       removeUserInputListeners: () => {
         for (const type of USER_INPUT_EVENT_TYPES) {
           input.host.removeEventListener(type, recordUserInputEvent, true);
@@ -933,6 +976,7 @@ export class TerminalEmulatorRuntime {
       disposables.removeFontListeners();
       disposables.removeFilePasteListener();
       disposables.removeMiddleClickListeners();
+      disposables.removeSelectionMouseListeners();
       disposables.removeUserInputListeners();
       disposables.disposeFitAddon();
       disposables.disposeWebglAddon();

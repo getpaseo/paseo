@@ -1,4 +1,4 @@
-import { page, userEvent } from "@vitest/browser/context";
+import { page, userEvent, type UserEventClickOptions } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
 import type { TerminalFile } from "../file-paste";
@@ -290,20 +290,38 @@ function writeLines(mounted: MountedTerminal, lines: string[]): Promise<void> {
   });
 }
 
+function cellPosition(screen: HTMLElement, row: number, col: number): { x: number; y: number } {
+  const terminal = getBrowserTerminal();
+  return {
+    x: (col + 0.5) * (screen.clientWidth / terminal.cols),
+    y: (row + 0.5) * (screen.clientHeight / terminal.rows),
+  };
+}
+
+/** The modes Codex turns on at startup: focus, and SGR reports for clicks, drags and moves. */
+const CODEX_MOUSE_MODES = "\x1b[?1004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+
+const IS_MAC = navigator.platform.startsWith("Mac");
+
+/** xterm selects past mouse tracking with Option on macOS and Shift elsewhere. */
+const FORCE_SELECTION_KEY = IS_MAC ? "Alt" : "Shift";
+
+const CONTEXT_CLICKS: { name: string; options: UserEventClickOptions }[] = [
+  { name: "right click", options: { button: "right" } },
+  // macOS also opens the context menu on Ctrl+click.
+  ...(IS_MAC ? [{ name: "Ctrl+click", options: { modifiers: ["Control" as const] } }] : []),
+];
+
 async function clickTerminalLink(input: {
   host: HTMLElement;
   row: number;
   col: number;
 }): Promise<void> {
-  const terminal = getBrowserTerminal();
   const screen = input.host.querySelector<HTMLElement>(".xterm-screen");
   if (!screen) {
     throw new Error("Expected xterm screen to be mounted");
   }
-  const position = {
-    x: (input.col + 0.5) * (screen.clientWidth / terminal.cols),
-    y: (input.row + 0.5) * (screen.clientHeight / terminal.rows),
-  };
+  const position = cellPosition(screen, input.row, input.col);
   await userEvent.hover(screen, { position });
   await waitFor({
     predicate: () => input.host.querySelector(".xterm-cursor-pointer") !== null,
@@ -515,6 +533,78 @@ describe("terminal emulator runtime in a real browser", () => {
       expect(release.defaultPrevented).toBe(reportsMouse);
     },
   );
+
+  it.each(CONTEXT_CLICKS)(
+    "keeps a forced selection through hover and $name under mouse tracking",
+    async ({ options }) => {
+      const mounted = createTerminalHost({ width: 720, height: 360 });
+      await waitFor({ predicate: () => mounted.sizes.length > 0 });
+      await writeLines(mounted, [`${CODEX_MOUSE_MODES}hello codex output`, "second line"]);
+      const screen = mounted.host.querySelector<HTMLElement>(".xterm-screen")!;
+      await userEvent.tripleClick(screen, {
+        position: cellPosition(screen, 0, 0),
+        modifiers: [FORCE_SELECTION_KEY],
+      });
+      const inputCount = mounted.inputs.length;
+
+      await userEvent.hover(screen, { position: cellPosition(screen, 1, 3) });
+      await userEvent.click(screen, { ...options, position: cellPosition(screen, 1, 3) });
+
+      expect(window.__paseoTerminal?.getSelection()).toBe("hello codex output");
+      expect(mounted.inputs.slice(inputCount)).toEqual([]);
+      // The desktop menu's Copy copies xterm's textarea, which xterm fills on contextmenu.
+      expect(mounted.host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")?.value).toBe(
+        "hello codex output",
+      );
+    },
+  );
+
+  it("reports right clicks under mouse tracking after Find selected a match", async () => {
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, [`${CODEX_MOUSE_MODES}hello codex output`]);
+    const screen = mounted.host.querySelector<HTMLElement>(".xterm-screen")!;
+    mounted.runtime.find.search("codex");
+    expect(window.__paseoTerminal?.getSelection()).toBe("codex");
+    mounted.runtime.find.clear();
+
+    await userEvent.click(screen, { button: "right", position: cellPosition(screen, 0, 3) });
+
+    expect(mounted.inputs.filter((input) => input.startsWith("\x1b[<2;"))).toEqual([
+      "\x1b[<2;4;1M",
+      "\x1b[<2;4;1m",
+    ]);
+  });
+
+  it("switches xterm's Option mouse settings with mouse tracking", async () => {
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    const screen = mounted.host.querySelector<HTMLElement>(".xterm-screen")!;
+    const shellSettings = {
+      macOptionClickForcesSelection: false,
+      altClickMovesCursor: true,
+      rightClickSelectsWord: window.__paseoTerminal?.options.rightClickSelectsWord,
+    };
+    const settingsAfterClick = async () => {
+      await userEvent.click(screen, { position: { x: 2, y: 2 } });
+      const options = window.__paseoTerminal?.options;
+      return {
+        macOptionClickForcesSelection: options?.macOptionClickForcesSelection,
+        altClickMovesCursor: options?.altClickMovesCursor,
+        rightClickSelectsWord: options?.rightClickSelectsWord,
+      };
+    };
+
+    await writeLines(mounted, [CODEX_MOUSE_MODES]);
+    expect(await settingsAfterClick()).toEqual({
+      macOptionClickForcesSelection: true,
+      altClickMovesCursor: false,
+      rightClickSelectsWord: false,
+    });
+
+    await writeLines(mounted, ["\x1b[?1003l\x1b[?1002l\x1b[?1000l"]);
+    expect(await settingsAfterClick()).toEqual(shellSettings);
+  });
 
   it("pastes clipboard text on Ctrl+V without reading the clipboard image", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360, isMac: false });
