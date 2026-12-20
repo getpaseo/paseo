@@ -42,10 +42,26 @@ type OpenPair = (
 ) => Promise<{ client: OverflowClient; daemon: Promise<unknown> }>;
 
 /**
- * Daemon-side receipt log plus the two deterministic completion signals:
- * `allDelivered` at the 200th push and `retryDelivered` at the 201st. The
- * flush is sequential by construction (one awaited send per frame), so the
- * 200th push implies the whole admitted batch was issued in order.
+ * The expected pre-open batch, defined once for every proof in this file.
+ * Its length is the test's OWN expectation of the cap — deliberately
+ * independent of the production `MAX_PENDING_SENDS`: if the production cap
+ * moves, this batch must be updated on purpose, and every count below
+ * (tracker signals, queue fills, retry position) derives from it.
+ */
+const EXPECTED_BATCH: string[] = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
+
+/** The overflowing frame the clients must reject (never delivered). */
+const OVERFLOW_FRAME = "frame-200";
+
+/** The distinct post-open retry, asserted at the slot after the batch. */
+const RETRY_FRAME = "frame-200-retry";
+
+/**
+ * Daemon-side receipt log plus the two deterministic completion signals,
+ * derived from the expected batch length: `allDelivered` at the batch-size
+ * push and `retryDelivered` at the next one. The flush is sequential by
+ * construction (one awaited send per frame), so the batch-size push implies
+ * the whole admitted batch was issued in order.
  */
 function createReceivedTracker() {
   const received: Array<string | ArrayBuffer> = [];
@@ -55,9 +71,9 @@ function createReceivedTracker() {
     received,
     onmessage(data: string | ArrayBuffer): void {
       received.push(data);
-      if (received.length === 200) {
+      if (received.length === EXPECTED_BATCH.length) {
         allDelivered.resolve();
-      } else if (received.length === 201) {
+      } else if (received.length === EXPECTED_BATCH.length + 1) {
         retryDelivered.resolve();
       }
     },
@@ -71,7 +87,7 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
   link.pause();
   const tracker = createReceivedTracker();
   const onOpened = deferred();
-  const retryFrame = "frame-200-retry";
+  const retryFrame = RETRY_FRAME;
 
   let client: OverflowClient | undefined;
   try {
@@ -82,11 +98,10 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
     client = openedClient;
     const { received, allDelivered, retryDelivered } = tracker;
 
-    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
-    for (const frame of expected) {
+    for (const frame of EXPECTED_BATCH) {
       await expect(openedClient.send(frame)).resolves.toBeUndefined();
     }
-    await expect(openedClient.send("frame-200")).rejects.toThrow(/queue full/i);
+    await expect(openedClient.send(OVERFLOW_FRAME)).rejects.toThrow(/queue full/i);
     expect(openedClient.isOpen()).toBe(false);
     expect(link.daemon.close).not.toHaveBeenCalled();
     expect(link.client.close).not.toHaveBeenCalled();
@@ -96,13 +111,13 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
     await allDelivered;
     // The flush is sequential (await per frame): the 200th push means the
     // whole batch was issued in order.
-    expect(received).toEqual(expected);
+    expect(received).toEqual(EXPECTED_BATCH);
     expect(openedClient.isOpen()).toBe(true);
 
     await expect(openedClient.send(retryFrame)).resolves.toBeUndefined();
     await retryDelivered;
-    expect(received[200]).toBe(retryFrame);
-    expect(received).toEqual([...expected, retryFrame]);
+    expect(received[EXPECTED_BATCH.length]).toBe(retryFrame);
+    expect(received).toEqual([...EXPECTED_BATCH, retryFrame]);
   } finally {
     // Best-effort cleanup on assertion failure: closing the client stops its
     // hello retry loop (both channels clear it on close:
@@ -132,26 +147,21 @@ const openSecurePair: OpenPair = async (link, hooks) => {
 
 describe("enqueuePendingSend admission (standalone)", () => {
   it("admits the 200th frame and leaves the queue unchanged after a throwing 201st call", () => {
-    // Below-cap edge: the 200th frame is admitted.
-    const belowCap: Array<string | ArrayBuffer> = [];
-    for (let i = 0; i < 199; i += 1) {
-      enqueuePendingSend(belowCap, `frame-${i}`);
-    }
-    enqueuePendingSend(belowCap, "frame-199");
-    expect(belowCap).toHaveLength(200);
-    expect(belowCap[199]).toBe("frame-199");
-
-    // At cap: the throwing call must leave the queue untouched — the
-    // comparison happens AFTER the throw, so an append-then-throw helper
-    // would fail here.
+    // One queue, one fill: the first EXPECTED_BATCH.length - 1 frames plus the
+    // batch's last frame (the 200th admission, at the boundary).
     const held: Array<string | ArrayBuffer> = [];
-    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
-    for (const frame of expected) {
+    for (const frame of EXPECTED_BATCH.slice(0, -1)) {
       enqueuePendingSend(held, frame);
     }
-    expect(held).toEqual(expected);
-    expect(() => enqueuePendingSend(held, "frame-200")).toThrow(/queue full/i);
-    expect(held).toEqual(expected);
+    expect(held).toHaveLength(EXPECTED_BATCH.length - 1);
+    enqueuePendingSend(held, EXPECTED_BATCH[EXPECTED_BATCH.length - 1]!);
+
+    // Below-cap edge satisfied (200th admitted); at cap the queue is intact,
+    // and the throwing call must leave it unchanged — the comparison AFTER
+    // the throw is what catches an append-then-throw helper.
+    expect(held).toEqual(EXPECTED_BATCH);
+    expect(() => enqueuePendingSend(held, OVERFLOW_FRAME)).toThrow(/queue full/i);
+    expect(held).toEqual(EXPECTED_BATCH);
   });
 });
 
