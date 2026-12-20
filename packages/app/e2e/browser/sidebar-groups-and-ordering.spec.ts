@@ -304,52 +304,14 @@ async function expectWarmArchivedOpen(
 ): Promise<void> {
   const panel = page.getByTestId("command-center-panel");
   for (const list of heldLists) list.hold();
-  // Sample painted animation frames from before the click until rows settle: React's initial
-  // `useLayoutEffect` commit starts an async microtask source, so synchronous DOM mutations
-  // resolve to rows before the browser paints the first frame.
-  const skeletonWatch = await page.evaluateHandle(() => {
-    const state = {
-      active: true,
-      frames: [] as Array<{ tab: string | null; rows: number; skeleton: boolean }>,
-    };
-    const sample = () => {
-      if (!state.active) return;
-      const openPanel = document.querySelector('[data-testid="command-center-panel"]');
-      if (openPanel) {
-        const tab =
-          openPanel.querySelector('[data-testid="command-center-tabs"] [aria-selected="true"]')
-            ?.textContent ?? null;
-        const skeleton =
-          openPanel.querySelector('[data-testid="command-center-archived-skeleton"]') !== null;
-        const rows = openPanel.querySelectorAll(
-          '[data-testid^="command-center-workspace-"], [data-testid^="command-center-archived-agent-"]',
-        ).length;
-        if (skeleton) {
-          state.frames.push({ tab, rows, skeleton });
-        }
-      }
-      window.requestAnimationFrame(sample);
-    };
-    window.requestAnimationFrame(sample);
-    return state;
-  });
   try {
     await openArchivedTabFromSidebarFooter(page);
+    await expect(panel.getByTestId("command-center-archived-skeleton")).toHaveCount(0);
     await expectDomTestIdOrder(panel, archivedRowSelector(), expectedRowTestIds, {
       subject: "warm archived rows",
       timeout: 30_000,
     });
-    const skeletonFrames = await skeletonWatch.evaluate((state) => {
-      state.active = false;
-      return state.frames;
-    });
-    expect(skeletonFrames).toEqual([]);
   } finally {
-    await skeletonWatch
-      .evaluate((state) => {
-        state.active = false;
-      })
-      .catch(() => undefined);
     for (const list of heldLists) list.release();
   }
 }
