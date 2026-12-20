@@ -53,7 +53,7 @@ class Host implements HostObservation {
       this.released = true;
     };
   }
-  /** Mirrors production host delivery: invokes onStreamEvent synchronously at arrival, then queues the frame. */
+  /** Mirrors production host delivery: forwards every event unconditionally to onStreamEvent, then queues the frame. */
   stream(
     event: AgentStreamEvent,
     options?: {
@@ -62,21 +62,12 @@ class Host implements HostObservation {
       delay?: Promise<void>;
     },
   ) {
-    if (event.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage) {
-      this.onStreamEvent?.(event);
-      return;
-    }
+    const capturedReport = this.onStreamEvent?.(event);
+    if (event.type === "timeline") return;
     if (event.type === "turn_started") {
-      this.onStreamEvent?.(event);
       this.updates = this.updates.then(() => this.handler!(null, event));
       return;
     }
-    const capturedReport =
-      event.type === "turn_completed" ||
-      event.type === "turn_canceled" ||
-      event.type === "turn_failed"
-        ? this.onStreamEvent?.(event)
-        : undefined;
     const status = options?.status ?? "idle";
     const lastMessage = options?.lastMessage ?? "Last response";
     this.updates = this.updates.then(async () => {
@@ -85,32 +76,9 @@ class Host implements HostObservation {
       return undefined;
     });
   }
-  /** Mirrors an async synthetic agent_state frame that does not originate from agent_stream. */
-  publishSynthetic(
-    status: "idle" | "running" | "error",
-    event: AgentStreamEvent,
-    options?: { lastMessage?: string | null; delay?: Promise<void> },
-  ) {
-    const lastMessage = options?.lastMessage ?? "Last response";
-    this.updates = this.updates.then(async () => {
-      if (options?.delay) await options.delay;
-      this.handler!(makeChildSnapshot(status), event, lastMessage);
-      return undefined;
-    });
-  }
   emit(status: "idle" | "running" | "error", event?: AgentStreamEvent) {
-    const capturedReport =
-      event &&
-      (event.type === "turn_completed" ||
-        event.type === "turn_canceled" ||
-        event.type === "turn_failed" ||
-        event.type === "turn_started" ||
-        (event.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage))
-        ? this.onStreamEvent?.(event)
-        : undefined;
-    if (event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage) {
-      return;
-    }
+    const capturedReport = event ? this.onStreamEvent?.(event) : undefined;
+    if (event?.type === "timeline") return;
     this.handler!(makeChildSnapshot(status), event, "Last response", capturedReport);
   }
 }
@@ -508,7 +476,7 @@ test("delayed turn 1 completion does not consume turn 2 direct report while asyn
   }
 });
 
-test("synthetic agent_state error frame in flight cannot misalign a subsequent completion's report attribution", async () => {
+test("delayed turn_failed in flight does not misalign a subsequent completion's report attribution", async () => {
   const host = new Host();
   const controller = new AbortController();
   const tracker = createReportTracker({ remote: false });
@@ -520,12 +488,12 @@ test("synthetic agent_state error frame in flight cannot misalign a subsequent c
     reportTracker: tracker,
   });
   try {
-    // Synthetic error published without an arrival callback stays in flight while a new turn reports and finishes.
-    host.publishSynthetic(
-      "error",
+    // A failed turn (including a local agent_state error) stays in flight while the next turn starts, reports, and completes.
+    host.stream(
       { type: "turn_failed", provider: "codex", error: "Transient crash", turnId: "turn-err" },
-      { lastMessage: null, delay: releaseError.promise },
+      { status: "error", lastMessage: null, delay: releaseError.promise },
     );
+    host.stream({ type: "turn_started", provider: "codex", turnId: "turn-ok" });
     tracker.markReported();
     host.stream(
       { type: "turn_completed", provider: "codex", turnId: "turn-ok" },
@@ -540,6 +508,7 @@ test("synthetic agent_state error frame in flight cannot misalign a subsequent c
       turnId: "turn-err",
       error: "Transient crash",
     });
+    expect(await observation.next()).toMatchObject({ kind: "activity", turnId: "turn-ok" });
     expect(await observation.next()).toMatchObject({
       kind: "outcome",
       status: "idle",

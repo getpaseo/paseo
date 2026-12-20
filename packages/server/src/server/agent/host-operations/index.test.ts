@@ -2024,6 +2024,7 @@ test("remote observation captures arrival attribution synchronously and carries 
     ],
   });
   const arrivalLog: string[] = [];
+  const turn2Arrived = Promise.withResolvers<void>();
   const delivered: Array<{
     turnId: string | undefined;
     lastMessage: string | null | undefined;
@@ -2079,6 +2080,15 @@ test("remote observation captures arrival attribution synchronously and carries 
         },
       });
 
+      // Verify Turn 2's arrival callbacks ran synchronously while Turn 1's read is still held.
+      await awaitOrFail(turn2Arrived.promise);
+      expect(arrivalLog).toEqual([
+        "turn_completed:turn-1",
+        "turn_started:turn-2",
+        "turn_completed:turn-2",
+      ]);
+      expect(delivered).toEqual([]);
+
       releaseTurn1Timeline.resolve();
       await awaitOrFail(bothDelivered.promise);
     },
@@ -2089,17 +2099,13 @@ test("remote observation captures arrival attribution synchronously and carries 
       }
       if (event.type === "turn_completed") {
         arrivalLog.push(`turn_completed:${event.turnId ?? ""}`);
+        if (event.turnId === "turn-2") turn2Arrived.resolve();
         return event.turnId === "turn-2";
       }
       return undefined;
     },
   );
 
-  expect(arrivalLog).toEqual([
-    "turn_completed:turn-1",
-    "turn_started:turn-2",
-    "turn_completed:turn-2",
-  ]);
   expect(delivered).toEqual([
     { turnId: "turn-1", lastMessage: "Turn 1 reply", capturedReport: false },
     { turnId: "turn-2", lastMessage: "Turn 2 reply", capturedReport: true },

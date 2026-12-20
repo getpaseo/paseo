@@ -186,6 +186,8 @@ interface Watch {
   latestSnapshot: AgentSnapshotPayload | null;
   latestMessage: string | null;
   latestTurnId: string | undefined;
+  /** Most recently handled live remote turnId so distinct live turns sharing an updatedAt still deliver. */
+  lastHandledLiveTurnId: string | undefined;
   /** Count of in-flight notification deliveries for this watch. */
   activeDeliveries: number;
   /** True while a local target's settlement event is in flight to this watch for handoff to subscriber. */
@@ -588,6 +590,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       latestSnapshot: null,
       latestMessage: null,
       latestTurnId: undefined,
+      lastHandledLiveTurnId: undefined,
       activeDeliveries: 0,
       pendingHandoff: false,
       recheckPending: false,
@@ -705,13 +708,29 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       refreshAwaitedCounts([watch.record.subscriberAgentId]);
     }
 
+    async function recordHandledTurn(
+      durableToken: string | undefined,
+      liveTurnId: string | undefined,
+    ): Promise<void> {
+      if (durableToken) await persistLastNotified(watch, durableToken);
+      if (liveTurnId !== undefined) watch.lastHandledLiveTurnId = liveTurnId;
+    }
+
+    function resolveLiveRemoteTurnId(
+      liveOutcome: boolean | undefined,
+      turnId: string | undefined,
+    ): string | undefined {
+      return watch.record.targetServerId !== null && liveOutcome ? turnId : undefined;
+    }
+
     async function shouldSuppressSettledIdle(input: {
       token: string | undefined;
+      liveTurnId: string | undefined;
       reportedToCaller?: boolean;
       fromInitial?: true;
       liveOutcome?: boolean;
     }): Promise<boolean> {
-      const { token } = input;
+      const { token, liveTurnId } = input;
       if (!watch.wasActive && !input.liveOutcome) {
         const missedAcrossRestart =
           Boolean(input.fromInitial) &&
@@ -723,7 +742,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           return true;
         }
       }
-      if (token && token === watch.record.lastNotifiedTurnId) {
+      const alreadyNotified =
+        liveTurnId !== undefined
+          ? liveTurnId === watch.lastHandledLiveTurnId
+          : Boolean(token && token === watch.record.lastNotifiedTurnId);
+      if (alreadyNotified) {
         markSettledWithoutNotify();
         return true;
       }
@@ -736,7 +759,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         );
       const alreadyReported = input.reportedToCaller ?? watch.reportTracker.isReported();
       if (isNotificationLoop || alreadyReported) {
-        if (token) await persistLastNotified(watch, token);
+        await recordHandledTurn(token, liveTurnId);
         markSettledWithoutNotify();
         return true;
       }
@@ -785,7 +808,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
 
       const token = resolveSettledToken(input.turnId, input.snapshot);
-      if (await shouldSuppressSettledIdle({ ...input, token })) {
+      const liveTurnId = resolveLiveRemoteTurnId(input.liveOutcome, input.turnId);
+      if (await shouldSuppressSettledIdle({ ...input, token, liveTurnId })) {
         return;
       }
 
@@ -803,11 +827,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         title,
         reason: "finished",
         lastAssistantMessage: lastMessage,
-        messageId: `${watch.record.id}:idle:${deliveryToken}`,
+        messageId: `${watch.record.id}:idle:${liveTurnId ?? deliveryToken}`,
         signal,
       });
       signal.throwIfAborted();
-      await persistLastNotified(watch, deliveryToken);
+      await recordHandledTurn(deliveryToken, liveTurnId);
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       watch.latestMessage = null;

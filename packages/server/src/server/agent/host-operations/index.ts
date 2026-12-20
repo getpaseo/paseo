@@ -892,20 +892,8 @@ function remoteObservation(client: DaemonClient): HostObservation {
         update: (message) => {
           if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
           const event = message.payload.event;
-          if (
-            event.type === "timeline" &&
-            event.item.type === "tool_call" &&
-            !event.item.agentMessage
-          ) {
-            onStreamEvent?.(event);
-            return;
-          }
-          if (event.type === "turn_started") {
-            onStreamEvent?.(event);
-            updates = updates.then(() => handler(null, event)).catch(onError);
-            return;
-          }
-          if (event.type === "permission_resolved") {
+          const capturedReport = onStreamEvent?.(event);
+          if (event.type === "turn_started" || event.type === "permission_resolved") {
             updates = updates.then(() => handler(null, event)).catch(onError);
             return;
           }
@@ -915,8 +903,6 @@ function remoteObservation(client: DaemonClient): HostObservation {
             event.type === "turn_canceled" ||
             event.type === "turn_failed"
           ) {
-            const capturedReport =
-              event.type === "permission_requested" ? undefined : onStreamEvent?.(event);
             updates = updates.then(() => refresh(event, capturedReport)).catch(onError);
           }
         },

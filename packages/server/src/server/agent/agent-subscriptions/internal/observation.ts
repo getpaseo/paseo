@@ -105,17 +105,8 @@ export function createSubscriptionObservation(input: {
           localWaitingOn: agentManager.getAgentLocalWaitingOn(agentId),
         });
         const handleStreamEvent = (streamEvent: AgentStreamEvent) => {
-          if (
-            streamEvent.type === "timeline" &&
-            streamEvent.item.type === "tool_call" &&
-            !streamEvent.item.agentMessage
-          ) {
-            // Forward tool calls synchronously so they cannot reorder behind async message reads.
-            onStreamEvent?.(streamEvent);
-            return;
-          }
+          const capturedReport = onStreamEvent?.(streamEvent);
           if (streamEvent.type === "turn_started") {
-            onStreamEvent?.(streamEvent);
             updates = updates.then(() => handler(null, streamEvent)).catch(onError);
             return;
           }
@@ -134,9 +125,6 @@ export function createSubscriptionObservation(input: {
             current.lastSettledTurnId
               ? { ...streamEvent, turnId: current.lastSettledTurnId }
               : streamEvent;
-          const capturedReport = isTerminalTurnStreamEvent(enrichedEvent)
-            ? onStreamEvent?.(enrichedEvent)
-            : undefined;
           publish(snapshotWithWaiting(current), enrichedEvent, capturedReport);
         };
         signal.throwIfAborted();

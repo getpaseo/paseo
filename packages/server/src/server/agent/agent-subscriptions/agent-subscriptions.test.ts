@@ -1103,4 +1103,96 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(h1.delivered[0]?.text).toContain("B finished local C");
     await vi.waitFor(() => expect(subs1.awaitedCount("a")).toBe(0));
   });
+
+  test("delayed remote turns sharing the same latest snapshot.updatedAt keep distinct live dedup while preserving initial-wait replay protection", async () => {
+    const h = createHarness({ serverId: "srv_a" });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "child",
+      targetServerId: "srv_b",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "child", "srv_b"));
+    const stream = h.streamFor("parent", "child", "srv_b");
+
+    const sharedFinal = makeSnapshot("child", {
+      status: "idle",
+      waitingOn: 0,
+      localWaitingOn: 0,
+      updatedAt: "2026-12-20T12:00:00.000Z",
+    });
+
+    // Turn 1 reported directly and Turn 2 finished without reporting before Turn 1's snapshot read,
+    // so both live outcomes observe the exact same latest `sharedFinal.updatedAt`.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: sharedFinal,
+      lastMessage: "Turn 1 reply",
+      error: null,
+      turnId: "turn-1",
+      reportedToCaller: true,
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: sharedFinal,
+      lastMessage: "Turn 2 reply",
+      error: null,
+      turnId: "turn-2",
+      reportedToCaller: false,
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0]?.text).toContain("Turn 2 reply");
+
+    // Two consecutive unreported live turns sharing the same snapshot.updatedAt also both deliver
+    // with distinct messageIds.
+    const sharedFinal2 = makeSnapshot("child", {
+      status: "idle",
+      waitingOn: 0,
+      localWaitingOn: 0,
+      updatedAt: "2026-12-20T12:01:00.000Z",
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: sharedFinal2,
+      lastMessage: "Turn 3 reply",
+      error: null,
+      turnId: "turn-3",
+      reportedToCaller: false,
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: sharedFinal2,
+      lastMessage: "Turn 4 reply",
+      error: null,
+      turnId: "turn-4",
+      reportedToCaller: false,
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(3));
+    expect(h.delivered[1]?.text).toContain("Turn 3 reply");
+    expect(h.delivered[2]?.text).toContain("Turn 4 reply");
+    expect(h.delivered[1]?.messageId).not.toBe(h.delivered[2]?.messageId);
+
+    // A subsequent initial-wait snapshot (e.g. after reconnect/restart) with the same updatedAt
+    // must still be suppressed as already notified.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: sharedFinal2,
+      lastMessage: "Turn 4 reply",
+      error: null,
+      fromInitial: true,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.delivered).toHaveLength(3);
+  });
 });
