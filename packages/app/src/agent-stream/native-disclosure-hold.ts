@@ -84,6 +84,9 @@ export function createNativeDisclosureHold(input: {
     },
     holdNextFrame(resolveAnchor, apply) {
       landWaitingToggle();
+      // The previous hold's quiet countdown can expire before this toggle's frame lands. Stop it
+      // so the next hold replaces the previous one without releasing in between.
+      stopCountdown();
       const waitingFrameId = input.requestFrame(() => {
         waitingToggle = null;
         const nextAnchor = resolveAnchor();
