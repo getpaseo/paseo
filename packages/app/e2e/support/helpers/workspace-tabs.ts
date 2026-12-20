@@ -312,3 +312,20 @@ export async function expectTerminalCloseControl(
     })
     .toBe(state === "shown");
 }
+
+export async function dragChipTo(
+  page: Page,
+  chip: Locator,
+  target: { x: number; y: number },
+): Promise<void> {
+  const chipBox = await chip.boundingBox();
+  expect(chipBox).not.toBeNull();
+  if (!chipBox) throw new Error("Dragged chip has no bounding box");
+
+  await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
+  await page.mouse.down();
+  // Exceed the 8px PointerSensor activation distance before heading to the target.
+  await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
+  await page.mouse.move(target.x, target.y, { steps: 20 });
+  await page.mouse.up();
+}
