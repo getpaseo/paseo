@@ -15,6 +15,8 @@ The Rust engine in `packages/react-native-enriched-markdown/desktop` owns select
 
 The view holds the selection through `InputContext::claim_selection`, so Cmd/Ctrl+C and Cmd/Ctrl+A, the right-click Copy and Select All menu, and a click anywhere else all reach it through the renderer's hooks. Selection state lives in the engine, keyed by node tag and tied to the Markdown's content hash: a relayout keeps it, a change of text drops it.
 
+A press on the Markdown must also take keyboard focus from a text input, or the host sends Cmd/Ctrl+C and Cmd/Ctrl+A to the input. `claim_selection` does not move focus. The view is therefore `accessible` on GPUI (`src/native/hostViewProps.gpui.ts`), which lets the host focus it without adding a tab stop, as it does a `Text`. `focusable_by_default` is not an alternative: paseo-12 reads it only when props update, and it adds a tab stop.
+
 ## Tables
 
 On Android, a long press on text inside a table cell starts native selection within that cell, so the selection action mode copies the selected text or its Markdown. Selection stays inside the cell; the table is not one selectable run. A long press on the cell background opens the whole-table menu when `enableBlockContextMenu` is on. iOS table cells are not selectable yet (upstream #1100).

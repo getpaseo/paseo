@@ -334,23 +334,21 @@ impl ComponentRenderer for MarkdownRenderer {
         let Some(doc) = self.selectable_layout(node) else {
             return Propagation::Continue;
         };
-        match phase {
-            DragPhase::Start => {
-                self.interaction.cancel_press(node.tag);
-                cx.claim_selection();
-                cx.capture_pointer();
-            }
-            DragPhase::Move | DragPhase::End => {
-                let point = (f32::from(event.local.x), f32::from(event.local.y));
-                self.selection.extend(
-                    node.tag,
-                    &doc,
-                    &ShapedText,
-                    point,
-                    &self.scroll_of(node.tag),
-                );
-            }
-            DragPhase::Cancel => {}
+        if phase == DragPhase::Start {
+            self.interaction.cancel_press(node.tag);
+            cx.claim_selection();
+            cx.capture_pointer();
+        }
+        // Start already carries the pointer's position, so it extends too.
+        if phase != DragPhase::Cancel {
+            let point = (f32::from(event.local.x), f32::from(event.local.y));
+            self.selection.extend(
+                node.tag,
+                &doc,
+                &ShapedText,
+                point,
+                &self.scroll_of(node.tag),
+            );
         }
         if matches!(phase, DragPhase::End | DragPhase::Cancel) {
             self.selection.finish(node.tag);

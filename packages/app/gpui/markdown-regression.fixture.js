@@ -499,6 +499,7 @@ function MarkdownRegression() {
         <Text testID="selection-outside" style={{ fontSize: 13 }}>
           Outside text
         </Text>
+        <TextInput testID="selection-composer" style={{ fontSize: 13, borderWidth: 1 }} />
       </View>
     </View>
   );

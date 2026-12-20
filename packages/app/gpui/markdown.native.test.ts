@@ -424,7 +424,8 @@ test.skipIf(!endpoint || !markdownFixture)(
     const copy = async () => {
       await driver.request("setClipboardText", { text: "" });
       await driver.pressKey("secondary-c");
-      await expect.poll(clipboard).not.toBe("");
+      // An emptied clipboard reads back as null on X11.
+      await expect.poll(clipboard).toBeTruthy();
       return clipboard();
     };
     const releaseAt = async (point: { x: number; y: number }, button: "left" | "right" = "left") =>
@@ -444,12 +445,15 @@ test.skipIf(!endpoint || !markdownFixture)(
     writeFileSync(path.join(directory, "01-before.png"), before.bytes);
     expect(selectionInk(before)).toBeLessThan(50);
 
+    // Start from a focused text input, as a chat composer is: the press must take focus from it,
+    // or Copy and Select All stay with the input.
+    await driver.click((await nodeWithId("selection-composer")).tag);
+
     // Drag from the start of the heading to below the last row, outside the text.
-    const start = at(2, 6);
-    await driver.request("mouseDown", { ...start });
-    for (const step of [0.25, 0.5, 0.75, 1]) {
-      await driver.request("mouseMove", at(2 + (width - 8) * step, 6 + (height + 40) * step));
-    }
+    // The highlight follows the very first move, while the button is still held.
+    await driver.request("mouseDown", at(2, 6));
+    await driver.request("mouseMove", at(width - 6, height + 40));
+    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
     await releaseAt(at(width - 6, height + 40));
 
     const after = await captureRaw(view.tag);
@@ -469,7 +473,18 @@ test.skipIf(!endpoint || !markdownFixture)(
       ].join("\n"),
     );
 
-    // Pressing a link elsewhere clears the selection and still follows the link.
+    // A drag that starts on a link selects its text and does not follow it.
+    const [linkMatch] = await driver.query("testID", "selection-link-md");
+    const linkFrame = linkMatch!.frame;
+    const onLink = { x: linkFrame.x + 2, y: linkFrame.y + linkFrame.height / 2 };
+    const pastLink = { x: linkFrame.x + linkFrame.width + 60, y: onLink.y };
+    await driver.request("mouseDown", onLink);
+    await driver.request("mouseMove", pastLink);
+    await releaseAt(pastLink);
+    expect(await copy()).toBe("Selection link");
+    expect((await nodeWithId("selection-link-event")).text).toBe("none");
+
+    // Pressing a link without dragging clears the selection and follows the link.
     const link = await nodeWithId("selection-link-md");
     await driver.click(link.tag);
     await expect
