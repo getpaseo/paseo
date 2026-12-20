@@ -4,12 +4,19 @@ import path from "node:path";
 import { createIsolatedGitEnv } from "../utils/git-test-env.js";
 import { createTempDir, removeTempDir, removeTempDirSync } from "./temp-dir.js";
 
-export interface GitFixtureOptions {
-  withRemote?: boolean;
-  branch?: string;
-  cleanup?: "test" | "manual";
-  dir?: string;
-}
+export type GitFixtureOptions =
+  | {
+      dir?: undefined;
+      withRemote?: boolean;
+      branch?: string;
+      cleanup?: "test" | "manual";
+    }
+  | {
+      dir: string;
+      branch?: string;
+      withRemote?: never;
+      cleanup?: never;
+    };
 
 export interface GitFixture {
   dir: string;
@@ -60,12 +67,8 @@ let exitCleanupRegistered = false;
 export async function createGitFixture(options?: GitFixtureOptions): Promise<GitFixture> {
   const spec: TemplateSpec = {
     branch: options?.branch ?? "main",
-    withRemote: options?.withRemote ?? false,
+    withRemote: options?.dir === undefined && (options?.withRemote ?? false),
   };
-
-  if (options?.dir !== undefined && spec.withRemote) {
-    throw new Error("createGitFixture({ dir }) does not support withRemote");
-  }
 
   const template = await getOrCreateTemplate(spec);
 
@@ -73,16 +76,11 @@ export async function createGitFixture(options?: GitFixtureOptions): Promise<Git
     const dir = options.dir;
     await mkdir(dir, { recursive: true });
     await cp(path.join(template.root, "repo"), dir, { recursive: true });
-    return {
+    return buildGitFixture({
       dir,
       headOid: template.headOid,
-      git: (args, gitOptions) =>
-        runGit(args, {
-          cwd: gitOptions?.cwd ?? dir,
-          input: gitOptions?.input,
-        }),
-      cleanup: async () => {},
-    };
+      cleanup: () => Promise.resolve(),
+    });
   }
 
   const fixtureRoot = await createTempDir("paseo-git-fixture-", { cleanup: options?.cleanup });
@@ -99,19 +97,32 @@ export async function createGitFixture(options?: GitFixtureOptions): Promise<Git
     throw error;
   }
 
-  let cleanupPromise: Promise<void> | null = null;
-
-  return {
+  return buildGitFixture({
     dir,
     headOid: template.headOid,
-    ...(remoteDir !== undefined ? { remoteDir } : {}),
+    remoteDir,
+    cleanup: () => removeTempDir(fixtureRoot),
+  });
+}
+
+function buildGitFixture(input: {
+  dir: string;
+  headOid: string;
+  remoteDir?: string;
+  cleanup: () => Promise<void>;
+}): GitFixture {
+  let cleanupPromise: Promise<void> | null = null;
+  return {
+    dir: input.dir,
+    headOid: input.headOid,
+    ...(input.remoteDir !== undefined ? { remoteDir: input.remoteDir } : {}),
     git: (args, gitOptions) =>
       runGit(args, {
-        cwd: gitOptions?.cwd ?? dir,
+        cwd: gitOptions?.cwd ?? input.dir,
         input: gitOptions?.input,
       }),
     cleanup: () => {
-      cleanupPromise ??= removeTempDir(fixtureRoot);
+      cleanupPromise ??= input.cleanup();
       return cleanupPromise;
     },
   };

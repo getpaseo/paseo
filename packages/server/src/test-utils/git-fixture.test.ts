@@ -271,10 +271,6 @@ describe("git-fixture", () => {
     expect(await fixture.git(["symbolic-ref", "--short", "HEAD"])).toBe("feature");
     await expect(fixture.cleanup()).resolves.toBeUndefined();
     expect(existsSync(targetDir)).toBe(true);
-
-    await expect(createGitFixture({ dir: targetDir, withRemote: true })).rejects.toThrow(
-      /withRemote/,
-    );
   });
 });
 

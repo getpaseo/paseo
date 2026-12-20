@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
-import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { loadConfig } from "../config.js";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
@@ -115,7 +115,7 @@ test("Antigravity creates an agent and answers a prompt with real agy", async ({
     skip("agy is not resolvable");
     return;
   }
-  const cwd = await createTempDir("paseo-antigravity-e2e-", { cleanup: "manual" });
+  const cwd = await createTempDir("paseo-antigravity-e2e-");
   const daemon = await createTestPaseoDaemon({
     agentClients: {},
     mcpEnabled: false,
@@ -164,7 +164,6 @@ test("Antigravity creates an agent and answers a prompt with real agy", async ({
   } finally {
     await client.close();
     await daemon.close();
-    await removeTempDir(cwd);
   }
 }, 120000);
 
@@ -211,7 +210,7 @@ test.each(["one page", "two pages"])(
 );
 
 test("Antigravity returns a late full page before Import Session times out", async () => {
-  const controlDir = await createTempDir("paseo-antigravity-listing-", { cleanup: "manual" });
+  const controlDir = await createTempDir("paseo-antigravity-listing-");
   const command = [
     process.execPath,
     path.resolve(import.meta.dirname, "antigravity-session-list-fixture.cjs"),
@@ -271,7 +270,6 @@ test("Antigravity returns a late full page before Import Session times out", asy
     }
     await client.close();
     await daemon.close();
-    await removeTempDir(controlDir);
   }
 });
 
@@ -285,7 +283,7 @@ async function waitForFixture(condition: () => boolean, description: string): Pr
 }
 
 test("answers a directory the client never asked about with a hash it already holds", async () => {
-  const root = await createTempDir("paseo-known-hashes-", { cleanup: "manual" });
+  const root = await createTempDir("paseo-known-hashes-");
   const agentClients = createTestAgentClients();
   const daemon = await createTestPaseoDaemon({
     mcpEnabled: false,
@@ -325,12 +323,11 @@ test("answers a directory the client never asked about with a hash it already ho
   } finally {
     await client.close();
     await daemon.close();
-    await removeTempDir(root);
   }
 }, 60000);
 
 test("bundled fx requires a config entry and lists models instead of its providers", async () => {
-  const root = await createTempDir("paseo-fx-optin-", { cleanup: "manual" });
+  const root = await createTempDir("paseo-fx-optin-");
   const record = path.join(root, "launches.txt");
   await writeFile(record, "");
   const daemon = await createTestPaseoDaemon({
@@ -365,16 +362,17 @@ test("bundled fx requires a config entry and lists models instead of its provide
   } finally {
     await client.close();
     await daemon.close();
-    await removeTempDir(root);
   }
 }, 60000);
 
 test("bundled Hoplite requires a config entry and removal survives restart", async () => {
-  const root = await createTempDir("paseo-hoplite-optin-", { cleanup: "manual" });
+  const root = await createTempDir("paseo-hoplite-optin-");
+  const workDir = await createTempDir("paseo-hoplite-work-");
   const record = path.join(root, "launches.txt");
   await writeFile(record, "");
   const options = {
     paseoHomeRoot: root,
+    workDir,
     cleanup: false,
     mcpEnabled: false,
     builtinPlugins: new BuiltinPluginLoader(undefined, [
@@ -494,8 +492,6 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
   } finally {
     await client.close();
     await daemon.close();
-    await removeTempDir(root);
-    await removeTempDir(daemon.workDir);
   }
 }, 60000);
 
@@ -685,7 +681,7 @@ test("a provider update outlives the client that started it and a new client rea
 }, 60000);
 
 test("bundled goose lists configured providers and switches models across providers", async () => {
-  const root = await createTempDir("paseo-goose-models-", { cleanup: "manual" });
+  const root = await createTempDir("paseo-goose-models-");
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: root,
     cleanup: false,
@@ -737,7 +733,6 @@ test("bundled goose lists configured providers and switches models across provid
   } finally {
     await client.close();
     await daemon.close();
-    await removeTempDir(root);
   }
 }, 60_000);
 
@@ -746,7 +741,7 @@ async function withRestartedThinkingChat(
   { loadModel, savedMode }: { loadModel: string; savedMode?: string },
   run: (client: DaemonClient, agentId: string) => Promise<void>,
 ): Promise<void> {
-  const root = await createTempDir("paseo-acp-thinking-resume-", { cleanup: "manual" });
+  const root = await createTempDir("paseo-acp-thinking-resume-");
   const options = {
     paseoHomeRoot: root,
     workDir: path.join(root, "static"),
@@ -768,33 +763,29 @@ async function withRestartedThinkingChat(
       },
     },
   };
+  const first = await createDaemonTestContext(options);
+  let agentId: string;
   try {
-    const first = await createDaemonTestContext(options);
-    let agentId: string;
-    try {
-      const agent = await first.client.createAgent({
-        provider: "thinking-fixture",
-        cwd: root,
-        model: "second-model",
-        modeId: savedMode,
-        thinkingOptionId: "max",
-      });
-      agentId = agent.id;
-      expect(agent.thinkingOptionId).toBe("max");
-      await first.client.sendMessage(agentId, "Save this conversation");
-      expect((await first.client.waitForFinish(agentId, 10_000)).status).toBe("idle");
-    } finally {
-      await first.cleanup();
-    }
-
-    const restarted = await createDaemonTestContext(options);
-    try {
-      await run(restarted.client, agentId);
-    } finally {
-      await restarted.cleanup();
-    }
+    const agent = await first.client.createAgent({
+      provider: "thinking-fixture",
+      cwd: root,
+      model: "second-model",
+      modeId: savedMode,
+      thinkingOptionId: "max",
+    });
+    agentId = agent.id;
+    expect(agent.thinkingOptionId).toBe("max");
+    await first.client.sendMessage(agentId, "Save this conversation");
+    expect((await first.client.waitForFinish(agentId, 10_000)).status).toBe("idle");
   } finally {
-    await removeTempDir(root);
+    await first.cleanup();
+  }
+
+  const restarted = await createDaemonTestContext(options);
+  try {
+    await run(restarted.client, agentId);
+  } finally {
+    await restarted.cleanup();
   }
 }
 

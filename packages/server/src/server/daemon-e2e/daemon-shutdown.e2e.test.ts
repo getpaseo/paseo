@@ -3,11 +3,11 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { expect, test } from "vitest";
-import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 
 async function withDaemon(run: (listen: string, shutdown: () => Promise<void>) => Promise<void>) {
-  const home = await createTempDir("paseo-shutdown-", { cleanup: "manual" });
+  const home = await createTempDir("paseo-shutdown-");
   const worker = fork(fileURLToPath(new URL("../daemon-worker.ts", import.meta.url)), [], {
     execArgv: ["--import", "tsx"],
     silent: true,
@@ -43,7 +43,6 @@ async function withDaemon(run: (listen: string, shutdown: () => Promise<void>) =
     clearInterval(heartbeat);
     if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
     await exited;
-    await removeTempDir(home);
   }
 
   async function waitForReady() {
