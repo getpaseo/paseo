@@ -12,7 +12,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { UserMessage } from "./message";
 import { createUserMessageExpansion } from "./user-message/expansion";
 import { UserMessageExpansionContext } from "./user-message/expansion-context";
-import { resizeTo } from "@/test/resize";
+import { mouse, resizeTo } from "@/test/resize";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(async () => {
@@ -157,6 +157,9 @@ it.each([
     const onCommit = vi.fn();
     await page.viewport(1200, 852);
     await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+    // The pointer outlives a test file. Left where the narrowing bubble arrives, it hovers the
+    // message and commits, so park it outside the column.
+    await mouse("mouseMoved", 1190, 840, 0);
     container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
     await act(async () =>
