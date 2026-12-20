@@ -110,13 +110,13 @@ it("uses compact group and period shorthands when multiple groups are reported",
   expect(await source.fetch(account!.input)).toMatchObject({
     status: "available",
     windows: [
+      { id: "gemini-5h", label: "Gemini · 5h", shortLabel: "Gemini 5h" },
       {
         id: "gemini-weekly",
         label: "Gemini · Weekly",
         shortLabel: "Gemini wk",
         durationSeconds: 604_800,
       },
-      { id: "gemini-5h", label: "Gemini · 5h", shortLabel: "Gemini 5h" },
       { id: "3p-weekly", label: "Claude and GPT · Weekly", shortLabel: "Claude and GPT wk" },
     ],
   });
@@ -195,15 +195,15 @@ it("maps agy's real /usage output and hides the reset time of an untouched windo
   expect(await source.fetch(account!.input)).toMatchObject({
     status: "available",
     windows: [
+      { id: "gemini-5h", label: "Gemini · 5h", resetsAt: "2026-12-01T11:03:55Z" },
       {
         id: "gemini-weekly",
         label: "Gemini · Weekly",
         usedPct: expect.closeTo(6.76, 2),
         resetsAt: "2026-12-08T06:03:55Z",
       },
-      { id: "gemini-5h", label: "Gemini · 5h", resetsAt: "2026-12-01T11:03:55Z" },
-      { id: "3p-weekly", label: "Claude and GPT · Weekly", usedPct: 0, resetsAt: null },
       { id: "3p-5h", label: "Claude and GPT · 5h", usedPct: 0, resetsAt: null },
+      { id: "3p-weekly", label: "Claude and GPT · Weekly", usedPct: 0, resetsAt: null },
     ],
   });
 });
@@ -290,4 +290,58 @@ it("reports per-model usage when agy omits window names", async () => {
     expect(window).not.toHaveProperty("summary");
     expect(window).not.toHaveProperty("shortLabel");
   }
+});
+
+it("orders windows shortest-first within each group and keeps untimed buckets last in order", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const payload = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "model-a", name: "Model A", remaining_fraction: 0.9 },
+              {
+                id: "monthly",
+                name: "Monthly Limit Remaining",
+                window: "monthly",
+                remaining_fraction: 0.8,
+              },
+              {
+                id: "weekly",
+                name: "Weekly Limit Remaining",
+                window: "weekly",
+                remaining_fraction: 0.7,
+              },
+              { id: "model-b", name: "Model B", remaining_fraction: 0.6 },
+              {
+                id: "five-hour",
+                name: "Five Hour Limit Remaining",
+                window: "5h",
+                remaining_fraction: 0.5,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  await writeFile(cli, `console.log(JSON.stringify(${JSON.stringify(payload)}));`);
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage().registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  const result = await source.fetch(account!.input);
+  if (result.status !== "available") throw new Error("Expected available usage");
+  expect(result.windows.map((window) => window.id)).toEqual([
+    "five-hour",
+    "weekly",
+    "monthly",
+    "model-a",
+    "model-b",
+  ]);
 });
