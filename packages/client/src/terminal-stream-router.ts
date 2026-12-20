@@ -10,10 +10,17 @@ export type TerminalReplayEvent =
   | { type: "data"; data: Uint8Array }
   | { type: "end" };
 
-export type TerminalStreamEvent = { terminalId: string; subscriptionId: string } & (
+/**
+ * The payload-carrying union every wire event is built from. It keeps
+ * discriminants and required payloads attached per variant, so `{ type:
+ * "output" }` without `data` does not typecheck — the compiler requirement
+ * this file previously lost through `Omit` on the intersection.
+ */
+export type EventBody =
   | { type: "output"; data: Uint8Array }
-  | { type: "replay"; replay: TerminalReplayEvent }
-);
+  | { type: "replay"; replay: TerminalReplayEvent };
+
+export type TerminalStreamEvent = { terminalId: string; subscriptionId: string } & EventBody;
 
 interface Registration {
   subscriptionId: string;
@@ -93,20 +100,18 @@ export class TerminalStreamRouter {
 
     // The single registration loop: identity is built once here and every
     // opcode delivers through it, so listener selection or identity shape
-    // changes in exactly one place. `build` yields the event sequence for
-    // this frame: one event for chunked opcodes, three for Restore.
-    type EventBody = Omit<
-      TerminalStreamEvent["type"] extends never ? never : TerminalStreamEvent,
-      "terminalId" | "subscriptionId"
-    >;
-    const dispatch = (build: (identity: Omit<Registration, "receive">) => Iterable<EventBody>) => {
+    // changes in exactly one place. Each opcode supplies its event sequence
+    // directly (one event for chunked opcodes, three for Restore); no
+    // builder needs the identity, so the spread needs no assertion and
+    // `deliver` receives a checked TerminalStreamEvent.
+    const dispatch = (events: Iterable<EventBody>) => {
       for (const registration of state.registrations) {
         const identity = {
           subscriptionId: registration.subscriptionId,
           terminalId: registration.terminalId,
         };
-        for (const event of build(identity)) {
-          this.deliver(registration.receive, { ...identity, ...event } as TerminalStreamEvent);
+        for (const event of events) {
+          this.deliver(registration.receive, { ...identity, ...event });
         }
       }
     };
@@ -114,7 +119,7 @@ export class TerminalStreamRouter {
     // Decide once per frame, before dispatching to any registration, so all
     // listeners on the slot see the same suppression outcome.
     if (frame.opcode === TerminalStreamOpcode.Output) {
-      dispatch(() => [{ type: "output", data: frame.payload }]);
+      dispatch([{ type: "output", data: frame.payload }]);
     } else if (frame.opcode === TerminalStreamOpcode.Restore) {
       // COMPAT(terminalSingleRestore): added after v0.14.0; remove when ANSI host floor supports chunked replay after 2027-04-30.
       // Restore is self-contained: its synthetic begin performs the reset, so
@@ -122,12 +127,12 @@ export class TerminalStreamRouter {
       // The three legacy events are decided once and delivered through the
       // shared dispatch loop, so older daemons cannot drift in identity or
       // ordering from the chunked path.
-      const legacyReplay = [
+      const legacyReplay: EventBody[] = [
         { type: "replay", replay: { type: "begin" } },
         { type: "replay", replay: { type: "data", data: frame.payload } },
         { type: "replay", replay: { type: "end" } },
-      ] as const;
-      dispatch(() => legacyReplay);
+      ];
+      dispatch(legacyReplay);
     } else if (frame.opcode === TerminalStreamOpcode.ReplayBegin) {
       const metadata = decodeReplayBegin(frame.payload);
       if (!metadata) {
@@ -138,16 +143,16 @@ export class TerminalStreamRouter {
         return;
       }
       state.suppressed = false;
-      dispatch(() => [{ type: "replay", replay: { type: "begin", ...metadata } }]);
+      dispatch([{ type: "replay", replay: { type: "begin", ...metadata } }]);
     } else if (frame.opcode === TerminalStreamOpcode.ReplayData) {
       if (state.suppressed) return;
-      dispatch(() => [{ type: "replay", replay: { type: "data", data: frame.payload } }]);
+      dispatch([{ type: "replay", replay: { type: "data", data: frame.payload } }]);
     } else if (frame.opcode === TerminalStreamOpcode.ReplayEnd) {
       if (state.suppressed) {
         state.suppressed = false;
         return;
       }
-      dispatch(() => [{ type: "replay", replay: { type: "end" } }]);
+      dispatch([{ type: "replay", replay: { type: "end" } }]);
     }
   }
 
