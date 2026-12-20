@@ -900,6 +900,39 @@ function resolveAgentSubscriptionSnapshotIds(
   return payload.entries.map((entry) => entry.agent.id);
 }
 
+interface WorkspaceSyncPageCursor {
+  mode: "workspace_sync_page";
+  afterSeq: number;
+}
+
+function encodeWorkspaceSyncPageCursor(afterSeq: number): string {
+  const payload: WorkspaceSyncPageCursor = { mode: "workspace_sync_page", afterSeq };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeWorkspaceSyncPageCursor(token: string): number {
+  const invalid = new CursorError("Invalid fetch_workspaces cursor");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw invalid;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw invalid;
+  }
+  const candidate = parsed as Partial<WorkspaceSyncPageCursor>;
+  if (
+    candidate.mode !== "workspace_sync_page" ||
+    typeof candidate.afterSeq !== "number" ||
+    !Number.isInteger(candidate.afterSeq) ||
+    candidate.afterSeq < 0
+  ) {
+    throw invalid;
+  }
+  return candidate.afterSeq;
+}
+
 // Connections on one daemon share refreshes; independent managers own independent agents.
 const pendingAgentRefreshes = new WeakMap<
   AgentManager,
@@ -9051,6 +9084,17 @@ export class Session {
         "invalid_request",
         "Sequenced workspace directory reads do not support filters.",
       );
+    let pageAfterSeq: number | null = null;
+    if (request.page?.cursor) {
+      try {
+        pageAfterSeq = decodeWorkspaceSyncPageCursor(request.page.cursor);
+      } catch (error) {
+        if (error instanceof CursorError) {
+          throw new SessionRequestError("invalid_cursor", error.message);
+        }
+        throw error;
+      }
+    }
     const allWorkspaces = await this.workspaceDirectory.listDescriptors();
     const result = this.directorySync.synchronizeWorkspaces(
       allWorkspaces,
@@ -9059,10 +9103,39 @@ export class Session {
     );
     const matchesVisibility = (workspace: WorkspaceDescriptorPayload) =>
       request.includeBackground || !workspace.background;
+    const visibleEntries = result.entries.filter(matchesVisibility);
+    const limit = request.page?.limit ?? 200;
+    const remaining =
+      pageAfterSeq === null
+        ? visibleEntries
+        : visibleEntries.filter(
+            (entry) => entry.syncSeq !== undefined && entry.syncSeq > pageAfterSeq,
+          );
+    const entries = remaining.slice(0, limit);
+    const hasMore = remaining.length > entries.length;
+    const lastEntry = entries.at(-1);
+    const nextCursor =
+      hasMore && lastEntry?.syncSeq !== undefined
+        ? encodeWorkspaceSyncPageCursor(lastEntry.syncSeq)
+        : null;
     return {
       payload: {
         ...result,
-        entries: result.entries.filter(matchesVisibility),
+        entries,
+        pageInfo: {
+          nextCursor,
+          prevCursor: request.page?.cursor ?? null,
+          hasMore,
+          totalCount: visibleEntries.length,
+        },
+        ...(result.sync
+          ? {
+              sync: {
+                ...result.sync,
+                removals: request.page?.cursor ? [] : result.sync.removals,
+              },
+            }
+          : {}),
       },
       clientWorkspaces: allWorkspaces.filter(matchesVisibility),
     };

@@ -12140,6 +12140,136 @@ test.each([
   },
 );
 
+test("sequenced workspace sync honors page limits and cursors", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const root = path.join(tmpdir(), "paseo-sequenced-workspace-pages");
+  const nowIso = new Date().toISOString();
+  const foregroundA = createPersistedWorkspaceRecord({
+    workspaceId: "ws-page-fg-a",
+    projectId: "proj-page",
+    cwd: path.join(root, "a"),
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const foregroundB = createPersistedWorkspaceRecord({
+    workspaceId: "ws-page-fg-b",
+    projectId: "proj-page",
+    cwd: path.join(root, "b"),
+    kind: "local_checkout",
+    displayName: "feature",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const background = createPersistedWorkspaceRecord({
+    workspaceId: "ws-page-bg",
+    projectId: "proj-page",
+    cwd: path.join(root, "bg"),
+    kind: "local_checkout",
+    displayName: "bg-worker",
+    background: true,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const records = [foregroundA, foregroundB, background];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records.filter((record) => !record.archivedAt),
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sync-page-1",
+      page: { limit: 1 },
+      sync: {},
+    });
+    const page1 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(page1.entries.map((entry) => entry.id)).toEqual(["ws-page-fg-a"]);
+    expect(page1.pageInfo).toMatchObject({ hasMore: true, totalCount: 2 });
+    expect(page1.pageInfo.nextCursor).toEqual(expect.any(String));
+    expect(page1.sync).toMatchObject({ mode: "snapshot", headSeq: 3 });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sync-page-2",
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+      sync: {},
+    });
+    const page2 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(page2.entries.map((entry) => entry.id)).toEqual(["ws-page-fg-b"]);
+    expect(page2.pageInfo).toMatchObject({ hasMore: false, totalCount: 2, nextCursor: null });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sync-page-bg-1",
+      includeBackground: true,
+      page: { limit: 2 },
+      sync: {},
+    });
+    const bgPage1 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(bgPage1.entries.map((entry) => entry.id)).toEqual(["ws-page-fg-a", "ws-page-fg-b"]);
+    expect(bgPage1.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sync-page-bg-2",
+      includeBackground: true,
+      page: { limit: 2, cursor: bgPage1.pageInfo.nextCursor! },
+      sync: {},
+    });
+    const bgPage2 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(bgPage2.entries.map((entry) => entry.id)).toEqual(["ws-page-bg"]);
+    expect(bgPage2.pageInfo).toMatchObject({ hasMore: false, totalCount: 3 });
+
+    records[0] = {
+      ...foregroundA,
+      displayName: "main renamed",
+      updatedAt: new Date().toISOString(),
+    };
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sync-page-changes",
+      page: { limit: 1 },
+      sync: { generation: page1.sync!.generation, afterSeq: page1.sync!.headSeq },
+    });
+    const changes = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(changes.sync!.mode).toBe("changes");
+    expect(changes.entries.map((entry) => entry.id)).toEqual(["ws-page-fg-a"]);
+    expect(changes.entries[0]?.syncSeq).toBeGreaterThan(page1.sync!.headSeq);
+    expect(changes.pageInfo).toMatchObject({ hasMore: false, totalCount: 1 });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sync-page-bad-cursor",
+      page: { limit: 1, cursor: "not-a-page-cursor" },
+      sync: {},
+    });
+    expect(findByType(emitted, "rpc_error")?.payload).toMatchObject({
+      requestType: "fetch_workspaces_request",
+      code: "invalid_cursor",
+    });
+  } finally {
+    await session.cleanup();
+  }
+});
+
 test("interactive RPC reply is not head-of-line blocked by a 200-workspace update burst", async () => {
   const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
   const cwd = path.join(tmpdir(), "paseo-200-ws-burst");
