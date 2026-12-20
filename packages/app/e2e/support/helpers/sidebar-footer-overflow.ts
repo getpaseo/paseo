@@ -27,14 +27,16 @@ export function footerOverflowMenu(page: Page): Locator {
   return page.getByTestId("sidebar-footer-overflow-menu");
 }
 
-/** The icon line shows exactly `testIDs`, in order. */
+/** The icon line shows exactly `testIDs`, in order, and every expected control is visible. */
 export async function expectFooterActionsInline(page: Page, testIDs: string[]): Promise<void> {
   const line = footerLine(page);
   await expect(line).toHaveCount(1);
   await expect
     .poll(async () =>
       line
-        .locator(FOOTER_LINE_TEST_IDS.map((testID) => `[data-testid="${testID}"]`).join(","))
+        .locator(
+          FOOTER_LINE_TEST_IDS.map((testID) => `[data-testid="${testID}"]:visible`).join(","),
+        )
         .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid"))),
     )
     .toEqual(testIDs);

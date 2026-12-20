@@ -19,16 +19,12 @@ export interface SidebarNavPreference {
   visible: boolean;
 }
 
-function shellRow(page: Page, key: string): Locator {
-  // `:visible` rather than a plain testID: the shell keeps a compact copy of the
-  // sidebar mounted, so the pinned row is the first visible match.
+function shellRowTestID(key: string): string {
   if (key in SHELL_ROW_TEST_IDS) {
-    return page
-      .locator(`[data-testid="${SHELL_ROW_TEST_IDS[key as SidebarNavKey]}"]:visible`)
-      .first();
+    return SHELL_ROW_TEST_IDS[key as SidebarNavKey];
   }
   const [, pluginId, itemId] = key.split(":");
-  return page.locator(`[data-testid="plugin-sidebar-${pluginId}-${itemId}"]:visible`).first();
+  return `plugin-sidebar-${pluginId}-${itemId}`;
 }
 
 function settingsRow(page: Page, key: string): Locator {
@@ -115,11 +111,15 @@ export async function expectSidebarNavSettingsRow(
 }
 
 export async function expectSidebarNavSettingsOrder(page: Page, keys: string[]): Promise<void> {
-  await expectVerticalOrder(keys, (key) => settingsRow(page, key), "sidebar nav settings rows");
+  await expectTestIdOrder(
+    page,
+    keys.map((key) => `sidebar-nav-item-${key}`),
+    "sidebar nav settings rows",
+  );
 }
 
 export async function expectSidebarOrder(page: Page, keys: string[]): Promise<void> {
-  await expectVerticalOrder(keys, (key) => shellRow(page, key), "app shell sidebar rows");
+  await expectTestIdOrder(page, keys.map(shellRowTestID), "app shell sidebar rows");
 }
 
 export async function expectSidebarItemHidden(page: Page, key: string): Promise<void> {
@@ -149,42 +149,30 @@ export async function expectStoredSidebarNav(
     .toEqual(expected);
 }
 
-export async function expectDomOrder(locators: Locator[], subject: string): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        const handles = await Promise.all(locators.map((locator) => locator.elementHandle()));
-        if (handles.some((handle) => handle === null)) {
-          await Promise.all(handles.map((handle) => handle?.dispose()));
-          return false;
-        }
-        try {
-          for (let index = 1; index < handles.length; index += 1) {
-            const follows = await handles[index - 1]!.evaluate(
-              (firstEl, secondEl) =>
-                Boolean(
-                  firstEl.compareDocumentPosition(secondEl) & Node.DOCUMENT_POSITION_FOLLOWING,
-                ),
-              handles[index]!,
-            );
-            if (!follows) return false;
-          }
-          return true;
-        } finally {
-          await Promise.all(handles.map((handle) => handle?.dispose()));
-        }
-      },
-      { message: `Expected ${subject} in order`, timeout: 15_000 },
-    )
-    .toBe(true);
-}
-
-async function expectVerticalOrder<Key extends string>(
-  keys: Key[],
-  locate: (key: Key) => Locator,
+export async function expectTestIdOrder(
+  page: Page,
+  testIDs: string[],
   subject: string,
 ): Promise<void> {
-  await expectDomOrder(keys.map(locate), subject);
+  const selector = testIDs.map((testID) => `[data-testid="${testID}"]:visible`).join(",");
+  await expect
+    .poll(
+      () =>
+        page.locator(selector).evaluateAll((elements) => {
+          const seen = new Set<string>();
+          const ordered: string[] = [];
+          for (const element of elements) {
+            const testID = element.getAttribute("data-testid");
+            if (testID && !seen.has(testID)) {
+              seen.add(testID);
+              ordered.push(testID);
+            }
+          }
+          return ordered;
+        }),
+      { message: `Expected ${subject} in order`, timeout: 15_000 },
+    )
+    .toEqual(testIDs);
 }
 
 /** Persisted footer row key -> the testID the app shell renders that row with. */
@@ -192,10 +180,6 @@ function shellFooterTestID(key: string): string {
   if (key === "usage") return "sidebar-usage";
   const [, pluginId, itemId] = key.split(":");
   return `plugin-sidebar-footer-${pluginId}-${itemId}`;
-}
-
-function shellFooterRow(page: Page, key: string): Locator {
-  return page.locator(`[data-testid="${shellFooterTestID(key)}"]:visible`).first();
 }
 
 function footerSettingsRows(page: Page): Locator {
@@ -247,7 +231,7 @@ export async function expectFooterItemSetting(
 }
 
 export async function expectFooterOrder(page: Page, keys: string[]): Promise<void> {
-  await expectVerticalOrder(keys, (key) => shellFooterRow(page, key), "sidebar footer rows");
+  await expectTestIdOrder(page, keys.map(shellFooterTestID), "sidebar footer rows");
 }
 
 export async function expectFooterItemHidden(page: Page, key: string): Promise<void> {

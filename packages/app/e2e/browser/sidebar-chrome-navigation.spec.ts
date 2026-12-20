@@ -63,7 +63,6 @@ import {
   seedDockedSidebarWidth,
 } from "../support/helpers/sidebar-footer-overflow";
 import {
-  expectDomOrder,
   expectFooterIconRow,
   expectFooterItemHidden,
   expectFooterOrder,
@@ -72,6 +71,8 @@ import {
   expectSidebarNavSettingsOrder,
   expectSidebarNavSettingsRow,
   expectSidebarOrder,
+  expectTestIdOrder,
+  hoverFooterAddProject,
   leaveSettings,
   moveFooterItemUp,
   moveSidebarNavItemUp,
@@ -212,28 +213,46 @@ const PLACES_PLUGINS = {
   ]),
 };
 
-async function installPlacePlugins(ids: (keyof typeof PLACES_PLUGINS)[]) {
+async function createPlacePluginsFixture() {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const config = await client.getDaemonConfig();
   const directories: string[] = [];
-  await client.patchDaemonConfig({ pluginsEnabled: true });
-  for (const id of ids) {
-    const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
-    directories.push(directory);
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id, requirements: pluginRequirements }),
-    );
-    await writeFile(path.join(directory, "index.client.tsx"), PLACES_PLUGINS[id]);
-    await client.installDirectoryPlugin(directory);
+  const installedIds: (keyof typeof PLACES_PLUGINS)[] = [];
+  let originalPluginsEnabled: boolean | undefined;
+
+  try {
+    originalPluginsEnabled = (await client.getDaemonConfig()).config.pluginsEnabled;
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
   }
-  return async () => {
-    for (const id of ids) await client.removePlugin(id);
-    await client.patchDaemonConfig({ pluginsEnabled: config.config.pluginsEnabled });
-    await client.close();
-    await Promise.all(
-      directories.map((directory) => rm(directory, { recursive: true, force: true })),
-    );
+
+  return {
+    async install(id: keyof typeof PLACES_PLUGINS): Promise<void> {
+      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
+      directories.push(directory);
+      await writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({ id, requirements: pluginRequirements }),
+      );
+      await writeFile(path.join(directory, "index.client.tsx"), PLACES_PLUGINS[id]);
+      await client.installDirectoryPlugin(directory);
+      installedIds.push(id);
+    },
+    async cleanup(): Promise<void> {
+      for (const id of installedIds.toReversed()) {
+        await client.removePlugin(id).catch(() => undefined);
+      }
+      if (originalPluginsEnabled !== undefined) {
+        await client
+          .patchDaemonConfig({ pluginsEnabled: originalPluginsEnabled })
+          .catch(() => undefined);
+      }
+      await client.close().catch(() => undefined);
+      await Promise.all(
+        directories.map((directory) => rm(directory, { recursive: true, force: true })),
+      );
+    },
   };
 }
 
@@ -463,6 +482,7 @@ test.describe("Sidebar chrome, help, and settings", () => {
 
     await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
     await expectFooterIconRow(page, { usageIcon: false });
+    await hoverFooterAddProject(page);
     await openAddProjectFlow(page);
     await page.keyboard.press("Escape");
     await expect(addProjectFlow(page)).toBeHidden();
@@ -618,7 +638,7 @@ test.describe("Sidebar plugin navigation and views", () => {
   }) => {
     test.setTimeout(150_000);
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-settings-places-" });
-    const cleanups: (() => Promise<void>)[] = [workspace.cleanup];
+    const placePlugins = await createPlacePluginsFixture();
 
     try {
       await test.step("stock phone hides place cards while More keeps Usage and Schedules", async () => {
@@ -645,7 +665,7 @@ test.describe("Sidebar plugin navigation and views", () => {
       });
 
       await test.step("one header plugin adds a Plugins card with no reorder arrows", async () => {
-        cleanups.push(await installPlacePlugins([PLACES_INBOX_PLUGIN]));
+        await placePlugins.install(PLACES_INBOX_PLUGIN);
         await gotoPhoneWorkspace(page, workspace.workspaceId);
         await approveClientPluginsInUi(page, [PLACES_INBOX_PLUGIN]);
         await openSidebarSettingsScreen(page);
@@ -657,7 +677,7 @@ test.describe("Sidebar plugin navigation and views", () => {
       });
 
       await test.step("arrows reorder pills within Plugins and footer plugins get a More menu card", async () => {
-        cleanups.push(await installPlacePlugins([PLACES_DEPLOYS_PLUGIN]));
+        await placePlugins.install(PLACES_DEPLOYS_PLUGIN);
         await gotoPhoneWorkspace(page, workspace.workspaceId);
         await approveClientPluginsInUi(page, [PLACES_DEPLOYS_PLUGIN]);
         await openSidebarSettingsScreen(page);
@@ -696,11 +716,9 @@ test.describe("Sidebar plugin navigation and views", () => {
                 [PLACES_DEPLOYS_PLUGIN, "deploys"],
                 [PLACES_INBOX_PLUGIN, "inbox"],
               ] as const);
-        await expectDomOrder(
-          [
-            visiblePluginPill(page, first[0], first[1]),
-            visiblePluginPill(page, second[0], second[1]),
-          ],
+        await expectTestIdOrder(
+          page,
+          [`plugin-sidebar-${first[0]}-${first[1]}`, `plugin-sidebar-${second[0]}-${second[1]}`],
           "phone sidebar plugin pills",
         );
 
@@ -709,7 +727,8 @@ test.describe("Sidebar plugin navigation and views", () => {
         await expectPlaceCards(page, ["header", "footer"]);
       });
     } finally {
-      for (const cleanup of cleanups.toReversed()) await cleanup();
+      await placePlugins.cleanup();
+      await workspace.cleanup();
     }
   });
 });
@@ -831,6 +850,8 @@ test.describe("Compact mobile sidebar sheets and help", () => {
 });
 
 test.describe("Phone More sheet and Hosts picker on narrow viewports", () => {
+  test.use({ hasTouch: true });
+
   test("narrow phone More sheet reaches every footer action", async ({ page }) => {
     await page.setViewportSize({ width: 220, height: 800 });
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
