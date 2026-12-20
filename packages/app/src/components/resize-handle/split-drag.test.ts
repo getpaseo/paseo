@@ -3,7 +3,7 @@ import {
   resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
-} from "@/components/resize-handle-drag";
+} from "./split-drag";
 
 describe("startResizeHandleDrag", () => {
   it("previews pointer frames and commits only the final size", () => {
