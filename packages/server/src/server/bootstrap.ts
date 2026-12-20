@@ -1021,6 +1021,15 @@ async function assemblePaseoDaemon({
         ...(combined.action ? { action: combined.action } : {}),
       };
     }
+    const refreshed = accessService.refreshAdmission({
+      accountId: input.accountId,
+      expiresAt: combined.expiresAt,
+      permissionCeiling: combined.permissionCeiling,
+      authMethod: input.authMethod,
+    });
+    if (refreshed.kind === "rejected") {
+      return { allowed: false as const, message: refreshed.message };
+    }
     return { allowed: true as const };
   };
   const daemonAuth: DaemonAuthConfig = {

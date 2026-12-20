@@ -103,6 +103,11 @@ export default function contribute(server: PluginServerContext) {
       return { type: "deny", reason: "policy_blocked", message: "Password denied by policy", action: { type: "open_url", url: "https://idp.example.com/pw-blocked" } };
     }
   });
+  server.addHook("access.admit.before", async ({ request }) => {
+    if (request.sessionMetadata?.hookOne === true) {
+      return { type: "allow", sessionMetadata: { intraPluginChain: true } };
+    }
+  });
   server.addHook("access.admit.after", async (event, ctx) => { events.push({ hook: "admit.after", event, accountId: ctx.account.id, origin: ctx.origin }); });
   server.addHook("access.session.close.after", async (event, ctx) => { events.push({ hook: "close.after", event, accountId: ctx.account.id, origin: ctx.origin }); });
   server.handle(getEvents, async () => ({ events }));
@@ -180,6 +185,7 @@ export default function contribute(server: PluginServerContext) {
     expect(inspected.origin.sessionMetadata).toMatchObject({
       ssoProvider: "tailscale",
       hookOne: true,
+      intraPluginChain: true,
       hookTwo: "yes",
     });
     await alice.close();
@@ -219,15 +225,14 @@ export default function contribute(server: PluginServerContext) {
             r.event.outcome === "admitted" &&
             r.origin?.sessionMetadata?.expiring === true,
         );
-        const expiringSessionId = admitted?.event.sessionId ?? admitted?.origin?.sessionId;
+        const expiringSessionId = admitted?.event.sessionId;
         return (
           typeof expiringSessionId === "string" &&
           rows.some(
             (r) =>
               r.hook === "close.after" &&
               r.event.reason === "evicted" &&
-              (r.event.sessionId === expiringSessionId ||
-                r.origin?.sessionId === expiringSessionId),
+              r.event.sessionId === expiringSessionId,
           ) &&
           rows.some(
             (r) =>
@@ -255,6 +260,13 @@ export default function contribute(server: PluginServerContext) {
     expect(await challengeRes.json()).toMatchObject({
       action: { type: "open_url", url: "https://idp.example.com/start" },
     });
+    // Verify daemon strips unsafe javascript: URL before any SDK normalization.
+    const unsafeRes = await fetch(`http://127.0.0.1:${daemon.port}/api/status`, {
+      headers: { "x-sso-token": "unsafe" },
+    });
+    expect(unsafeRes.status).toBe(403);
+    const unsafeBody = (await unsafeRes.json()) as { error?: string; action?: unknown };
+    expect(unsafeBody.action).toBeUndefined();
   } finally {
     await owner.close();
     await daemon.close();
@@ -424,7 +436,16 @@ export default function contribute(server: PluginServerContext) {
     ).seen;
 
     expect(seen.some((s) => s.hook === "message" && s.accountId === "owner")).toBe(true);
-    expect(seen.some((s) => s.hook === "policy" && s.accountId === "owner")).toBe(true);
+    expect(
+      seen.some(
+        (s) =>
+          s.hook === "policy" &&
+          s.accountId === "owner" &&
+          (s as { request?: { mode?: string; relayRequiresAuth?: boolean } }).request?.mode ===
+            "protected" &&
+          (s as { request?: { relayRequiresAuth?: boolean } }).request?.relayRequiresAuth === true,
+      ),
+    ).toBe(true);
     expect(
       seen.filter((s) => s.hook === "permission" && s.accountId === "owner").length,
     ).toBeGreaterThanOrEqual(3);

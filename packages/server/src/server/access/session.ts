@@ -281,13 +281,12 @@ export class AccessSession {
     caller: AccessCallerContext,
   ): Promise<void> {
     if (this.beforePolicyChange) {
-      const current = this.accessService.getPolicy();
-      await this.beforePolicyChange({
-        previousMode: current.mode,
-        mode: message.mode ?? current.mode,
-        previousRelayRequiresAuth: current.relayRequiresAuth,
-        relayRequiresAuth: message.relayRequiresAuth ?? current.relayRequiresAuth,
-      });
+      await this.beforePolicyChange(
+        this.accessService.previewPolicy({
+          mode: message.mode,
+          relayRequiresAuth: message.relayRequiresAuth,
+        }),
+      );
     }
     const applied = this.accessService.setPolicy(caller, {
       mode: message.mode,

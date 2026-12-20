@@ -17,7 +17,10 @@ import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import {
+  combineAdmissionDecisions,
   decisionHookParsers,
+  parseAccessAdmitDecision,
+  parseExpiryMs,
   type CombinedAdmissionDenied,
   type CombinedAdmissionResult,
   type CombinedPermissionDecisionResult,
@@ -631,6 +634,46 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     return [...this.handlers.keys()];
   }
 
+  private async runAdmitBeforeHandlers(
+    input: unknown,
+    context: PluginHookContext,
+    signal: AbortSignal,
+  ): Promise<unknown[]> {
+    const initial = input as { request: PluginAccessAdmitRequest };
+    let currentRequest = initial.request;
+    let state = {
+      permissions: currentRequest.permissions,
+      ...(parseExpiryMs(currentRequest.expiresAt) !== undefined
+        ? { expiresAt: parseExpiryMs(currentRequest.expiresAt) }
+        : {}),
+      ...(currentRequest.sessionMetadata !== undefined
+        ? { sessionMetadata: { ...currentRequest.sessionMetadata } }
+        : {}),
+    };
+    const decisions: unknown[] = [];
+    for (const handler of this.handlers.get("access.admit.before") ?? []) {
+      signal.throwIfAborted();
+      const result = await handler(structuredClone({ request: currentRequest }), context);
+      const parsed = parseAccessAdmitDecision(result);
+      if (parsed === undefined) continue;
+      decisions.push(parsed);
+      const combined = combineAdmissionDecisions(state, [parsed]);
+      if (combined.kind === "deny") return decisions;
+      state = combined;
+      currentRequest = {
+        ...initial.request,
+        permissions: combined.permissions,
+        ...(combined.expiresAt !== undefined
+          ? { expiresAt: new Date(combined.expiresAt).toISOString() }
+          : {}),
+        ...(combined.sessionMetadata !== undefined
+          ? { sessionMetadata: combined.sessionMetadata }
+          : {}),
+      };
+    }
+    return decisions;
+  }
+
   async invoke(
     id: string,
     name: string,
@@ -648,6 +691,9 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     try {
       if (name === "workspace.archive.before") {
         return await this.checkArchive(input, context);
+      }
+      if (name === "access.admit.before") {
+        return await this.runAdmitBeforeHandlers(input, context, controller.signal);
       }
       if (Object.hasOwn(decisionHookParsers, name)) {
         const parse = decisionHookParsers[name as PluginDecisionHookName];

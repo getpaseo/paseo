@@ -247,10 +247,23 @@ class InviteRollbackError extends Error {
   }
 }
 
-function checkInvitationEligibility(
-  row: { consumed_at: string | null; expires_at: string } | undefined,
+export function resolveNextAccessPolicy(
+  previousPolicy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">,
+  input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+): { mode: AccessMode; relayRequiresAuth: boolean } {
+  const mode = input.mode ?? previousPolicy.mode;
+  // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
+  const relayRequiresAuth =
+    previousPolicy.relayRequiresAuth || mode === "protected" || input.relayRequiresAuth === true;
+  return { mode, relayRequiresAuth };
+}
+
+function checkInvitationEligibility<Row extends { consumed_at: string | null; expires_at: string }>(
+  row: Row | undefined,
   nowMs: number,
-): { ok: true } | { ok: false; reason: "invalid_invite" | "invite_expired"; message: string } {
+):
+  | { ok: true; row: Row }
+  | { ok: false; reason: "invalid_invite" | "invite_expired"; message: string } {
   if (!row || row.consumed_at !== null) {
     return {
       ok: false,
@@ -262,7 +275,7 @@ function checkInvitationEligibility(
   if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
     return { ok: false, reason: "invite_expired", message: "Invitation has expired" };
   }
-  return { ok: true };
+  return { ok: true, row };
 }
 
 export class AccessStore {
@@ -365,12 +378,10 @@ export class AccessStore {
       const previousPolicy = currentRow
         ? toPolicy(currentRow)
         : { mode: "open" as const, relayRequiresAuth: false, updatedAt: nowIso };
-      const nextMode = input.mode ?? previousPolicy.mode;
-      // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
-      const nextRelayRequiresAuth =
-        previousPolicy.relayRequiresAuth ||
-        nextMode === "protected" ||
-        input.relayRequiresAuth === true;
+      const { mode: nextMode, relayRequiresAuth: nextRelayRequiresAuth } = resolveNextAccessPolicy(
+        previousPolicy,
+        input,
+      );
 
       sql.run(
         "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at) VALUES (1, ?, ?, ?) " +
@@ -942,8 +953,12 @@ export class AccessStore {
         tokenHash,
       ),
     );
-    if (!checkInvitationEligibility(row, nowMs).ok || !row) return null;
-    return { targetKind: row.target_kind, targetAccountId: row.target_account_id };
+    const eligibility = checkInvitationEligibility(row, nowMs);
+    if (!eligibility.ok) return null;
+    return {
+      targetKind: eligibility.row.target_kind,
+      targetAccountId: eligibility.row.target_account_id,
+    };
   }
 
   redeemInvitation(input: {
@@ -960,18 +975,16 @@ export class AccessStore {
 
     try {
       return this.database.write((sql) => {
-        const invitation = sql.get<InvitationRow>(
+        const invitationRow = sql.get<InvitationRow>(
           "SELECT id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at " +
             "FROM pairing_invitations WHERE token_hash = ?",
           tokenHash,
         );
-        const eligibility = checkInvitationEligibility(invitation, nowMs);
-        if (!eligibility.ok || !invitation) {
-          throw new InviteRollbackError(
-            eligibility.ok ? "invalid_invite" : eligibility.reason,
-            eligibility.ok ? "Invitation is invalid or already used" : eligibility.message,
-          );
+        const eligibility = checkInvitationEligibility(invitationRow, nowMs);
+        if (!eligibility.ok) {
+          throw new InviteRollbackError(eligibility.reason, eligibility.message);
         }
+        const invitation = eligibility.row;
 
         const consumed = sql.run(
           "UPDATE pairing_invitations SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at > ?",

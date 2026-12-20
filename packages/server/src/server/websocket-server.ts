@@ -282,6 +282,14 @@ export type SessionAuthMethod =
   | "plugin"
   | "device_key";
 
+export type WebSocketServerPluginRuntime = NonNullable<SessionOptions["pluginRuntime"]> & {
+  needsAdmissionCheck?: () => boolean;
+  authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
+  checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
+  checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
+  checkAccessInvitationBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessInvitationBefore"];
+};
+
 export interface SessionAdmission {
   principalId: string;
   accountId?: string;
@@ -1006,7 +1014,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly advertiseDaemonStatusRpc: boolean;
   private readonly advertiseRelayConfig: boolean;
   private readonly directorySync = new DirectorySyncService();
-  private readonly pluginRuntime: SessionOptions["pluginRuntime"];
+  private readonly pluginRuntime: WebSocketServerPluginRuntime | undefined;
   private readonly tunnelManager: TunnelManager | null;
   private readonly orchestrationSkills: SessionOptions["orchestrationSkills"];
 
@@ -1071,7 +1079,7 @@ export class VoiceAssistantWebSocketServer {
     browserToolsBroker?: BrowserToolsBroker | null,
     hubRelationships?: HubRelationshipManagement | null,
     workspaceSetupRuntime: WorkspaceSetupRuntime = new WorkspaceSetupRuntime(),
-    pluginRuntime?: SessionOptions["pluginRuntime"],
+    pluginRuntime?: WebSocketServerPluginRuntime,
     orchestrationSkills?: SessionOptions["orchestrationSkills"],
     workspaceLabelService?: WorkspaceLabelService,
     workspaceArchiveOperations?: WorkspaceArchiveOperations,
@@ -3030,40 +3038,30 @@ export class VoiceAssistantWebSocketServer {
   ): Promise<boolean> {
     const admission = pending.admission;
     if (!admission) return false;
-    const authMethod = admission.authMethod ?? "unprotected";
-    if (
-      admission.credentialId &&
-      this.accessService &&
-      !this.accessService.isCredentialActive(admission.credentialId)
-    ) {
-      await this.rejectPendingHello(ws, message, {
-        reason: "invalid_credential",
-        message: "Credential revoked",
-        authMethod,
+    if (this.accessService) {
+      const refreshed = this.accessService.refreshAdmission({
+        accountId: admission.accountId,
+        credentialId: admission.credentialId,
+        permissionCeiling: admission.permissionCeiling,
+        expiresAt: admission.expiresAt,
+        authMethod: admission.authMethod ?? "unprotected",
       });
-      return false;
-    }
-    if (admission.accountId && this.accessService) {
-      const liveAccount = this.accessService.resolveAccount(admission.accountId);
-      if (!liveAccount || liveAccount.revokedAt !== null) {
-        await this.rejectPendingHello(ws, message, {
-          reason: "account_revoked",
-          message: "Account is revoked",
-          authMethod,
-        });
+      if (refreshed.kind === "rejected") {
+        await this.rejectPendingHello(ws, message, refreshed);
         return false;
       }
-      pending.admission = {
-        ...admission,
-        accountLabel: liveAccount.label,
-        permissions: intersectPermissions(liveAccount.permissions, admission.permissionCeiling),
-      };
-    }
-    if (admission.expiresAt !== undefined && admission.expiresAt <= Date.now()) {
+      if (refreshed.accountLabel !== undefined || refreshed.permissions !== undefined) {
+        pending.admission = {
+          ...admission,
+          ...(refreshed.accountLabel !== undefined ? { accountLabel: refreshed.accountLabel } : {}),
+          ...(refreshed.permissions !== undefined ? { permissions: refreshed.permissions } : {}),
+        };
+      }
+    } else if (admission.expiresAt !== undefined && admission.expiresAt <= Date.now()) {
       await this.rejectPendingHello(ws, message, {
         reason: "auth_required",
         message: "Session expired",
-        authMethod,
+        authMethod: admission.authMethod ?? "unprotected",
       });
       return false;
     }
@@ -3154,17 +3152,7 @@ export class VoiceAssistantWebSocketServer {
     const delayMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
     const timer = setTimeout(() => {
       connection.expiryTimer = null;
-      if (connection.expiresAt === undefined) return;
-      if (connection.expiresAt - Date.now() > 0) {
-        this.scheduleSessionExpiry(connection);
-        return;
-      }
-      void this.evictConnections([connection], {
-        closeReason: "Session expired",
-        logReason: "Session evicted after expiry elapsed",
-        auditReason: "evicted",
-        broadcastServerInfo: false,
-      });
+      this.scheduleSessionExpiry(connection);
     }, delayMs);
     (timer as unknown as { unref?: () => void }).unref?.();
     connection.expiryTimer = timer;

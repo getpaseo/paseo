@@ -1153,9 +1153,11 @@ export class PluginRuntime {
       input,
       ...callerFields(context),
     });
-    const items = Array.isArray(output) ? output : [output];
+    if (!Array.isArray(output)) {
+      throw new Error(`Expected array of decisions from lifecycle hook ${name}`);
+    }
     const parsedList: Array<Exclude<PluginHookChecks[Name]["result"], void>> = [];
-    for (const item of items) {
+    for (const item of output) {
       const parsed = parse(item);
       if (parsed !== undefined) {
         parsedList.push(parsed as Exclude<PluginHookChecks[Name]["result"], void>);

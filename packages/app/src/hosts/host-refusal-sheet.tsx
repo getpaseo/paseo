@@ -148,15 +148,26 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   );
 }
 
-function isOpenUrlWithRetryRefusal(
+function splitOpenUrlFooterAction(
   presentation: ReturnType<typeof resolveHostRefusal> | null,
   showPasswordForm: boolean,
-): boolean {
-  return (
-    !showPasswordForm &&
-    presentation?.primaryAction.kind === "open_url" &&
-    presentation.secondaryActions.some((action) => action.kind === "retry")
-  );
+): {
+  footerRetryAction: HostRefusalAction | null;
+  followUpPresentation: ReturnType<typeof resolveHostRefusal> | null;
+} {
+  if (!presentation || showPasswordForm || presentation.primaryAction.kind !== "open_url") {
+    return { footerRetryAction: null, followUpPresentation: presentation };
+  }
+  const footerRetryAction =
+    presentation.secondaryActions.find((action) => action.kind === "retry") ?? null;
+  if (!footerRetryAction) {
+    return { footerRetryAction: null, followUpPresentation: presentation };
+  }
+  const remaining = presentation.secondaryActions.filter((action) => action !== footerRetryAction);
+  return {
+    footerRetryAction,
+    followUpPresentation: { ...presentation, secondaryActions: remaining },
+  };
 }
 
 interface HostRefusalSheetProps {
@@ -338,11 +349,15 @@ function HostRefusalSheet({
     void executeNonPasswordAction(presentation.primaryAction);
   }, [executeNonPasswordAction, presentation]);
 
-  const handleRetryPress = useCallback(() => {
-    void executeNonPasswordAction({ kind: "retry" });
-  }, [executeNonPasswordAction]);
+  const { footerRetryAction, followUpPresentation } = useMemo(
+    () => splitOpenUrlFooterAction(presentation, showPasswordForm),
+    [presentation, showPasswordForm],
+  );
 
-  const isOpenUrlWithRetry = isOpenUrlWithRetryRefusal(presentation, showPasswordForm);
+  const handleRetryPress = useCallback(() => {
+    if (!footerRetryAction) return;
+    void executeNonPasswordAction(footerRetryAction);
+  }, [executeNonPasswordAction, footerRetryAction]);
 
   const handleFollowUpPress = useCallback(
     (action: HostRefusalAction) => {
@@ -365,7 +380,7 @@ function HostRefusalSheet({
     () => (
       <HostRefusalFooter
         controlSize={controlSize}
-        isOpenUrlWithRetry={isOpenUrlWithRetry}
+        hasFooterRetry={footerRetryAction !== null}
         isSubmitting={isSubmitting}
         showPasswordForm={showPasswordForm}
         primaryButtonLabel={primaryButtonLabel}
@@ -376,11 +391,11 @@ function HostRefusalSheet({
     ),
     [
       controlSize,
+      footerRetryAction,
       handleDismiss,
       handlePrimaryPress,
       handleRetryPress,
       handleSubmitPress,
-      isOpenUrlWithRetry,
       isSubmitting,
       primaryButtonLabel,
       showPasswordForm,
@@ -443,9 +458,9 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {showPasswordForm || isOpenUrlWithRetry ? null : (
+        {showPasswordForm || !followUpPresentation ? null : (
           <HostRefusalFollowUps
-            presentation={presentation}
+            presentation={followUpPresentation}
             size={controlSize}
             disabled={isSubmitting}
             onAction={handleFollowUpPress}
@@ -459,7 +474,7 @@ function HostRefusalSheet({
 
 function HostRefusalFooter({
   controlSize,
-  isOpenUrlWithRetry,
+  hasFooterRetry,
   isSubmitting,
   showPasswordForm,
   primaryButtonLabel,
@@ -468,7 +483,7 @@ function HostRefusalFooter({
   onPrimary,
 }: {
   controlSize: "sm" | "md";
-  isOpenUrlWithRetry: boolean;
+  hasFooterRetry: boolean;
   isSubmitting: boolean;
   showPasswordForm: boolean;
   primaryButtonLabel: string;
@@ -484,11 +499,11 @@ function HostRefusalFooter({
         style={FLEX_ONE_STYLE}
         variant="secondary"
         size={controlSize}
-        onPress={isOpenUrlWithRetry ? onRetry : onDismiss}
+        onPress={hasFooterRetry ? onRetry : onDismiss}
         disabled={isSubmitting}
-        testID={isOpenUrlWithRetry ? "host-refusal-sheet-retry" : "host-refusal-sheet-dismiss"}
+        testID={hasFooterRetry ? "host-refusal-sheet-retry" : "host-refusal-sheet-dismiss"}
       >
-        {isOpenUrlWithRetry ? t("common.actions.retry") : t("common.actions.dismiss")}
+        {hasFooterRetry ? t("common.actions.retry") : t("common.actions.dismiss")}
       </Button>
       <Button
         style={FLEX_ONE_STYLE}

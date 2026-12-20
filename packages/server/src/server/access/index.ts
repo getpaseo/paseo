@@ -33,7 +33,12 @@ import {
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
-import { AccessStore, type ResolvedAccountRecord, toPublicAccountEntry } from "./internal/store.js";
+import {
+  AccessStore,
+  resolveNextAccessPolicy,
+  type ResolvedAccountRecord,
+  toPublicAccountEntry,
+} from "./internal/store.js";
 
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { AccessError, accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
@@ -307,6 +312,60 @@ export class AccessService {
 
   isCredentialActive(credentialId: string): boolean {
     return this.store.isCredentialActive(credentialId);
+  }
+
+  /**
+   * Re-validates an admission after an async gate (credential active, account not revoked,
+   * live permissions intersected with any explicit ceiling, and expiry not elapsed).
+   */
+  refreshAdmission(
+    input: {
+      accountId?: string;
+      credentialId?: string | null;
+      permissionCeiling?: readonly DaemonPermission[];
+      expiresAt?: number;
+      authMethod: AccessAuthMethod;
+    },
+    nowMs: number = Date.now(),
+  ):
+    | { kind: "admitted"; accountLabel?: string; permissions?: readonly DaemonPermission[] }
+    | { kind: "rejected"; reason: string; message: string; authMethod: AccessAuthMethod } {
+    if (input.credentialId && !this.store.isCredentialActive(input.credentialId)) {
+      return {
+        kind: "rejected",
+        reason: "invalid_credential",
+        message: "Credential revoked",
+        authMethod: input.authMethod,
+      };
+    }
+    let accountLabel: string | undefined;
+    let permissions: readonly DaemonPermission[] | undefined;
+    if (input.accountId) {
+      const liveAccount = this.resolveAccount(input.accountId);
+      if (!liveAccount || liveAccount.revokedAt !== null) {
+        return {
+          kind: "rejected",
+          reason: "account_revoked",
+          message: "Account is revoked",
+          authMethod: input.authMethod,
+        };
+      }
+      accountLabel = liveAccount.label;
+      permissions = intersectPermissions(liveAccount.permissions, input.permissionCeiling);
+    }
+    if (input.expiresAt !== undefined && input.expiresAt <= nowMs) {
+      return {
+        kind: "rejected",
+        reason: input.authMethod === "plugin" ? "plugin_auth_required" : "auth_required",
+        message: "Session expired",
+        authMethod: input.authMethod,
+      };
+    }
+    return {
+      kind: "admitted",
+      ...(accountLabel !== undefined ? { accountLabel } : {}),
+      ...(permissions !== undefined ? { permissions } : {}),
+    };
   }
 
   getAccountPermissions(accountId: string): DaemonPermission[] | null {
@@ -769,6 +828,22 @@ export class AccessService {
         avatarRevision: account.avatarRevision,
         permissions: account.permissions,
       },
+    };
+  }
+
+  previewPolicy(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): {
+    previousMode: AccessMode;
+    mode: AccessMode;
+    previousRelayRequiresAuth: boolean;
+    relayRequiresAuth: boolean;
+  } {
+    const current = this.getPolicy();
+    const next = resolveNextAccessPolicy(current, input);
+    return {
+      previousMode: current.mode,
+      mode: next.mode,
+      previousRelayRequiresAuth: current.relayRequiresAuth,
+      relayRequiresAuth: next.relayRequiresAuth,
     };
   }
 
