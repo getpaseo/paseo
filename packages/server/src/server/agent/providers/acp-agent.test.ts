@@ -1593,106 +1593,6 @@ describe("ACPAgentSession Zed parity", () => {
     });
   });
 
-  test("clears and publishes the thinking level when the next model has no selector", async () => {
-    const session = createSession();
-    const ids = ["old", "new"];
-    prepareConfiguredOverrideSession(session, {
-      availableModels: [{ modelId: "old", name: "Old" }],
-      currentModel: "old",
-      configOptions: [
-        selectConfigOption("model", ids),
-        selectConfigOption("thought_level", ["high"]),
-      ],
-      connection: {
-        async setSessionConfigOption() {
-          return { configOptions: [selectConfigOption("model", ids, "new")] };
-        },
-      },
-    });
-    const levels: Array<string | null> = [];
-    session.subscribe((event) => {
-      if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
-    });
-
-    await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "high" });
-    await session.setModel("new");
-    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-      model: "new",
-      thinkingOptionId: null,
-    });
-    expect(levels).toEqual([null]);
-  });
-
-  test("surfaces a rejected model selector write without a legacy retry", async () => {
-    const session = createSession();
-    const ids = ["old", "new"];
-    const legacy: string[] = [];
-    prepareConfiguredOverrideSession(session, {
-      availableModels: ids.map((modelId) => ({ modelId, name: modelId })),
-      currentModel: "old",
-      configOptions: [selectConfigOption("model", ids)],
-      connection: {
-        async setSessionConfigOption() {
-          throw new Error("model rejected");
-        },
-        async unstable_setSessionModel({ modelId }) {
-          legacy.push(modelId);
-        },
-      },
-    });
-
-    await expect(session.setModel("new")).rejects.toThrow("model rejected");
-    expect(legacy).toEqual([]);
-  });
-
-  test("applies the new model's thought-level selector after switching models", async () => {
-    const session = createSession();
-    const availableModels = [
-      { modelId: "grok-4.7", name: "Grok 4.7" },
-      { modelId: "claude-opus-5-5", name: "Opus 5.5" },
-    ];
-    const modelIds = availableModels.map((model) => model.modelId);
-    const opusModel = selectConfigOption("model", modelIds, "claude-opus-5-5");
-    const opusEffort = {
-      ...selectConfigOption("thought_level", ["medium", "xhigh"]),
-      id: "effort",
-    };
-    const setSessionConfigOption = vi
-      .fn()
-      .mockResolvedValueOnce({ configOptions: [opusModel, opusEffort] })
-      .mockResolvedValueOnce({
-        configOptions: [opusModel, { ...opusEffort, currentValue: "xhigh" }],
-      });
-    const { unstableSetSessionModel } = prepareConfiguredOverrideSession(session, {
-      availableModels,
-      currentModel: "grok-4.7",
-      configOptions: [
-        selectConfigOption("model", modelIds),
-        {
-          ...selectConfigOption("thought_level", ["high", "xhigh"], "xhigh"),
-          id: "reasoning_effort",
-        },
-      ],
-      connection: { setSessionConfigOption },
-    });
-
-    await session.setModel("claude-opus-5-5");
-    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-      model: "claude-opus-5-5",
-      thinkingOptionId: "medium",
-    });
-    await session.setThinkingOption("xhigh");
-    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-      model: "claude-opus-5-5",
-      thinkingOptionId: "xhigh",
-    });
-    expect(unstableSetSessionModel).not.toHaveBeenCalled();
-    expect(setSessionConfigOption.mock.calls).toEqual([
-      [{ sessionId: "session-1", configId: "model-option", value: "claude-opus-5-5" }],
-      [{ sessionId: "session-1", configId: "effort", value: "xhigh" }],
-    ]);
-  });
-
   test("uses canonical thinking option returned by setSessionConfigOption response", async () => {
     const session = createSession();
     const internals = asInternals<ACPModelSelectionInternals>(session);
@@ -7511,14 +7411,14 @@ function buildConfigOptions() {
       name: "Model",
       category: "model",
       currentValue: currentModel,
-      options: [...Object.keys(MODELS), "alias"].map((id) => ({ value: id, name: id })),
+      options: [...Object.keys(MODELS), "alias", "denied"].map((id) => ({ value: id, name: id })),
     },
   ];
   const spec = MODELS[currentModel];
   if (spec.levels.length > 0 && currentLevel) {
     options.push({
       type: "select",
-      id: "effort",
+      id: currentModel + "-effort",
       name: "Reasoning",
       category: "thought_level",
       currentValue: currentLevel,
@@ -7543,8 +7443,21 @@ rl.on("line", (line) => {
     send({
       jsonrpc: "2.0",
       id: msg.id,
-      result: { sessionId: "session-thinking-1", configOptions: buildConfigOptions() },
+      result: {
+        sessionId: "session-thinking-1",
+        models: {
+          currentModelId: currentModel,
+          availableModels: ["reasoning-default", "narrow-reasoning", "denied", "legacy"].map(
+            modelId => ({ modelId, name: modelId })
+          ),
+        },
+        configOptions: buildConfigOptions(),
+      },
     });
+    return;
+  }
+  if (msg.method === "session/set_model" && msg.params.modelId === "legacy") {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Legacy failed" } });
     return;
   }
   if (msg.method === "session/set_config_option") {
@@ -7555,7 +7468,7 @@ rl.on("line", (line) => {
       send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
       return;
     }
-    if (configId === "effort") {
+    if (configId === currentModel + "-effort") {
       const spec = MODELS[currentModel];
       if (currentModel === "narrow-reasoning" && !spec.levels.includes(value)) {
         send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Unexpected write" } });
@@ -7604,6 +7517,53 @@ rl.on("line", (line) => {
       },
     });
   }
+
+  test("uses the active model's effort selector and publishes its removal", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-switch-"));
+    let session: AgentSession | null = null;
+    try {
+      const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
+      session = await client.createSession({ provider: "acp", cwd: dir });
+      await session.setModel!("narrow-reasoning");
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "narrow-reasoning",
+        thinkingOptionId: "high",
+      });
+      await session.setThinkingOption!("low");
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "low" });
+
+      const levels: Array<string | null> = [];
+      session.subscribe((event) => {
+        if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
+      });
+      await session.setModel!("non-reasoning");
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "non-reasoning",
+        thinkingOptionId: null,
+      });
+      expect(levels).toEqual([null]);
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["denied", /Invalid params/i],
+    ["legacy", /Legacy failed/],
+  ] as const)("surfaces the selected model write error for %s", async (model, error) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-rejected-"));
+    let session: AgentSession | null = null;
+    try {
+      const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
+      session = await client.createSession({ provider: "acp", cwd: dir });
+      await expect(session.setModel!(model)).rejects.toThrow(error);
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: "reasoning-default" });
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   test("creates a session when switching to a model that omits thought_level even if thinkingOptionId is configured", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-"));
