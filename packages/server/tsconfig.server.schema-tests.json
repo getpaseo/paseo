@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.server.typecheck.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/executable-resolution/which.d.ts",
+    "src/server/json-utils.test.ts",
+    "src/server/agent/tools/paseo-tool-serialization.test.ts",
+    "src/server/agent/tools/output-schema-conformance.test.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}
