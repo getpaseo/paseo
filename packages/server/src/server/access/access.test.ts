@@ -31,6 +31,13 @@ const PNG_1X1 = Buffer.from([
   0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
 ]);
 
+/** The owner on the daemon's own machine. */
+const LOCAL_OWNER = {
+  accountId: "owner",
+  permissions: OWNER_PERMISSIONS,
+  transport: "local_ipc" as const,
+};
+
 function thrown(fn: () => unknown): unknown {
   try {
     fn();
@@ -1110,12 +1117,7 @@ describe("AccessService", () => {
 
   test("a delegated manager cannot relax the policy to one that admits unauthenticated clients as owner", async () => {
     const { service } = await createHarness();
-    const localOwner = {
-      accountId: "owner",
-      permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
-    service.setPolicy(localOwner, { mode: "protected", relayRequiresAuth: true });
+    service.setPolicy(LOCAL_OWNER, { mode: "protected", relayRequiresAuth: true });
     const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
 
     expect(thrown(() => service.setPolicy(manager.caller, { mode: "open" }))).toMatchObject({
@@ -1135,11 +1137,6 @@ describe("AccessService", () => {
   });
 
   test("invite-only relay cannot be turned off once it is on", async () => {
-    const localOwner = {
-      accountId: "owner",
-      permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
     const latched = {
       name: "AccessError",
       code: "invalid_input",
@@ -1147,38 +1144,33 @@ describe("AccessService", () => {
     };
 
     const relayOnly = await createHarness();
-    relayOnly.service.setPolicy(localOwner, { relayRequiresAuth: true });
+    relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
     expect(
-      thrown(() => relayOnly.service.setPolicy(localOwner, { relayRequiresAuth: false })),
+      thrown(() => relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
     ).toMatchObject(latched);
 
     // Turning access control on latches it in the same write, so turning it off leaves it.
     const enabled = await createHarness();
-    enabled.service.setPolicy(localOwner, { mode: "protected" });
+    enabled.service.setPolicy(LOCAL_OWNER, { mode: "protected" });
     expect(enabled.service.getPolicy()).toMatchObject({
       mode: "protected",
       relayRequiresAuth: true,
     });
-    enabled.service.setPolicy(localOwner, { mode: "open" });
+    enabled.service.setPolicy(LOCAL_OWNER, { mode: "open" });
     expect(enabled.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: true });
     expect(
-      thrown(() => enabled.service.setPolicy(localOwner, { relayRequiresAuth: false })),
+      thrown(() => enabled.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
     ).toMatchObject(latched);
   });
 
   test("a password set before the daemon started turns access control on and keeps it on", async () => {
-    const localOwner = {
-      accountId: "owner",
-      permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
     const harness = await createHarness({ password: "secret-pass" });
 
     expect(harness.service.getPolicy()).toMatchObject({
       mode: "protected",
       relayRequiresAuth: true,
     });
-    expect(thrown(() => harness.service.setPolicy(localOwner, { mode: "open" }))).toMatchObject({
+    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
       name: "AccessError",
       code: "invalid_input",
       message: "Remove the daemon password before disabling access control",
@@ -1189,7 +1181,7 @@ describe("AccessService", () => {
       mode: "protected",
       relayRequiresAuth: true,
     });
-    harness.service.setPolicy(localOwner, { mode: "open" });
+    harness.service.setPolicy(LOCAL_OWNER, { mode: "open" });
     expect(harness.service.getPolicy().mode).toBe("open");
   });
 
@@ -1230,19 +1222,14 @@ describe("AccessService", () => {
   });
 
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
-    const localOwner = {
-      accountId: "owner",
-      permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
     const harness = await createHarness({ password: "secret-pass", passwordFromEnv: true });
 
     expect(harness.service.getStatus("owner").policy).toMatchObject({
       mode: "protected",
       relayRequiresAuth: true,
     });
-    expect(harness.service.recordPasswordLogin(localOwner)).toBeNull();
-    expect(thrown(() => harness.service.setPolicy(localOwner, { mode: "open" }))).toMatchObject({
+    expect(harness.service.recordPasswordLogin(LOCAL_OWNER)).toBeNull();
+    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
       name: "AccessError",
       code: "invalid_input",
       message: "Access control cannot be disabled while PASEO_PASSWORD is set",
@@ -1460,23 +1447,18 @@ describe("AccessService", () => {
 
   test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {
     const { service } = await createHarness();
-    const localOwner = {
-      accountId: "owner",
-      permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
     const seen: string[] = [];
     service.subscribe(() => {
       throw new Error("listener boom");
     });
     service.subscribe((event) => seen.push(event.kind));
 
-    expect(() => service.setPolicy(localOwner, { mode: "protected" })).not.toThrow();
+    expect(() => service.setPolicy(LOCAL_OWNER, { mode: "protected" })).not.toThrow();
     expect(service.isProtected()).toBe(true);
     expect(seen).toContain("policy_changed");
 
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
-    await expect(service.revokeAccount(localOwner, alice.accountId)).resolves.toMatchObject({
+    await expect(service.revokeAccount(LOCAL_OWNER, alice.accountId)).resolves.toMatchObject({
       revoked: true,
     });
     expect(seen).toContain("account_revoked");

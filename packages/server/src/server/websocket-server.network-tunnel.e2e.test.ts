@@ -224,6 +224,7 @@ async function connectDirectDaemonClient(
   port: number,
   clientId: string,
   options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+  onSocket?: (socket: WebSocket) => void,
 ): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${port}/ws`,
@@ -232,6 +233,7 @@ async function connectDirectDaemonClient(
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
       openWebSockets.push(ws);
+      onSocket?.(ws);
       return ws as unknown as NonNullable<
         ConstructorParameters<typeof DaemonClient>[0]["webSocketFactory"]
       > extends (u: string) => infer R
@@ -544,68 +546,48 @@ async function expectTunnelServes(
 }
 
 describe("WebSocketServer network tunnel E2E", () => {
-  test(
-    "turning protection on closes the tunnels opened without credentials after their control session is gone",
-    async () => {
+  test.each([
+    {
+      action: "turning access control on",
+      closeOpenAccess: (admin: DaemonClient) => admin.setAccessPolicy({ mode: "protected" }),
+    },
+    {
+      action: "setting a password",
+      closeOpenAccess: (admin: DaemonClient) =>
+        admin.setDaemonPassword({ password: "correct horse battery" }),
+    },
+  ])(
+    "$action closes the tunnels opened without credentials after their control session is gone",
+    async ({ closeOpenAccess }) => {
       daemon = await createTestPaseoDaemon();
       const admin = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-admin", {
         deviceKeyStore: createMemoryDeviceKeyStore(),
         reconnect: { enabled: false },
       });
-      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-opener", {
-        reconnect: { enabled: false },
-      });
-      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
+      let openerSocket: WebSocket | undefined;
+      const opener = await connectDirectDaemonClient(
+        daemon.port,
+        "tunnel-open-mode-opener",
+        { reconnect: { enabled: false } },
+        (socket) => {
+          openerSocket = socket;
+        },
+      );
       const openerSessionId = await currentSessionId(opener);
       const { ticket } = await opener.createNetworkTunnelTicket();
       const httpTarget = await startLocalHttpTarget();
       const tunnel = await openDirectTunnel(daemon.port, ticket);
 
       await expireDisconnectedSession({
-        socket: openerSocket,
+        socket: openerSocket!,
         observer: admin,
         sessionId: openerSessionId,
       });
       await expectTunnelServes(tunnel, httpTarget.port);
 
-      await admin.setAccessPolicy({ mode: "protected" });
+      await closeOpenAccess(admin);
 
-      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
-        4401,
-      );
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "setting a password closes the tunnels opened without credentials after their control session is gone",
-    async () => {
-      daemon = await createTestPaseoDaemon();
-      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-password-admin", {
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        reconnect: { enabled: false },
-      });
-      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-password-opener", {
-        reconnect: { enabled: false },
-      });
-      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
-      const openerSessionId = await currentSessionId(opener);
-      const { ticket } = await opener.createNetworkTunnelTicket();
-      const httpTarget = await startLocalHttpTarget();
-      const tunnel = await openDirectTunnel(daemon.port, ticket);
-
-      await expireDisconnectedSession({
-        socket: openerSocket,
-        observer: admin,
-        sessionId: openerSessionId,
-      });
-      await expectTunnelServes(tunnel, httpTarget.port);
-
-      await admin.setDaemonPassword({ password: "correct horse battery" });
-
-      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
-        4401,
-      );
+      await expect(tunnel.closed).resolves.toBe(4401);
     },
     TEST_TIMEOUT_MS,
   );

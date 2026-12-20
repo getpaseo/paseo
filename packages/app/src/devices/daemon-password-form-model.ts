@@ -54,10 +54,8 @@ export type DaemonPasswordOperation =
 export const SET_PASSWORD: DaemonPasswordOperation = { mode: "set" };
 export const CHANGE_PASSWORD: DaemonPasswordOperation = { mode: "change" };
 
-export type DaemonPasswordFormMode = "set" | "change" | "disableAccessControl";
-
 export interface DaemonPasswordFormSnapshot {
-  mode: DaemonPasswordFormMode;
+  mode: DaemonPasswordOperation["mode"];
   isLocalCredential: boolean;
 }
 

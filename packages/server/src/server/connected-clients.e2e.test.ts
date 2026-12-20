@@ -4,7 +4,6 @@ import {
   createPaseoApi,
   type DaemonClientsSnapshot,
 } from "@getpaseo/client";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createHostClient } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
@@ -20,23 +19,6 @@ async function startDaemon(): Promise<TestPaseoDaemon> {
   const instance = await createTestPaseoDaemon();
   cleanup.push(() => instance.close());
   return instance;
-}
-
-/** A client that holds a device key, as the app does. */
-async function connectDevice(
-  port: number,
-  options: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
-): Promise<DaemonClient> {
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${port}/ws`,
-    clientId: "cid_browser",
-    clientType: "browser",
-    reconnect: { enabled: false },
-    ...options,
-  });
-  cleanup.push(() => client.close());
-  await client.connect();
-  return client;
 }
 
 function findSessionSocketCount(
@@ -167,18 +149,32 @@ describe("daemon.clients.list", () => {
   // A password with no spaces is also sent as a bearer header, which the host reads before `hello`.
   test("keeps one session for a device that reconnects with the password it just set", async () => {
     const host = await startDaemon();
-    const deviceKeyStore = createMemoryDeviceKeyStore();
-    const before = await connectDevice(host.port, { deviceKeyStore });
+    const browser = {
+      clientId: "cid_browser",
+      clientType: "browser" as const,
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      reconnect: { enabled: false },
+    };
+    const before = createHostClient(`127.0.0.1:${host.port}`, browser);
+    cleanup.push(() => before.close());
+    await before.connect();
     await before.setDaemonPassword({ password: "correct-horse" });
     await before.close();
 
-    const after = await connectDevice(host.port, { deviceKeyStore, password: "correct-horse" });
+    const after = createHostClient(`127.0.0.1:${host.port}`, {
+      ...browser,
+      password: "correct-horse",
+    });
+    cleanup.push(() => after.close());
+    await after.connect();
 
-    const { sessions } = await after.listConnectedClients();
     const { accounts } = await after.listAccessAccounts();
-    expect(sessions.map((session) => session.credentialId)).toEqual(
-      accounts[0]?.credentials?.map((credential) => credential.id),
-    );
+    const credentialIds = accounts
+      .flatMap((account) => account.credentials ?? [])
+      .map((credential) => credential.id);
+    expect(credentialIds).toEqual([expect.any(String)]);
+    const { sessions } = await after.listConnectedClients();
+    expect(sessions.map((session) => session.credentialId)).toEqual(credentialIds);
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {
