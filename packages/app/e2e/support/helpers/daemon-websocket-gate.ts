@@ -400,6 +400,20 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const clientRequestRoutes: ClientRequestRouteRule[] = [];
   const answeredRequestIds = new Set<string>();
   const responseWaiters = new Map<string, Set<() => void>>();
+  const deliverServerFrames = (
+    browser: WebSocketRoute,
+    frames: Array<string | Buffer>,
+    serverMessage: ClientRequest | null,
+  ): void => {
+    sendWsFrames(browser, frames);
+    recordResponseRequestId(serverMessage);
+    const listingPath = readDirectoryListingPath(serverMessage);
+    if (!listingPath) return;
+    const waiters = forwardedDirectoryListingWaiters.get(listingPath);
+    if (!waiters) return;
+    forwardedDirectoryListingWaiters.delete(listingPath);
+    for (const resolve of waiters) resolve();
+  };
   const handleRoutedRequest = (
     ws: WebSocketRoute,
     server: WebSocketRoute,
@@ -422,7 +436,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
           return true;
         }
         try {
-          sendWsFrames(ws, [JSON.stringify(decision.reply)]);
+          deliverServerFrames(ws, [JSON.stringify(decision.reply)], decision.reply.message);
         } catch {
           activeSockets.delete(ws);
         }
@@ -445,40 +459,26 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         return true;
       }
       try {
-        sendWsFrames(ws, [
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "rpc_error",
-              payload: {
-                requestId: request.requestId,
-                requestType: request.type,
-                error: rule.error,
-                code: "transport",
-              },
-            },
-          }),
-        ]);
+        const errorMessage: ClientRequest = {
+          type: "rpc_error",
+          payload: {
+            requestId: request.requestId,
+            requestType: request.type,
+            error: rule.error,
+            code: "transport",
+          },
+        };
+        deliverServerFrames(
+          ws,
+          [JSON.stringify({ type: "session", message: errorMessage })],
+          errorMessage,
+        );
       } catch {
         activeSockets.delete(ws);
       }
       return true;
     }
     return false;
-  };
-  const deliverServerFrames = (
-    browser: WebSocketRoute,
-    frames: Array<string | Buffer>,
-    serverMessage: ClientRequest | null,
-  ): void => {
-    sendWsFrames(browser, frames);
-    recordResponseRequestId(serverMessage);
-    const listingPath = readDirectoryListingPath(serverMessage);
-    if (!listingPath) return;
-    const waiters = forwardedDirectoryListingWaiters.get(listingPath);
-    if (!waiters) return;
-    forwardedDirectoryListingWaiters.delete(listingPath);
-    for (const resolve of waiters) resolve();
   };
   const recordResponseRequestId = (serverMessage: ClientRequest | null): void => {
     const payload = serverMessage?.payload;
@@ -731,7 +731,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     ) {
       return false;
     }
-    heldReadyFileUpdate = () => sendWsFrames(browser, frames);
+    heldReadyFileUpdate = () =>
+      deliverServerFrames(browser, frames, fileMessage as ClientRequest | null);
     resolveHeldReadyFileUpdate?.();
     return true;
   };
@@ -851,7 +852,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (isTimelineResponse && holdingTimelineAgentId) {
         const payload = (outbound.message as { payload?: { agentId?: unknown } } | null)?.payload;
         if (payload?.agentId === holdingTimelineAgentId) {
-          heldTimelineResponses.push(() => sendWsFrames(ws, outbound.frames));
+          heldTimelineResponses.push(() =>
+            deliverServerFrames(ws, outbound.frames, outbound.message),
+          );
           for (const resolve of heldTimelineResponseWaiters) resolve();
           heldTimelineResponseWaiters.clear();
           return;
