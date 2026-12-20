@@ -50,15 +50,22 @@ export function useWorkspaceRecovery(input: {
   });
 
   const unarchiveMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (target: { serverId: string; workspaceId: string }) => {
       if (!client || !isConnected) {
         throw new Error("The host disconnected before the workspace could be unarchived.");
       }
       await waitForRecoveryLoadingPresentation();
       await waitForMinimumRecoveryLoadingTime();
-      await client.restoreWorkspace(input.workspaceId);
+      await client.restoreWorkspace(target.workspaceId);
     },
   });
+  // The mutation outlives a change of workspace, so only the one it unarchives reads its status.
+  const isOwnUnarchive =
+    unarchiveMutation.variables?.serverId === input.serverId &&
+    unarchiveMutation.variables.workspaceId === input.workspaceId;
+  const isUnarchiving = isOwnUnarchive && unarchiveMutation.isPending;
+  const unarchiveError =
+    isOwnUnarchive && unarchiveMutation.isError ? toErrorMessage(unarchiveMutation.error) : null;
 
   const state = useMemo(
     () =>
@@ -73,10 +80,7 @@ export function useWorkspaceRecovery(input: {
           error: inspection.isError ? toErrorMessage(inspection.error) : null,
           data: inspection.data,
         },
-        unarchive: {
-          pending: unarchiveMutation.isPending,
-          error: unarchiveMutation.isError ? toErrorMessage(unarchiveMutation.error) : null,
-        },
+        unarchive: { pending: isUnarchiving, error: unarchiveError },
       }),
     [
       client,
@@ -86,17 +90,16 @@ export function useWorkspaceRecovery(input: {
       inspection.isError,
       inspection.isPending,
       isConnected,
-      unarchiveMutation.error,
-      unarchiveMutation.isError,
-      unarchiveMutation.isPending,
+      isUnarchiving,
+      unarchiveError,
       serverInfo,
       supportsRecovery,
     ],
   );
 
   const unarchive = useCallback(() => {
-    unarchiveMutation.mutate();
-  }, [unarchiveMutation]);
+    unarchiveMutation.mutate({ serverId: input.serverId, workspaceId: input.workspaceId });
+  }, [input.serverId, input.workspaceId, unarchiveMutation]);
   const retryInspection = useCallback(() => {
     void inspection.refetch();
   }, [inspection]);

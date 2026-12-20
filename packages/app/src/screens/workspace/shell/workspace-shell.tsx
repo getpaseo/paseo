@@ -94,9 +94,10 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
                 />
               </WorkspaceTabDragScope>
             </FloatingPanelPortalHostNameProvider>
-            <FloatingPanelPortalHost name={portalHostName} />
+            {/* A portal host registers its name when it mounts. */}
+            <FloatingPanelPortalHost key={portalHostName} name={portalHostName} />
           </WorkspacePanelSurface>
-          <WorkspaceDialogs visible={isFocused} />
+          <WorkspaceDialogs key={workspace.key} visible={isFocused} />
         </View>
       </RenderProfile>
     </WorkspaceMarkdownLinks>

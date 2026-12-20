@@ -72,7 +72,10 @@ export function useWorkspaceScriptActions({
   const supportsTunnels = useSessionStore((store) =>
     supportsWorkspaceScriptTunnels(store.sessions[serverId]),
   );
-  const [tunnelProvidersRequested, setTunnelProvidersRequested] = useState(false);
+  // The header that owns this can be rebound to a workspace on another host, so the request
+  // records which host it was for.
+  const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
+  const tunnelProvidersRequested = requestedServerId === serverId;
 
   const tunnelProvidersQuery = useFetchQuery({
     queryKey: ["tunnel-providers", serverId],
@@ -88,7 +91,7 @@ export function useWorkspaceScriptActions({
     staleTimeMs: TUNNEL_PROVIDERS_STALE_MS,
   });
 
-  const tunnelProvidersRequestedRef = useRef(false);
+  const tunnelProvidersRequestedRef = useRef<string | null>(null);
   const tunnelProvidersFetchingRef = useRef(false);
   tunnelProvidersFetchingRef.current = tunnelProvidersQuery.isFetching;
   const tunnelProvidersNeedsRefreshRef = useRef(false);
@@ -100,17 +103,17 @@ export function useWorkspaceScriptActions({
     const load = resolveTunnelProvidersLoad({
       supportsTunnels,
       hasClient: client !== null,
-      requested: tunnelProvidersRequestedRef.current,
+      requested: tunnelProvidersRequestedRef.current === serverId,
       isFetching: tunnelProvidersFetchingRef.current,
       needsRefresh: tunnelProvidersNeedsRefreshRef.current,
     });
     if (load === "request") {
-      tunnelProvidersRequestedRef.current = true;
-      setTunnelProvidersRequested(true);
+      tunnelProvidersRequestedRef.current = serverId;
+      setRequestedServerId(serverId);
     } else if (load === "refetch") {
       void refetchTunnelProviders();
     }
-  }, [client, refetchTunnelProviders, supportsTunnels]);
+  }, [client, refetchTunnelProviders, serverId, supportsTunnels]);
 
   const copyUrl = useCallback(
     (target: WorkspaceScriptLinkTarget) => {
@@ -141,10 +144,13 @@ export function useWorkspaceScriptActions({
     [state.tunnelErrors],
   );
 
-  const tunnelProviders = tunnelProvidersQuery.data ?? EMPTY_PROVIDERS;
+  // A list query shows the previous key's data while the next loads: here, another host's.
+  const { isPlaceholderData } = tunnelProvidersQuery;
+  const tunnelProviders =
+    (isPlaceholderData ? undefined : tunnelProvidersQuery.data) ?? EMPTY_PROVIDERS;
   const tunnelProvidersStatus = resolveTunnelProvidersStatus({
     requested: tunnelProvidersRequested,
-    isPending: tunnelProvidersQuery.isPending,
+    isPending: tunnelProvidersQuery.isPending || isPlaceholderData,
     isError: tunnelProvidersQuery.isError,
   });
   const tunnelProvidersError = resolveTunnelProvidersError({

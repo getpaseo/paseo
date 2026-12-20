@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import type { SwitchDestination } from "@/mobile-panels/switch-cover";
 import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
@@ -47,9 +48,14 @@ function Content() {
   return <div data-testid="workspace-content" />;
 }
 
-function render(gate: WorkspaceGateState) {
+function render(
+  gate: WorkspaceGateState,
+  input: { workspace?: typeof WORKSPACE; switchDestination?: SwitchDestination } = {},
+) {
+  const { workspace = WORKSPACE, switchDestination = null } = input;
   if (!root) {
     container = document.createElement("div");
+    Object.assign(container.style, { display: "flex", width: "400px", height: "400px" });
     document.body.append(container);
     root = createRoot(container);
   }
@@ -57,8 +63,8 @@ function render(gate: WorkspaceGateState) {
     root?.render(
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
-          <WorkspaceProvider workspace={WORKSPACE}>
-            <WorkspaceGate gate={gate} isFocused switchDestination={null}>
+          <WorkspaceProvider workspace={workspace}>
+            <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
               <Content />
             </WorkspaceGate>
           </WorkspaceProvider>
@@ -99,6 +105,20 @@ const UNARCHIVING: WorkspaceRouteState = {
   },
 };
 
+/** A switch cover's destination that counts how often it was told the screen is laid out. */
+function switchDestinationProbe(id: number) {
+  const probe = {
+    id,
+    laidOutCount: 0,
+    laidOut: () => {
+      probe.laidOutCount += 1;
+    },
+    present: noop,
+    relinquish: noop,
+  };
+  return probe;
+}
+
 describe("WorkspaceGate", () => {
   it("shows the workspace once the route is ready, holding nothing back", () => {
     const gate = gateState(READY);
@@ -112,6 +132,21 @@ describe("WorkspaceGate", () => {
     render(gateState(LOADING));
     expect(query("workspace-loading")).not.toBeNull();
     expect(query("workspace-content")).toBeNull();
+  });
+
+  it("answers a switch for a rebound workspace with that workspace's own layout", async () => {
+    const first = switchDestinationProbe(1);
+    render(gateState(READY), { switchDestination: first });
+    await expect.poll(() => first.laidOutCount).toBeGreaterThan(0);
+
+    const second = switchDestinationProbe(2);
+    render(gateState(READY), {
+      workspace: workspaceRef("srv-gate", "ws-next"),
+      switchDestination: second,
+    });
+    // Not from the layout the previous workspace left behind.
+    expect(second.laidOutCount).toBe(0);
+    await expect.poll(() => second.laidOutCount).toBeGreaterThan(0);
   });
 
   it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
