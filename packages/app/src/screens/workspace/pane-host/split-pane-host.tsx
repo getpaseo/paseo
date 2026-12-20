@@ -37,7 +37,7 @@ export interface SplitPaneHostProps {
    */
   ownsWorkspaceHeader: boolean;
   /** The full workspace header: title, project row and workspace actions. */
-  renderMainHeader?: () => ReactNode;
+  renderMainHeader: () => ReactNode;
   /**
    * The compact workspace header. With one presented pane it carries that pane's tab switcher in
    * place of its tab rail; above a split it carries workspace controls only.
@@ -209,7 +209,7 @@ export function SplitPaneHost({
       <WorkspacePaneSurface ref={paneRef} collapsable={false} testID={`workspace-pane-${paneId}`}>
         {compact && hideCompactHeader ? null : (
           <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
-            {ownsWorkspaceHeader ? renderMainHeader?.() : null}
+            {ownsWorkspaceHeader ? renderMainHeader() : null}
             <WindowChromeRegion corners={focusModeEnabled ? "both" : "none"}>
               <TitlebarDragSurface style={styles.paneTabsDragSurface}>
                 <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
