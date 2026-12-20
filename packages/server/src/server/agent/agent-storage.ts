@@ -232,6 +232,16 @@ export interface AgentRecordChange {
 
 export type AgentRecordChangeListener = (change: AgentRecordChange) => void;
 
+export interface AgentStorageOptions {
+  /**
+   * Persists one record to disk. Defaults to the atomic JSON writer; tests
+   * inject a writer that signals when a write starts and can reject on
+   * demand, so queue-timing regressions are controlled deterministically
+   * instead of through private promise maps.
+   */
+  writeRecord?: (filePath: string, record: StoredAgentRecord) => Promise<void>;
+}
+
 export class AgentStorage {
   private cache: Map<string, StoredAgentRecord> = new Map();
   private readonly recordChangeListeners = new Set<AgentRecordChangeListener>();
@@ -250,10 +260,15 @@ export class AgentStorage {
   private baseDir: string;
   private loadPromise: Promise<void> | null = null;
   private logger: Logger;
+  private readonly writeRecordToDisk: (
+    filePath: string,
+    record: StoredAgentRecord,
+  ) => Promise<void>;
 
-  constructor(baseDir: string, logger: Logger) {
+  constructor(baseDir: string, logger: Logger, options?: AgentStorageOptions) {
     this.baseDir = baseDir;
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
+    this.writeRecordToDisk = options?.writeRecord ?? writeJsonFileAtomic;
   }
 
   async initialize(): Promise<void> {
@@ -343,7 +358,7 @@ export class AgentStorage {
 
   private indexWorkspace(record: StoredAgentRecord): void {
     const previous = this.workspaceById.get(record.id);
-    if (previous) this.idsByWorkspace.get(previous)?.delete(record.id);
+    if (previous) this.unindexWorkspaceMember(previous, record.id);
     this.workspaceById.delete(record.id);
     this.activeIds.delete(record.id);
     if (!record.archivedAt) this.activeIds.add(record.id);
@@ -354,6 +369,13 @@ export class AgentStorage {
       this.workspaceById.set(record.id, record.workspaceId);
     }
     this.indexPromptTime(record, previous);
+  }
+
+  private unindexWorkspaceMember(workspaceId: string, agentId: string): void {
+    const ids = this.idsByWorkspace.get(workspaceId);
+    if (!ids) return;
+    ids.delete(agentId);
+    if (ids.size === 0) this.idsByWorkspace.delete(workspaceId);
   }
 
   private indexPromptTime(record: StoredAgentRecord, previous: string | undefined): void {
@@ -444,8 +466,8 @@ export class AgentStorage {
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
   ): Promise<void> {
-    const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
-    const next = prev.then(async () => {
+    const previous = this.waitForPendingWrite(agentId);
+    const next = previous.then(async () => {
       if (this.deleting.has(agentId)) {
         return undefined;
       }
@@ -473,7 +495,7 @@ export class AgentStorage {
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
-    await writeJsonFileAtomic(nextPath, record);
+    await this.writeRecordToDisk(nextPath, record);
     this.addIndexedPath(agentId, nextPath);
 
     if (previousPath && previousPath !== nextPath) {
@@ -512,7 +534,7 @@ export class AgentStorage {
   async remove(agentId: string): Promise<void> {
     await this.load();
     this.beginDelete(agentId);
-    await (this.pendingWrites.get(agentId) ?? Promise.resolve());
+    await this.waitForPendingWrite(agentId);
     const paths = Array.from(this.pathsById.get(agentId) ?? []);
     await Promise.all(
       paths.map(async (filePath) => {
@@ -535,7 +557,7 @@ export class AgentStorage {
     this.promptTimeByAgent.delete(agentId);
     this.activeIds.delete(agentId);
     if (workspaceId) {
-      this.idsByWorkspace.get(workspaceId)?.delete(agentId);
+      this.unindexWorkspaceMember(workspaceId, agentId);
       this.refreshPromptTime(workspaceId);
     }
     const removed = this.cache.get(agentId) ?? null;
@@ -755,8 +777,14 @@ export class AgentStorage {
     this.daemonExecutionKeysByAgentId.delete(agentId);
   }
 
-  private async waitForPendingWrite(agentId: string): Promise<void> {
-    await (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
+  /**
+   * The caught tail of the agent's write queue: resolves once every write
+   * queued so far has settled, absorbing any rejection so waiting never
+   * fails just because an earlier write did. Callers that must observe their
+   * own write's outcome await the promise queueRecordMutation returns.
+   */
+  private waitForPendingWrite(agentId: string): Promise<void> {
+    return (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
   }
 }
 

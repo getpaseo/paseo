@@ -1,10 +1,10 @@
+import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { Agent } from "node:http";
 import { WebSocket } from "ws";
 import {
   isLocalHostTarget,
-  localListenOfHostTarget,
   parseHostTarget,
   type HostTarget,
   type HostTransportSpec,
@@ -23,11 +23,6 @@ export interface HostTransportOptions {
   webSocketAgent?: (url: string) => Agent | undefined;
   /** Environment for the `ssh` child of ssh:// hosts; defaults to this process's environment. */
   sshEnv?: NodeJS.ProcessEnv;
-  /**
-   * Reads the credential of the daemon on this machine listening on `listen`.
-   * A routed spec's origin session authenticates with it when `via` dials that address.
-   */
-  localCredential?: (listen: string) => string | null | Promise<string | null>;
   /** How long a routed spec's origin session may take to connect. */
   connectTimeoutMs?: number;
 }
@@ -204,12 +199,12 @@ export function createHostTransportFactory(
       let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
       let factory = createWebSocketTransportFactory((url, socketOptions) => {
         const socket = new WebSocket(
-          socketPath && url.startsWith("ws+unix:") ? `ws+unix://${socketPath}:/ws` : url,
+          socketPath ? "ws://localhost/ws" : url,
           socketOptions?.protocols,
           {
             headers: socketOptions?.headers,
             agent: socketPath ? undefined : options.webSocketAgent?.(url),
-            ...(socketPath ? { socketPath } : {}),
+            ...(socketPath ? { createConnection: () => connect(socketPath) } : {}),
             maxPayload: 100 * 1024 * 1024,
           },
         );
@@ -276,16 +271,20 @@ export function createHostTransportFactory(
         transport: factory({ ...attemptOptions, url: socketTarget.url }),
         describeError: (error) => {
           const detail = sshTunnel?.failureDetail() ?? "";
-          return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
-            detail,
-          )
-            ? Object.assign(
-                new Error(
-                  "SSH authentication or host verification failed. Check the SSH configuration on this daemon.",
-                ),
-                { code: "authentication_failed" },
-              )
-            : error;
+          let reason: string;
+          if (/host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(detail)) {
+            reason = "SSH host key verification failed";
+          } else if (/permission denied|authentication failed/i.test(detail)) {
+            reason = "SSH authentication failed";
+          } else {
+            return error;
+          }
+          return Object.assign(
+            new Error(`${reason}. Check the SSH configuration on this daemon.`),
+            {
+              code: "ssh_authentication_failed",
+            },
+          );
         },
       };
     });
@@ -300,8 +299,6 @@ function createRoutedTransportFactory(
   budget: HostTransportBudget,
   options: HostTransportOptions,
 ): DaemonTransportFactory {
-  const listen = localListenOfHostTarget(parseHostTarget(spec.via));
-  const { localCredential } = options;
   return (attemptOptions: DaemonTransportAttempt) =>
     deferredTransport({ local: false }, async (scope) => {
       // The full client loads the AOT protocol validator, so only routed specs import it.
@@ -318,9 +315,6 @@ function createRoutedTransportFactory(
           ...(options.webSocketAgent ? { webSocketAgent: options.webSocketAgent } : {}),
           ...(options.sshEnv ? { sshEnv: options.sshEnv } : {}),
           ...(spec.originPassword ? { password: spec.originPassword } : {}),
-          ...(listen && localCredential
-            ? { localCredential: async () => (await localCredential(listen)) ?? undefined }
-            : {}),
         },
         budget,
       );

@@ -3,18 +3,10 @@ import { useTranslation } from "react-i18next";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type { ViewStyle } from "react-native";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
-import { useToast } from "@/contexts/toast-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { InlineReviewAddButton, InlineReviewThread } from "@/review";
-import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
+import { useWorkspaceScreenModel } from "@/workspace/context";
 import { DocumentFileHeader } from "./document-file-header";
 import {
   diffInteractionWindowTop,
@@ -43,6 +35,7 @@ import {
   type LineAtPosition,
   type WordAtPosition,
 } from "./pointer-gesture";
+import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import {
   createMeasuredAdvances,
   createAdditiveAdvances,
@@ -62,7 +55,6 @@ import type {
   TextMeasurer,
 } from "./types";
 import { wordRangeAtOffset } from "./word-boundaries";
-import { useDiffDocumentWorkspaceCache } from "./workspace-cache";
 import { ImageDiffCard } from "../image-diff/image-diff-card";
 import { shouldRenderImageDiff } from "../image-diff/file-type";
 
@@ -93,15 +85,48 @@ function emptyStickyHeaderCanvasSlot(): StickyHeaderCanvasSlot {
   };
 }
 
+function ImageDiffSlot({
+  file,
+  mode,
+  modeServerId,
+}: {
+  file: DiffFileSection;
+  mode: DiffSurfaceProps["mode"];
+  modeServerId: string;
+}) {
+  const client = useHostRuntimeClient(modeServerId);
+  // eslint-disable-next-line react-perf/jsx-no-new-object-as-prop
+  const style = {
+    position: "absolute" as const,
+    top: file.bodyTop,
+    left: 0,
+    right: 0,
+    height: file.bodyHeight,
+    zIndex: 4,
+  };
+  return (
+    <div style={style}>
+      <ImageDiffCard
+        file={file.file}
+        serverId={modeServerId}
+        cwd={mode.cwd ?? ""}
+        fileRoot={mode.kind === "working" ? mode.fileRoot : undefined}
+        baseRef={mode.baseRef ?? "HEAD"}
+        targetRef={mode.targetRef}
+        refreshKey={mode.kind === "working" ? mode.diffRefreshKey : undefined}
+        client={client}
+      />
+    </div>
+  );
+}
+
 export function DiffSurface(props: DiffSurfaceProps) {
   const { t } = useTranslation();
-  const toast = useToast();
-  const workspaceCache = useDiffDocumentWorkspaceCache();
+  const workspaceCache = useWorkspaceScreenModel().diffDocuments;
   const modeServerId =
     props.mode.kind === "working"
       ? (props.mode.workspaceFileDragScope?.serverId ?? "")
       : (props.mode.serverId ?? "");
-  const client = useHostRuntimeClient(modeServerId);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stickyHeaderSlotsRef = useRef<[StickyHeaderCanvasSlot, StickyHeaderCanvasSlot]>([
@@ -889,14 +914,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     },
     [pointHitAt],
   );
-  const writeSourceText = useCallback(
-    (text: string) => {
-      void copyToClipboard(text)
-        .then(() => toast.copied(t("common.states.copied")))
-        .catch(() => toast.error(t("common.errors.unableToCopy")));
-    },
-    [t, toast],
-  );
+  const writeSourceText = useCopySourceText();
   const copySelectedSource = useCallback(() => {
     const currentModel = modelRef.current;
     const selection = selectionRef.current;
@@ -1009,34 +1027,14 @@ export function DiffSurface(props: DiffSurfaceProps) {
 
           {interactionFiles
             .filter((file) => shouldRenderImageDiff(file.file) && !file.isCollapsed)
-
-            .map((file) => {
-              // eslint-disable-next-line react-perf/jsx-no-new-object-as-prop
-              const style = {
-                position: "absolute" as const,
-                top: file.bodyTop,
-                left: 0,
-                right: 0,
-                height: file.bodyHeight,
-                zIndex: 4,
-              };
-              return (
-                <div key={`${file.path}-img`} style={style}>
-                  <ImageDiffCard
-                    file={file.file}
-                    serverId={modeServerId}
-                    cwd={props.mode.cwd ?? ""}
-                    fileRoot={props.mode.kind === "working" ? props.mode.fileRoot : undefined}
-                    baseRef={props.mode.baseRef ?? "HEAD"}
-                    targetRef={props.mode.targetRef}
-                    refreshKey={
-                      props.mode.kind === "working" ? props.mode.diffRefreshKey : undefined
-                    }
-                    client={client}
-                  />
-                </div>
-              );
-            })}
+            .map((file) => (
+              <ImageDiffSlot
+                key={`${file.path}-img`}
+                file={file}
+                mode={props.mode}
+                modeServerId={modeServerId}
+              />
+            ))}
           {interactionFiles
             .filter(
               (file) => !file.isCollapsed && !model.wrapLines && !shouldRenderImageDiff(file.file),
@@ -1087,31 +1085,15 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger contextOnly style={CONTEXT_TRIGGER_STYLE}>
-        {surface}
-      </ContextMenuTrigger>
-      <ContextMenuContent align="start" minWidth={180} testID="diff-source-context-menu">
-        <ContextMenuItem
-          disabled={!hasSelection}
-          onSelect={copySelectedSource}
-          testID="diff-source-copy-selection"
-        >
-          {t("common.actions.copy")}
-        </ContextMenuItem>
-        <ContextMenuItem
-          disabled={!contextHit}
-          onSelect={copyContextLine}
-          testID="diff-source-copy-line"
-        >
-          {t("common.actions.copyLine")}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem onSelect={selectAll} testID="diff-source-select-all">
-          {t("common.actions.selectAll")}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+    <DiffSourceContextMenu
+      canCopy={hasSelection}
+      canCopyLine={contextHit !== null}
+      onCopy={copySelectedSource}
+      onCopyLine={copyContextLine}
+      onSelectAll={selectAll}
+    >
+      {surface}
+    </DiffSourceContextMenu>
   );
 }
 
@@ -1277,7 +1259,6 @@ const ROOT_STYLE: React.CSSProperties = {
   minHeight: 0,
   overflow: "hidden",
 };
-const CONTEXT_TRIGGER_STYLE: ViewStyle = { flex: 1, minHeight: 0 };
 const SCROLL_STYLE: React.CSSProperties = {
   position: "absolute",
   inset: 0,

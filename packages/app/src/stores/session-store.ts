@@ -1,7 +1,6 @@
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import { clearUnarchiveAgentPendingForServer } from "./unarchive-agent-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
@@ -38,7 +37,6 @@ import type {
   AgentPersistenceHandle,
 } from "@getpaseo/protocol/agent-types";
 import type {
-  ActiveTurnBehavior,
   AgentBackgroundWorkSummary,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
@@ -141,6 +139,7 @@ export interface WorkspaceDescriptor {
   background?: boolean;
   name: string;
   title?: string | null;
+  branch?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
   metadata?: Record<string, JsonValue>;
@@ -158,6 +157,26 @@ export interface WorkspaceDescriptor {
   forge?: WorkspaceDescriptorPayload["forge"];
   forgeWeb?: WorkspaceDescriptorPayload["forgeWeb"];
   project?: ProjectPlacementPayload;
+}
+
+/**
+ * Resolves the display branch for a workspace descriptor.
+ * When live `gitRuntime.currentBranch` is present (including `null` or `"HEAD"` for a detached
+ * HEAD), it is authoritative; when `gitRuntime` has not been hydrated yet (cold-started idle
+ * workspace), falls back to the persisted `workspace.branch`.
+ */
+export function resolveWorkspaceBranch(
+  workspace: Pick<WorkspaceDescriptor, "gitRuntime" | "branch">,
+): string | null {
+  const raw =
+    workspace.gitRuntime?.currentBranch !== undefined
+      ? workspace.gitRuntime.currentBranch
+      : workspace.branch;
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
 }
 
 function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
@@ -190,6 +209,7 @@ export function normalizeWorkspaceDescriptor(
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,
+    branch: payload.branch ?? null,
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
@@ -376,16 +396,16 @@ export function getSessionAgentBase(serverId: string, agentId: string): Agent | 
 export type ExplorerEntryKind = "file" | "directory";
 
 export interface ExplorerEntry {
-  name: string;
-  path: string;
-  kind: ExplorerEntryKind;
-  size: number;
-  modifiedAt: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: ExplorerEntryKind;
+  readonly size: number;
+  readonly modifiedAt: string;
 }
 
 export interface ExplorerDirectory {
-  path: string;
-  entries: ExplorerEntry[];
+  readonly path: string;
+  readonly entries: readonly ExplorerEntry[];
 }
 
 interface ExplorerRequestState {
@@ -415,6 +435,8 @@ export interface DaemonServerInfo {
   passwordManagedByEnv?: boolean;
   localCredentialAuth?: boolean;
   permissions?: ServerInfoStatusPayload["permissions"];
+  /** The account this connection signed in as. A reconnect can sign in as another one. */
+  currentAccount?: ServerInfoStatusPayload["currentAccount"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
 }
@@ -438,6 +460,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       ? { localCredentialAuth: serverInfo.localCredentialAuth }
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
+    ...(serverInfo.currentAccount ? { currentAccount: serverInfo.currentAccount } : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -551,20 +574,6 @@ export function selectAgentTurnPresentation(
       TURN_LIVENESS_IDLE,
     hasActiveMessageSubmission(session?.messageSubmissions.get(agentId)),
   );
-}
-
-/** Active turn and steering capability for optimistic turn membership on direct steer sends. */
-export function selectAgentOptimisticSteerContext(
-  session: SessionState | undefined,
-  agentId: string,
-  activeTurnBehavior: ActiveTurnBehavior | undefined,
-): { activeTurnId?: string; supportsActiveTurnSteering?: boolean } {
-  if (activeTurnBehavior !== "steer") return {};
-  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-  return {
-    activeTurnId: selectAgentTurnPresentation(session, agentId).turnId ?? undefined,
-    supportsActiveTurnSteering: agent?.capabilities.supportsActiveTurnSteering,
-  };
 }
 
 /** Turn state for the chat's own timeline. Every other surface reads the true status above. */
@@ -1028,13 +1037,19 @@ function areServerInfoAuthFieldsEqual(
     nextPasswordManagedByEnv: boolean | undefined;
     nextLocalCredentialAuth: boolean | undefined;
     nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+    nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
   },
 ): boolean {
+  const account = currentServerInfo.currentAccount;
+  const nextAccount = input.nextCurrentAccount;
   return (
     currentServerInfo.passwordConfigured === input.nextPasswordConfigured &&
     currentServerInfo.passwordManagedByEnv === input.nextPasswordManagedByEnv &&
     currentServerInfo.localCredentialAuth === input.nextLocalCredentialAuth &&
-    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions)
+    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions) &&
+    account?.id === nextAccount?.id &&
+    account?.label === nextAccount?.label &&
+    account?.avatarRevision === nextAccount?.avatarRevision
   );
 }
 
@@ -1048,6 +1063,7 @@ function isSessionServerInfoUnchanged(input: {
   nextPasswordManagedByEnv: boolean | undefined;
   nextLocalCredentialAuth: boolean | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+  nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextServerId: string;
@@ -1118,7 +1134,6 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       clearSession: (serverId) => {
-        clearUnarchiveAgentPendingForServer(serverId);
         agentLastActivityCoalescer.flushNow();
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1209,6 +1224,7 @@ export const useSessionStore = create<SessionStore>()(
           const nextPasswordManagedByEnv = info.passwordManagedByEnv;
           const nextLocalCredentialAuth = info.localCredentialAuth;
           const nextPermissions = info.permissions;
+          const nextCurrentAccount = info.currentAccount;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
 
@@ -1223,6 +1239,7 @@ export const useSessionStore = create<SessionStore>()(
               nextPasswordManagedByEnv,
               nextLocalCredentialAuth,
               nextPermissions,
+              nextCurrentAccount,
               nextCapabilities,
               nextFeatures,
               nextServerId: info.serverId,
@@ -1255,6 +1272,7 @@ export const useSessionStore = create<SessionStore>()(
                     ? { localCredentialAuth: nextLocalCredentialAuth }
                     : {}),
                   ...(nextPermissions ? { permissions: nextPermissions } : {}),
+                  ...(nextCurrentAccount ? { currentAccount: nextCurrentAccount } : {}),
                   ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
                   ...(nextFeatures ? { features: nextFeatures } : {}),
                 },

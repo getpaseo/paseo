@@ -1,4 +1,4 @@
-import type pino from "pino";
+import type { DaemonCaller } from "../server/authorization/index.js";
 import type {
   OwnedSubscription,
   SessionDelivery,
@@ -36,6 +36,7 @@ import {
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalSession } from "./terminal.js";
 import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
+import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import { applyTerminalSize } from "./terminal-size-ownership.js";
 import {
   applyTerminalPalette,
@@ -83,7 +84,10 @@ type SnapshotSendResult =
   | { shouldContinue: false }
   | { shouldContinue: true; replay: TerminalReplayMetadata | null };
 
+import type pino from "pino";
+
 export interface TerminalSessionControllerOptions {
+  getCaller?: () => DaemonCaller | undefined;
   terminalManager: TerminalManager | null;
   emit: (msg: SessionOutboundMessage) => void;
   hasBinaryChannel: () => boolean;
@@ -92,6 +96,8 @@ export interface TerminalSessionControllerOptions {
   sessionLogger: pino.Logger;
   isScriptTerminal?: (terminal: TerminalSession) => boolean;
   subscribeTerminalMetadata?: (listener: () => void) => () => void;
+  isTerminalAllowed?: (terminal: { workspaceId?: string; cwd?: string }) => boolean;
+  isDirectoryAllowed?: (input: { workspaceId?: string; cwd?: string }) => boolean;
   listTerminalWorkspaceRefs?: () => Promise<readonly TerminalWorkspaceRef[]>;
   listTerminalWorkspaceRoots?: () => Promise<readonly string[]>;
   // Drives the snapshot catch-up fallback: a keeping-up client reports ~0 and
@@ -363,6 +369,12 @@ export class TerminalSessionController {
         await subscription?.refresh?.catch(() => undefined);
       },
       `terminal-directory:${terminalSubscriptionKey(msg.cwd, msg.workspaceId)}`,
+      this.options.isDirectoryAllowed && (msg.cwd !== undefined || msg.workspaceId !== undefined)
+        ? {
+            allow: () =>
+              this.options.isDirectoryAllowed!({ cwd: msg.cwd, workspaceId: msg.workspaceId }),
+          }
+        : undefined,
     );
     subscription = {
       cwd: msg.cwd,
@@ -434,15 +446,7 @@ export class TerminalSessionController {
 
   private async handleListTerminalsRequest(msg: ListTerminalsRequest): Promise<void> {
     if (!this.terminalManager) {
-      this.emit({
-        type: "list_terminals_response",
-        payload: {
-          ...(msg.cwd ? { cwd: msg.cwd } : {}),
-          terminals: [],
-          requestId: msg.requestId,
-        },
-      });
-      return;
+      throw new Error("Terminal manager not available");
     }
 
     try {
@@ -469,19 +473,11 @@ export class TerminalSessionController {
         },
       });
     } catch (error) {
-      this.sessionLogger.error({ err: error, cwd: msg.cwd }, "Failed to list terminals");
       if (error instanceof TerminalWorkerIncompatibleError) {
         this.emitIncompatible(msg, error);
         return;
       }
-      this.emit({
-        type: "list_terminals_response",
-        payload: {
-          ...(msg.cwd ? { cwd: msg.cwd } : {}),
-          terminals: [],
-          requestId: msg.requestId,
-        },
-      });
+      throw error;
     }
   }
 
@@ -622,7 +618,9 @@ export class TerminalSessionController {
         throw new Error(`Workspace ${workspaceId} is not active or does not exist`);
       }
 
+      const caller = this.options.getCaller?.();
       const session = await this.terminalManager.createTerminal({
+        ...(caller ? { origin: { source: "client" as const, caller } } : {}),
         cwd: msg.cwd,
         workspaceId,
         name: msg.name,
@@ -714,8 +712,21 @@ export class TerminalSessionController {
       return;
     }
 
-    const renamed = this.terminalManager.setTerminalTitle(msg.terminalId, title);
-    respond(renamed, renamed ? null : "Terminal not found");
+    try {
+      const renamed = await this.terminalManager.setTerminalTitle(msg.terminalId, title);
+      respond(renamed, renamed ? null : "Terminal not found");
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, terminalId: msg.terminalId },
+        "Failed to rename terminal",
+      );
+      respond(
+        false,
+        error instanceof TerminalRenameUnsupportedError
+          ? error.message
+          : "Unable to rename terminal",
+      );
+    }
   }
 
   private async handleSubscribeTerminalRequest(
@@ -757,6 +768,9 @@ export class TerminalSessionController {
         await stream.snapshotTask;
       },
       `terminal-output:${msg.terminalId}`,
+      this.options.isTerminalAllowed
+        ? { allow: () => this.options.isTerminalAllowed!(session) }
+        : undefined,
     );
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09 once client floor >= v0.8.0.
     if (!ownership.isModern(owner.source) && msg.restore?.size) {

@@ -11,7 +11,11 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import { createTempDir } from "../test-utils/temp-dir.js";
+import {
+  createProviderSnapshotManagerStub,
+  createTestProjectConfigResources,
+} from "./test-utils/session-stubs.js";
 import {
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -75,6 +79,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
+    setScope = (scope: unknown) => {
+      this.args.scope = scope;
+    };
+    getScope = () => this.args.scope;
+    applyScope = vi.fn(async (scope: unknown) => {
+      this.args.scope = scope;
+    });
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -255,7 +266,7 @@ function createServer(options?: {
   speechReadiness?: SpeechReadinessSnapshot | null;
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
-  auth?: { password: string; localCredential: () => string | null };
+  auth?: { password: string };
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -287,7 +298,11 @@ function createServer(options?: {
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), startPaused: options?.startPaused },
+    {
+      allowedOrigins: new Set(),
+      startPaused: options?.startPaused,
+      ...createTestProjectConfigResources(),
+    },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     options?.auth,
@@ -547,7 +562,6 @@ describe("relay external socket reconnect behavior", () => {
     const server = createServer({
       auth: {
         password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
-        localCredential: () => "local-token",
       },
     });
     try {
@@ -590,17 +604,15 @@ describe("relay external socket reconnect behavior", () => {
     }
   });
 
-  test("admits matching localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
+  test("rejects localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
     const protectedServer = createServer({
       auth: {
         password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
-        localCredential: () => "local-token",
       },
     });
     const passwordlessServer = createServer({
       auth: {
         password: "",
-        localCredential: () => "local-token",
       },
     });
     try {
@@ -625,12 +637,8 @@ describe("relay external socket reconnect behavior", () => {
           auth: { kind: "localCredential", token: "local-token" },
         }),
       );
-      await vi.waitFor(() => expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(1));
-      expect(
-        parseServerInfoStatusPayload(sentServerInfoEnvelopes(protectedSocket)[0]?.message?.payload)
-          ?.localCredentialAuth,
-      ).toBe(true);
-
+      await vi.waitFor(() => expect(protectedSocket.readyState).toBe(3));
+      expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(0);
       const passwordlessStaleSocket = new MockSocket();
       await asInternals<WebSocketServerInternals>(passwordlessServer).attachSocket(
         passwordlessStaleSocket,
@@ -776,6 +784,15 @@ describe("relay external socket reconnect behavior", () => {
     });
 
     await server.close();
+  });
+
+  test("closing a live session at shutdown does not schedule another cleanup after reconnect grace", async () => {
+    const server = createServer();
+    await attachRelayAndHello({ server, socket: new MockSocket(), clientId: "shutdown-client" });
+    const session = sessionMock.instances[0];
+    await server.close();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(session.cleanup).toHaveBeenCalledTimes(1);
   });
 
   test("rejects sockets attached after shutdown begins", async () => {
@@ -1226,6 +1243,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.fxProvider).toBe(false);
     expect(serverInfo.features?.pluginLogs).toBe(true);
     expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
+    expect(serverInfo.features?.pushNotificationHidePreviews).toBe(true);
     expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
     expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
     expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
@@ -1414,6 +1432,166 @@ describe("relay external socket reconnect behavior", () => {
     expect(frame.opcode).toBe(TerminalStreamOpcode.Output);
     expect(frame.slot).toBe(12);
     expect(new TextDecoder().decode(frame.payload ?? new Uint8Array())).toBe("ok");
+
+    await server.close();
+  });
+
+  test("derives isSourceLocalClient only for direct non-routed loopback sockets", async () => {
+    const server = createServer();
+
+    const loopbackSocket = new MockSocket();
+    await attachDirectAndHello({
+      server,
+      socket: loopbackSocket,
+      clientId: "cid-local-loopback",
+    });
+
+    const externalIpSocket = new MockSocket();
+    await asInternals<WebSocketServerInternals>(server).attachSocket(externalIpSocket, {
+      ...createDirectRequest(),
+      socket: { remoteAddress: "203.0.113.10" },
+    });
+    externalIpSocket.emit("message", JSON.stringify(createHelloMessage("cid-direct-external")));
+    await vi.waitFor(() => expect(externalIpSocket.sent.length).toBeGreaterThan(0));
+
+    const relaySocket = new MockSocket();
+    await attachRelayAndHello({
+      server,
+      socket: relaySocket,
+      clientId: "cid-relay-external",
+    });
+
+    const localIpcSocket = new MockSocket();
+    await asInternals<WebSocketServerInternals>(server).attachSocket(localIpcSocket, {
+      headers: createDirectRequest().headers,
+      socket: {},
+      url: "/ws",
+    });
+    localIpcSocket.emit("message", JSON.stringify(createHelloMessage("cid-local-ipc")));
+    await vi.waitFor(() => expect(localIpcSocket.sent.length).toBeGreaterThan(0));
+
+    expect(sessionMock.instances).toHaveLength(4);
+    const [loopbackSession, externalSession, relaySession, ipcSession] = sessionMock.instances;
+    expect(loopbackSession?.args.isSourceLocalClient?.(loopbackSocket)).toBe(true);
+    expect(externalSession?.args.isSourceLocalClient?.(externalIpSocket)).toBe(false);
+    expect(relaySession?.args.isSourceLocalClient?.(relaySocket)).toBe(false);
+    expect(ipcSession?.args.isSourceLocalClient?.(localIpcSocket)).toBe(false);
+
+    // Loopback with proxy forwarding headers or non-loopback Host must also return false.
+    for (const headerName of [
+      "forwarded",
+      "x-forwarded-for",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-real-ip",
+    ]) {
+      const proxiedSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(server).attachSocket(proxiedSocket, {
+        headers: {
+          ...createDirectRequest().headers,
+          [headerName]: "203.0.113.42",
+        },
+        socket: { remoteAddress: "127.0.0.1" },
+        url: "/ws",
+      });
+      proxiedSocket.emit("message", JSON.stringify(createHelloMessage(`cid-proxy-${headerName}`)));
+      await vi.waitFor(() => expect(proxiedSocket.sent.length).toBeGreaterThan(0));
+      const session = sessionMock.instances.at(-1);
+      expect(session?.args.isSourceLocalClient?.(proxiedSocket), headerName).toBe(false);
+    }
+
+    const remoteHostSocket = new MockSocket();
+    await asInternals<WebSocketServerInternals>(server).attachSocket(remoteHostSocket, {
+      headers: {
+        ...createDirectRequest().headers,
+        host: "devbox.example.com:6767",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+      url: "/ws",
+    });
+    remoteHostSocket.emit("message", JSON.stringify(createHelloMessage("cid-non-loopback-host")));
+    await vi.waitFor(() => expect(remoteHostSocket.sent.length).toBeGreaterThan(0));
+    expect(sessionMock.instances.at(-1)?.args.isSourceLocalClient?.(remoteHostSocket)).toBe(false);
+
+    // Spoofing isLocalClient: true from a relay/external/proxied socket still results in isLocalClient: false.
+    const { AuthenticationSession } = await import("./authentication/internal/session.js");
+    const { AuthenticationService } = await import("./authentication/index.js");
+    const authService = new AuthenticationService();
+    let observedLocalClient: boolean | undefined;
+    authService.registerSource({
+      id: "spoof-check",
+      label: "Spoof check",
+      methods: [{ id: "default", label: "Default" }],
+      async status() {
+        return { status: "sign_in_required", reason: "missing" };
+      },
+      async authenticate(_method, flow) {
+        observedLocalClient = flow.isLocalClient;
+        await flow.commit(async () => {});
+      },
+      async disconnect() {},
+    });
+    const authSession = new AuthenticationSession({
+      service: authService,
+      owner: "owner-spoof",
+      delivery: new SessionDelivery(() => {}),
+      emit: () => {},
+      isSourceLocalClient: (source) =>
+        Boolean(
+          relaySession?.args.isSourceLocalClient &&
+          (relaySession.args.isSourceLocalClient as (s?: object) => boolean)(source),
+        ),
+    });
+    await authSession.handle(
+      {
+        type: "authentication.start.request",
+        requestId: "req-spoof",
+        sourceId: "spoof-check",
+        methodId: "default",
+        isLocalClient: true,
+      },
+      relaySocket,
+    );
+    await vi.waitFor(() => expect(observedLocalClient).toBe(false));
+    authService.close();
+
+    // Real verified owner IPC socket (via startOwnerListener / isOwnerSocket) returns true.
+    if (process.platform !== "win32") {
+      const { createServer: createHttpServer } = await import("node:http");
+      const { createConnection } = await import("node:net");
+      const { startOwnerListener } = await import("./owner-ipc.js");
+      const ownerRoot = await createTempDir("p-ws-owner-");
+      const httpServer = createHttpServer();
+      const listener = await startOwnerListener(ownerRoot, httpServer, { env: {} });
+      try {
+        expect(listener).not.toBeNull();
+        const serverSocketPromise = new Promise<import("node:net").Socket>((resolve) => {
+          httpServer.once("connection", resolve);
+        });
+        const clientConn = createConnection(listener!.endpoint);
+        const ownerNetSocket = await serverSocketPromise;
+        const ownerWs = Object.assign(new MockSocket(), {
+          pause() {},
+          resume() {},
+        });
+        await (
+          server as unknown as {
+            attachAuthenticatedSocket(ws: unknown, req: unknown): Promise<void>;
+          }
+        ).attachAuthenticatedSocket(ownerWs, {
+          headers: createDirectRequest().headers,
+          socket: ownerNetSocket,
+          url: "/ws",
+        });
+        ownerWs.emit("message", JSON.stringify(createHelloMessage("cid-real-owner-ipc")));
+        await vi.waitFor(() => expect(ownerWs.sent.length).toBeGreaterThan(0));
+        expect(sessionMock.instances.at(-1)?.args.isSourceLocalClient?.(ownerWs)).toBe(true);
+        clientConn.destroy();
+        ownerNetSocket.destroy();
+      } finally {
+        await listener?.close();
+      }
+    }
 
     await server.close();
   });

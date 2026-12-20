@@ -1,8 +1,8 @@
 import { AgentStorage } from "../agent/agent-storage.js";
+import { createTempDir, createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -15,12 +15,8 @@ import {
 } from "../agent/agent-subscriptions/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
-
-function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-restart-resume-"));
-}
 
 describe("daemon restart resume", () => {
   let ctx: DaemonTestContext;
@@ -34,53 +30,46 @@ describe("daemon restart resume", () => {
   }, 60_000);
 
   test("Codex agent survives daemon restart with persistence handle", async () => {
-    const cwd = tmpCwd();
+    const cwd = createTempDirSync("daemon-restart-resume-");
     const marker = `DAEMON_RESTART_MARKER_${Date.now()}`;
-    try {
-      const agent = await ctx.client.createAgent({
-        provider: "codex",
-        cwd,
-        title: "Daemon Restart Test Agent",
-        modeId: "full-access",
-      });
+    const agent = await ctx.client.createAgent({
+      provider: "codex",
+      cwd,
+      title: "Daemon Restart Test Agent",
+      modeId: "full-access",
+    });
 
-      await ctx.client.sendMessage(
-        agent.id,
-        `Remember this marker string for a test: "${marker}".`,
-      );
+    await ctx.client.sendMessage(agent.id, `Remember this marker string for a test: "${marker}".`);
 
-      const afterRemember = await ctx.client.waitForFinish(agent.id, 5_000);
-      expect(afterRemember.status).toBe("idle");
-      expect(afterRemember.final?.persistence).toBeTruthy();
-      expect(afterRemember.final!.persistence!.metadata).toMatchObject({ marker });
+    const afterRemember = await ctx.client.waitForFinish(agent.id, 5_000);
+    expect(afterRemember.status).toBe("idle");
+    expect(afterRemember.final?.persistence).toBeTruthy();
+    expect(afterRemember.final!.persistence!.metadata).toMatchObject({ marker });
 
-      const handle = afterRemember.final!.persistence as PersistenceHandle;
+    const handle = afterRemember.final!.persistence as PersistenceHandle;
 
-      await ctx.cleanup();
-      ctx = await createDaemonTestContext();
+    await ctx.cleanup();
+    ctx = await createDaemonTestContext();
 
-      const resumed = await ctx.client.resumeAgent(handle);
-      await ctx.client.sendMessage(
-        resumed.id,
-        "What was the marker string I asked you to remember earlier?",
-      );
+    const resumed = await ctx.client.resumeAgent(handle);
+    await ctx.client.sendMessage(
+      resumed.id,
+      "What was the marker string I asked you to remember earlier?",
+    );
 
-      const afterRecall = await ctx.client.waitForFinish(resumed.id, 5_000);
-      expect(afterRecall.status).toBe("idle");
-      expect(afterRecall.final?.persistence).toBeTruthy();
-      expect(afterRecall.final!.persistence!.metadata).toMatchObject({ marker });
+    const afterRecall = await ctx.client.waitForFinish(resumed.id, 5_000);
+    expect(afterRecall.status).toBe("idle");
+    expect(afterRecall.final?.persistence).toBeTruthy();
+    expect(afterRecall.final!.persistence!.metadata).toMatchObject({ marker });
 
-      await ctx.client.deleteAgent(resumed.id);
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
+    await ctx.client.deleteAgent(resumed.id);
   }, 30_000);
 });
 
 // These run in separate OS processes so SIGKILL cannot invoke daemon shutdown hooks.
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -139,7 +128,7 @@ async function readPrompts(root: string): Promise<string[]> {
 test.each([false, true])(
   "durable finish subscriptions recover a running child after restart (abrupt=%s)",
   async (abrupt) => {
-    const root = await mkdtemp(path.join(tmpdir(), "durable-finish-process-"));
+    const root = await createTempDir("durable-finish-process-");
     const processes: ChildProcess[] = [];
     let client: DaemonClient | undefined;
     let mcp: Client | undefined;
@@ -160,9 +149,7 @@ test.each([false, true])(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
-            requestInit: {
-              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-            },
+            requestInit: ownerRequest(first.ownerEndpoint!),
           },
         ),
       );
@@ -246,7 +233,6 @@ test.each([false, true])(
       await mcp?.close();
       await client?.close();
       for (const child of processes.toReversed()) await stopFixture(child, true);
-      await rm(root, { recursive: true, force: true });
     }
   },
   60000,
@@ -255,7 +241,7 @@ test.each([false, true])(
 test.each([undefined, false, true])(
   "host restart recovery settings (enabled=%s)",
   async (enabled) => {
-    const root = await mkdtemp(path.join(tmpdir(), "resume-settings-process-"));
+    const root = await createTempDir("resume-settings-process-");
     const processes: ChildProcess[] = [];
     let client: DaemonClient | undefined;
     const settings = { resumeOnStartup: enabled, resumePrompt: "Continue exactly.\n" };
@@ -323,14 +309,13 @@ test.each([undefined, false, true])(
     } finally {
       await client?.close();
       for (const child of processes.toReversed()) await stopFixture(child, true);
-      await rm(root, { recursive: true, force: true });
     }
   },
   60000,
 );
 
 test("a provider that is slow to reopen does not hold daemon startup", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "resume-background-process-"));
+  const root = await createTempDir("resume-background-process-");
   const processes: ChildProcess[] = [];
   let client: DaemonClient | undefined;
   try {
@@ -376,7 +361,6 @@ test("a provider that is slow to reopen does not hold daemon startup", async () 
   } finally {
     await client?.close();
     for (const child of processes.toReversed()) await stopFixture(child, true);
-    await rm(root, { recursive: true, force: true });
   }
 }, 30000);
 
@@ -449,7 +433,7 @@ async function withDaemons(
     connect(port: number): Promise<DaemonClient>;
   }) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(path.join(tmpdir(), "durable-queue-process-"));
+  const root = await createTempDir("durable-queue-process-");
   const processes: ChildProcess[] = [];
   const clients: DaemonClient[] = [];
   try {
@@ -474,7 +458,6 @@ async function withDaemons(
   } finally {
     for (const client of clients) await client.close();
     for (const child of processes.toReversed()) await stopFixture(child, true);
-    await rm(root, { recursive: true, force: true });
   }
 }
 
@@ -495,9 +478,7 @@ test.each([false, true])(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
-            requestInit: {
-              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-            },
+            requestInit: ownerRequest(first.ownerEndpoint!),
           },
         ),
       );
@@ -549,9 +530,7 @@ test("Stop holds the queue and its finish notice across a restart until the next
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
         {
-          requestInit: {
-            headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-          },
+          requestInit: ownerRequest(first.ownerEndpoint!),
         },
       ),
     );

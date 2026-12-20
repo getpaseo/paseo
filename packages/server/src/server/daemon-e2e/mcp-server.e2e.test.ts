@@ -1,31 +1,28 @@
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { Client as McpClient, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+  Client as McpClient,
+  StreamableHTTPClientTransport,
+  UnauthorizedError,
+  type OAuthClientProvider,
+} from "@modelcontextprotocol/client";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { MCP_SERVER_PERMISSION_PRESETS, type DaemonPermission } from "@getpaseo/protocol/messages";
 import { WebSocket, WebSocketServer } from "ws";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { mcpServerSchema } from "../mcp-server/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { connectMcp } from "../test-utils/mcp-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-
-async function connectMcp(url: string, token?: string): Promise<McpClient> {
-  const client = new McpClient({ name: "mcp-server-e2e", version: "0.0.0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
-    }),
-  );
-  return client;
-}
 
 async function listToolNames(url: string, token?: string): Promise<string[]> {
   const client = await connectMcp(url, token);
@@ -187,7 +184,7 @@ describe("MCP Server", () => {
       tunnel: null,
       publicUrl: null,
       mcpUrls: [],
-      auth: { bearerTokens: true, defaultPermissions: [] },
+      auth: { bearerTokens: true, oauth: false, defaultPermissions: [] },
     });
     expect((await owner.listMcpServerAccess()).credentials).toEqual([]);
     for (const pathname of ["/mcp", "/mcp/agents"]) {
@@ -270,6 +267,7 @@ describe("MCP Server", () => {
     });
     expect(status.auth).toEqual({
       bearerTokens: false,
+      oauth: false,
       defaultPermissions: ["daemon.read", "workspace.read"],
     });
 
@@ -314,11 +312,11 @@ describe("MCP Server", () => {
   test("aliases /mcp/agents to /mcp on the daemon port and isolates tunnels on an ephemeral loopback listener", async () => {
     const daemonBase = `http://127.0.0.1:${daemon.port}`;
     const aliasUrl = `${daemonBase}/mcp/agents`;
-    // While MCP Server is disabled, /mcp/agents returns 404 even with the daemon's local credential.
+    // While MCP Server is disabled, /mcp/agents returns 404 even over IPC.
     const disabledAlias = await fetch(aliasUrl, {
       method: "POST",
+      ...ownerRequest(daemon.ownerEndpoint!),
       headers: {
-        Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -355,7 +353,7 @@ describe("MCP Server", () => {
       (
         await fetch(aliasUrl, {
           method: "POST",
-          headers: { Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}` },
+          ...ownerRequest(daemon.ownerEndpoint!),
         })
       ).status,
     ).toBe(401);
@@ -527,54 +525,371 @@ describe("MCP Server on a password-protected daemon", () => {
 
 describe("MCP Server across a restart", () => {
   test("keeps its settings, and its tokens as hashes in the private daemon database", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-restart-"));
+    const root = await createTempDir("paseo-mcp-restart-");
+    const workDir = await createTempDir("paseo-mcp-restart-work-");
     let token: string;
+    const first = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
     try {
-      const first = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
-      const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
-      try {
-        await firstOwner.connect();
-        await firstOwner.configureMcpServer({ enabled: true });
-        ({ token } = await firstOwner.createMcpServerToken({
-          label: "Survives",
-          permissions: ["daemon.read"],
-        }));
-      } finally {
-        await firstOwner.close();
-        await first.close();
-      }
-
-      const file = path.join(first.paseoHome, "paseo.db");
-      // Windows has no POSIX file modes.
-      if (process.platform !== "win32") {
-        expect((await stat(file)).mode & 0o777).toBe(0o600);
-      }
-      expect((await readFile(file)).includes(token.slice(-43))).toBe(false);
-      expect(await readdir(first.paseoHome)).not.toContain("mcp-server");
-      const database = openDaemonDatabase({
-        path: file,
-        modules: [mcpServerSchema],
-        logger: pino({ level: "silent" }),
-      });
-      try {
-        const rows = database.read((sql) =>
-          sql.all("SELECT label, permissions_json FROM mcp_server_credentials"),
-        );
-        expect(rows).toEqual([{ label: "Survives", permissions_json: '["daemon.read"]' }]);
-      } finally {
-        database.close();
-      }
-
-      const second = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
-      try {
-        expect(await listToolNames(`http://127.0.0.1:${second.port}/mcp`, token)).toContain(
-          "list_hosts",
-        );
-      } finally {
-        await second.close();
-      }
+      await firstOwner.connect();
+      await firstOwner.configureMcpServer({ enabled: true });
+      ({ token } = await firstOwner.createMcpServerToken({
+        label: "Survives",
+        permissions: ["daemon.read"],
+      }));
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await firstOwner.close();
+      await first.close();
+    }
+
+    const file = path.join(first.paseoHome, "paseo.db");
+    // Windows has no POSIX file modes.
+    if (process.platform !== "win32") {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
+    expect((await readFile(file)).includes(token.slice(-43))).toBe(false);
+    expect(await readdir(first.paseoHome)).not.toContain("mcp-server");
+    const database = openDaemonDatabase({
+      path: file,
+      modules: [mcpServerSchema],
+      logger: pino({ level: "silent" }),
+    });
+    try {
+      const rows = database.read((sql) =>
+        sql.all("SELECT label, permissions_json FROM mcp_server_credentials"),
+      );
+      expect(rows).toEqual([{ label: "Survives", permissions_json: '["daemon.read"]' }]);
+    } finally {
+      database.close();
+    }
+
+    const second = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    try {
+      expect(await listToolNames(`http://127.0.0.1:${second.port}/mcp`, token)).toContain(
+        "list_hosts",
+      );
+    } finally {
+      await second.close();
+    }
+  }, 90_000);
+});
+
+const APP_REDIRECT = "http://127.0.0.1:9/callback";
+
+/** An MCP app's OAuth state, kept in memory the way a real app keeps it on disk. */
+class AppOAuthProvider implements OAuthClientProvider {
+  authorizationUrl: URL | null = null;
+  private information: Awaited<ReturnType<OAuthClientProvider["clientInformation"]>>;
+  private saved: Awaited<ReturnType<OAuthClientProvider["tokens"]>>;
+  private verifier = "";
+
+  get redirectUrl() {
+    return APP_REDIRECT;
+  }
+  get clientMetadata() {
+    return {
+      client_name: "Test App",
+      redirect_uris: [APP_REDIRECT],
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    };
+  }
+  clientInformation() {
+    return this.information;
+  }
+  saveClientInformation(information: NonNullable<typeof this.information>) {
+    this.information = information;
+  }
+  tokens() {
+    return this.saved;
+  }
+  saveTokens(tokens: NonNullable<typeof this.saved>) {
+    this.saved = tokens;
+  }
+  redirectToAuthorization(url: URL) {
+    this.authorizationUrl = url;
+  }
+  saveCodeVerifier(verifier: string) {
+    this.verifier = verifier;
+  }
+  codeVerifier() {
+    return this.verifier;
+  }
+}
+
+async function connectApp(mcpUrl: string, provider: AppOAuthProvider): Promise<McpClient> {
+  const client = new McpClient({ name: "test-app", version: "0.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(mcpUrl), { authProvider: provider }),
+  );
+  return client;
+}
+
+/** Follows the sign-in the way a browser would, one hop at a time. */
+async function browserGet(url: string | URL): Promise<Response> {
+  return await fetch(url, { redirect: "manual" });
+}
+
+interface StartedSignIn {
+  clientId: string;
+  verifier: string;
+  waitingUrl: URL;
+  codeUrl: URL;
+}
+
+/** Registers an app and opens its sign-in page against `base`, the address the app was given. */
+async function startSignIn(base: string, clientName: string): Promise<StartedSignIn> {
+  const registered = await fetch(`${base}/oauth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: clientName, redirect_uris: [APP_REDIRECT] }),
+  });
+  expect(registered.status).toBe(201);
+  const { client_id: clientId } = (await registered.json()) as { client_id: string };
+  const verifier = randomBytes(32).toString("base64url");
+  const authorizeUrl = new URL(`${base}/oauth/authorize`);
+  authorizeUrl.search = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: APP_REDIRECT,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    state: "xyz",
+  }).toString();
+  const authorize = await browserGet(authorizeUrl);
+  expect(authorize.status).toBe(303);
+  const waitingUrl = new URL(authorize.headers.get("location")!, base);
+  const page = await (await browserGet(waitingUrl)).text();
+  const match = /(?:href|action)="(\/oauth\/authorize\/code\?[^"]+)"/u.exec(page);
+  if (!match) throw new Error("The sign-in page has no approval code link");
+  return {
+    clientId,
+    verifier,
+    waitingUrl,
+    codeUrl: new URL(match[1]!.replaceAll("&amp;", "&"), base),
+  };
+}
+
+/**
+ * Types an approval code into the sign-in page and exchanges the returned code for a token.
+ * `issuer` is the address the app was told about, which differs from `base` behind a tunnel.
+ */
+async function finishSignInWithCode(
+  base: string,
+  signIn: StartedSignIn,
+  approvalCode: string,
+  issuer = base,
+): Promise<string> {
+  const approved = await fetch(signIn.codeUrl, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: approvalCode }),
+  });
+  expect(approved.status).toBe(303);
+  const callback = new URL(approved.headers.get("location")!);
+  expect(callback.searchParams.get("iss")).toBe(issuer);
+  const token = await fetch(`${base}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: callback.searchParams.get("code")!,
+      redirect_uri: APP_REDIRECT,
+      client_id: signIn.clientId,
+      code_verifier: signIn.verifier,
+    }),
+  });
+  expect(token.status).toBe(200);
+  return ((await token.json()) as { access_token: string }).access_token;
+}
+
+describe("MCP Server sign-in", () => {
+  let daemon: TestPaseoDaemon;
+  let owner: DaemonClient;
+
+  beforeEach(async () => {
+    daemon = await createTestPaseoDaemon();
+    owner = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    await owner.connect();
+  }, 60_000);
+
+  afterEach(async () => {
+    await owner?.close();
+    await daemon?.close();
+  }, 60_000);
+
+  test("an app signs in on the daemon port after the owner approves it, and only gets what was granted", async () => {
+    const base = `http://127.0.0.1:${daemon.port}`;
+    const mcpUrl = `${base}/mcp`;
+    expect((await fetch(`${base}/.well-known/oauth-authorization-server`)).status).toBe(404);
+    const status = await owner.configureMcpServer({
+      enabled: true,
+      auth: { bearerTokens: false, oauth: true },
+    });
+    expect(status.auth).toEqual({ bearerTokens: false, oauth: true, defaultPermissions: [] });
+    const { token: ownerToken } = await owner.createMcpServerToken({
+      label: "Refused while tokens are off",
+      permissions: ["daemon.read"],
+    });
+    const refused = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("www-authenticate")).toContain(
+      `resource_metadata="${base}/.well-known/oauth-protected-resource"`,
+    );
+
+    const app = new AppOAuthProvider();
+    await expect(connectApp(mcpUrl, app)).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(app.authorizationUrl?.origin).toBe(base);
+    const authorize = await browserGet(app.authorizationUrl!);
+    expect(authorize.status).toBe(303);
+    const waitingUrl = new URL(authorize.headers.get("location")!, base);
+    const page = await (await browserGet(waitingUrl)).text();
+
+    const { approvals } = await owner.listMcpServerAccess();
+    expect(approvals).toEqual([
+      expect.objectContaining({ clientName: "Test App", redirectHost: "127.0.0.1:9" }),
+    ]);
+    expect(page).toContain(approvals![0]!.verificationCode);
+    await owner.decideMcpServerApproval({
+      approvalId: approvals![0]!.id,
+      decision: "approve",
+      permissions: [...MCP_SERVER_PERMISSION_PRESETS.read],
+    });
+
+    const handoff = await browserGet(waitingUrl);
+    expect(handoff.status).toBe(303);
+    const callback = new URL(handoff.headers.get("location")!);
+    await new StreamableHTTPClientTransport(new URL(mcpUrl), { authProvider: app }).finishAuth(
+      callback.searchParams,
+    );
+    const client = await connectApp(mcpUrl, app);
+    try {
+      const tools = (await client.listTools()).tools.map((tool) => tool.name);
+      expect(tools).toContain("list_agents");
+      expect(tools).not.toContain("create_agent");
+    } finally {
+      await client.close();
+    }
+
+    const access = await owner.listMcpServerAccess();
+    expect(access.approvals).toEqual([]);
+    const signedIn = access.credentials.find((credential) => credential.authKind === "oauth");
+    expect(signedIn).toMatchObject({
+      label: "Test App",
+      redirectHost: "127.0.0.1:9",
+      permissions: [...MCP_SERVER_PERMISSION_PRESETS.read],
+    });
+    expect(signedIn!.lastUsedAt).not.toBeNull();
+
+    // Revoking signs the app out on its next request.
+    expect(await owner.revokeMcpServerCredential(signedIn!.id)).toBe(true);
+    const revoked = new AppOAuthProvider();
+    revoked.saveTokens(app.tokens()!);
+    await expect(connectApp(mcpUrl, revoked)).rejects.toBeInstanceOf(UnauthorizedError);
+  }, 60_000);
+
+  test("through a tunnel, sign-in uses the tunnel's address and the listener serves nothing else", async () => {
+    const tunnelUrl = "https://e2e.tunnel.example";
+    const opened: Array<{ port: number }> = [];
+    daemon.daemon.tunnelManager.registerProvider({
+      id: "e2e-fake",
+      pluginId: "e2e-fake-plugin",
+      label: "E2E Fake",
+      status: async () => ({ status: "available" }),
+      open(_exposureId, target, callbacks) {
+        opened.push({ port: target.port });
+        queueMicrotask(() =>
+          callbacks.onEvent({ type: "ready", url: tunnelUrl, stability: "ephemeral" }),
+        );
+        return { close: async () => callbacks.onClosed() };
+      },
+    });
+    await owner.configureMcpServer({
+      enabled: true,
+      auth: { bearerTokens: false, oauth: true },
+      tunnelProviderId: "e2e-fake",
+    });
+    expect(opened).toHaveLength(1);
+    const listener = `http://127.0.0.1:${opened[0]!.port}`;
+
+    const challenge = await fetch(`${listener}/mcp`, { method: "POST" });
+    expect(challenge.status).toBe(401);
+    expect(challenge.headers.get("www-authenticate")).toContain(
+      `resource_metadata="${tunnelUrl}/.well-known/oauth-protected-resource"`,
+    );
+    expect(
+      await (await fetch(`${listener}/.well-known/oauth-authorization-server`)).json(),
+    ).toMatchObject({ issuer: tunnelUrl, token_endpoint: `${tunnelUrl}/oauth/token` });
+
+    const signIn = await startSignIn(listener, "Tunnel App");
+    const { code } = await owner.createMcpServerApprovalCode([
+      ...MCP_SERVER_PERMISSION_PRESETS.orchestrate,
+    ]);
+    const accessToken = await finishSignInWithCode(listener, signIn, code, tunnelUrl);
+    expect((await owner.listMcpServerAccess()).approvals).toEqual([]);
+    const tools = await listToolNames(`${listener}/mcp`, accessToken);
+    expect(tools).toContain("create_agent");
+    // The same sign-in works on the daemon port: one credential store, two addresses.
+    expect(await listToolNames(`http://127.0.0.1:${daemon.port}/mcp`, accessToken)).toEqual(tools);
+
+    expect((await fetch(`${listener}/api/health`)).status).toBe(404);
+    expect((await fetch(`${listener}/_internal/mcp/agents`, { method: "POST" })).status).toBe(404);
+
+    // The last way in cannot be turned off while the tunnel is configured.
+    await expect(owner.configureMcpServer({ auth: { oauth: false } })).rejects.toThrow(
+      "Keep Bearer tokens or OAuth on while a tunnel is set.",
+    );
+  }, 60_000);
+});
+
+describe("MCP Server sign-in across a restart", () => {
+  test("keeps an app signed in with the same signing key", async () => {
+    const root = await createTempDir("paseo-mcp-oauth-restart-");
+    const workDir = await createTempDir("paseo-mcp-oauth-restart-work-");
+    const first = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
+    let accessToken: string;
+    let clientId: string;
+    try {
+      await firstOwner.connect();
+      await firstOwner.configureMcpServer({ enabled: true, auth: { oauth: true } });
+      const base = `http://127.0.0.1:${first.port}`;
+      const signIn = await startSignIn(base, "Survives");
+      clientId = signIn.clientId;
+      const { code } = await firstOwner.createMcpServerApprovalCode(["daemon.read"]);
+      accessToken = await finishSignInWithCode(base, signIn, code);
+    } finally {
+      await firstOwner.close();
+      await first.close();
+    }
+
+    const second = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    const secondOwner = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
+    try {
+      await secondOwner.connect();
+      const secondBase = `http://127.0.0.1:${second.port}`;
+      expect(await listToolNames(`${secondBase}/mcp`, accessToken)).toContain("list_hosts");
+      expect((await secondOwner.listMcpServerAccess()).credentials).toEqual([
+        expect.objectContaining({ label: "Survives", authKind: "oauth" }),
+      ]);
+      // A client registered before the restart is still recognised, because the key is stored.
+      const authorizeUrl = new URL(`${secondBase}/oauth/authorize`);
+      authorizeUrl.search = new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: APP_REDIRECT,
+        code_challenge: createHash("sha256").update("verifier").digest("base64url"),
+        code_challenge_method: "S256",
+      }).toString();
+      expect((await browserGet(authorizeUrl)).status).toBe(303);
+    } finally {
+      await secondOwner.close();
+      await second.close();
     }
   }, 90_000);
 });
