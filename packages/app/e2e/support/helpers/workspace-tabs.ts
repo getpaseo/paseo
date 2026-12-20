@@ -290,6 +290,14 @@ export function terminalTab(page: Page, terminalId: string) {
   return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
 }
 
+/** Scrolls a diff surface's scroll container to its bottom edge. */
+export async function scrollDiffToEnd(scroller: Locator): Promise<void> {
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight - element.clientHeight;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+}
+
 /** The close control fades in while the chip is hovered and out when the pointer leaves it. */
 export async function expectTerminalCloseControl(
   page: Page,
