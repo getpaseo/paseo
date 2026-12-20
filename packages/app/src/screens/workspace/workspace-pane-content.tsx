@@ -1,5 +1,6 @@
 import { ComposerEditingScope } from "@/composer/editing-session";
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
+import equal from "fast-deep-equal";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
@@ -24,6 +25,7 @@ import { createPaneCommands } from "@/screens/workspace/pane-commands";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { supportsDesktopPaneSplits } from "@/constants/layout";
 import { useWorkspaceScreenModel } from "@/workspace/context";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 export interface WorkspacePaneContentProps {
   tab: WorkspaceTabDescriptor;
@@ -75,6 +77,19 @@ function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => vo
 }
 
 /**
+ * The layout rebuilds a tab's target on every write to the tab. Panels get the one they already
+ * have until its value differs.
+ */
+function useUnchangedTarget(next: WorkspaceTabTarget): WorkspaceTabTarget {
+  const [held, setHeld] = useState(next);
+  if (held !== next && !equal(held, next)) {
+    setHeld(next);
+    return next;
+  }
+  return held;
+}
+
+/**
  * Mounts one panel with its pane context. A render error stays inside the panel, so every host
  * (explorer, split pane, compact center, sheet) keeps the rest of the app alive.
  */
@@ -91,7 +106,8 @@ export function WorkspacePaneContent({
 }: WorkspacePaneContentProps) {
   const model = useWorkspaceScreenModel();
   const { workspace } = model;
-  const { tabId, target, state } = tab;
+  const { tabId, state } = tab;
+  const target = useUnchangedTarget(tab.target);
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
   const Component = registration.component;

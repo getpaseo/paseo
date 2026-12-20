@@ -57,7 +57,6 @@ import {
   FOCUSED_PANE_PLACEMENT,
   selectExplorerSidebarPaneId,
   selectFocusedPaneId,
-  type WorkspaceLayout,
   type SheetTab,
   useWorkspaceLayoutStore,
   useWorkspaceLayoutStoreHydrated,
@@ -463,25 +462,6 @@ function resolveCompactHeaderLayout(input: {
   return { header: input.header, floating: floatsHeaderOverContent(input.activeTab) };
 }
 
-function useLastMainPane(input: {
-  workspaceKey: string;
-  layout: WorkspaceLayout | null;
-  explorerSidebarPaneId: string | null;
-}) {
-  const lastMainPaneRef = useRef<{ workspaceKey: string; paneId: string | null }>({
-    workspaceKey: input.workspaceKey,
-    paneId: null,
-  });
-  if (lastMainPaneRef.current.workspaceKey !== input.workspaceKey) {
-    lastMainPaneRef.current = { workspaceKey: input.workspaceKey, paneId: null };
-  }
-  const focusedPaneId = input.layout?.focusedPaneId ?? null;
-  if (focusedPaneId && focusedPaneId !== input.explorerSidebarPaneId) {
-    lastMainPaneRef.current.paneId = focusedPaneId;
-  }
-  return lastMainPaneRef;
-}
-
 function resolveCenterColumnChromeState(input: {
   isMobile: boolean;
   rendersDesktopSplitContent: boolean;
@@ -595,12 +575,6 @@ function WorkspaceScreenContent({
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
   );
-  const lastMainPaneRef = useLastMainPane({
-    workspaceKey,
-    layout: workspaceLayout,
-    explorerSidebarPaneId,
-  });
-  const lastMainPaneId = lastMainPaneRef.current.paneId;
   const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
   const workspaceSetupStatus = workspaceDescriptor?.setupStatus ?? null;
   const supportsSetupObservation = useHostFeature(normalizedServerId, "workspaceSetupObservation");
@@ -1066,7 +1040,6 @@ function WorkspaceScreenContent({
         agentVisibility={agentVisibility}
         agentsHydrated={agentsHydratedForTabs}
         branchName={currentBranchName}
-        lastMainPaneId={lastMainPaneId}
         markdownPathOpener={markdownPathOpener}
       />
     </>

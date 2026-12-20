@@ -761,7 +761,6 @@ function createBoundModel(
     branchName: "feature/x",
     providers: undefined,
     openInSidePane: { ...DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES, chatFiles: true },
-    lastMainPaneId: null,
     ...liveOverrides,
   };
   const unbind = model.bindScreen(live);
@@ -976,16 +975,15 @@ describe("WorkspaceScreenModel files commands", () => {
 });
 
 describe("WorkspaceScreenModel open target commands", () => {
-  it("opens a preview with the screen's preferences and last main pane, and the Explorer pane", () => {
-    const { ws, fake, model, live } = createBoundModel("wks-1", createTestLayoutStore(), {
-      lastMainPaneId: "pane-last-main",
-    });
-    const explorerSidebarPaneId = fake.layout.getState().ensureExplorerSidebar(ws.key);
+  it("sends a preview back to the pane focused before the Explorer", () => {
+    const { ws, fake, model, live, rightPaneId } = createTwoPaneModel();
+    const explorerSidebarPaneId = fake.layout.getState().ensureExplorerSidebar(ws.key)!;
     const target = { kind: "file", path: "a.ts" } as const;
 
+    model.commands.panes.focus(rightPaneId);
+    model.commands.panes.focus(explorerSidebarPaneId);
     model.commands.tabs.openPreview(target, "explorerFiles");
 
-    expect(explorerSidebarPaneId).not.toBeNull();
     expect(fake.openTargetCalls).toEqual([
       expect.objectContaining({
         kind: "preview",
@@ -993,9 +991,24 @@ describe("WorkspaceScreenModel open target commands", () => {
         target,
         source: "explorerFiles",
         preferences: live.openInSidePane,
-        lastMainPaneId: "pane-last-main",
+        lastMainPaneId: rightPaneId,
         explorerSidebarPaneId,
       }),
+    ]);
+  });
+
+  it("keeps the last main pane while the screen rebinds", () => {
+    const { ws, fake, model, live, unbind, rightPaneId } = createTwoPaneModel();
+    const explorerSidebarPaneId = fake.layout.getState().ensureExplorerSidebar(ws.key)!;
+    model.commands.panes.focus(rightPaneId);
+    model.commands.panes.focus(explorerSidebarPaneId);
+
+    unbind();
+    model.bindScreen({ ...live });
+    model.commands.tabs.openPreview({ kind: "file", path: "a.ts" }, "explorerFiles");
+
+    expect(fake.openTargetCalls).toEqual([
+      expect.objectContaining({ lastMainPaneId: rightPaneId }),
     ]);
   });
 
@@ -1069,7 +1082,6 @@ describe("WorkspaceScreenModel copy commands", () => {
       branchName: null,
       providers: undefined,
       openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
-      lastMainPaneId: null,
     });
     await model.commands.copy.branchName();
     unbind();

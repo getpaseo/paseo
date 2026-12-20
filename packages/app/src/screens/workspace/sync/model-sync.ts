@@ -48,7 +48,7 @@ export function useObserveWorkspaceScripts(
 
 export function useBindWorkspaceScreen(
   { serverId, workspaceId }: WorkspaceRef,
-  { branchName, lastMainPaneId }: { branchName: string | null; lastMainPaneId: string | null },
+  branchName: string | null,
 ): void {
   const model = useWorkspaceScreenModel();
   const directory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
@@ -56,7 +56,7 @@ export function useBindWorkspaceScreen(
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   // Layout effect: commands run from other layout effects and must find the screen bound.
   useLayoutEffect(
-    () => model.bindScreen({ directory, branchName, providers, openInSidePane, lastMainPaneId }),
-    [model, directory, branchName, providers, openInSidePane, lastMainPaneId],
+    () => model.bindScreen({ directory, branchName, providers, openInSidePane }),
+    [model, directory, branchName, providers, openInSidePane],
   );
 }

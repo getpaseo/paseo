@@ -49,7 +49,6 @@ export interface WorkspaceSyncProps {
   /** Tabs may be reconciled against the host's agents. */
   agentsHydrated: boolean;
   branchName: string | null;
-  lastMainPaneId: string | null;
   markdownPathOpener: { cancel: () => void };
 }
 
@@ -70,7 +69,6 @@ export function WorkspaceSync({
   agentVisibility,
   agentsHydrated,
   branchName,
-  lastMainPaneId,
   markdownPathOpener,
 }: WorkspaceSyncProps) {
   const workspace = useWorkspaceRef();
@@ -109,7 +107,7 @@ export function WorkspaceSync({
     workspaceLayout,
     openUrl: commands.create.browserUrl,
   });
-  useBindWorkspaceScreen(workspace, { branchName, lastMainPaneId });
+  useBindWorkspaceScreen(workspace, branchName);
   useDefaultDocumentTitle(isFocused && !activeTab);
   useCancelPathOpenOnNavigation(markdownPathOpener, {
     isFocused,

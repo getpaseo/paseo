@@ -146,32 +146,45 @@ describe("WorkspacePaneContent when the panel throws while rendering", () => {
   });
 });
 
-let identityRenders = 0;
+const renders = { identity: 0, target: 0, state: 0, revision: 0 };
 let lastPane: PaneContextValue | null = null;
 let writeState: (next: { open: boolean }) => void = () => {};
 
 const OpenState = z.object({ open: z.boolean() });
 
+// One probe per hook, so a value that starts travelling with another one shows up as a render.
+
 /** Reads only what stays put for the life of the tab. */
 function IdentityProbe() {
-  identityRenders += 1;
+  renders.identity += 1;
   lastPane = usePaneContext();
   return null;
 }
 
+function TargetProbe() {
+  renders.target += 1;
+  return <Text testID="target-probe">{JSON.stringify(usePaneTarget())}</Text>;
+}
+
 function StateProbe() {
+  renders.state += 1;
   const [state, setState] = usePanelState(OpenState, { open: false });
   writeState = setState;
-  const target = usePaneTarget();
-  const panelRevision = usePanelRevision();
-  return <Text testID="state-probe">{JSON.stringify({ target, state, panelRevision })}</Text>;
+  return <Text testID="state-probe">{JSON.stringify(state)}</Text>;
+}
+
+function RevisionProbe() {
+  renders.revision += 1;
+  return <Text testID="revision-probe">{usePanelRevision()}</Text>;
 }
 
 function ProbePanel() {
   return (
     <>
       <IdentityProbe />
+      <TargetProbe />
       <StateProbe />
+      <RevisionProbe />
     </>
   );
 }
@@ -249,8 +262,14 @@ describe("WorkspacePaneContent pane values", () => {
     );
   }
 
-  function probed(): unknown {
-    return JSON.parse(byTestId(container, "state-probe")?.textContent ?? "null");
+  function probed() {
+    const read = (testID: string): unknown =>
+      JSON.parse(byTestId(container, testID)?.textContent ?? "null");
+    return {
+      target: read("target-probe"),
+      state: read("state-probe"),
+      panelRevision: read("revision-probe") as number,
+    };
   }
 
   function openFileTab(): { tabId: string; paneId: string } {
@@ -262,7 +281,7 @@ describe("WorkspacePaneContent pane values", () => {
   }
 
   beforeEach(() => {
-    identityRenders = 0;
+    Object.assign(renders, { identity: 0, target: 0, state: 0, revision: 0 });
     lastPane = null;
     closePage.mockClear();
     useWorkspaceLayoutStore.setState({ layoutByWorkspace: {}, panelRevisionByWorkspace: {} });
@@ -277,7 +296,7 @@ describe("WorkspacePaneContent pane values", () => {
   });
 
   it.each(["main", "explorer"] as const)(
-    "re-renders only the state readers when a %s pane tab writes its state",
+    "re-renders only the state reader when a %s pane tab writes its state",
     (host) => {
       const { tabId, paneId } = openFileTab();
       render(<StoredTabPane tabId={tabId} paneId={paneId} host={host} focusPaneBeforeOpen />);
@@ -287,23 +306,35 @@ describe("WorkspacePaneContent pane values", () => {
       act(() => writeState({ open: true }));
 
       expect(probed()).toMatchObject({ target: fileTarget, state: { open: true } });
-      expect(identityRenders).toBe(1);
+      expect(renders).toEqual({ identity: 1, target: 1, state: 2, revision: 1 });
       expect(lastPane).toBe(pane);
       expect(pane).toMatchObject({ tabId, paneId, host });
     },
   );
 
-  it("passes a repeated open of the same target to revision readers only", () => {
+  it("passes a repeated open of the same target to the revision reader only", () => {
     const { tabId, paneId } = openFileTab();
     render(<StoredTabPane tabId={tabId} paneId={paneId} host="main" />);
-    const before = probed() as { panelRevision: number };
+    const before = probed();
 
     act(() => {
       model.commands.tabs.open(fileTarget);
     });
 
-    expect(probed()).toMatchObject({ panelRevision: before.panelRevision + 1 });
-    expect(identityRenders).toBe(1);
+    expect(probed().panelRevision).toBe(before.panelRevision + 1);
+    expect(renders).toEqual({ identity: 1, target: 1, state: 1, revision: 2 });
+  });
+
+  it("passes a changed target to target readers", () => {
+    const { tabId, paneId } = openFileTab();
+    render(<StoredTabPane tabId={tabId} paneId={paneId} host="main" />);
+
+    act(() => {
+      model.commands.tabs.replace(tabId, { kind: "file", path: "b.ts" });
+    });
+
+    expect(probed().target).toEqual({ kind: "file", path: "b.ts" });
+    expect(renders).toMatchObject({ identity: 1, target: 2 });
   });
 
   it("offers opening to the side only from the Explorer pane", () => {

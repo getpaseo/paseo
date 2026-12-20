@@ -26,6 +26,7 @@ import {
 } from "./explorer-commands";
 import { createWorkspaceFileCommands, type WorkspaceFileCommands } from "./files-commands";
 import type { WorkspaceHostPort, WorkspaceLayoutStoreSnapshot, WorkspaceScreenLive } from "./host";
+import type { MainPaneHistory } from "./main-pane-history";
 import { createTerminalCreateQueue, type TerminalCreateQueue } from "./terminal-create-queue";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
@@ -91,6 +92,7 @@ export function createWorkspaceCommands(
   host: WorkspaceHostPort,
   /** What the mounted screen last published, or null when none is bound. */
   live: () => WorkspaceScreenLive | null,
+  mainPanes: Pick<MainPaneHistory, "lastPaneId">,
 ): {
   commands: WorkspaceCommands;
   terminals: TerminalCreateQueue;
@@ -175,7 +177,7 @@ export function createWorkspaceCommands(
         target,
         source,
         preferences: screen.openInSidePane,
-        lastMainPaneId: screen.lastMainPaneId,
+        lastMainPaneId: mainPanes.lastPaneId(),
         explorerSidebarPaneId: selectExplorerSidebarPaneId(host.layout.getState(), workspaceKey),
       });
     },

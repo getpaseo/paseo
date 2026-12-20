@@ -37,6 +37,7 @@ export type WorkspaceLayoutStoreSnapshot = Pick<
 
 export interface WorkspaceLayoutStoreApi {
   getState(): WorkspaceLayoutStoreSnapshot;
+  subscribe(listener: () => void): () => void;
 }
 
 /** Tab and pane close/reopen capability supplied by the host environment. */
@@ -208,8 +209,6 @@ export interface WorkspaceScreenLive {
   branchName: string | null;
   providers: ProviderCommandProviders;
   openInSidePane: OpenInSidePanePreferences;
-  /** The pane outside the Explorer sidebar that the user focused last. */
-  lastMainPaneId: string | null;
 }
 
 /** What a command group needs from the model that builds it. */
