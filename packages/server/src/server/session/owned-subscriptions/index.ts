@@ -15,6 +15,7 @@ interface Source {
 interface DeliveryOwner {
   source: Source;
   active: boolean;
+  allow?: () => boolean;
 }
 interface RequestOwner extends DeliveryOwner {
   scope: object;
@@ -164,13 +165,50 @@ export class SessionDelivery {
   }
 
   async releaseFamily(family: string): Promise<void> {
+    await this.releaseMatching((owner) => owner.family === family);
+  }
+
+  async releaseDisallowed(
+    family: string,
+    onRevoke?: (owner: {
+      responseId: string;
+      emitTerminal: (message: SessionOutboundMessage) => void;
+    }) => void,
+  ): Promise<void> {
+    await this.releaseMatching((owner) => {
+      if (owner.family !== family || owner.allow === undefined || owner.allow()) return false;
+      if (owner.active && owner.source.active && onRevoke) {
+        onRevoke({
+          responseId: owner.responseId,
+          emitTerminal: (message) => {
+            if (!owner.active || !owner.source.active) return;
+            // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
+            const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
+            try {
+              this.sendOwned(terminalOwner, message);
+            } finally {
+              terminalOwner.active = false;
+            }
+          },
+        });
+      }
+      return true;
+    });
+  }
+
+  private async releaseMatching(predicate: (owner: SubscriptionOwner) => boolean): Promise<void> {
     await Promise.all(
       [...this.sources.values()].flatMap((source) =>
         [...source.subscriptions.values()]
-          .filter((owner) => owner.family === family)
+          .filter(predicate)
           .map((owner) => this.releaseOwner(owner)),
       ),
     );
+  }
+
+  private canDeliver(owner: DeliveryOwner): boolean {
+    if (!owner.active || !owner.source.active) return false;
+    return owner.allow === undefined || owner.allow();
   }
 
   isModern(socket: object | undefined): boolean {
@@ -278,10 +316,25 @@ export class SessionDelivery {
   }
 
   begin(
+    family: "plugin-rpc",
+    requestedId: string | undefined,
+    stop: (id: string) => void | Promise<void>,
+    legacySlot: string | undefined,
+    options: { allow: () => boolean },
+  ): OwnedSubscription;
+  begin<F extends string>(
+    family: F extends "plugin-rpc" ? never : F,
+    requestedId: string | undefined,
+    stop: (id: string) => void | Promise<void>,
+    legacySlot?: string,
+    options?: { allow?: () => boolean },
+  ): OwnedSubscription;
+  begin(
     family: string,
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot = family,
+    options?: { allow?: () => boolean },
   ): OwnedSubscription {
     const request = this.currentRequest;
     if (!request?.active || !request.source.active)
@@ -307,6 +360,7 @@ export class SessionDelivery {
       family,
       legacySlot,
       active: true,
+      allow: options?.allow,
       cancellation: new AbortController(),
       stop: () => stop(id),
       forget: () => {
@@ -324,22 +378,22 @@ export class SessionDelivery {
       source: source.socket,
       signal: owner.cancellation.signal,
       emit: (message) => {
-        if (!owner.active || !source.active) return;
+        if (!this.canDeliver(owner)) return;
         this.sendOwned(owner, tagForSource(message));
       },
       emitBinary: (frame) => {
-        if (!owner.active || !source.active) return;
+        if (!this.canDeliver(owner)) return;
         this.proofs.set(frame, owner);
         void Promise.resolve(this.sendBinary(source.socket, frame)).catch(() => {});
       },
       emitAndWait: async (message) => {
-        if (!owner.active || !source.active) throw new Error("Subscription source is closed");
+        if (!this.canDeliver(owner)) throw new Error("Subscription source is closed");
         const projected = this.project(source.socket, tagForSource(message));
         this.proofs.set(projected, owner);
         await this.send(source.socket, projected);
       },
       emitBinaryAndWait: async (frame) => {
-        if (!owner.active || !source.active) throw new Error("Subscription source is closed");
+        if (!this.canDeliver(owner)) throw new Error("Subscription source is closed");
         this.proofs.set(frame, owner);
         await this.sendBinary(source.socket, frame);
       },
@@ -414,7 +468,7 @@ export class SessionDelivery {
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09 once client floor >= v0.8.0.
     if (!source.modern) return true;
     const owner = this.proofs.get(frame);
-    return owner?.active === true && owner.source === source;
+    return owner !== undefined && owner.source === source && this.canDeliver(owner);
   }
 
   permits(socket: object, message: SessionOutboundMessage): boolean {
@@ -431,7 +485,7 @@ export class SessionDelivery {
       return true;
     }
     const owner = this.proofs.get(message);
-    return owner?.active === true && owner.source === source;
+    return owner !== undefined && owner.source === source && this.canDeliver(owner);
   }
 
   private sendOwned(owner: DeliveryOwner, message: SessionOutboundMessage): void {

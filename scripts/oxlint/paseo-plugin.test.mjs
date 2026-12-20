@@ -110,13 +110,19 @@ test("repository config enforces no-raw-text-input outside components/ui and bes
   );
   const source =
     'import { EditingTextInput } from "@/components/ui/text-input";\nexport { EditingTextInput };\n';
-  const rejected = lintWithConfig(source, config, "packages/app/src/screens/probe-form.tsx");
-  assert.equal(rejected.failed, true, rejected.output);
-  assert.match(rejected.output, /no-raw-text-input/);
+  for (const filename of [
+    "packages/app/src/screens/probe-form.tsx",
+    "packages/app/src/composer/input/input.tsx",
+  ]) {
+    const rejected = lintWithConfig(source, config, filename);
+    assert.equal(rejected.failed, true, rejected.output);
+    assert.match(rejected.output, /no-raw-text-input/);
+  }
 
   for (const filename of [
     "packages/app/src/components/ui/probe-field.tsx",
-    "packages/app/src/composer/input/input.tsx",
+    "packages/app/src/rich-text/prompt/prompt-editor.tsx",
+    "packages/app/src/rich-text/prompt/prompt-editor.web.tsx",
     "packages/app/src/screens/probe-form.test.tsx",
   ]) {
     const allowed = lintWithConfig(source, config, filename);
@@ -570,4 +576,94 @@ test("repository config enforces server test flake guardrails on server tests on
     const allowed = lintWithConfig(source, config, filename);
     assert.equal(allowed.failed, false, allowed.output);
   }
+});
+
+const RICH_TEXT_RULE = "paseo/rich-text-boundary";
+
+// Every way a module can name another module.
+function importForms(specifier) {
+  const quoted = JSON.stringify(specifier);
+  return {
+    import: `import { a } from ${quoted};\nexport { a };\n`,
+    "import type": `import type { A } from ${quoted};\nexport type { A };\n`,
+    "export from": `export { a } from ${quoted};\n`,
+    "export * from": `export * from ${quoted};\n`,
+    "dynamic import": `export const load = () => import(${quoted});\n`,
+    require: `export const a = require(${quoted});\n`,
+    "type import()": `export type A = typeof import(${quoted});\n`,
+  };
+}
+
+function expectRichTextRejected(specifier, filename, message) {
+  for (const [form, source] of Object.entries(importForms(specifier))) {
+    const result = lint(source, RICH_TEXT_RULE, undefined, filename);
+    assert.equal(result.failed, true, `${form} of ${specifier} in ${filename}\n${result.output}`);
+    assert.match(result.output, /rich-text-boundary/, form);
+    assert.match(result.output, message, form);
+  }
+}
+
+function expectRichTextAllowed(specifier, filename) {
+  for (const [form, source] of Object.entries(importForms(specifier))) {
+    const result = lint(source, RICH_TEXT_RULE, undefined, filename);
+    assert.equal(result.failed, false, `${form} of ${specifier} in ${filename}\n${result.output}`);
+  }
+}
+
+test("editor engine packages load only inside rich-text/engine", () => {
+  for (const specifier of ["@tiptap/core", "@tiptap/react", "prosemirror-state"]) {
+    expectRichTextRejected(specifier, "packages/app/src/composer/probe.tsx", /rich-text\/engine/);
+    expectRichTextRejected(
+      specifier,
+      "packages/app/src/rich-text/prompt/probe.tsx",
+      /rich-text\/engine/,
+    );
+    expectRichTextAllowed(specifier, "packages/app/src/rich-text/engine/probe.tsx");
+  }
+});
+
+test("rich-text/engine is internal to the rich text module", () => {
+  expectRichTextRejected(
+    "@/rich-text/engine/editor",
+    "packages/app/src/composer/probe.tsx",
+    /internal to the rich text module/,
+  );
+  expectRichTextRejected(
+    "../rich-text/engine",
+    "packages/app/src/composer/probe.tsx",
+    /internal to the rich text module/,
+  );
+  expectRichTextAllowed("../engine/editor", "packages/app/src/rich-text/prompt/probe.tsx");
+  expectRichTextAllowed("@/rich-text/engine/editor", "packages/app/src/rich-text/probe.tsx");
+});
+
+test("code outside rich-text imports only its entry point", () => {
+  expectRichTextRejected(
+    "@/rich-text/prompt/types",
+    "packages/app/src/composer/input/probe.tsx",
+    /entry point/,
+  );
+  expectRichTextRejected(
+    "../../rich-text/prompt/prompt-editor",
+    "packages/app/src/composer/input/probe.tsx",
+    /entry point/,
+  );
+  expectRichTextAllowed("@/rich-text", "packages/app/src/composer/input/probe.tsx");
+  expectRichTextAllowed("../../rich-text", "packages/app/src/composer/input/probe.tsx");
+  expectRichTextAllowed("./prompt/types", "packages/app/src/rich-text/probe.tsx");
+  expectRichTextAllowed("@/rich-texture/thing", "packages/app/src/composer/probe.tsx");
+});
+
+test("repository config enforces rich-text-boundary across packages/app/src", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const rejected = lintWithConfig(
+    'import { Editor } from "@tiptap/core";\nexport { Editor };\n',
+    config,
+    "packages/app/src/composer/probe.tsx",
+  );
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /rich-text-boundary/);
 });

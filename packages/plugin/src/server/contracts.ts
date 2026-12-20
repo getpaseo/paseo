@@ -8,6 +8,7 @@ import type {
   SettingsDefinition,
 } from "../settings.js";
 import type { PluginCleanup } from "../contracts.js";
+import type { PluginAccount, PluginCallOrigin } from "./access.js";
 import type { ProviderRegistration } from "./provider.js";
 import type { UsageSourceRegistration } from "./usage.js";
 import type { PluginLifecycleRegistration } from "./lifecycle.js";
@@ -17,7 +18,12 @@ import type { WorktreeManagerRegistration } from "./worktree.js";
 import type { PluginForgeServerProviderContribution } from "../forge.js";
 
 export interface PluginHandlerContext {
-  paseo: PaseoApi;
+  /** Caller-scoped Paseo API acting as the calling `Account` with its live permissions. */
+  readonly paseo: PaseoApi;
+  /** The calling daemon account. */
+  readonly account: PluginAccount;
+  /** Where the call originated. */
+  readonly origin: PluginCallOrigin;
 }
 
 /** What a subscription handler receives beside its input. */
@@ -80,7 +86,18 @@ export interface PluginPresence {
 }
 
 export interface PluginServerContext extends PluginLifecycleRegistration {
+  /**
+   * The plugin's own `plugin:<id>` service-account client. Use for background timers, webhooks,
+   * or explicitly privileged actions; inside RPC and subscription handlers prefer `context.paseo`
+   * so requests run with the calling account's identity and permissions.
+   */
   readonly paseo: PaseoApi;
+  registerAuthenticationSource<
+    T extends import("@getpaseo/protocol/agent-types").JsonValue = never,
+  >(
+    source: import("./authentication.js").AuthenticationSource<T>,
+  ): { changed(): void };
+  authentication: import("./authentication.js").PluginAuthentication;
   readonly secrets: PluginSecretStore;
   /** The daemon's current view of connected app clients. */
   presence(): Promise<PluginPresence>;

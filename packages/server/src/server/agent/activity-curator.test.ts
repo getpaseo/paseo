@@ -67,6 +67,14 @@ function backgroundTaskItem(input: { status: "running" | "completed"; log: strin
 }
 
 describe("curateAgentActivity", () => {
+  it("omits error notifications unless requested", () => {
+    const items: AgentTimelineItem[] = [
+      { type: "notification", level: "error", message: "Retry." },
+    ];
+    expect(curateAgentActivity(items)).toBe("No activity to display.");
+    expect(curateAgentActivity(items, { includeErrorNotifications: true })).toBe("[Error] Retry.");
+  });
+
   it("keeps reasoning before the assistant text that followed it", () => {
     const timeline: AgentTimelineItem[] = [
       { type: "reasoning", text: "Check the commands first." },

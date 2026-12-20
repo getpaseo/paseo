@@ -1,7 +1,18 @@
+import type { WorkerInstanceRequest } from "../agent/provider-instances/worker.js";
 import { validateWorktreePath } from "../../utils/worktree-path.js";
-import type { PluginHookPayload } from "@getpaseo/plugin/server";
-import type { PluginLifecycleBeforeName, PluginWireBeforeRequests } from "./lifecycle/index.js";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type { PluginAccount, PluginCallOrigin, PluginHookPayload } from "@getpaseo/plugin/server";
+import type {
+  PluginLifecycleBeforeName,
+  PluginLifecycleEmitContext,
+  PluginWireBeforeRequests,
+} from "./lifecycle/index.js";
+import type { AccessAuthMethod, AccessTransport, ProvenDeviceIdentity } from "../access/index.js";
 import { SessionAttachments, type SessionOpenPlugin } from "./session-attachments.js";
+import {
+  AuthenticationService,
+  createAuthenticationPluginBridge,
+} from "../authentication/index.js";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import {
   ProviderInspectionSchema,
@@ -74,6 +85,8 @@ import type {
   PluginWorktreeManagerCapabilities,
 } from "./plugin-process-protocol.js";
 import {
+  buildContractPermissionsMap,
+  DEFAULT_PLUGIN_RPC_PERMISSIONS,
   PluginProcessMessageSchema,
   TunnelProviderStatusSchema,
 } from "./plugin-process-protocol.js";
@@ -93,6 +106,48 @@ import {
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
+
+/** Thrown when a caller lacks the permission required by a plugin RPC or subscription contract. */
+export class PluginAccessDeniedError extends Error {
+  readonly code = "access_denied" as const;
+
+  constructor(
+    readonly pluginId: string,
+    readonly method: string,
+    readonly requiredPermissions: readonly DaemonPermission[],
+  ) {
+    super(`Session is not authorized for plugin RPC ${pluginId}.${method}`);
+    this.name = "PluginAccessDeniedError";
+  }
+}
+
+export interface PluginScopedSessionIdentity {
+  principalId: string;
+  accountId?: string;
+  accountLabel?: string;
+  credentialId?: string | null;
+  provenDevice?: ProvenDeviceIdentity;
+  authMethod: AccessAuthMethod;
+  permissions: readonly DaemonPermission[];
+  permissionCeiling?: readonly DaemonPermission[];
+  parentSessionId?: string;
+  transport?: AccessTransport;
+}
+
+export interface PluginRpcCaller {
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
+  readonly scopedSession: Omit<PluginScopedSessionIdentity, "permissions">;
+}
+
+interface PluginCallScope {
+  readonly id: string;
+  readonly caller: PluginScopedSessionIdentity;
+  socket: PluginSessionSocket | null;
+  attaching: Promise<PluginSessionSocket | null> | null;
+  pendingFrames: Array<{ frame: string | Uint8Array; isBinary: boolean }>;
+  closed: boolean;
+}
 
 const worktreeCreateResultSchema = z
   .object({ type: z.literal("created"), path: z.string().min(1) })
@@ -193,8 +248,9 @@ interface LoadedPlugin {
   clientBundle: string;
   /** Lets a client that already holds this bundle skip downloading it again. */
   clientBundleHash: string;
-  methods: ReadonlySet<string>;
-  subscriptionMethods: ReadonlySet<string>;
+  methodPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
+  subscriptionPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
+  callScopes: Map<string, PluginCallScope>;
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
@@ -202,6 +258,10 @@ interface LoadedPlugin {
   usageSources: readonly PluginUsageSourceMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
   forgeProviders: readonly PluginForgeServerProviderDescriptor[];
+  authenticationSources: NonNullable<
+    Extract<PluginProcessMessage, { type: "ready" }>["authenticationSources"]
+  >;
+  authenticationBridge: ReturnType<typeof createAuthenticationPluginBridge> | null;
   child: PluginChild | null;
   outputCapture: PluginOutputCapture | null;
   pending: Map<string, PendingInvocation>;
@@ -226,6 +286,7 @@ interface PluginFrameInput {
   sessionHost: PluginPaseoSessionHost;
   frame: string | Uint8Array;
   isBinary: boolean;
+  callScopeId?: string;
 }
 
 interface PendingProviderSend {
@@ -258,6 +319,7 @@ interface RemoteTunnelExposure {
 }
 
 interface PluginRuntimeDependencies {
+  authenticationOptions?: ConstructorParameters<typeof AuthenticationService>[0];
   settingsDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
@@ -342,6 +404,11 @@ class PluginOutputCapture {
 export interface PluginPaseoSessionHost {
   attachPluginSocket(
     pluginId: string,
+    socket: PluginSessionSocket,
+  ): Promise<{ closed: Promise<void> }>;
+  attachPluginScopedSocket?(
+    pluginId: string,
+    caller: PluginScopedSessionIdentity,
     socket: PluginSessionSocket,
   ): Promise<{ closed: Promise<void> }>;
   sendPluginNotification(notification: ValidatedPluginNotification): PluginNotificationDelivery;
@@ -464,6 +531,7 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
 }
 
 export class PluginRuntime {
+  readonly authentication: AuthenticationService;
   private readonly plugins = new Map<string, LoadedPlugin>();
   private readonly pendingEvents = new Set<Promise<void>>();
   private readonly logTails = new Map<string, PluginLogTail>();
@@ -482,6 +550,10 @@ export class PluginRuntime {
     private readonly dependencies: PluginRuntimeDependencies = {},
   ) {
     this.logger = logger.child({ module: "plugins" });
+    this.authentication = new AuthenticationService({
+      ...dependencies.authenticationOptions,
+      logger: this.logger,
+    });
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
@@ -538,6 +610,12 @@ export class PluginRuntime {
       await this.stopPlugin(loaded);
       throw new Error(`Plugin start cancelled: ${pluginId}`);
     }
+    try {
+      loaded.authenticationBridge?.publish(loaded.authenticationSources);
+    } catch (error) {
+      await this.stopPlugin(loaded);
+      throw error;
+    }
     this.plugins.set(pluginId, loaded);
     this.appendLog(pluginId, "stdout", "[paseo] Plugin ready");
   }
@@ -558,6 +636,12 @@ export class PluginRuntime {
       bundle: "",
       clientBundle: bundles.clientBundle ?? "",
     });
+    try {
+      loaded.authenticationBridge?.publish(loaded.authenticationSources);
+    } catch (error) {
+      await this.stopPlugin(loaded);
+      throw error;
+    }
     this.plugins.set(input.id, loaded);
     this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
   }
@@ -715,6 +799,22 @@ export class PluginRuntime {
       requestId: randomUUID(),
       sourceId,
       scope,
+    });
+  }
+
+  /** Run one of a provider's instance hooks in its plugin's worker. */
+  async callProviderInstance(
+    pluginId: string,
+    providerId: string,
+    request: WorkerInstanceRequest,
+  ): Promise<unknown> {
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
+    return await this.request(loaded, {
+      type: "provider.instance",
+      requestId: randomUUID(),
+      providerId,
+      request,
     });
   }
 
@@ -878,22 +978,124 @@ export class PluginRuntime {
     this.logTails.delete(pluginId);
   }
 
-  async invoke(pluginId: string, method: string, input: unknown): Promise<unknown> {
+  private resolveContract(
+    pluginId: string,
+    kind: "rpc" | "subscription",
+    method: string,
+    caller?: PluginRpcCaller,
+  ): { loaded: LoadedPlugin; requiredPermissions: readonly DaemonPermission[] } {
     const loaded = this.plugins.get(pluginId);
-    if (!loaded?.child) throw new Error(`Plugin is not available: ${pluginId}`);
-    if (!loaded.methods.has(method))
-      throw new Error(`Plugin ${pluginId} does not contribute RPC ${method}`);
-    return this.request(loaded, { type: "invoke", requestId: randomUUID(), method, input });
+    if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
+    const permissions =
+      kind === "rpc"
+        ? loaded.methodPermissions.get(method)
+        : loaded.subscriptionPermissions.get(method);
+    if (!permissions) {
+      if (
+        caller &&
+        !DEFAULT_PLUGIN_RPC_PERMISSIONS.some((p) => caller.account.permissions.includes(p))
+      ) {
+        throw new PluginAccessDeniedError(pluginId, method, DEFAULT_PLUGIN_RPC_PERMISSIONS);
+      }
+      const label = kind === "rpc" ? "RPC" : "subscription";
+      throw new Error(`Plugin ${pluginId} does not contribute ${label} ${method}`);
+    }
+    if (
+      caller &&
+      !permissions.some((permission) => caller.account.permissions.includes(permission))
+    ) {
+      throw new PluginAccessDeniedError(pluginId, method, permissions);
+    }
+    return { loaded, requiredPermissions: permissions };
+  }
+
+  private openCallScope(loaded: LoadedPlugin, caller: PluginRpcCaller): string {
+    const id = randomUUID();
+    loaded.callScopes.set(id, {
+      id,
+      caller: { ...caller.scopedSession, permissions: caller.account.permissions },
+      socket: null,
+      attaching: null,
+      pendingFrames: [],
+      closed: false,
+    });
+    return id;
+  }
+
+  private closeCallScope(loaded: LoadedPlugin, callScopeId: string): void {
+    const scope = loaded.callScopes.get(callScopeId);
+    if (!scope) return;
+    scope.closed = true;
+    scope.pendingFrames.length = 0;
+    loaded.callScopes.delete(callScopeId);
+    scope.socket?.close();
+    scope.socket = null;
+  }
+
+  async invoke(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginRpcCaller,
+  ): Promise<unknown> {
+    const { output } = await this.invokeWithPermissions(pluginId, method, input, caller);
+    return output;
+  }
+
+  async invokeWithPermissions(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginRpcCaller,
+  ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }> {
+    const { loaded, requiredPermissions } = this.resolveContract(pluginId, "rpc", method, caller);
+    const callScopeId = caller ? this.openCallScope(loaded, caller) : undefined;
+    try {
+      const output = await this.request(loaded, {
+        type: "invoke",
+        requestId: randomUUID(),
+        method,
+        input,
+        ...(callScopeId !== undefined ? { callScopeId } : {}),
+        ...(caller ? { account: caller.account, origin: caller.origin } : {}),
+      });
+      return { output, requiredPermissions };
+    } finally {
+      if (callScopeId !== undefined) {
+        this.closeCallScope(loaded, callScopeId);
+      }
+    }
+  }
+
+  private removeSubscription(
+    loaded: LoadedPlugin,
+    subscriptionId: string,
+  ): BufferedPluginSubscription | undefined {
+    const subscription = loaded.subscriptions.get(subscriptionId);
+    if (!subscription) return undefined;
+    loaded.subscriptions.delete(subscriptionId);
+    if (subscription.callScopeId !== undefined) {
+      this.closeCallScope(loaded, subscription.callScopeId);
+    }
+    return subscription;
   }
 
   /** Starts one subscriber's handler in the plugin process. */
-  startSubscription(pluginId: string, method: string, input: unknown): PluginRuntimeSubscription {
-    const loaded = this.plugins.get(pluginId);
-    if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
-    if (!loaded.subscriptionMethods.has(method))
-      throw new Error(`Plugin ${pluginId} does not contribute subscription ${method}`);
+  startSubscription(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginRpcCaller,
+  ): PluginRuntimeSubscription {
+    const { loaded, requiredPermissions } = this.resolveContract(
+      pluginId,
+      "subscription",
+      method,
+      caller,
+    );
     const subscriptionId = randomUUID();
-    const subscription = new BufferedPluginSubscription();
+    const callScopeId = caller ? this.openCallScope(loaded, caller) : undefined;
+    const subscription = new BufferedPluginSubscription(callScopeId);
     loaded.subscriptions.set(subscriptionId, subscription);
     const ready = this.request(loaded, {
       type: "subscribe",
@@ -901,19 +1103,22 @@ export class PluginRuntime {
       subscriptionId,
       method,
       input,
+      ...(callScopeId !== undefined ? { callScopeId } : {}),
+      ...(caller ? { account: caller.account, origin: caller.origin } : {}),
     }).then(
       () => undefined,
       (error: unknown) => {
-        loaded.subscriptions.delete(subscriptionId);
+        this.removeSubscription(loaded, subscriptionId);
         throw error;
       },
     );
     return {
       ready,
+      requiredPermissions,
       attach: (sink) => subscription.attach(sink),
       release: () => {
         subscription.released();
-        if (!loaded.subscriptions.delete(subscriptionId)) return;
+        if (!this.removeSubscription(loaded, subscriptionId)) return;
         if (loaded.child?.connected)
           void send(loaded.child, { type: "unsubscribe", subscriptionId }).catch(() => undefined);
       },
@@ -925,7 +1130,11 @@ export class PluginRuntime {
     return false;
   }
 
-  emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void {
+  emit<Name extends keyof PluginHookEvents>(
+    name: Name,
+    event: PluginHookEvents[Name],
+    context?: PluginLifecycleEmitContext,
+  ): void {
     for (const loaded of this.plugins.values()) {
       if (!loaded.hooks.includes(name)) {
         continue;
@@ -935,6 +1144,8 @@ export class PluginRuntime {
         requestId: randomUUID(),
         name,
         input: wireEvent(name, event),
+        ...(context?.account ? { account: context.account } : {}),
+        ...(context?.origin ? { origin: context.origin } : {}),
       })
         .then(() => undefined)
         .catch((error) => {
@@ -1366,6 +1577,7 @@ export class PluginRuntime {
       this.rejectPending(plugin, `Plugin stopped: ${plugin.id}`);
     }
     await Promise.all(loaded.map((plugin) => this.stopPlugin(plugin)));
+    this.authentication.close();
   }
 
   private async loadDirectoryPlugin(
@@ -1387,8 +1599,9 @@ export class PluginRuntime {
         clientBundle,
         clientBundleHash: hashClientBundle(clientBundle),
         requirements: manifest.requirements,
-        methods: new Set(),
-        subscriptionMethods: new Set(),
+        methodPermissions: new Map(),
+        subscriptionPermissions: new Map(),
+        callScopes: new Map(),
         subscriptions: new Map(),
         hooks: [],
         worktreeManager: null,
@@ -1396,6 +1609,8 @@ export class PluginRuntime {
         usageSources: [],
         tunnelProviders: [],
         forgeProviders: [],
+        authenticationSources: [],
+        authenticationBridge: null,
         child: null,
         outputCapture: null,
         pending: new Map(),
@@ -1443,6 +1658,10 @@ export class PluginRuntime {
         terminatePluginChild(child);
         throw error;
       });
+    const authenticationBridge = createAuthenticationPluginBridge(this.authentication, {
+      pluginId,
+      send: (message) => send(child, message),
+    });
     let loaded: LoadedPlugin | null = null;
     let ready: Extract<PluginProcessMessage, { type: "ready" }>;
     try {
@@ -1470,6 +1689,7 @@ export class PluginRuntime {
               return;
             }
             const message = parsed.data;
+            if (authenticationBridge.receive(message)) return;
             if (message.type === "paseo_frame") {
               this.routePluginFrame({
                 session,
@@ -1478,9 +1698,14 @@ export class PluginRuntime {
                 sessionHost,
                 frame: message.data,
                 isBinary: message.isBinary,
+                callScopeId: message.callScopeId,
               });
             } else if (message.type === "paseo_close") {
-              session.socket.peerClosed();
+              if (message.callScopeId !== undefined) {
+                if (loaded) this.closeCallScope(loaded, message.callScopeId);
+              } else {
+                session.socket.peerClosed();
+              }
             } else if (message.type === "presence.request") {
               // Answered before `ready` too, so a contribution can read presence while it starts.
               void send(child, {
@@ -1527,6 +1752,7 @@ export class PluginRuntime {
         },
       );
     } catch (error) {
+      authenticationBridge.close();
       session.socket.close();
       await sessionAttachment.closed;
       terminatePluginChild(child);
@@ -1539,8 +1765,12 @@ export class PluginRuntime {
       clientBundle,
       clientBundleHash: hashClientBundle(clientBundle),
       requirements,
-      methods: new Set(ready.methods),
-      subscriptionMethods: new Set(ready.subscriptions ?? []),
+      methodPermissions: buildContractPermissionsMap(ready.methods, ready.methodPermissions),
+      subscriptionPermissions: buildContractPermissionsMap(
+        ready.subscriptions ?? [],
+        ready.subscriptionPermissions,
+      ),
+      callScopes: new Map(),
       subscriptions: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,
@@ -1548,6 +1778,8 @@ export class PluginRuntime {
       usageSources: ready.usageSources ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
       forgeProviders: ready.forgeProviders ?? [],
+      authenticationSources: ready.authenticationSources ?? [],
+      authenticationBridge,
       child,
       outputCapture,
       pending,
@@ -1577,7 +1809,11 @@ export class PluginRuntime {
    * timeout closed it, and that close would attach another.
    */
   private routePluginFrame(input: PluginFrameInput): void {
-    const { session, frame, isBinary } = input;
+    const { session, frame, isBinary, callScopeId } = input;
+    if (callScopeId !== undefined) {
+      this.routeScopedPluginFrame(input, callScopeId);
+      return;
+    }
     if (session.socket.readyState === 1) {
       session.socket.receive(frame, isBinary);
       return;
@@ -1588,6 +1824,57 @@ export class PluginRuntime {
     void this.reattachPluginSession(input).finally(() => {
       session.reattaching = false;
     });
+  }
+
+  private routeScopedPluginFrame(input: PluginFrameInput, callScopeId: string): void {
+    const { session, pluginId, child, sessionHost, frame, isBinary } = input;
+    const loaded = session.plugin;
+    const scope = loaded?.callScopes.get(callScopeId);
+    if (!loaded || !scope || scope.closed || !sessionHost.attachPluginScopedSocket) {
+      void send(child, { type: "paseo_close", callScopeId }).catch(() => undefined);
+      return;
+    }
+    if (scope.socket && scope.socket.readyState === 1) {
+      scope.socket.receive(frame, isBinary);
+      return;
+    }
+    scope.pendingFrames.push({ frame, isBinary });
+    if (scope.attaching) {
+      return;
+    }
+    const socket = new PluginSessionSocket(child, callScopeId);
+    scope.attaching = sessionHost
+      .attachPluginScopedSocket(pluginId, scope.caller, socket)
+      .then(
+        () => {
+          if (scope.closed) {
+            socket.close();
+            return null;
+          }
+          scope.socket = socket;
+          const queued = scope.pendingFrames.splice(0);
+          for (const entry of queued) {
+            if (socket.readyState === 1) {
+              socket.receive(entry.frame, entry.isBinary);
+            }
+          }
+          return socket;
+        },
+        (error) => {
+          this.logger.warn(
+            { pluginId, callScopeId, err: error },
+            "Failed to attach caller-scoped plugin session",
+          );
+          scope.pendingFrames.length = 0;
+          scope.closed = true;
+          loaded.callScopes.delete(callScopeId);
+          socket.close();
+          return null;
+        },
+      )
+      .finally(() => {
+        scope.attaching = null;
+      });
   }
 
   private async reattachPluginSession(input: PluginFrameInput): Promise<void> {
@@ -1656,9 +1943,7 @@ export class PluginRuntime {
       return;
     }
     if (message.type === "subscription.closed") {
-      const subscription = loaded.subscriptions.get(message.subscriptionId);
-      loaded.subscriptions.delete(message.subscriptionId);
-      subscription?.closed(message.error);
+      this.removeSubscription(loaded, message.subscriptionId)?.closed(message.error);
       return;
     }
     if (message.type === "notification.send") {
@@ -2014,9 +2299,8 @@ export class PluginRuntime {
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
-    if (wasPublished) {
-      this.plugins.delete(loaded.id);
-    }
+    loaded.authenticationBridge?.close();
+    if (wasPublished) this.plugins.delete(loaded.id);
     this.notifications.clearPlugin(loaded.id);
     this.rejectPending(loaded, `Plugin process exited: ${loaded.id}`);
     for (const state of loaded.providerConnections.values()) {
@@ -2041,6 +2325,7 @@ export class PluginRuntime {
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
+    loaded.authenticationBridge?.withdraw();
     this.appendLog(loaded.id, "stdout", "[paseo] Stopping plugin");
     for (const [connectionId, state] of loaded.providerConnections) {
       if (state.connected) continue;
@@ -2086,6 +2371,7 @@ export class PluginRuntime {
 
   /** Rejects in-flight requests and closes open subscriptions with the reason. */
   private rejectPending(loaded: LoadedPlugin, message: string): void {
+    loaded.authenticationBridge?.withdraw();
     for (const invocation of loaded.pending.values()) {
       clearTimeout(invocation.timeout);
       invocation.reject(new Error(message));
@@ -2094,6 +2380,9 @@ export class PluginRuntime {
     const subscriptions = [...loaded.subscriptions.values()];
     loaded.subscriptions.clear();
     for (const subscription of subscriptions) subscription.closed(message);
+    for (const scopeId of loaded.callScopes.keys()) {
+      this.closeCallScope(loaded, scopeId);
+    }
   }
 
   private appendLog(pluginId: string, stream: PluginLogEntry["stream"], message: string): void {

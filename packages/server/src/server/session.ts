@@ -16,6 +16,8 @@ import {
   TunnelSession,
   type TunnelManager,
 } from "./tunnels/index.js";
+import type { AccessCallerContext, AccessService } from "./access/index.js";
+import { type AccessPolicyAppliedEvent, AccessSession } from "./access/session.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { McpServerSession } from "./mcp-server/session.js";
@@ -24,7 +26,11 @@ import {
   type WorkspaceBaseBranchService,
 } from "./session/workspace-base-branch/service.js";
 import type { WorkspaceBaseBranchSetRequest } from "@getpaseo/protocol/messages";
-
+import {
+  AuthenticationSession,
+  createAuthenticationSession,
+  isAuthenticationRequest,
+} from "./authentication/index.js";
 import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
@@ -366,6 +372,10 @@ import {
 } from "./workspace-archive-operations.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { SessionAuthorization, type DaemonPermission } from "./authorization/index.js";
+import type { PermissionRequirement } from "./authorization/operation-permissions.js";
+import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
+import { PluginAccessDeniedError, type PluginRpcCaller } from "./plugins/runtime.js";
+import { EMPTY_PLUGIN_ORIGIN, resolvePluginActorAccount } from "./plugins/access-audit.js";
 
 function resolveWorkspaceSetupRuntime(
   runtime: WorkspaceSetupRuntime | undefined,
@@ -577,13 +587,24 @@ const nodeSessionFileSystem: SessionFileSystem = {
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export interface SessionOptions {
+  accessService?: AccessService;
+  getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
+  getAuditOrigin?: () => PluginCallOrigin;
+  getPluginRpcCaller?: () => PluginRpcCaller;
+  onAccessSessionEvict?: (
+    caller: AccessCallerContext,
+    target: import("./access/index.js").AccessSessionEvictTarget,
+  ) => Promise<number> | number;
+  onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   mcpServer?: PaseoMcpServer;
   sourceId?: string;
   routed?: boolean;
+  principalId?: string;
   browserToolsBroker?: BrowserToolsBroker | null;
   clientId: string;
+  pluginId?: string;
   permissions: readonly DaemonPermission[];
   appVersion?: string | null;
   clientCapabilities?: Record<string, unknown> | null;
@@ -639,6 +660,7 @@ export interface SessionOptions {
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
+    authentication?: import("./authentication/index.js").AuthenticationService;
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
     hasWorktreeManager: import("./plugins/runtime.js").PluginWorktreeManagerRuntime["hasWorktreeManager"];
@@ -688,12 +710,8 @@ export interface SessionOptions {
       listener: (report: import("@getpaseo/protocol/messages").UsageReportEntry) => void,
     ): () => void;
     catalog(): Array<{ id: string; clientBundle: string; clientBundleHash?: string }>;
-    invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown>;
-    subscribePluginRpc(
-      pluginId: string,
-      method: string,
-      input: unknown,
-    ): import("./plugins/runtime-subscription.js").PluginRuntimeSubscription;
+    invokePluginRpc: import("./plugins/index.js").PluginService["invokePluginRpc"];
+    subscribePluginRpc: import("./plugins/index.js").PluginService["subscribePluginRpc"];
     listUsageReports(options?: {
       forceRefresh?: boolean;
       reportIds?: string[];
@@ -744,6 +762,7 @@ export interface SessionOptions {
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getSourceLocalEndpoint?: (source: object) => string | undefined;
+  isSourceLocalClient?: (source?: object) => boolean;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   listConnectedClients?: (options?: {
     includeInternal?: boolean;
@@ -900,6 +919,7 @@ export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
   private readonly mcpServerSession: McpServerSession | null;
+  private readonly accessSession: AccessSession | null;
   private routed = false;
   isRouted(): boolean {
     return this.routed;
@@ -940,7 +960,12 @@ export class Session {
   private readonly browserToolsBroker: SessionOptions["browserToolsBroker"];
   private readonly createNetworkTunnelTicket: SessionOptions["createNetworkTunnelTicket"];
   private readonly clientId: string;
+  private readonly pluginId: string | undefined;
   private readonly authorization: SessionAuthorization;
+  private readonly accessService: SessionOptions["accessService"];
+  private readonly getAccessCallerContext: SessionOptions["getAccessCallerContext"];
+  private readonly getAuditOrigin: SessionOptions["getAuditOrigin"];
+  private readonly getPluginRpcCaller: SessionOptions["getPluginRpcCaller"];
   private appVersion: string | null;
   private clientCapabilities: ReadonlySet<ClientCapability>;
   private readonly sessionId: string;
@@ -1053,6 +1078,7 @@ export class Session {
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
   private readonly providerCatalogSession: ProviderCatalogSession;
+  private readonly authenticationSession: AuthenticationSession;
   private readonly usageSession: UsageSession;
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
@@ -1137,7 +1163,12 @@ export class Session {
     this.browserToolsBroker = options.browserToolsBroker;
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
     this.clientId = clientId;
+    this.pluginId = options.pluginId;
     this.authorization = new SessionAuthorization(permissions);
+    this.accessService = options.accessService;
+    this.getAccessCallerContext = options.getAccessCallerContext;
+    this.getAuditOrigin = options.getAuditOrigin;
+    this.getPluginRpcCaller = options.getPluginRpcCaller;
 
     this.appVersion = appVersion ?? null;
     this.clientCapabilities = parseClientCapabilities(clientCapabilities);
@@ -1146,6 +1177,7 @@ export class Session {
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
     this.mcpServerSession = createMcpServerSession(options, this);
+    this.accessSession = createAccessSession(options, this);
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource
       ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
@@ -1457,6 +1489,14 @@ export class Session {
       },
       providerSnapshotManager,
       logger: this.sessionLogger,
+    });
+    this.authenticationSession = createAuthenticationSession({
+      runtime: pluginRuntime,
+      principalId: options.principalId,
+      clientId,
+      delivery: this.delivery,
+      emit: (msg) => this.emit(msg),
+      isSourceLocalClient: options.isSourceLocalClient,
     });
     this.usageSession = new UsageSession({
       isEnabled: () => daemonConfigStore.get().usage?.enabled !== false,
@@ -3111,8 +3151,14 @@ export class Session {
           },
           "agent.session.inbound",
         );
-      if (!this.authorization.allowsInbound(msg)) {
+      const accessCheck = this.authorization.checkInbound(msg);
+      if (!accessCheck.allowed) {
         const requestId = sessionRequestId(msg);
+        this.emitAccessDenied({
+          operation: msg.type,
+          requirement: requirementFromPermissionRequirement(accessCheck.requirement),
+          reason: `Session is not authorized for ${msg.type}`,
+        });
         if (requestId) {
           this.emit({
             type: "rpc_error",
@@ -3127,8 +3173,29 @@ export class Session {
         return;
       }
       try {
-        await this.dispatchInboundMessage(msg, source);
+        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
+        else await this.dispatchInboundMessage(msg, source);
       } catch (error) {
+        if (error instanceof PluginAccessDeniedError) {
+          this.emitAccessDenied({
+            operation: `plugin.rpc:${error.pluginId}.${error.method}`,
+            requirement: { kind: "any_permission", permissions: error.requiredPermissions },
+            reason: error.message,
+          });
+          const requestId = sessionRequestId(msg);
+          if (requestId) {
+            this.emit({
+              type: "rpc_error",
+              payload: {
+                requestId,
+                requestType: msg.type,
+                error: error.message,
+                code: error.code,
+              },
+            });
+          }
+          return;
+        }
         const err = error instanceof Error ? error : new Error(String(error));
         this.sessionLogger.error({ err }, "Error handling message");
 
@@ -3176,17 +3243,39 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
-    // Binary plugin events skip the outbound permission check, so revocation ends the streams.
-    if (!this.authorization.allowsPermission("daemon.manage")) {
-      void this.delivery
-        .releaseFamily("plugin-rpc")
-        .catch((error) =>
-          this.sessionLogger.error(
-            { err: error },
-            "Failed to release revoked plugin subscriptions",
-          ),
-        );
-    }
+    // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
+    void this.delivery
+      .releaseDisallowed("plugin-rpc", ({ responseId, emitTerminal }) => {
+        emitTerminal({
+          type: "plugin.rpc.closed",
+          payload: {
+            subscriptionId: responseId,
+            error: "Session is no longer authorized for this plugin subscription",
+          },
+        });
+      })
+      .catch((error) =>
+        this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
+      );
+  }
+
+  public emitAccessDenied(event: {
+    operation: string;
+    requirement: PluginAccessRequirement;
+    reason: string;
+  }): void {
+    if (!this.pluginRuntime) return;
+    const caller = this.getAccessCallerContext?.();
+    const account = resolvePluginActorAccount(this.accessService, caller?.accountId);
+    const origin =
+      this.getAuditOrigin?.() ??
+      (caller
+        ? {
+            ...(caller.sessionId !== undefined ? { sessionId: caller.sessionId } : {}),
+            ...(caller.transport !== undefined ? { transport: caller.transport } : {}),
+          }
+        : EMPTY_PLUGIN_ORIGIN);
+    this.pluginRuntime.emit("access.denied.after", event, { account, origin });
   }
 
   public getPermissions(): DaemonPermission[] {
@@ -3378,7 +3467,8 @@ export class Session {
     return (
       this.connectedHostSession?.dispatch(msg) ??
       this.tunnelSession?.dispatch(msg) ??
-      this.mcpServerSession?.dispatch(msg)
+      this.mcpServerSession?.dispatch(msg) ??
+      this.accessSession?.dispatch(msg)
     );
   }
 
@@ -3607,9 +3697,13 @@ export class Session {
   private dispatchPluginRpcMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+      const caller = this.getPluginRpcCaller?.();
+      if (!caller) throw new Error("Missing plugin RPC caller identity");
       return this.pluginRuntime
-        .invokePluginRpc(msg.pluginId, msg.method, msg.input)
-        .then((output) => this.replyPluginRpc(msg, output));
+        .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
+        .then(({ output, requiredPermissions }) =>
+          this.replyPluginRpc(msg, output, requiredPermissions),
+        );
     }
     if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg);
     return undefined;
@@ -3619,7 +3713,11 @@ export class Session {
   private async replyPluginRpc(
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.invoke.request" }>,
     output: unknown,
+    requiredPermissions: readonly DaemonPermission[],
   ): Promise<void> {
+    if (!this.authorization.allows(requiredPermissions)) {
+      return;
+    }
     const response: SessionOutboundMessage = {
       type: "plugin.rpc.invoke.response",
       payload: { requestId: request.requestId, output },
@@ -3644,19 +3742,38 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.subscribe.request" }>,
   ): Promise<void> {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+    const caller = this.getPluginRpcCaller?.();
+    if (!caller) throw new Error("Missing plugin RPC caller identity");
     const subscription = this.pluginRuntime.subscribePluginRpc(
       request.pluginId,
       request.method,
       request.input,
+      caller,
     );
-    const owner = this.delivery.begin("plugin-rpc", undefined, () => subscription.release());
+    const allow = () => this.authorization.allows(subscription.requiredPermissions);
+    const owner = this.delivery.begin(
+      "plugin-rpc",
+      undefined,
+      () => subscription.release(),
+      undefined,
+      { allow },
+    );
     try {
       await subscription.ready;
     } catch (error) {
       await owner.release();
       throw error;
     }
-    if (owner.signal.aborted) return;
+    if (owner.signal.aborted) {
+      if (!allow()) {
+        throw new PluginAccessDeniedError(
+          request.pluginId,
+          request.method,
+          subscription.requiredPermissions,
+        );
+      }
+      return;
+    }
     this.emit({
       type: "plugin.rpc.subscribe.response",
       payload: { requestId: request.requestId, subscriptionId: owner.responseId },
@@ -4346,6 +4463,8 @@ export class Session {
         return this.providerCatalogSession.handleCheckProviderUpdatesRequest(msg);
       case "provider.installation.update.request":
         return this.providerCatalogSession.handleUpdateProviderRequest(msg);
+      case "provider.instance.secrets.set.request":
+        return this.providerCatalogSession.handleProviderInstanceSecretsSetRequest(msg);
       case "provider.usage.list.request":
         return this.usageSession.handleLegacyList(msg);
       case "usage.list_reports.request":
@@ -5603,6 +5722,7 @@ export class Session {
         agentStorage: this.agentStorage,
         agentId,
         prompt,
+        author: this.accessSession?.promptAuthor(),
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -6055,6 +6175,7 @@ export class Session {
           source: msg.callerAgentId
             ? { kind: "agent-message", agentId: msg.callerAgentId }
             : undefined,
+          author: msg.callerAgentId ? undefined : this.accessSession?.promptAuthor(),
           clientMessageId,
           outputSchema,
           images,
@@ -6444,7 +6565,11 @@ export class Session {
 
     try {
       await cancelAgentRunCommand(
-        { agentManager: this.agentManager, logger: this.sessionLogger },
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        },
         agentId,
       );
       if (requestId) {
@@ -10579,7 +10704,7 @@ export class Session {
   private async handleAgentTimelineAppendRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.timeline.append.request" }>,
   ): Promise<void> {
-    const pluginId = parsePluginClientId(this.clientId);
+    const pluginId = this.pluginId ?? parsePluginClientId(this.clientId);
     if (!pluginId) throw new Error("Only plugin sessions can append plugin timeline items");
     assertPluginTimelineKind(msg.item.kind);
     assertPluginTimelineDataSize(msg.item.data);
@@ -11274,6 +11399,7 @@ export class Session {
             text: msg.text,
             attachments,
             uploadedImages,
+            author: this.accessSession?.promptAuthor(),
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
@@ -11287,6 +11413,7 @@ export class Session {
               providerSwitch,
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
+              authorsByMessageId: joined.authorsByMessageId,
               messageId: msg.messageId,
               beforeDispatch,
             }),
@@ -11390,6 +11517,7 @@ export class Session {
     request: Record<string, unknown>,
     attachments: AgentAttachment[],
   ): Promise<void> {
+    const author = this.accessSession?.promptAuthor();
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
@@ -11402,6 +11530,7 @@ export class Session {
           fingerprint: fingerprintRequest(request),
           text: msg.text,
           attachments,
+          ...(author ? { author } : {}),
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,
@@ -11433,6 +11562,8 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      // An empty id names nothing, the same as no id.
+      const messageId = msg.messageId || undefined;
 
       const { prompt, uploadedImages, clientUploadedImages, attachments } =
         await resolveAgentPrompt({
@@ -11445,7 +11576,7 @@ export class Session {
       this.sessionLogger.trace(
         {
           agentId,
-          messageId: msg.messageId,
+          messageId,
           activeTurnBehavior: msg.activeTurnBehavior,
           textPrefix: msg.text.slice(0, 80),
         },
@@ -11460,7 +11591,9 @@ export class Session {
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
       };
-      const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      const fingerprint = messageId ? fingerprintRequest(request) : undefined;
+      // An agent's message never reads as a person's, and no client names its own author.
+      const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -11468,10 +11601,11 @@ export class Session {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
-          messageId: msg.messageId,
+          messageId,
           fingerprint,
           text: msg.text,
           attachments,
+          ...(author ? { author } : {}),
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -11505,7 +11639,8 @@ export class Session {
           text: msg.text,
           attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
-          messageId: msg.messageId,
+          author,
+          messageId,
           fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
@@ -11533,17 +11668,17 @@ export class Session {
       };
       if (msg.sourceAgentId || requested === "queue") {
         // The queue owns the message until it is delivered, so a retry is answered at once.
-        if (msg.messageId)
+        if (messageId)
           await this.messageReceipts.accept({
             agentId,
-            messageId: msg.messageId,
+            messageId,
             request,
             admit: enqueue,
           });
         else await enqueue();
         await this.agentQueue.flush({ agentId });
-      } else if (msg.messageId) {
-        await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
+      } else if (messageId) {
+        await this.messageReceipts.send({ agentId, messageId, request, send });
       } else {
         await send(async () => {});
       }
@@ -12249,6 +12384,43 @@ function createMcpServerSession(
     (message) => session.publish(message),
     () => session.getPermissions(),
   );
+}
+
+function createAccessSession(options: SessionOptions, session: Session): AccessSession | null {
+  if (!options.accessService) return null;
+  return new AccessSession({
+    accessService: options.accessService,
+    delivery: session.delivery,
+    emit: (message) => session.publish(message),
+    caller: () => ({
+      ...options.getAccessCallerContext?.(),
+      permissions: session.getPermissions(),
+    }),
+    logger: options.logger,
+    onPolicyApplied: options.onAccessPolicyApplied,
+    onSessionEvict: options.onAccessSessionEvict,
+    onAccessDenied: (event) =>
+      session.emitAccessDenied({
+        operation: event.operation,
+        requirement: event.requirement,
+        reason: event.reason,
+      }),
+  });
+}
+
+function requirementFromPermissionRequirement(
+  requirement: PermissionRequirement,
+): PluginAccessRequirement {
+  if (requirement === null) return { kind: "any_permission", permissions: [] };
+  if (typeof requirement === "string")
+    return { kind: "any_permission", permissions: [requirement] };
+  if (Array.isArray(requirement)) {
+    return { kind: "any_permission", permissions: [...requirement] };
+  }
+  return {
+    kind: "all_permissions",
+    permissions: [...(requirement as { readonly all: readonly DaemonPermission[] }).all],
+  };
 }
 
 function hostSource(options: SessionOptions): string {

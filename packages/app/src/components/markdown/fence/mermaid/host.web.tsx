@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, View, type ViewStyle } from "react-native";
+import { Pressable, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import Code from "lucide-react-native/icons/code";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Workflow from "lucide-react-native/icons/workflow";
@@ -36,6 +36,10 @@ function MermaidFenceHostImpl({
     colorScheme,
   });
   const [hasRuntimeContent, setHasRuntimeContent] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    setContainerWidth(event.nativeEvent.layout.width);
+  }, []);
   const [showSource, setShowSource] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const showSourcePress = useCallback(() => setShowSource(true), []);
@@ -83,8 +87,11 @@ function MermaidFenceHostImpl({
     [runtimeHeight, textStyle],
   );
   const diagramSize = useMemo(
-    () => (visible ? { width: visible.width, height: visible.height } : MEASURING_SIZE),
-    [visible],
+    () =>
+      hasRuntimeContent && visible
+        ? { width: visible.width, height: visible.height }
+        : { width: Math.max(containerWidth, 1), height: MEASURING_HEIGHT },
+    [containerWidth, hasRuntimeContent, visible],
   );
   const sourceVisible = !diagramVisible;
   // A visible diagram stands in for its fence, so copying the surrounding block takes
@@ -100,7 +107,7 @@ function MermaidFenceHostImpl({
   const viewportStyle = diagramVisible ? diagramStyle : measuringStyle;
 
   return (
-    <>
+    <View onLayout={handleLayout} style={hostStyle}>
       {sourceVisible ? (
         <View style={sourceContainerStyle}>
           <HighlightedCodeBlock
@@ -137,7 +144,7 @@ function MermaidFenceHostImpl({
           wheelActivation="modifier"
         >
           <MermaidIframeRuntime
-            request={request}
+            request={containerWidth > 0 ? request : null}
             onRendered={handleRendered}
             onRenderFailed={renderFailed}
           />
@@ -150,17 +157,19 @@ function MermaidFenceHostImpl({
           onClose={closeFullscreen}
         />
       ) : null}
-    </>
+    </View>
   );
 }
 
-const MEASURING_SIZE = { width: 240, height: 240 };
+// Gantt charts use the iframe width during rendering. Measure at the message column width.
+const MEASURING_HEIGHT = 240;
 /**
  * The toolbar overlays the top of the box (8px offset + 32px compact buttons) and the box clips
  * with `overflow: hidden`, so a shorter box leaves the buttons half-clipped and unclickable.
  */
 const MIN_DIAGRAM_BOX_HEIGHT = 56;
 const MAX_PREVIEW_HEIGHT = 480;
+const hostStyle: ViewStyle = { position: "relative" };
 const boundaryStyle: React.CSSProperties = { display: "contents" };
 const sourceContainerStyle: ViewStyle = { position: "relative" };
 /**

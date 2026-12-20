@@ -260,8 +260,6 @@
                 "rmSync"
               ],
               "executable-resolution/executable-resolution.test.ts": ["mkdtempSync", "rmSync"],
-              "git-metadata/git-metadata.parity.test.ts": ["mkdtempSync", "rmSync"],
-              "git-metadata/internal/primitives.test.ts": ["mkdtempSync", "rmSync"],
               "process-launcher/process-launcher.crash.test.ts": ["mkdtempSync", "rmSync"],
               "process-launcher/process-launcher.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/agent-caller-policy.test.ts": ["mkdtemp", "rm"],
@@ -471,7 +469,6 @@
               ],
               "server/agent/providers/pi/extensions/index.test.ts": ["mkdtemp", "rm"],
               "server/agent/providers/pi/extensions/pi-subagents/index.test.ts": ["mkdtemp", "rm"],
-              "server/agent/providers/pi/host-tools.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/providers/pi/session-descriptor.test.ts": ["mkdtemp", "rm"],
               "server/agent/providers/provider-availability.posix.test.ts": [
                 "mkdtempSync",
@@ -515,22 +512,9 @@
               "server/creation/index.test.ts": ["mkdtemp", "rm"],
               "server/daemon-client.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-config-store.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
-              "server/daemon-e2e/agent-archive-overlap.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/agent-archive.native.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/agent-message-behaviors.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/agent-operations.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
               "server/daemon-e2e/agent-reload.native.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/agent-rpc-durability.e2e.test.ts": ["mkdtempSync", "rm"],
-              "server/daemon-e2e/agent-unarchive.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/auto-archive-unrelated-github-merge.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -540,14 +524,6 @@
                 "rmSync"
               ],
               "server/daemon-e2e/change-request-watch.github.real.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/checkout-diff-content.e2e.test.ts": [
-                "mkdtempSync",
-                "rm",
-                "rmSync"
-              ],
-              "server/daemon-e2e/checkout-diff-subscription.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/checkout-pr-merge.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/checkout-ship.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/claude-autonomous-wake-simple.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -557,15 +533,6 @@
                 "rmSync"
               ],
               "server/daemon-e2e/claude-finish-notification-background-wake.real.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
-              "server/daemon-e2e/claude-history-other-project-dir.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
-              "server/daemon-e2e/claude-live-usage.e2e.test.ts": ["mkdtempSync"],
-              "server/daemon-e2e/claude-provider-config-dir-history.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
               ],
@@ -582,7 +549,6 @@
                 "mkdtempSync",
                 "rmSync"
               ],
-              "server/daemon-e2e/cli-logs-follow.e2e.test.ts": ["mkdtemp"],
               "server/daemon-e2e/codex-auto-review.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/codex-catalog-version-timeout.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/codex-custom-provider-archive.local.e2e.test.ts": [
@@ -592,25 +558,9 @@
               "server/daemon-e2e/codex-goal-mid-turn.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/codex-model-reset.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/codex-steer-starting.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/connection-offer.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/create-agent-mode.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/daemon-restart-resume.e2e.test.ts": [
-                "mkdtemp",
-                "mkdtempSync",
-                "rm",
-                "rmSync"
-              ],
-              "server/daemon-e2e/daemon-shutdown.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/empty-project-persists.e2e.test.ts": ["mkdtempSync", "rm"],
-              "server/daemon-e2e/file-download.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/filesystem.e2e.test.ts": ["mkdtempSync", "rm", "rmSync"],
               "server/daemon-e2e/fork-background-work.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/git-diff-bottleneck.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/git-operations.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/images.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/live-preferences.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/mcp-server.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/model-resolution-on-init.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -619,14 +569,9 @@
                 "mkdtempSync",
                 "rmSync"
               ],
-              "server/daemon-e2e/models.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/muse.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/omp.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/open-project-missing-directory.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/open-project-worktree-reclassification.e2e.test.ts": [
-                "mkdtempSync",
-                "rm"
-              ],
               "server/daemon-e2e/opencode-custom-agents.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -664,13 +609,8 @@
                 "mkdtempSync",
                 "rmSync"
               ],
-              "server/daemon-e2e/oversized-message.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/oversized-timeline.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/peer-message-permissions.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/permissions-claude.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/permissions-codex.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/persisted-creation-caller.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/persistence.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/pi-autonomous-send.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/pi-paseo-tools.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/pi-rewind.real.e2e.test.ts": [
@@ -681,8 +621,6 @@
               ],
               "server/daemon-e2e/pi-voice-speak.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/pi.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/project-becomes-git.e2e.test.ts": ["mkdtempSync", "rm"],
-              "server/daemon-e2e/project-path-spaces.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/provider-subagent-archive.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/real-provider-test-config.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/relay-transport.e2e.test.ts": ["mkdtemp", "rm"],
@@ -712,14 +650,10 @@
               ],
               "server/daemon-e2e/streaming.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/terminal-byte-headless-parity.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/terminal.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
               ],
-              "server/daemon-e2e/timeline-window.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/tool-calls.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/two-cycle-resume.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/ui-action-stress.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/user-message-contract.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
@@ -746,7 +680,6 @@
               "server/file-observer/native-recursive.test.ts": ["mkdtemp", "rm"],
               "server/file-upload/index.test.ts": ["mkdtempSync", "rmSync"],
               "server/git-config-sections.test.ts": ["mkdtempSync", "rmSync"],
-              "server/git-filename-diffs.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/hub/provider-policy.real.e2e.test.ts": ["mkdtemp", "rmSync"],
               "server/hub/relationship-controller.test.ts": ["mkdtemp", "rm", "rmSync"],
               "server/hub/relationship-liveness.test.ts": ["mkdtemp", "rm"],
@@ -789,7 +722,6 @@
               "server/plugins/managed-update.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/manifest.test.ts": ["mkdtemp", "rm"],
               "server/plugins/plugin-notifications.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/plugins/plugin-paseo-api.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/plugin-subscriptions.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/plugin-subscriptions.perf.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/preparation.test.ts": ["mkdtemp", "rm"],
@@ -806,16 +738,13 @@
               "server/project-directory-service.test.ts": ["mkdtemp", "rm"],
               "server/project-key.test.ts": ["mkdtempSync", "rmSync"],
               "server/project-suggestions.test.ts": ["mkdtempSync", "rmSync"],
-              "server/provider-switching.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/push/index.test.ts": ["mkdtempSync", "rmSync"],
               "server/push/token-store.test.ts": ["mkdtempSync", "rmSync"],
               "server/relay-transport.latency.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/schedule-run-lifecycle.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/schedule/service.test.ts": ["mkdtemp", "rm"],
               "server/schedule/store.test.ts": ["mkdtemp", "rm"],
               "server/script-health-monitor.test.ts": ["mkdtempSync", "rmSync"],
               "server/script-status-projection.test.ts": ["mkdtempSync", "rmSync"],
-              "server/selective-timeline-delivery.e2e.test.ts": ["mkdtemp"],
               "server/server-id.test.ts": ["mkdtempSync", "rmSync"],
               "server/session.create-agent-worktree-autoarchive.e2e.test.ts": ["mkdtempSync", "rm"],
               "server/session.test.ts": ["mkdtempSync", "rmSync"],
@@ -875,7 +804,6 @@
               "server/websocket-server.notifications.test.ts": ["mkdtempSync", "rmSync"],
               "server/websocket-server.terminal-notifications.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive-record-scoped.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/workspace-archive-service.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive-undo.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive/index.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive/workspace-archive-safety.e2e.test.ts": [
@@ -885,21 +813,9 @@
               "server/workspace-automation-gate.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-create-errors.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-create-git-fanout.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/workspace-create-worktree-source.e2e.test.ts": [
-                "mkdtempSync",
-                "rm",
-                "rmSync"
-              ],
               "server/workspace-directory.test.ts": ["mkdtemp", "rm"],
-              "server/workspace-git-fetch.test.ts": ["mkdtemp", "rm"],
               "server/workspace-git-metadata.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-git-noop-fetch.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/workspace-git-service.primitive.test.ts": [
-                "mkdtempSync",
-                "rmSync",
-                "rmdirSync"
-              ],
-              "server/workspace-git-service.test.ts": ["mkdtemp", "rm"],
               "server/workspace-git-service.worktree-list.integration.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -917,7 +833,6 @@
               "server/worktree-bootstrap.test.ts": ["mkdtempSync", "rmSync"],
               "server/worktree-branch-name-generator.test.ts": ["mkdtempSync", "rmSync"],
               "server/worktree-core.posix.test.ts": ["mkdtempSync", "rmSync"],
-              "server/worktree-session.test.ts": ["mkdtempSync", "rmSync"],
               "services/forge-cli-command.test.ts": ["mkdtempSync", "rmSync"],
               "services/gitea-change-requests.test.ts": ["mkdtemp", "rm"],
               "services/gitea-service.test.ts": ["mkdtempSync", "rmSync"],
@@ -936,14 +851,10 @@
               "terminal/terminal-worker-runtime.test.ts": ["mkdtempSync", "rmSync"],
               "terminal/terminal-worker-socket-path.test.ts": ["mkdtempSync", "rmSync"],
               "terminal/terminal.posix.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git-batching.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git-identity.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git-ref-derived.test.ts": ["mkdtempSync", "rmSync"],
               "utils/checkout-git-rev-parse.test.ts": ["mkdtempSync", "rmSync"],
               "utils/checkout-git.commit-file-diff.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git.commits.test.ts": ["mkdtempSync", "rmSync"],
               "utils/checkout-git.patch-format.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git.test.ts": ["mkdtempSync", "rmSync"],
+              "utils/checkout-git.test.ts": ["mkdtempSync"],
               "utils/directory-suggestions.test.ts": ["mkdtempSync", "rmSync"],
               "utils/git-config-snapshot.test.ts": ["mkdtempSync", "rmSync"],
               "utils/git-file-contents.test.ts": ["mkdtempSync", "rmSync"],
@@ -963,8 +874,7 @@
               "utils/watch-directory.test.ts": ["mkdtemp", "rm"],
               "utils/worktree-base-ref.test.ts": ["mkdtempSync", "rm"],
               "utils/worktree-shell-selection.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/worktree.posix.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/worktree.test.ts": ["mkdtempSync", "rm", "rmSync"]
+              "utils/worktree.posix.test.ts": ["mkdtempSync", "rmSync"]
             }
           }
         ],
@@ -1005,7 +915,6 @@
               "server/agent/providers/opencode/v2/children.test.ts",
               "server/agent/providers/opencode/v2/permissions.test.ts",
               "server/agent/providers/opencode/v2/streaming.test.ts",
-              "server/agent/providers/opencode/v2/usage.test.ts",
               "server/agent/providers/pi/agent.test.ts",
               "server/agent/providers/pi/extensions/gotgenes-pi-subagents/index.test.ts",
               "server/agent/providers/pi/extensions/index.test.ts",
@@ -1410,7 +1319,8 @@
       "rules": {
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
-        "paseo/no-raw-text-input": "error"
+        "paseo/no-raw-text-input": "error",
+        "paseo/rich-text-boundary": "error"
       }
     },
     // Styled input chrome and focus rings are owned by FormTextInput / SearchField in
@@ -1423,10 +1333,11 @@
         "packages/app/src/command-center/command-center.tsx",
         "packages/app/src/components/adaptive-modal-sheet.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",
-        "packages/app/src/composer/input/input.tsx",
         "packages/app/src/desktop/browser/pane/index.electron.tsx",
         "packages/app/src/pane-find/index.tsx",
         "packages/app/src/plugins/react-native/text-input.tsx",
+        "packages/app/src/rich-text/prompt/prompt-editor.tsx",
+        "packages/app/src/rich-text/prompt/prompt-editor.web.tsx",
         "packages/app/src/terminal/native-renderer/terminal-input.native.tsx",
         "packages/app/src/workspace-rename/internal/inline-title-field.tsx"
       ],
@@ -1513,7 +1424,7 @@
         "packages/app/src/screens/settings/providers-section.tsx",
         "packages/app/src/screens/workspace/compact-workspace-header/tab-switcher.tsx",
         "packages/app/src/screens/workspace/scripts/workspace-scripts-button.tsx",
-        "packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx",
+        "packages/app/src/screens/workspace/tabs/tab-strip.tsx",
         "packages/app/src/screens/workspace/workspace-tab-presentation.tsx",
         "packages/app/src/usage/sidebar-item.tsx",
         "packages/app/src/workspace-labels/manager-modal.tsx",

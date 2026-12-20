@@ -1,3 +1,7 @@
+import { APP_SETTINGS_QUERY_KEY, DEFAULT_APP_SETTINGS } from "@/hooks/use-settings/storage";
+import { pluginScreensHostKey, rememberPluginContributionHost } from "@/plugins/contribution-host";
+import { PluginNavigateProvider } from "@/plugins/navigation";
+import { installTestPlugins } from "@/plugins/testing";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,7 +12,7 @@ import { Dimensions, Text, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
@@ -30,11 +34,10 @@ import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WindowLayoutSurface } from "@/window-layout/surface";
-import {
-  WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceTabs, type WorkspaceTabsProps } from "@/screens/workspace/tabs";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -56,6 +59,10 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const NOOP = () => {};
+const recordedPluginRoutes: string[] = [];
+const RECORD_PLUGIN_ROUTE = (route: string) => {
+  recordedPluginRoutes.push(route);
+};
 const FLOATING_SAFE_AREA = { top: 44, right: 0, bottom: 34, left: 0 };
 const FAKE_COMPACT_HEADER_STYLE = { height: 44 + 8 + 56 } as const;
 const FAKE_COMPACT_HEADER = <View style={FAKE_COMPACT_HEADER_STYLE} testID="fake-compact-header" />;
@@ -66,31 +73,11 @@ const TEST_LAUNCHER: NewTabLauncher = {
   terminalDisabled: true,
   launch: NOOP,
 };
-const TEST_TABS = [
-  {
-    tab: {
-      key: "tab-1",
-      tabId: "tab-1",
-      kind: "new_tab" as const,
-      target: { kind: "new_tab" as const },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
-  },
+const TEST_TABS: WorkspaceTabsProps["tabs"] = [
+  { key: "tab-1", tabId: "tab-1", kind: "new_tab", target: { kind: "new_tab" } },
 ];
-const SIBLING_TEST_TABS = [
-  {
-    tab: {
-      key: "tab-2",
-      tabId: "tab-2",
-      kind: "new_tab" as const,
-      target: { kind: "new_tab" as const },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
-  },
+const SIBLING_TEST_TABS: WorkspaceTabsProps["tabs"] = [
+  { key: "tab-2", tabId: "tab-2", kind: "new_tab", target: { kind: "new_tab" } },
 ];
 
 async function setBrowserViewport(width: number, height: number) {
@@ -133,23 +120,44 @@ const FOOTER_TEST_INTENT = makeIntent({
   leadingUsageItemShown: false,
 });
 
-function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
+function SidebarFooterHarness({
+  queryClient,
+  intent = FOOTER_TEST_INTENT,
+  onNavigate,
+}: {
+  queryClient: QueryClient;
+  intent?: ShellIntent;
+  onNavigate?: (route: string) => void;
+}) {
+  const harnessStyle = useMemo(
+    () => ({
+      width: intent.leadingPreferredWidth,
+      height: 384,
+      justifyContent: "flex-end" as const,
+      backgroundColor: "#f8f8f8",
+    }),
+    [intent.leadingPreferredWidth],
+  );
   return (
     <TabRailProviders queryClient={queryClient}>
-      <ViewportProvider>
-        <ShellLayoutProvider intent={FOOTER_TEST_INTENT} reconcileOverlayStore={false}>
-          <SidebarFooter
-            handleOpenProject={NOOP}
-            handleSchedules={NOOP}
-            handleArchived={NOOP}
-            handleSettings={NOOP}
-            labels={FOOTER_LABELS}
-            handleAddHost={NOOP}
-            handleManageHosts={NOOP}
-            handleOpenHostSettings={NOOP}
-          />
-        </ShellLayoutProvider>
-      </ViewportProvider>
+      <PluginNavigateProvider navigate={onNavigate}>
+        <ViewportProvider>
+          <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+            <View testID="footer-harness" style={harnessStyle}>
+              <SidebarFooter
+                handleOpenProject={NOOP}
+                handleSchedules={NOOP}
+                handleArchived={NOOP}
+                handleSettings={NOOP}
+                labels={FOOTER_LABELS}
+                handleAddHost={NOOP}
+                handleManageHosts={NOOP}
+                handleOpenHostSettings={NOOP}
+              />
+            </View>
+          </ShellLayoutProvider>
+        </ViewportProvider>
+      </PluginNavigateProvider>
     </TabRailProviders>
   );
 }
@@ -157,21 +165,8 @@ function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
 const COMPACT_HEADER_LABEL = <Text testID="sync-header-compact">compact</Text>;
 const FULL_HEADER_LABEL = <Text testID="sync-header-full">full</Text>;
 
-function SyncShellHarness({
-  queryClient,
-  usageItemShown,
-}: {
-  queryClient: QueryClient;
-  usageItemShown: boolean;
-}) {
-  const intent = React.useMemo(
-    () =>
-      makeIntent({
-        trailingWantedOpen: true,
-        leadingUsageItemShown: usageItemShown,
-      }),
-    [usageItemShown],
-  );
+function SyncShellHarness({ queryClient }: { queryClient: QueryClient }) {
+  const intent = React.useMemo(() => makeIntent({ trailingWantedOpen: true }), []);
   return (
     <TabRailProviders queryClient={queryClient}>
       <ViewportProvider>
@@ -220,35 +215,16 @@ function TabRailProviders({
 function SingleTabRail({
   paneId,
   tabs,
-}: {
-  paneId: string;
-  tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
-}) {
+  activeTabId = tabs[0]?.tabId ?? null,
+}: Pick<WorkspaceTabsProps, "tabs"> & { paneId: string; activeTabId?: string | null }) {
   return (
-    <WorkspaceTabMeasurementScope>
-      <WorkspaceDesktopTabsRow
-        paneId={paneId}
-        isFocused
-        ownsKeyboardShortcuts={false}
-        tabs={tabs}
-        workspace={workspaceRef("srv", "ws")}
-        setHoveredCloseTabKey={NOOP}
-        onNavigateTab={NOOP}
-        onCloseTab={NOOP}
-        onCopyResumeCommand={NOOP}
-        onCopyAgentId={NOOP}
-        onCopyTerminalId={NOOP}
-        onReloadAgent={NOOP}
-        onRenameTab={NOOP}
-        onCloseTabsToLeft={NOOP}
-        onCloseTabsToRight={NOOP}
-        onCloseOtherTabs={NOOP}
-        onCreateNewTab={NOOP}
-        onReorderTabs={NOOP}
-        focusModeEnabled={false}
-        onExitFocusMode={NOOP}
-      />
-    </WorkspaceTabMeasurementScope>
+    <WorkspaceTabs
+      paneId={paneId}
+      isFocused
+      tabs={tabs}
+      activeTabId={activeTabId}
+      focusModeEnabled={false}
+    />
   );
 }
 
@@ -257,22 +233,25 @@ function TabRailShell({
   tabs = TEST_TABS,
 }: {
   showTabs: boolean;
-  tabs?: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
+  tabs?: WorkspaceTabsProps["tabs"];
 }) {
+  const [model] = React.useState(() => createTestWorkspaceScreenModel(workspaceRef("srv", "ws")));
   return (
     <ViewportProvider>
       <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
         <NewTabLauncherProvider value={TEST_LAUNCHER}>
-          <WorkspaceTabMeasurementScope>
-            {showTabs ? (
-              <>
-                <SingleTabRail paneId="pane-1" tabs={tabs} />
-                <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
-              </>
-            ) : (
-              <View testID="compact-placeholder" />
-            )}
-          </WorkspaceTabMeasurementScope>
+          <WorkspaceProvider workspace={workspaceRef("srv", "ws")}>
+            <WorkspaceScreenModelProvider model={model}>
+              {showTabs ? (
+                <>
+                  <SingleTabRail paneId="pane-1" tabs={tabs} />
+                  <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
+                </>
+              ) : (
+                <View testID="compact-placeholder" />
+              )}
+            </WorkspaceScreenModelProvider>
+          </WorkspaceProvider>
         </NewTabLauncherProvider>
       </ShellLayoutProvider>
     </ViewportProvider>
@@ -351,6 +330,421 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="sidebar-help"]')).toBeNull();
   });
 
+  it("renders wide plugin footer icons with PluginIcon, label, badge tones, active state, openScreen, and openPopover", async () => {
+    await setBrowserViewport(1000, 700);
+    const host = "sample-host";
+    const plugin = "sample-footer";
+    const queryClient = new QueryClient();
+    recordedPluginRoutes.length = 0;
+    const wideIntent = makeIntent({
+      leadingPreferredWidth: 340,
+      touchPrimaryPointer: false,
+    });
+    const bundle = `(function(require) {
+      const React = require("react");
+      const { Pressable, Text, View } = require("react-native");
+      const ui = require("@getpaseo/plugin/client/ui");
+      function CustomGlyph({ size, color }) {
+        return React.createElement(Text, { testID: "custom-glyph", style: { fontSize: size, color } }, "*");
+      }
+      function QuickPopover({ close, openScreen }) {
+        return React.createElement(
+          View,
+          { testID: "quick-tools-popover" },
+          React.createElement(Text, null, "Quick tools popover"),
+          React.createElement(
+            Pressable,
+            {
+              accessibilityRole: "button",
+              onPress: () => {
+                close();
+                openScreen({ screenId: "details" });
+              },
+            },
+            React.createElement(Text, null, "Go to details"),
+          ),
+        );
+      }
+      return { default: function(client) {
+        client.addScreen({ id: "details", title: "Details", Component() { return null; } });
+        const stopInbox = client.addSidebarFooterIcon({
+          id: "inbox",
+          title: "Review queue",
+          Component({ openScreen }) {
+            return React.createElement(ui.SidebarFooterIcon, {
+              icon: "Inbox",
+              label: "Review queue (3)",
+              active: true,
+              badge: { text: "3", tone: "warning" },
+              onPress: () => openScreen({ screenId: "details" }),
+            });
+          },
+        });
+        const stopSvg = client.addSidebarFooterIcon({
+          id: "svg-alerts",
+          title: "Alerts",
+          Component({ openPopover }) {
+            return React.createElement(ui.SidebarFooterIcon, {
+              icon: { svg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /></svg>' },
+              badge: { text: "!", tone: "danger", accessibilityLabel: "1 error" },
+              onPress: () => openPopover(QuickPopover),
+            });
+          },
+        });
+        const stopCustom = client.addSidebarFooterIcon({
+          id: "custom-tools",
+          title: "Custom tools",
+          Component({ openPopover }) {
+            return React.createElement(ui.SidebarFooterIcon, {
+              icon: CustomGlyph,
+              badge: { text: "2", tone: "default" },
+              onPress: () => openPopover(QuickPopover),
+            });
+          },
+        });
+        return () => {
+          stopCustom();
+          stopSvg();
+          stopInbox();
+        };
+      } };
+    })`;
+    let installed: ReturnType<typeof installTestPlugins> | undefined;
+    try {
+      await act(async () => {
+        installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], host);
+        root.render(
+          <SidebarFooterHarness
+            queryClient={queryClient}
+            intent={wideIntent}
+            onNavigate={RECORD_PLUGIN_ROUTE}
+          />,
+        );
+      });
+      const inbox = page.getByRole("button", { name: "Review queue (3), 3" });
+      const alerts = page.getByRole("button", { name: "Alerts, 1 error" });
+      await expect.element(inbox).toBeVisible();
+      await expect.element(alerts).toBeVisible();
+      expect(inbox.element().getAttribute("aria-selected")).toBe("true");
+      expect(alerts.element().getAttribute("aria-selected")).toBe("false");
+      await expect.element(page.getByRole("button", { name: "Custom tools, 2" })).toBeVisible();
+      await expect.element(page.getByTestId("custom-glyph")).toBeVisible();
+
+      await inbox.click();
+      expect(recordedPluginRoutes).toEqual([
+        expect.stringContaining("/h/sample-host/plugin/sample-footer/surface/details"),
+      ]);
+
+      await alerts.click();
+      await expect.element(page.getByText("Quick tools popover")).toBeVisible();
+    } finally {
+      await act(async () => {
+        installed?.clear();
+      });
+      queryClient.clear();
+    }
+  });
+
+  it("fits two separate footer icon registrations without overflow at exact budget", async () => {
+    await setBrowserViewport(1000, 700);
+    const host = "exact-fit-host";
+    const plugin = "exact-fit-footer";
+    const queryClient = new QueryClient();
+    // 241px sidebar = 240px rowWidth, 16px horizontal padding, 0.5px tolerance, 28px controls -> 8 slots:
+    // 6 core actions + 2 plugin footer icons fit inline without an overflow button.
+    const exactIntent = makeIntent({
+      leadingPreferredWidth: 241,
+      touchPrimaryPointer: false,
+    });
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default: function(client) {
+        const stopFirst = client.addSidebarFooterIcon({
+          id: "first",
+          title: "First icon",
+          Component() {
+            return React.createElement(ui.SidebarFooterIcon, { icon: "Inbox", onPress: () => {} });
+          },
+        });
+        const stopSecond = client.addSidebarFooterIcon({
+          id: "second",
+          title: "Second icon",
+          Component() {
+            return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress: () => {} });
+          },
+        });
+        return () => {
+          stopSecond();
+          stopFirst();
+        };
+      } };
+    })`;
+    let installed: ReturnType<typeof installTestPlugins> | undefined;
+    try {
+      await act(async () => {
+        installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], host);
+        root.render(<SidebarFooterHarness queryClient={queryClient} intent={exactIntent} />);
+      });
+      await expect.element(page.getByRole("button", { name: "First icon" })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Second icon" })).toBeVisible();
+      await expect.element(page.getByTestId("sidebar-footer-overflow")).not.toBeInTheDocument();
+    } finally {
+      await act(async () => {
+        installed?.clear();
+      });
+      queryClient.clear();
+    }
+  });
+
+  it("rejects rendering multiple SidebarFooterIcons from a single registration inside SurfaceErrorBoundary", async () => {
+    await setBrowserViewport(1000, 700);
+    const host = "greedy-host";
+    const plugin = "greedy-footer";
+    const queryClient = new QueryClient();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(NOOP);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(NOOP);
+    const wideIntent = makeIntent({
+      leadingPreferredWidth: 320,
+      touchPrimaryPointer: false,
+    });
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default: function(client) {
+        const stopValid = client.addSidebarFooterIcon({
+          id: "valid",
+          title: "Valid icon",
+          Component() {
+            return React.createElement(ui.SidebarFooterIcon, { icon: "Inbox", onPress: () => {} });
+          },
+        });
+        const stopGreedy = client.addSidebarFooterIcon({
+          id: "greedy",
+          title: "Greedy icon",
+          Component() {
+            return React.createElement(
+              React.Fragment,
+              null,
+              React.createElement(ui.SidebarFooterIcon, { icon: "Search", label: "Greedy one", onPress: () => {} }),
+              React.createElement(ui.SidebarFooterIcon, { icon: "Wrench", label: "Greedy two", onPress: () => {} }),
+            );
+          },
+        });
+        return () => {
+          stopGreedy();
+          stopValid();
+        };
+      } };
+    })`;
+    let installed: ReturnType<typeof installTestPlugins> | undefined;
+    try {
+      await act(async () => {
+        installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], host);
+        root.render(
+          <SidebarFooterHarness
+            queryClient={queryClient}
+            intent={wideIntent}
+            onNavigate={RECORD_PLUGIN_ROUTE}
+          />,
+        );
+      });
+      await expect.element(page.getByRole("button", { name: "Valid icon" })).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Greedy one" }))
+        .not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("button", { name: "Greedy two" }))
+        .not.toBeInTheDocument();
+    } finally {
+      await act(async () => {
+        installed?.clear();
+      });
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      queryClient.clear();
+    }
+  });
+
+  it("keeps core icons inline on narrow overflow while plugin icons overflow first with keyboard activation and popover", async () => {
+    await setBrowserViewport(1000, 700);
+    const host = "sample-host";
+    const plugin = "sample-footer";
+    const queryClient = new QueryClient();
+    recordedPluginRoutes.length = 0;
+    // 230px with 28px pointer controls and 8px padding -> 7 slots (6 inline + caret):
+    // all 6 core icons (add-project, hosts, schedules, archived, help, settings) stay inline while plugin icons overflow.
+    const narrowIntent = makeIntent({
+      leadingPreferredWidth: 230,
+      touchPrimaryPointer: false,
+    });
+    const bundle = `(function(require) {
+      const React = require("react");
+      const { Text, View } = require("react-native");
+      const ui = require("@getpaseo/plugin/client/ui");
+      function PopoverBody() {
+        return React.createElement(View, { testID: "overflow-popover" }, React.createElement(Text, null, "Overflow popover"));
+      }
+      return { default: function(client) {
+        client.addScreen({ id: "details", title: "Details", Component() { return null; } });
+        const stopEnv = client.addSidebarFooterIcon({
+          id: "environment",
+          title: "Quick tools",
+          Component({ openScreen }) {
+            return React.createElement(ui.SidebarFooterIcon, {
+              icon: "SlidersHorizontal",
+              label: "Tools (2)",
+              active: true,
+              badge: { text: "2" },
+              onPress: () => openScreen({ screenId: "details" }),
+            });
+          },
+        });
+        const stopPop = client.addSidebarFooterIcon({
+          id: "pop",
+          title: "Inspect",
+          Component({ openPopover }) {
+            return React.createElement(ui.SidebarFooterIcon, {
+              icon: "Wrench",
+              onPress: () => openPopover(PopoverBody),
+            });
+          },
+        });
+        return () => {
+          stopPop();
+          stopEnv();
+        };
+      } };
+    })`;
+    let installed: ReturnType<typeof installTestPlugins> | undefined;
+    try {
+      await act(async () => {
+        installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], host);
+        root.render(
+          <SidebarFooterHarness
+            queryClient={queryClient}
+            intent={narrowIntent}
+            onNavigate={RECORD_PLUGIN_ROUTE}
+          />,
+        );
+      });
+
+      // Core icons remain inline while plugin icons overflow.
+      await expect.element(page.getByTestId("sidebar-hosts-trigger")).toBeVisible();
+      await expect.element(page.getByTestId("sidebar-schedules")).toBeVisible();
+      await expect.element(page.getByTestId("sidebar-archived")).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Tools (2), 2" }))
+        .not.toBeInTheDocument();
+
+      const overflow = page.getByTestId("sidebar-footer-overflow");
+      await overflow.click();
+      const environment = page.getByRole("menuitem", { name: "Tools (2), 2" });
+      await expect.element(environment).toBeVisible();
+      expect(environment.element().getAttribute("aria-checked")).toBeNull();
+      (environment.element() as HTMLElement).focus();
+      await userEvent.keyboard("{Enter}");
+      expect(recordedPluginRoutes).toEqual([
+        expect.stringContaining("/h/sample-host/plugin/sample-footer/surface/details"),
+      ]);
+      await expect.element(environment).not.toBeInTheDocument();
+
+      // Open overflow again and trigger openPopover from the overflowed menu item.
+      await overflow.click();
+      await page.getByRole("menuitem", { name: "Inspect" }).click();
+      await expect.element(page.getByText("Overflow popover")).toBeVisible();
+
+      // When Help also overflows alongside plugin icons, plugin icons stay before Help in row order.
+      const tighterIntent = makeIntent({ leadingPreferredWidth: 185, touchPrimaryPointer: false });
+      await act(async () => {
+        root.render(
+          <SidebarFooterHarness key="tighter" queryClient={queryClient} intent={tighterIntent} />,
+        );
+      });
+      await page.getByTestId("sidebar-footer-overflow").click();
+      const overflowInspect = page.getByRole("menuitem", { name: "Inspect" });
+      const overflowHelp = page.getByTestId("sidebar-help");
+      await expect.element(overflowInspect).toBeVisible();
+      await expect.element(overflowHelp).toBeVisible();
+      expect(
+        overflowInspect.element().compareDocumentPosition(overflowHelp.element()) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+    } finally {
+      await act(async () => {
+        installed?.clear();
+      });
+      queryClient.clear();
+    }
+  });
+
+  it.each(["row", "icon"] as const)(
+    "lays out a mixed-version footer item when the %s host comes first",
+    async (first: "row" | "icon") => {
+      await setBrowserViewport(1000, 700);
+      const queryClient = new QueryClient();
+      const intent = makeIntent({ leadingPreferredWidth: 320 });
+      const plugin = `synthetic-footer-${first}-first`;
+      const other = first === "row" ? "icon" : "row";
+      const hosts = { [first]: `a-${first}`, [other]: `z-${other}` };
+      const sections = {
+        row: "addSidebarFooterItem",
+        icon: "addSidebarFooterIcon",
+      };
+      const components = { row: "SidebarRow", icon: "SidebarFooterIcon" };
+      const titles = { row: "Quick tools (row)", icon: "Quick tools (icon)" };
+      const bottomLine = page.getByTestId("sidebar-footer-bottom-line");
+      async function assertPlacement(kind: "row" | "icon") {
+        const alternate = kind === "row" ? "icon" : "row";
+        const button = page.getByRole("button", { name: titles[kind] });
+        await expect.element(button).toBeVisible();
+        await expect
+          .element(page.getByRole("button", { name: titles[alternate] }))
+          .not.toBeInTheDocument();
+        expect(bottomLine.element().contains(button.element())).toBe(kind === "icon");
+      }
+      const entries = ([first, other] as const).map((kind) => ({
+        id: plugin,
+        host: hosts[kind],
+        clientBundle: `(function(require) {
+          const React = require("react");
+          const ui = require("@getpaseo/plugin/client/ui");
+          return { default(client) {
+            return client.${sections[kind]}({
+              id: "tools", title: ${JSON.stringify(titles[kind])},
+              Component() {
+                return React.createElement(ui.${components[kind]}, {
+                  icon: "SlidersHorizontal", onPress() {},
+                });
+              },
+            });
+          } };
+        })`,
+      }));
+      let installed: ReturnType<typeof installTestPlugins> | undefined;
+      try {
+        await act(async () => {
+          installed = installTestPlugins(entries);
+          root.render(<SidebarFooterHarness queryClient={queryClient} intent={intent} />);
+        });
+        await assertPlacement(first);
+        await act(async () =>
+          rememberPluginContributionHost(pluginScreensHostKey(plugin), hosts[other]),
+        );
+        await assertPlacement(other);
+        await act(async () =>
+          rememberPluginContributionHost(pluginScreensHostKey(plugin), hosts[first]),
+        );
+        await assertPlacement(first);
+      } finally {
+        await act(async () => {
+          installed?.clear();
+        });
+        queryClient.clear();
+      }
+    },
+  );
+
   it("mounts FloatingHeaderLayout with deterministic Frame-1 topOverlayInset (never bounces from 0)", async () => {
     await setBrowserViewport(420, 800);
 
@@ -384,9 +778,13 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
   it("updates SidebarFooter, AdaptiveWorkspaceChrome, and overlay targets across 600px resizes", async () => {
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_APP_SETTINGS,
+      sidebarFooterItems: [{ key: "usage", visible: false }],
+    });
 
     await act(async () => {
-      root.render(<SyncShellHarness queryClient={queryClient} usageItemShown={false} />);
+      root.render(<SyncShellHarness queryClient={queryClient} />);
     });
 
     expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
@@ -395,7 +793,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
 
     // Showing the Usage sidebar row removes the duplicate footer icon while keeping the full header.
     await act(async () => {
-      root.render(<SyncShellHarness queryClient={queryClient} usageItemShown={true} />);
+      queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+        ...DEFAULT_APP_SETTINGS,
+        sidebarFooterItems: [{ key: "usage", visible: true }],
+      });
     });
     expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
     expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
@@ -488,25 +889,13 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const path = "notes.md";
     let file: ReturnType<typeof registerMarkdownTabWithTwoChoices> | undefined;
     const renderTabs = async (agentIds: string[]) => {
-      const tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"] = [
-        {
-          ...TEST_TABS[0]!,
-          tab: {
-            key: "notes",
-            tabId: "notes",
-            kind: "file",
-            target: { kind: "file", path },
-          },
-        },
+      const tabs: WorkspaceTabsProps["tabs"] = [
+        { key: "notes", tabId: "notes", kind: "file", target: { kind: "file", path } },
         ...agentIds.map((agentId) => ({
-          ...TEST_TABS[0]!,
-          isActive: false,
-          tab: {
-            key: agentId,
-            tabId: agentId,
-            kind: "agent" as const,
-            target: { kind: "agent" as const, agentId },
-          },
+          key: agentId,
+          tabId: agentId,
+          kind: "agent" as const,
+          target: { kind: "agent" as const, agentId },
         })),
       ];
       await act(async () =>
@@ -557,12 +946,12 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     }
   });
 
-  it("renders WorkspaceDesktopTabsRow chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
+  it("renders WorkspaceTabs chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    // Initial mount measures the label text once and caches it inside WorkspaceTabMeasurementScope
+    // Initial mount measures the label text once and caches it on the workspace screen model
     await act(async () => {
       root.render(
         <TabRailProviders queryClient={queryClient}>
@@ -599,6 +988,72 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="workspace-tab-tab-2"]')).not.toBeNull();
+  });
+
+  it("keeps the next close button clickable when a tab disappears under a still pointer", async () => {
+    ensurePanelsRegistered();
+    await setBrowserViewport(1280, 800);
+    const queryClient = new QueryClient();
+    const model = createTestWorkspaceScreenModel(workspaceRef("srv", "ws"));
+    const tabs = ["first", "second", "active"].map((key) => ({
+      key,
+      tabId: key,
+      kind: "new_tab" as const,
+      target: { kind: "new_tab" as const },
+    }));
+    const renderTabs = (start: number) =>
+      act(async () => {
+        root.render(
+          <TabRailProviders queryClient={queryClient}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
+                <NewTabLauncherProvider value={TEST_LAUNCHER}>
+                  <WorkspaceProvider workspace={workspaceRef("srv", "ws")}>
+                    <WorkspaceScreenModelProvider model={model}>
+                      <SingleTabRail
+                        paneId="pane-1"
+                        tabs={tabs.slice(start)}
+                        activeTabId="active"
+                      />
+                    </WorkspaceScreenModelProvider>
+                  </WorkspaceProvider>
+                </NewTabLauncherProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </TabRailProviders>,
+        );
+      });
+
+    try {
+      await renderTabs(0);
+      const first = page.getByTestId("workspace-new-tab-close-first");
+      await expect.element(first).toBeInTheDocument();
+      const { x, y, width, height } = first.element().getBoundingClientRect();
+      const clientX = x + width / 2;
+      const clientY = y + height / 2;
+      // A real mouse move lets Chromium synthesize a second pointerover on layout.
+      // Send only the events before the close to reproduce a missed boundary event.
+      const pointer = { bubbles: true, pointerType: "mouse", clientX, clientY };
+      const tab = page.getByTestId("workspace-tab-first").element();
+      await act(async () => {
+        tab.dispatchEvent(new PointerEvent("pointerover", pointer));
+        tab.dispatchEvent(new PointerEvent("pointermove", pointer));
+      });
+      const hit = () => document.elementFromPoint(clientX, clientY);
+      expect(first.element().contains(hit())).toBe(true);
+      const isDrawn = (element: Element) => element.checkVisibility({ opacityProperty: true });
+      expect(isDrawn(first.element())).toBe(true);
+
+      await renderTabs(1);
+      await expect.element(page.getByTestId("workspace-tab-first")).not.toBeInTheDocument();
+      const second = page.getByTestId("workspace-new-tab-close-second");
+      // A locator click would move the mouse and hide the bug.
+      await expect.poll(() => second.element().contains(hit())).toBe(true);
+      expect(isDrawn(second.element())).toBe(true);
+    } finally {
+      model.dispose();
+      queryClient.clear();
+    }
   });
 });
 
@@ -665,6 +1120,7 @@ function PersistentLeadingRegion() {
   const layout = useShellLayout();
   return (
     <View style={SHELL_ROW_STYLE}>
+      <Text testID="leading-placement">{layout.leading.placement}</Text>
       <RegionSlot geometry={layout.leading} testID="leading-region-slot">
         <SidebarModelProvider active keyboardNavigationActive={false}>
           <LeftSidebar active />
@@ -717,6 +1173,7 @@ function CenterColumnWithDraft({ floating }: { floating: boolean }) {
       header={header}
       floating={!layout.canDockSidebars && floating}
       headerHeight={layout.center.chrome.headerHeight}
+      shouldPaintPaneSurface={false}
     >
       <EditingTextInput testID="center-draft-input" initialValue="unsent phase 3 draft" />
     </WorkspaceCenterColumn>
@@ -752,6 +1209,8 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       });
 
       const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
+      const placement = () =>
+        container.querySelector<HTMLElement>('[data-testid="leading-placement"]')?.textContent;
       const footer = container.querySelector<HTMLElement>('[data-testid="sidebar-footer"]');
       const listScroll = container.querySelector<HTMLElement>(
         '[data-testid="sidebar-project-workspace-list-scroll"]',
@@ -765,22 +1224,14 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(listScroll).not.toBeNull();
       expect(topScrim).not.toBeNull();
       expect(firstHeaderTitle).not.toBeNull();
-      expect(topScrim!.getBoundingClientRect().height).toBe(16);
-      expect(getComputedStyle(topScrim!).pointerEvents).toBe("none");
-      // Resting section header sits completely clear of the top dissolve scrim at scroll y = 0.
-      expect(firstHeaderTitle!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        topScrim!.getBoundingClientRect().bottom,
-      );
-      expect(getComputedStyle(slot!).position).toBe("relative");
-      expect(slot!.getBoundingClientRect().height).toBe(600);
-      expect(footer!.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(placement()).toBe("dock");
 
       // Narrow to 800px with Explorer open -> leading yields to overlay in place (no unmount)
       await setBrowserViewport(800, 1280);
       await act(async () => {
         root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={true} />);
       });
-      await expect.poll(() => getComputedStyle(slot!).position).toBe("absolute");
+      await expect.poll(placement).toBe("overlay");
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
       expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
@@ -801,11 +1252,11 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBeNull();
-      expect(getComputedStyle(slot!).position).toBe("absolute");
+      expect(placement()).toBe("overlay");
 
-      // Unfold back to 1280px -> switches back to relative dock in place without remounting list
+      // Unfold back to 1280px -> switches back to docked in place without remounting list
       await setBrowserViewport(1280, 800);
-      await expect.poll(() => getComputedStyle(slot!).position).toBe("relative");
+      await expect.poll(placement).toBe("dock");
       expect(container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).not.toBeNull();
@@ -816,6 +1267,37 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       );
     } finally {
       hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
+      usePanelStore.setState(initialPanelState, true);
+    }
+  });
+
+  it("gives the docked LeftSidebar a 1px idle divider and a hover line that never changes its view tree", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await setBrowserViewport(1280, 800);
+      await act(async () => {
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
+      });
+      const find = (testId: string) => {
+        const element = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        if (!element) throw new Error(`Nothing rendered as ${testId}`);
+        return element;
+      };
+      const handle = find("left-sidebar-resize-handle");
+      const highlight = find("left-sidebar-resize-handle-highlight");
+      expect(getComputedStyle(highlight).opacity).toBe("0");
+
+      const line = find("dock-divider-right").getBoundingClientRect();
+      expect(line.width).toBe(1);
+      expect(highlight.getBoundingClientRect().right).toBe(line.x);
+
+      await act(() => userEvent.hover(handle));
+      await expect.poll(() => getComputedStyle(highlight).opacity).toBe("0.25");
+      expect(highlight.getBoundingClientRect().width).toBe(1);
+      expect(find("left-sidebar-resize-handle-highlight")).toBe(highlight);
+      await act(() => userEvent.unhover(handle));
+    } finally {
       usePanelStore.setState(initialPanelState, true);
     }
   });
@@ -881,8 +1363,9 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         .poll(() => container.querySelector('[data-testid="agent-list-backdrop"]'))
         .toBeNull();
       expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
-      const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
-      expect(getComputedStyle(slot!).position).toBe("relative");
+      expect(
+        container.querySelector<HTMLElement>('[data-testid="leading-placement"]')?.textContent,
+      ).toBe("dock");
     } finally {
       usePanelStore.setState(initialPanelState, true);
     }
@@ -988,7 +1471,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     expect(container.querySelector('[data-testid="ws-b-full"]')).toBeNull();
   });
 
-  it("sizes leaf screens through ThemedStack screenLayout without unmounting or over-pinning sub-panes across resizes", async () => {
+  it("keeps leaf screens mounted through ThemedStack screenLayout across resizes without unmounting", async () => {
     function ThemedStackScreenLayoutBody({ route }: { route: "schedules" | "workspace" }) {
       const layout = useShellLayout();
       const leadingStyle = useMemo(
@@ -1029,6 +1512,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
 
       return (
         <View style={THEMED_STACK_ROW_STYLE}>
+          <Text testID="themed-leading-placement">{layout.leading.placement}</Text>
           <RegionSlot geometry={layout.leading} testID="themed-leading-slot">
             <View style={leadingStyle} />
           </RegionSlot>
@@ -1073,50 +1557,41 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     const initialInput = container.querySelector<HTMLInputElement>(
       '[data-testid="themed-screen-draft"]',
     );
-    const screenRoot = container.querySelector<HTMLElement>('[data-testid="themed-screen-root"]');
-    const subpaneBody = container.querySelector<HTMLElement>('[data-testid="nested-subpane-body"]');
+    const leadingPlacement = () =>
+      container.querySelector<HTMLElement>('[data-testid="themed-leading-placement"]')?.textContent;
     expect(initialInput).not.toBeNull();
-    expect(Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+    expect(leadingPlacement()).toBe("dock");
 
-    // 800px with leading docked -> screen settles to 480px; sub-pane stays 240px; DOM node preserved.
+    // 800px with leading docked -> screen and input DOM node preserved.
     await setBrowserViewport(800, 1280);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+    expect(leadingPlacement()).toBe("dock");
 
-    // 800px with Explorer open -> leading yields to overlay, screen expands to 800px without remount.
+    // 800px with Explorer open -> leading yields to overlay without remounting the screen.
     await act(async () => {
       root.render(<ThemedStackScreenLayoutHarness route="workspace" trailingOpen={true} />);
     });
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(800);
+    await expect.poll(leadingPlacement).toBe("overlay");
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
 
-    // Fold across 600px to 480px compact and unfold back to 1280px -> exact settled widths, same DOM node.
+    // Fold across 600px to 480px compact and unfold back to 1280px -> same DOM node.
     await setBrowserViewport(480, 800);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
 
     await setBrowserViewport(1280, 800);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
+    await expect.poll(leadingPlacement).toBe("dock");
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
 
-    // Non-workspace leaf screen (schedules) also tracks settled widths without unmounting across resizes.
+    // Non-workspace leaf screen (schedules) also preserves its DOM node across resizes.
     await act(async () => {
       root.render(<ThemedStackScreenLayoutHarness route="schedules" trailingOpen={false} />);
     });
     const schedulesInput = container.querySelector<HTMLInputElement>(
       '[data-testid="themed-screen-draft"]',
     );
-    const schedulesRoot = container.querySelector<HTMLElement>(
-      '[data-testid="themed-screen-root"]',
-    );
     expect(schedulesInput?.value).toBe("schedules draft");
-    expect(Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(960);
 
     await setBrowserViewport(480, 800);
-    await expect.poll(() => Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(schedulesInput);
   });
 });

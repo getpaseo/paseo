@@ -1,29 +1,15 @@
 import { execFileSync } from "child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   getCommitFileDiff,
   listCheckoutCommits,
   getCheckoutStatus,
   getCheckoutDiff,
 } from "./checkout-git.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
-
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function makeTempDir(): string {
-  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-commits-test-")));
-  tempDirs.push(dir);
-  return dir;
-}
 
 function git(args: string[], cwd?: string): void {
   execFileSync("git", args, cwd ? { cwd } : {});
@@ -82,7 +68,7 @@ function importLinearHistory({
 }
 
 function initRepoOnMain(): { repoDir: string; tempDir: string } {
-  const tempDir = makeTempDir();
+  const tempDir = createTempDirSync("checkout-commits-test-");
   const repoDir = join(tempDir, "repo");
   mkdirSync(repoDir, { recursive: true });
   git(["init", "-b", "main"], repoDir);
@@ -164,10 +150,14 @@ describe("listCheckoutCommits", () => {
 
   it("shows recent history on the base branch", async () => {
     const { repoDir } = initRepoOnMain();
+    git(["config", "log.showRoot", "false"], repoDir);
     const { baseRef, commits } = await listCheckoutCommits({ cwd: repoDir });
     expect(baseRef).toBeNull();
     expect(commits.map((entry) => entry.subject)).toEqual(["initial"]);
     expect(commits[0]?.isOnBase).toBe(true);
+    expect(commits[0]?.files).toEqual([
+      { path: "README.md", additions: 1, deletions: 0, status: "added" },
+    ]);
   });
 
   it("keeps recent history when the saved base branch no longer exists", async () => {
@@ -500,7 +490,7 @@ it("compares tag-based worktrees in status, history and legacy diff modes", asyn
 });
 
 it("announces a usable comparison base while checked out on the base branch", async () => {
-  const cwd = makeTempDir();
+  const cwd = createTempDirSync("checkout-commits-test-");
   git(["init", "-b", "main"], cwd);
   git(["config", "user.name", "Test"], cwd);
   git(["config", "user.email", "test@example.com"], cwd);

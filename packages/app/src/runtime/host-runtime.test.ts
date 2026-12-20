@@ -21,7 +21,11 @@ import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
-import type { HostConnection, HostProfile } from "@/types/host-connection";
+import {
+  relayConnectionFromOffer,
+  type HostConnection,
+  type HostProfile,
+} from "@/types/host-connection";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -30,6 +34,7 @@ import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
   buildRoutedProbeClientConfig,
+  buildRuntimeClientConfig,
   HostRuntimeController,
   HostRuntimeStore,
   readInitialDaemonConnectionHint,
@@ -518,6 +523,10 @@ function createDeferred<T>() {
     resolve: (value: T | PromiseLike<T>) => resolve?.(value),
     reject: (reason?: unknown) => reject?.(reason),
   };
+}
+
+function carriesCredential(attempt: { password: string | undefined; invite: string | undefined }) {
+  return attempt.password !== undefined || attempt.invite !== undefined;
 }
 
 function makeConnectedProbeClient(latencyMs: number): FakeDaemonClient {
@@ -7912,5 +7921,778 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.dispose();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("threads pairing invite through connectToDaemon without persisting it to @paseo:daemon-registry", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const capturedInvites: Array<string | undefined> = [];
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          capturedInvites.push(invite);
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_invited",
+            hostname: "invited-host",
+          };
+        },
+        getClientId: async () => "cid_invite_test",
+      },
+    });
+
+    const pairing = store.beginLinkPairing();
+    const linkPromise = pairing.submit(
+      "relay://relay.paseo.sh:443/srv_invited?key=pubkey_b64&ssl=true&invite=inv_relay_secret",
+    );
+    await expect.poll(() => store.getPendingHostConfirmation()).not.toBeNull();
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    const relayResult = await linkPromise;
+    expect(relayResult.status).toBe("connected");
+
+    await store.probeAndUpsertDirectConnection({
+      endpoint: "192.168.1.20:6767",
+      invite: "inv_direct_secret",
+    });
+
+    expect(capturedInvites).toContain("inv_relay_secret");
+    expect(capturedInvites).toContain("inv_direct_secret");
+
+    const storedRegistry = await storage.getItem("@paseo:daemon-registry");
+    expect(storedRegistry).toBeTruthy();
+    expect(storedRegistry).not.toContain("inv_relay_secret");
+    expect(storedRegistry).not.toContain("inv_direct_secret");
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_invited");
+  });
+
+  interface InviteProbe {
+    invite: string | undefined;
+    password: string | undefined;
+  }
+
+  const invitedStores: HostRuntimeStore[] = [];
+  afterEach(() => {
+    for (const store of invitedStores.splice(0)) {
+      store.dispose();
+      store.syncHosts([]);
+    }
+    useSessionStore.getState().clearSession("srv_invite_probe");
+  });
+
+  /**
+   * A host that answers each probe with `refusal(attemptNumber, password)`, or accepts it when that
+   * returns null. Records what every probe carried. Disposed after the test.
+   */
+  function createInvitedProbeStore(
+    refusal: (attempt: number, password: string | undefined) => Error | null,
+  ): {
+    store: HostRuntimeStore;
+    storage: ReturnType<typeof createMemoryHostRuntimeStorage>;
+    probes: InviteProbe[];
+    connectionIds: string[];
+  } {
+    const probes: InviteProbe[] = [];
+    const connectionIds: string[] = [];
+    const storage = createMemoryHostRuntimeStorage();
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection, invite }) => {
+          probes.push({ invite, password: host.password });
+          connectionIds.push(connection.id);
+          const refused = refusal(probes.length, host.password);
+          if (refused) throw refused;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: "srv_invite_probe",
+            hostname: "tailnet-host",
+          };
+        },
+        getClientId: async () => "cid_invite_probe",
+      },
+    });
+    invitedStores.push(store);
+    return { store, storage, probes, connectionIds };
+  }
+
+  /** An invited host with a password set refuses every connection that lacks it. */
+  const refusesWithoutPassword = (_attempt: number, password: string | undefined) =>
+    password ? null : new DaemonAuthenticationError("password_required");
+
+  it("retries a refused invited direct link with a password without redeeming the invite again", async () => {
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
+    const pairing = store.beginLinkPairing();
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_conflict";
+
+    // The host redeems an invite before it checks a password, so an invite that conflicts with this
+    // device's account would fail every retry that still carries it.
+    await expect(pairing.submit(link)).rejects.toMatchObject({ reason: "password_required" });
+    await expect(pairing.submit(link, "host-password")).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    expect(probes).toEqual([
+      { invite: "paseo_inv_conflict", password: undefined },
+      { invite: undefined, password: "host-password" },
+    ]);
+  });
+
+  it("shares the refused-invite memory with an invite the Direct form already read", async () => {
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
+    const pairing = store.beginLinkPairing();
+    const target = { endpoint: "100.87.114.102:33367", useTls: false, invite: "paseo_inv_form" };
+
+    await expect(pairing.submitDirectInvite(target)).rejects.toMatchObject({
+      reason: "password_required",
+    });
+    await expect(pairing.submitDirectInvite(target, "host-password")).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    expect(probes).toEqual([
+      { invite: "paseo_inv_form", password: undefined },
+      { invite: undefined, password: "host-password" },
+    ]);
+  });
+
+  it("redeems a replacement invite typed after the host refused the first one", async () => {
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
+    const pairing = store.beginLinkPairing();
+
+    await expect(
+      pairing.submit("tcp://100.87.114.102:33367?invite=paseo_inv_first"),
+    ).rejects.toMatchObject({ reason: "password_required" });
+    await expect(
+      pairing.submit("tcp://100.87.114.102:33367?invite=paseo_inv_second", "host-password"),
+    ).resolves.toMatchObject({ status: "connected" });
+
+    expect(probes.at(-1)).toEqual({ invite: "paseo_inv_second", password: "host-password" });
+  });
+
+  it.each([
+    ["a network error", new Error("connect ETIMEDOUT")],
+    [
+      "a refusal that does not accept a password",
+      new DaemonHelloRejectedError({ reason: "invite_expired", accepts: ["invite"] }),
+    ],
+  ])("keeps the invite on the retry after %s", async (_name, failure) => {
+    // The first probe fails with `failure`. Later ones need the password.
+    const { store, probes } = createInvitedProbeStore((attempt, password) =>
+      attempt === 1 ? failure : refusesWithoutPassword(attempt, password),
+    );
+    const pairing = store.beginLinkPairing();
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_keep";
+
+    await expect(pairing.submit(link)).rejects.toBe(failure);
+    await expect(pairing.submit(link, "host-password")).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    expect(probes.at(-1)).toEqual({ invite: "paseo_inv_keep", password: "host-password" });
+  });
+
+  it("drops a refused invite from a relay link when the password is retried", async () => {
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
+    const pairing = store.beginLinkPairing();
+    const link = "relay://relay.paseo.sh:443/srv_invited?key=pubkey_b64&ssl=true&invite=inv_relay";
+
+    answerHostConfirmations(store, true);
+    await expect(pairing.submit(link)).rejects.toMatchObject({ reason: "password_required" });
+    await expect(pairing.submit(link, "host-password")).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    // Later probes are the saved host connecting in the background.
+    expect(probes.slice(0, 2)).toEqual([
+      { invite: "inv_relay", password: undefined },
+      { invite: undefined, password: "host-password" },
+    ]);
+  });
+
+  it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {
+    const { store, storage, probes, connectionIds } = createInvitedProbeStore(() => null);
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+
+    await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
+      status: "connected",
+      serverId: "srv_invite_probe",
+    });
+    await expect(store.importConnectionLink(link, "hostRoot")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_invite_probe",
+    });
+
+    expect(connectionIds).toEqual(["direct:100.87.114.102:33367", "direct:100.87.114.102:33367"]);
+    expect(probes.map((probe) => probe.invite)).toEqual(["paseo_inv_test", "paseo_inv_test"]);
+    expect(store.getHosts()[0]?.connections).toEqual([
+      expect.objectContaining({
+        type: "directTcp",
+        endpoint: "100.87.114.102:33367",
+        useTls: false,
+      }),
+    ]);
+    expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_test");
+
+    // A direct address with no invite is the Direct connection form's job, not a pairing link.
+    await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
+    expect(probes).toHaveLength(2);
+  });
+
+  it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const capturedProbes: Array<{ serverId: string; invite: string | undefined }> = [];
+    let nextProbeError: Error | null = null;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          capturedProbes.push({ serverId: host.serverId, invite });
+          if (nextProbeError) throw nextProbeError;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: "invited-deep-host",
+          };
+        },
+        getClientId: async () => "cid_open_project_invite",
+      },
+    });
+    answerHostConfirmations(store, true);
+
+    const invitedOfferUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_deep_invite" }),
+      invite: "inv_deep_offer_123",
+    });
+    await expect(store.importConnectionLink(invitedOfferUrl, "openProject")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_deep_invite",
+    });
+    expect(capturedProbes).toContainEqual({
+      serverId: "srv_deep_invite",
+      invite: "inv_deep_offer_123",
+    });
+
+    const invitedConnectUrl =
+      "https://app.paseo.sh/#connect=" +
+      encodeURIComponent(
+        "relay://relay.paseo.sh:443/srv_deep_connect?key=pk_connect&ssl=true&invite=inv_deep_connect_456",
+      );
+    await expect(store.importConnectionLink(invitedConnectUrl, "openProject")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_deep_connect",
+    });
+    expect(capturedProbes).toContainEqual({
+      serverId: "srv_deep_connect",
+      invite: "inv_deep_connect_456",
+    });
+
+    nextProbeError = new DaemonHelloRejectedError({
+      reason: "invalid_invite",
+      accepts: ["invite"],
+      message: "Invalid invite",
+    });
+    const rejectedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_deep_rejected" }),
+      invite: "inv_bad_999",
+    });
+    await expect(store.importConnectionLink(rejectedUrl, "openProject")).rejects.toThrow(
+      "Invalid invite",
+    );
+    expect(store.getHosts().some((host) => host.serverId === "srv_deep_rejected")).toBe(false);
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("omits deviceKeyStore from runtime clients for owner local IPC socket and pipe", async () => {
+    const { createMemoryDeviceKeyStore } = await import("@getpaseo/client");
+    const keyStore = createMemoryDeviceKeyStore();
+    const getDeviceKeyStore = vi.fn(() => keyStore);
+    const throwingKeyStore = vi.fn(() => {
+      throw new Error("AsyncStorage unavailable");
+    });
+    const host = makeHost({ serverId: "srv_owner_ipc", label: "Owner" });
+    const unavailableOrigin = () => {
+      throw new Error("No origin host in this test");
+    };
+    const socketConfig = buildRuntimeClientConfig({
+      host,
+      connection: { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
+      getDeviceKeyStore: throwingKeyStore,
+    });
+    const pipeConfig = buildRuntimeClientConfig({
+      host,
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-123",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-123",
+      },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
+      getDeviceKeyStore: throwingKeyStore,
+    });
+    const tcpConfig = buildRuntimeClientConfig({
+      host,
+      connection: { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
+      getDeviceKeyStore,
+    });
+
+    expect(socketConfig.deviceKeyStore).toBeUndefined();
+    expect(pipeConfig.deviceKeyStore).toBeUndefined();
+    expect(throwingKeyStore).not.toHaveBeenCalled();
+    expect(tcpConfig.deviceKeyStore).toBe(keyStore);
+    expect(getDeviceKeyStore).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits stale saved password during invite pairing and clears it after enrollment succeeds", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          password: "stale-saved-password",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    const probeAttempts: Array<{ password: string | undefined; invite: string | undefined }> = [];
+    const deps: HostRuntimeControllerDeps = {
+      createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+      connectToDaemon: async ({ host, invite }) => {
+        probeAttempts.push({ password: host.password, invite });
+        if (host.password === "stale-saved-password" && !invite) {
+          throw new DaemonHelloRejectedError({
+            reason: "incorrect_password",
+            accepts: ["invite"],
+            message: "Incorrect password",
+          });
+        }
+        return {
+          client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+          serverId: host.serverId || "srv_offer",
+          hostname: "Saved Host",
+        };
+      },
+      getClientId: async () => "cid_stale_pw_invite",
+    };
+    const store = new HostRuntimeStore({ storage, deps });
+
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_fresh_owner_device",
+    });
+    await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+      status: "connected",
+      serverId: "srv_offer",
+    });
+
+    expect(probeAttempts).toContainEqual({
+      password: undefined,
+      invite: "inv_fresh_owner_device",
+    });
+    expect(probeAttempts).not.toContainEqual({
+      password: "stale-saved-password",
+      invite: "inv_fresh_owner_device",
+    });
+
+    await waitForHostOnline(store, "srv_offer");
+    expect(store.getHosts()[0]?.password).toBeUndefined();
+    const persisted = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
+    expect(persisted[0]?.password).toBeUndefined();
+
+    // A fresh runtime booted from the saved registry connects without a password.
+    store.dispose();
+    store.syncHosts([]);
+    probeAttempts.length = 0;
+    const restarted = new HostRuntimeStore({ storage, deps });
+    restarted.boot();
+    await waitForHostOnline(restarted, "srv_offer");
+    expect(probeAttempts).not.toHaveLength(0);
+    expect(probeAttempts.filter(carriesCredential)).toEqual([]);
+
+    restarted.dispose();
+    restarted.syncHosts([]);
+  });
+
+  it("pairing a new host by invitation does not restart the probe that registration started", async () => {
+    let connectAttempts = 0;
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => {
+          connectAttempts += 1;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_new_invited",
+            hostname: "New Host",
+          };
+        },
+        getClientId: async () => "cid_new_invited",
+      },
+    });
+    answerHostConfirmations(store, true);
+    store.boot();
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_new_invited", daemonPublicKeyB64: "pk_new_invited" }),
+      invite: "inv_new_host",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+    await waitForHostOnline(store, "srv_new_invited");
+
+    // One probe redeemed the invitation and one is the registration's own first probe.
+    expect(connectAttempts).toBe(2);
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("pairing a saved host over a new relay probes each of its routes once", async () => {
+    const savedDirect: HostConnection = {
+      id: "direct:lan:6767",
+      type: "directTcp",
+      endpoint: "lan:6767",
+    };
+    const offer = makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_new_relay" });
+    const newRelay = relayConnectionFromOffer(offer);
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedDirect],
+          preferredConnectionId: savedDirect.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    type ConnectResult = Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>;
+    const attemptsByRoute = new Map<string, number>();
+    const probeDeferreds = new Map<
+      string,
+      Array<ReturnType<typeof createDeferred<ConnectResult>>>
+    >();
+    const bothProbesStarted = createDeferred<void>();
+    let paired = false;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection, invite }) => {
+          if (invite) {
+            paired = true;
+            return {
+              client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+              serverId: host.serverId || "srv_offer",
+              hostname: "Saved Host",
+            };
+          }
+          if (!paired) {
+            throw new Error("LAN unreachable before pairing");
+          }
+          attemptsByRoute.set(connection.id, (attemptsByRoute.get(connection.id) ?? 0) + 1);
+          if (attemptsByRoute.has(savedDirect.id) && attemptsByRoute.has(newRelay.id)) {
+            bothProbesStarted.resolve();
+          }
+          const deferred = createDeferred<ConnectResult>();
+          const queue = probeDeferreds.get(connection.id) ?? [];
+          queue.push(deferred);
+          probeDeferreds.set(connection.id, queue);
+          return deferred.promise;
+        },
+        getClientId: async () => "cid_saved_host_new_relay",
+      },
+    });
+    try {
+      answerHostConfirmations(store, true);
+
+      const invitedUrl = encodeOfferUrl({
+        ...offer,
+        invite: "inv_first_relay",
+      });
+      await store.beginLinkPairing().submit(invitedUrl);
+      await bothProbesStarted.promise;
+
+      for (const deferred of probeDeferreds.get(savedDirect.id) ?? []) {
+        deferred.reject(new Error("LAN unreachable"));
+      }
+      for (const deferred of probeDeferreds.get(newRelay.id) ?? []) {
+        deferred.resolve({
+          client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+          serverId: "srv_offer",
+          hostname: "Saved Host",
+        });
+      }
+      await waitForHostOnline(store, "srv_offer");
+      await store.runProbeCycleNow("srv_offer");
+
+      expect(Object.fromEntries(attemptsByRoute)).toEqual({
+        [savedDirect.id]: 1,
+        [newRelay.id]: 1,
+      });
+    } finally {
+      store.dispose();
+      store.syncHosts([]);
+    }
+  });
+
+  it("finishes pairing without waiting for the probes of the host's other routes", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    let enrolled = false;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          if (enrolled) return new Promise<never>(() => undefined);
+          if (!invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "auth_required",
+              accepts: ["invite"],
+              message: "Daemon requires authentication",
+            });
+          }
+          enrolled = true;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          };
+        },
+        getClientId: async () => "cid_pairing_not_blocked",
+      },
+    });
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "auth_required",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_slow_routes",
+    });
+    await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("tries a route again after an invitation enrolls the device that it refused", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    let enrolled = false;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          if (!enrolled && !invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "auth_required",
+              accepts: ["invite"],
+              message: "Daemon requires authentication",
+            });
+          }
+          enrolled = true;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          };
+        },
+        getClientId: async () => "cid_refused_then_invited",
+      },
+    });
+
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "auth_required",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_after_refusal",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+
+    await waitForHostOnline(store, "srv_offer");
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("ignores a late auth_required refusal from an in-flight pre-enrollment probe after invite pairing", async () => {
+    useHostRuntimeClock();
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+
+    type ConnectResult = Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>;
+    const preEnrollmentStarted = createDeferred<void>();
+    const preEnrollmentProbe = createDeferred<ConnectResult>();
+    const postEnrollmentStarted = createDeferred<void>();
+    const postEnrollmentProbe = createDeferred<ConnectResult>();
+    const retryProbeStarted = createDeferred<void>();
+    const retryProbe = createDeferred<ConnectResult>();
+
+    let enrolled = false;
+    let postEnrollmentAttempts = 0;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          if (invite) {
+            enrolled = true;
+            return {
+              client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+              serverId: host.serverId || "srv_offer",
+              hostname: "Saved Host",
+            };
+          }
+          if (!enrolled) {
+            preEnrollmentStarted.resolve();
+            return preEnrollmentProbe.promise;
+          }
+          postEnrollmentAttempts += 1;
+          if (postEnrollmentAttempts === 1) {
+            postEnrollmentStarted.resolve();
+            return postEnrollmentProbe.promise;
+          }
+          retryProbeStarted.resolve();
+          return retryProbe.promise;
+        },
+        getClientId: async () => "cid_late_refusal_race",
+      },
+    });
+    try {
+      store.boot();
+      await preEnrollmentStarted.promise;
+
+      const invitedUrl = encodeOfferUrl({
+        ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+        invite: "inv_while_probe_pending",
+      });
+      await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+
+      await postEnrollmentStarted.promise;
+
+      preEnrollmentProbe.reject(
+        new DaemonHelloRejectedError({
+          reason: "auth_required",
+          accepts: ["invite"],
+          message: "Daemon requires authentication",
+        }),
+      );
+      await preEnrollmentProbe.promise.catch(() => undefined);
+
+      // A transient failure on the first post-enrollment probe keeps activeClient null, so the
+      // next automatic probe tick only retries the route if the stale refusal was ignored.
+      postEnrollmentProbe.reject(new Error("transient network error"));
+      await postEnrollmentProbe.promise.catch(() => undefined);
+      await store.runProbeCycleNow("srv_offer");
+      expect(store.getSnapshot("srv_offer")?.helloRejection).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await retryProbeStarted.promise;
+      retryProbe.resolve({
+        client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+        serverId: "srv_offer",
+        hostname: "Saved Host",
+      });
+      await waitForHostOnline(store, "srv_offer");
+      expect(store.getSnapshot("srv_offer")?.connectionStatus).toBe("online");
+      expect(store.getSnapshot("srv_offer")?.helloRejection).toBeNull();
+    } finally {
+      store.dispose();
+      store.syncHosts([]);
+    }
   });
 });

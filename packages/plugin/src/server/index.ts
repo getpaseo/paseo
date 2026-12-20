@@ -6,6 +6,13 @@ export type {
   UsageDetail,
 } from "./usage.js";
 export type {
+  PluginAccessAuthMethod,
+  PluginAccessRequirement,
+  PluginAccessSessionCloseReason,
+  PluginAccount,
+  PluginCallOrigin,
+} from "./access.js";
+export type {
   PluginClientPresence,
   PluginHandlerContext,
   PluginPresence,
@@ -138,3 +145,18 @@ export {
   type SearchIssuesAndPrsOptions,
   type SearchResult,
 } from "../forge.js";
+
+export type {
+  CredentialType,
+  CredentialResult,
+  AuthProblem,
+  AuthStatus,
+  AuthAction,
+  AuthStep,
+  AuthContext,
+  AuthFlowContext,
+  AuthenticationSource,
+  PluginAuthentication,
+} from "./authentication.js";
+
+export { AuthenticationError } from "./authentication.js";

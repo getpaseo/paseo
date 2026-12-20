@@ -1,3 +1,4 @@
+import * as pluginAuthenticationRuntime from "@getpaseo/plugin/server/authentication";
 import { createRequire } from "node:module";
 import * as pluginSharedRuntime from "@getpaseo/plugin";
 import * as pluginProviderRuntime from "@getpaseo/plugin/server/provider";
@@ -19,6 +20,7 @@ function runtimeRequire(name: string): unknown {
   if (name === "@getpaseo/plugin/server") return pluginServerRuntime;
   if (name === "@getpaseo/plugin/server/provider") return pluginProviderRuntime;
   if (name === "@getpaseo/plugin/server/acp") return pluginAcpRuntime;
+  if (name === "@getpaseo/plugin/server/authentication") return pluginAuthenticationRuntime;
   if (name === "@getpaseo/plugin/server/usage") return pluginUsageRuntime;
   if (name === "@getpaseo/plugin/server/forge-toolkit") return pluginForgeToolkitRuntime;
   if (name === "zod") return zod;

@@ -110,8 +110,7 @@ npm dist-tags are independent pointers:
 - A stable release publishes to `latest`.
 - A Nightly publishes to `nightly`.
 - `beta` stays at the last beta it pointed to. `NPM Release` skips beta tags, and stable releases
-  no longer move it. `public-docs/updates.md` tells `beta` users to reinstall with `@latest` or
-  `@nightly`.
+  no longer move it. `public-docs/installation.md` documents the Stable and Nightly release tracks.
 
 ## Release base and source
 
@@ -386,7 +385,15 @@ which build is newest, what to delete); the workflow only moves files.
   bundle ID `sh.paseo`) with pinned marketing version `0.999.0` and build number `YYYYMMDDNN`, and
   distributes to the existing `Paseo Beta` external TestFlight group with deterministic "What to
   Test" notes (`renderTestFlightChangelog`). `packages/app/fastlane/ios_review.rb` inspects review
-  state before and after submission (`check_nightly_review` and `verify_nightly_beta_state`):
+  state before and after submission (`check_nightly_review`, `distribute_existing_nightly_build`,
+  and `verify_nightly_beta_state`):
+  - If a retry targets a build number already uploaded to App Store Connect as `PROCESSING` or
+    `VALID` (not yet submitted), `nightly-ios.yml` skips rebuilding, waits for processing (up to
+    60 minutes), and distributes that existing build to `Paseo Beta` instead of hitting
+    `ITMS-90189`. Because `retry_version` checks out the Nightly's recorded commit, builds uploaded
+    from commits predating `distribute_existing_nightly_build` still run the old preflight and
+    should recover by planning a new Nightly (or running `distribute_existing_nightly_build` from
+    `main`).
   - Builds approved immediately are recorded under `platforms.ios`.
   - Builds queued for Beta App Review are recorded under `pendingPlatforms.ios`, which counts as
     zero exposure on the website, notes, and retries until a later run backfills approval (or clears
@@ -465,7 +472,7 @@ npm run release:push
 
 - Beta tags are published GitHub prereleases like `v0.1.41-beta.1`
 - Betas publish no npm packages. `NPM Release` skips beta tags.
-- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/updates.md` and its `zh-CN` pair. Update them when a release track is added or removed.
+- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/installation.md` and its `zh-CN` pair. Update them when a release track is added or removed.
 - Betas publish desktop assets and APKs for testing without submitting mobile builds to production stores. Manual `Release iOS Beta` (`release-ios-beta.yml`) is retired, so beta tags no longer launch EAS iOS builds.
 - `release:prep:promote` + `release:ship` creates a fresh stable tag like `v0.1.41`; the final release never reuses the beta tag
 - Desktop assets now come from the Electron package at `packages/desktop`

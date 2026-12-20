@@ -7,11 +7,13 @@ import {
   type DaemonAuthFailureReason,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
-import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClientConfig, DeviceKeyStore } from "@getpaseo/client/internal/daemon-client";
 import type { HostConnection } from "@/types/host-connection";
 import { createAppFrameCodecs } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
+import { isLocalIpcConnection } from "@/utils/connection-selection";
+import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
@@ -38,6 +40,7 @@ export interface DaemonProbeClient {
 export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient> {
   createLogger: typeof createHostLogger;
   getClientId(): Promise<string>;
+  getDeviceKeyStore?: () => DeviceKeyStore;
   resolveAppVersion(): string | null;
   resolveClientIdentity?: typeof resolveAppClientIdentity;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
@@ -48,6 +51,7 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
 const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
+  getDeviceKeyStore: getAppDeviceKeyStore,
   resolveAppVersion,
   resolveClientIdentity: resolveAppClientIdentity,
   createDesktopTransportFactory: createDesktopDaemonTransportFactory,
@@ -176,18 +180,58 @@ export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailur
   return getDaemonAuthFailureReason(error);
 }
 
+interface ClientConfigOptions {
+  capabilities?: DaemonClientConfig["capabilities"];
+  trace?: DaemonClientConfig["trace"];
+  createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  password?: string;
+  invite?: string;
+}
+
+interface BaseClientConfigInput {
+  clientId: string;
+  deviceKeyStore: DeviceKeyStore | undefined;
+  appIdentity: ReturnType<typeof resolveAppClientIdentity>;
+  appVersion: string | null;
+  connection: HostConnection;
+  desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
+  serverId?: string;
+  options: ClientConfigOptions;
+}
+
+function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientConfig, "url"> {
+  const { options, connection, desktopTransportFactory } = input;
+  const usesDesktopBridge = connection.type === "directSocket" || connection.type === "directPipe";
+  return {
+    clientId: input.clientId,
+    clientType: input.appIdentity.clientType,
+    clientInfo: input.appIdentity.clientInfo,
+    appVersion: input.appVersion ?? undefined,
+    suppressSendErrors: true,
+    webSocketFactory: createAppWebSocketFactory(),
+    frameCodecs: createAppFrameCodecs(),
+    reconnect: { enabled: false },
+    password: options.password,
+    ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
+    ...(options.invite ? { invite: options.invite } : {}),
+    ...(input.serverId ? { serverId: input.serverId } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
+    createPluginClientBundleStore: options.createPluginClientBundleStore,
+    ...(usesDesktopBridge && desktopTransportFactory
+      ? { transportFactory: desktopTransportFactory }
+      : {}),
+  };
+}
+
 export async function buildClientConfig(
   connection: HostConnection,
   serverId?: string,
-  options: {
-    capabilities?: DaemonClientConfig["capabilities"];
-    trace?: DaemonClientConfig["trace"];
-    createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
-    password?: string;
-  } = {},
+  options: ClientConfigOptions = {},
   deps: Pick<
     DaemonConnectionDependencies<DaemonProbeClient>,
     | "getClientId"
+    | "getDeviceKeyStore"
     | "resolveAppVersion"
     | "resolveClientIdentity"
     | "createDesktopTransportFactory"
@@ -197,26 +241,17 @@ export async function buildClientConfig(
   if (connection.type === "routed")
     throw new Error("Routed host connections are resolved by HostRuntime");
   const clientId = await deps.getClientId();
-  const appIdentity = (deps.resolveClientIdentity ?? resolveAppClientIdentity)();
   const desktopTransportFactory = deps.createDesktopTransportFactory();
-  const base = {
+  const base = buildBaseClientConfig({
     clientId,
-    clientType: appIdentity.clientType,
-    clientInfo: appIdentity.clientInfo,
-    appVersion: deps.resolveAppVersion() ?? undefined,
-    suppressSendErrors: true,
-    webSocketFactory: createAppWebSocketFactory(),
-    frameCodecs: createAppFrameCodecs(),
-    reconnect: { enabled: false },
-    password: options.password,
-    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
-    ...(options.trace ? { trace: options.trace } : {}),
-    createPluginClientBundleStore: options.createPluginClientBundleStore,
-    ...((connection.type === "directSocket" || connection.type === "directPipe") &&
-    desktopTransportFactory
-      ? { transportFactory: desktopTransportFactory }
-      : {}),
-  };
+    deviceKeyStore: isLocalIpcConnection(connection) ? undefined : deps.getDeviceKeyStore?.(),
+    appIdentity: (deps.resolveClientIdentity ?? resolveAppClientIdentity)(),
+    appVersion: deps.resolveAppVersion(),
+    connection,
+    desktopTransportFactory,
+    serverId,
+    options,
+  });
 
   if (connection.type === "directSocket" || connection.type === "directPipe") {
     return {
@@ -336,6 +371,7 @@ interface ProbeOptions {
   serverId?: string;
   timeoutMs?: number;
   password?: string;
+  invite?: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

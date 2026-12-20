@@ -21,7 +21,10 @@ import {
   resolveWorkspaceDeckEntries,
   shouldKeepWorkspaceDeckEntryMounted,
 } from "@/screens/workspace/workspace-deck-retention";
-import { workspaceDeckRetentionLimit } from "@/constants/resource-budget";
+import {
+  resolveWorkspaceDeckSlots,
+  type WorkspaceDeckSlots,
+} from "@/screens/workspace/workspace-deck-slots";
 import { parseWorkspaceOpenIntent, type WorkspaceOpenIntent } from "@/utils/host-routes";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useWorkspaceScreenModels, type WorkspaceScreenModel } from "@/workspace/screen-model";
@@ -132,10 +135,18 @@ function HostWorkspaceRouteContent() {
     });
   }, [navigation, openValue, activeWorkspace]);
 
-  return <WorkspaceDeck activeSelection={activeWorkspace} />;
+  const [deckSlots] = useState(resolveWorkspaceDeckSlots);
+
+  return <WorkspaceDeck activeSelection={activeWorkspace} slots={deckSlots} />;
 }
 
-function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | null }) {
+function WorkspaceDeck({
+  activeSelection,
+  slots,
+}: {
+  activeSelection: WorkspaceRef | null;
+  slots: WorkspaceDeckSlots;
+}) {
   // The compiler caches render-time Date.now() without this directive.
   "use no memo";
 
@@ -156,9 +167,9 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
         currentEntries: retainedSelections,
         activeSelection,
         now: reconciliationNow,
-        maxMountedWorkspaces: workspaceDeckRetentionLimit,
+        maxMountedWorkspaces: slots.maxMountedWorkspaces,
       }),
-    [activeSelection, reconciliationNow, retainedSelections],
+    [activeSelection, reconciliationNow, retainedSelections, slots],
   );
   const renderedSelections = useMemo(
     () =>
@@ -194,12 +205,12 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
           currentEntries: current,
           activeSelection,
           now: Date.now(),
-          maxMountedWorkspaces: workspaceDeckRetentionLimit,
+          maxMountedWorkspaces: slots.maxMountedWorkspaces,
         }),
       );
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow]);
+  }, [activeSelection, nextRetainedSelections, reconciliationNow, slots]);
 
   return (
     <RenderProfile id="WorkspaceDeck">
@@ -207,7 +218,7 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
         {renderedEntries.map(({ selection: workspace, active }) => {
           return (
             <WorkspaceDeckEntry
-              key={workspace.key}
+              key={slots.deckSlotKey(workspace)}
               workspace={workspace}
               model={models.get(workspace)}
               active={active}

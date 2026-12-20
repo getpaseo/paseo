@@ -1,10 +1,10 @@
 ---
-title: 构建侧边栏视图
+title: 侧边栏视图
 description: 用你自己的 React Native 视图替换 Paseo 侧边栏的内容。
 nav: 侧边栏视图
 ---
 
-# 构建侧边栏视图 {#build-a-sidebar-view}
+# 侧边栏视图 {#sidebar-views}
 
 侧边栏视图替换 Paseo 页眉与页脚之间的内容。插件接收主题令牌、当前实体引用和导航方法，使用 React Native 绘制自己的界面。安装[侧边栏视图示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/sidebar-views)，体验项目列表、按任务分组的 Agent、嵌套 Agent 和标签文件夹。
 
@@ -122,7 +122,7 @@ await paseo.terminals.ref(terminalRef).kill();
 
 ## 在设备上保存布局选择 {#keep-layout-choices-on-the-device}
 
-定义 `scope: "device"` 的[设置文档](reference.md#settings-screens)，保存折叠文件夹或手动排序。`useSettings` 通过与主机设置相同的修订版本 API 读取和写入。设备文档属于插件安装和设置 ID，在应用重启后保留，并由该安装的客户端界面共享。它们不会同步到其他设备。需要由客户端通过 daemon 共享的数据使用 `scope: "host"`。
+定义 `scope: "device"` 的[设置文档](/docs/reference/plugins#settings-screens)，保存折叠文件夹或手动排序。`useSettings` 通过与主机设置相同的修订版本 API 读取和写入。设备文档属于插件安装和设置 ID，在应用重启后保留，并由该安装的客户端界面共享。它们不会同步到其他设备。需要由客户端通过 daemon 共享的数据使用 `scope: "host"`。
 
 ## 匹配应用的信息密度 {#match-the-apps-density}
 

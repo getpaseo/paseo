@@ -37,6 +37,475 @@ import {
 import { projectTimelineRows } from "../timeline-projection.js";
 import { AgentTimeline, type TimelineEntry } from "../timeline/index.js";
 
+describe("Codex prompt hook rejection", () => {
+  test.each([
+    { status: "blocked", entryKind: "feedback" },
+    { status: "stopped", entryKind: "stop" },
+  ])(
+    "shows a $status queued follow-up without failing accepted work in the same turn",
+    async ({ status, entryKind }) => {
+      const appServer = createFakeCodexAppServer({
+        "turn/steer": () => ({ turn: { id: "native-A" } }),
+      });
+      const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      try {
+        await session.steerActiveTurn!("Allowed follow-up", { expectedTurnId: paseoTurnId });
+        await session.steerActiveTurn!("Rejected follow-up", { expectedTurnId: paseoTurnId });
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status: "completed",
+          entries: [],
+        });
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status,
+          entries: [{ kind: entryKind, text: "Follow-up rejected" }],
+        });
+        appServer.says({ threadId: "thread-1", text: "Accepted work completed" });
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_completed" });
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "timeline",
+            item: expect.objectContaining({
+              type: "assistant_message",
+              text: "Accepted work completed",
+            }),
+          }),
+        );
+        expect(events).toContainEqual({
+          type: "timeline",
+          provider: "codex",
+          item: { type: "notification", level: "error", message: "Follow-up rejected" },
+          turnId: paseoTurnId,
+        });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    ["First reason", "", "First reason"],
+    ["", "Later reason", "Later reason"],
+    ["First reason", "Later reason", "First reason"],
+  ])(
+    "retains the first supplied rejection reason for %j then %j",
+    async (first, second, expected) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        for (const text of [first, second]) {
+          appServer.completesHook({
+            threadId: "thread-1",
+            turnId: "native-A",
+            eventName: "userPromptSubmit",
+            status: "stopped",
+            entries: [{ kind: "stop", text }],
+          });
+        }
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_failed", error: expected });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { order: "before", steps: ["reject", "accept"] },
+    { order: "after", steps: ["accept", "reject"] },
+  ] as const)(
+    "keeps an accepted input successful when rejected input arrives $order it, even without a reply",
+    async ({ steps }) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        function rejectInput(): void {
+          appServer.completesHook({
+            threadId: "thread-1",
+            turnId: "native-A",
+            eventName: "userPromptSubmit",
+            status: "blocked",
+            entries: [{ kind: "feedback", text: "Rejected follow-up" }],
+          });
+        }
+        function acceptInput(): void {
+          appServer.acceptsUserMessage({
+            threadId: "thread-1",
+            turnId: "native-A",
+            itemId: "accepted-input",
+            text: "Accepted prompt",
+          });
+        }
+        const actions = { accept: acceptInput, reject: rejectInput };
+        for (const step of steps) actions[step]();
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_completed" });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { status: "interrupted", expected: { type: "turn_canceled", reason: "interrupted" } },
+    { status: "failed", expected: { type: "turn_failed", error: "Native failure" } },
+  ] as const)(
+    "preserves native $status outcomes after a rejected prompt",
+    async ({ status, expected }) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status: "blocked",
+          entries: [{ kind: "feedback", text: "Rejected prompt" }],
+        });
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn({ status, error: { message: "Native failure" } });
+        await expect(completion).resolves.toMatchObject(expected);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { threadId: "thread-1", turnId: "older-turn" },
+    { threadId: "child-thread", turnId: "native-A" },
+  ])("does not count foreign input as accepted work: $threadId $turnId", async (input) => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      appServer.acceptsUserMessage({ ...input, itemId: "foreign-input", text: "Unrelated input" });
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [{ kind: "feedback", text: "Rejected prompt" }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await expect(completion).resolves.toMatchObject({
+        type: "turn_failed",
+        error: "Rejected prompt",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    {
+      housekeeping: "compaction",
+      setup(appServer: FakeCodexAppServer) {
+        appServer.startsCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
+        appServer.completesCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
+      },
+    },
+    {
+      housekeeping: "hook context",
+      setup(appServer: FakeCodexAppServer) {
+        appServer.addsHookContext({
+          threadId: "thread-1",
+          turnId: "native-A",
+          itemId: "hook-context",
+          text: "Housekeeping context",
+        });
+      },
+    },
+  ])("does not count pre-prompt $housekeeping as accepted task work", async ({ setup }) => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      setup(appServer);
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [{ kind: "feedback", text: "Rejected after compaction" }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await expect(completion).resolves.toMatchObject({
+        type: "turn_failed",
+        error: "Rejected after compaction",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { status: "blocked", entryKind: "feedback" },
+    { status: "stopped", entryKind: "stop" },
+  ])(
+    "fails a fully $status manager run and permits a corrected submission",
+    async ({ status, entryKind }) => {
+      const appServer = createFakeCodexAppServer();
+      const provider = createProviderWithFakeAppServer(appServer);
+      const client: AgentClient = {
+        provider: "codex",
+        capabilities: provider.capabilities,
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+        createSession: (...args) => provider.createSession(...args),
+        resumeSession: (...args) => provider.resumeSession(...args),
+      };
+      const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
+      const agent = await manager.resumeAgentFromPersistence(
+        { provider: "codex", sessionId: "thread-1" },
+        createConfig({ cwd: process.cwd() }),
+      );
+      try {
+        const run = manager.runAgent(agent.id, "Disallowed prompt", {
+          clientMessageId: "blocked-prompt",
+        });
+        const failure = expect(run).rejects.toThrow("Remove the disallowed text and retry.");
+        await appServer.waitForTurnStart();
+        appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status,
+          entries: [{ kind: entryKind, text: "Remove the disallowed text and retry." }],
+        });
+        appServer.completeTurn();
+        await failure;
+
+        expect(await manager.getTimeline(agent.id)).toEqual([
+          {
+            type: "user_message",
+            text: "Disallowed prompt",
+            messageId: "blocked-prompt",
+            clientMessageId: "blocked-prompt",
+          },
+          {
+            type: "notification",
+            level: "error",
+            message: "Remove the disallowed text and retry.",
+          },
+          {
+            type: "assistant_message",
+            text: "[System Error] Remove the disallowed text and retry.",
+          },
+        ]);
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+        expect(manager.getAgent(agent.id)?.lastError).toBe("Remove the disallowed text and retry.");
+
+        const retry = manager.runAgent(agent.id, "Corrected prompt", {
+          clientMessageId: "corrected-prompt",
+        });
+        await appServer.waitForTurnStart(2);
+        appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+        appServer.says({ threadId: "thread-1", text: "Accepted" });
+        appServer.completeTurn();
+        await expect(retry).resolves.toMatchObject({ finalText: "Accepted", canceled: false });
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+        appServer.assertNoErrors();
+      } finally {
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
+
+  test("a late child hook does not keep an idle runtime alive", async () => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+      appServer.completesHook({
+        threadId: "child-thread",
+        turnId: "child-turn",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [],
+      });
+      const warning = waitForNextEvent(
+        session,
+        "timeline",
+        ({ item }) => item.type === "notification" && item.message === "After child hook",
+      );
+      appServer.warns({ threadId: "thread-1", message: "After child hook" });
+      await warning;
+      expect(await session.canStopRuntime!()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { status: "blocked", kind: "feedback" },
+    { status: "stopped", kind: "stop" },
+  ])("shows $status feedback and accepts the next turn", async ({ status, kind }) => {
+    const appServer = createFakeCodexAppServer();
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status,
+        entries: [{ kind, text: "Remove the disallowed text and retry." }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+
+      expect(events).toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "notification",
+            level: "error",
+            message: "Remove the disallowed text and retry.",
+          },
+          turnId: paseoTurnId,
+        },
+        {
+          type: "turn_failed",
+          provider: "codex",
+          error: "Remove the disallowed text and retry.",
+          turnId: paseoTurnId,
+        },
+      ]);
+
+      events.length = 0;
+      const replacement = await session.startTurn("Allowed replacement prompt");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+      appServer.says({ threadId: "thread-1", text: "Accepted" });
+      const replacementCompletion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await replacementCompletion;
+
+      expect(events.filter((event) => event.type.startsWith("turn_"))).toEqual([
+        { type: "turn_started", provider: "codex", turnId: replacement.turnId },
+        { type: "turn_completed", provider: "codex", usage: undefined, turnId: replacement.turnId },
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { eventName: "preToolUse", status: "blocked", turnId: "native-A", threadId: "thread-1" },
+    {
+      eventName: "userPromptSubmit",
+      status: "completed",
+      turnId: "native-A",
+      threadId: "thread-1",
+    },
+    { eventName: "userPromptSubmit", status: "failed", turnId: "native-A", threadId: "thread-1" },
+    {
+      eventName: "userPromptSubmit",
+      status: "blocked",
+      turnId: "older-turn",
+      threadId: "thread-1",
+    },
+    { eventName: "userPromptSubmit", status: "blocked", turnId: null, threadId: "thread-1" },
+    {
+      eventName: "userPromptSubmit",
+      status: "blocked",
+      turnId: "native-A",
+      threadId: "child-thread",
+    },
+  ])(
+    "does not fail the foreground turn for an unrelated hook: $eventName $status $turnId $threadId",
+    async ({ eventName, status, turnId, threadId }) => {
+      const appServer = createFakeCodexAppServer();
+      const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      try {
+        appServer.completesHook({
+          threadId,
+          turnId,
+          eventName,
+          status,
+          entries: [{ kind: "feedback", text: "Unrelated feedback" }],
+        });
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await completion;
+        expect(events).toEqual([
+          { type: "turn_completed", provider: "codex", turnId: paseoTurnId, usage: undefined },
+        ]);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("provides an actionable failure when the blocking hook has no feedback", async () => {
+    const appServer = createFakeCodexAppServer();
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+      expect(events).toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "notification",
+            level: "error",
+            message: "Prompt rejected by a UserPromptSubmit hook.",
+          },
+          turnId: paseoTurnId,
+        },
+        {
+          type: "turn_failed",
+          provider: "codex",
+          error: "Prompt rejected by a UserPromptSubmit hook.",
+          turnId: paseoTurnId,
+        },
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+});
+
 describe("mapCodexPlanUpdateToTodo", () => {
   test("preserves checklist progress without creating a plan card", () => {
     expect(
@@ -97,6 +566,7 @@ import {
   fakeCodexThreadHistory,
   type FakeCodexAppServer,
   waitForNextEvent,
+  waitForNextTurnCompletion,
   waitForNextPermission,
   waitForNextTimelineItem,
   waitForProviderSubagent,
@@ -196,11 +666,11 @@ function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
-    customProvider?: { id: string; label: string; extends: string };
+    providerInstance?: { id: string; label: string; extends: string | null };
   },
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
-    customProvider: options?.customProvider,
+    providerInstance: options?.providerInstance,
     appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
   });
   const internals = castInternals<{
@@ -545,7 +1015,149 @@ describe("Codex denied command and file-change approvals", () => {
   });
 });
 
+const legacyInterrupt = {
+  "turn/interrupt": (params: unknown) =>
+    (params as { turnId: string }).turnId
+      ? {}
+      : {
+          __jsonRpcError: {
+            code: -32600,
+            message: "no active turn to interrupt",
+          },
+        },
+};
+
+async function interruptBeforeIdentification(
+  session: CodexAppServerAgentSession,
+  appServer: ReturnType<typeof createFakeCodexAppServer>,
+) {
+  const requests = (method: string) =>
+    appServer.requests().filter((request) => request.method === method);
+  let settled = false;
+  const interrupt = session.interrupt().finally(() => {
+    settled = true;
+  });
+  void interrupt.catch(() => undefined);
+  await appServer.waitForInterruptRejection();
+  expect(settled).toBe(false);
+  appServer.startsTurn({ threadId: "thread-1", turnId: "native-late" });
+  await expect
+    .poll(() => requests("turn/interrupt").map((request) => request.params))
+    .toEqual([
+      { threadId: "thread-1", turnId: "" },
+      { threadId: "thread-1", turnId: "native-late" },
+    ]);
+  appServer.completeTurn({ status: "interrupted" });
+  await interrupt;
+}
+
 describe("Codex active-turn steering admission", () => {
+  test("steers a foreground prompt accepted into an already running autonomous turn", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/start": () => ({ turn: { id: "native-goal" } }),
+      "turn/steer": () => ({ turnId: "native-goal" }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      { provider: "codex", sessionId: "thread-1" },
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      await session.connect();
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-goal" });
+      await started;
+
+      const { turnId } = await session.startTurn("FIRST");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(session.steerActiveTurn("SECOND", { expectedTurnId: turnId })).resolves.toEqual({
+        status: "accepted",
+      });
+      expect(await appServer.waitForRequest("turn/steer")).toMatchObject({
+        threadId: "thread-1",
+        expectedTurnId: "native-goal",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("uses the accepted native id after the notification wait expires", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/start": () => ({ turn: { id: "native-accepted" } }),
+      "turn/steer": () => ({ turnId: "native-accepted" }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const { turnId } = await session.startTurn("FIRST");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const steer = session.steerActiveTurn("SECOND", {
+        expectedTurnId: turnId,
+      });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(appServer.requests().some(({ method }) => method === "turn/steer")).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(steer).resolves.toEqual({ status: "accepted" });
+      expect(await appServer.waitForRequest("turn/steer")).toMatchObject({
+        threadId: "thread-1",
+        expectedTurnId: "native-accepted",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("times out a steer without losing late identification for Stop or later turns", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/start": () => ({ turn: { id: "" } }),
+      "turn/steer": () => ({ turnId: "native-next" }),
+      ...legacyInterrupt,
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const first = await session.startTurn("FIRST");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const refused = session.steerActiveTurn("TOO EARLY", {
+        expectedTurnId: first.turnId,
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(refused).resolves.toEqual({ status: "unavailable" });
+      expect(appServer.requests().filter(({ method }) => method === "turn/steer")).toEqual([]);
+      vi.useRealTimers();
+
+      await interruptBeforeIdentification(session, appServer);
+      const second = await session.startTurn("NEXT");
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-next" });
+      await started;
+      await expect(
+        session.steerActiveTurn("STALE", { expectedTurnId: first.turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        session.steerActiveTurn("FOLLOW UP", { expectedTurnId: second.turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      appServer.assertNoErrors();
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
   test("steers an accepted turn whose native id arrives after startTurn returns", async () => {
     const appServer = createFakeCodexAppServer({
       "turn/steer": () => ({ turn: { id: "native-A" } }),
@@ -1833,6 +2445,29 @@ describe("Codex app-server provider", () => {
       env: { WRAPPED_CODEX_VERSION: "codex-cli " + version },
     });
     await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
+  });
+
+  test("reads the wrapped Codex version without the environment the instance unsets", async () => {
+    vi.stubEnv("AMBIENT_CODEX_VERSION", "codex-cli 0.114.0");
+    try {
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        command: {
+          mode: "replace",
+          argv: [
+            process.execPath,
+            "-e",
+            "if (process.argv[1] === '--version') console.log(process.env.AMBIENT_CODEX_VERSION ?? 'codex-cli 0.128.0')",
+            "--",
+          ],
+        },
+        unsetEnv: ["AMBIENT_CODEX_VERSION"],
+      });
+      await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(
+        "auto-review",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("getAvailableModes includes auto-review when the Codex version supports it", async () => {
@@ -4803,6 +5438,77 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("a derived codex profile discovers repo skills through the registry's WorkspaceGitService", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "codex-derived-skills-"));
+    const repoRoot = path.join(tempDir, "repo");
+    const cwd = path.join(repoRoot, "packages", "app");
+    const skillDir = path.join(repoRoot, ".codex", "skills", "derived-shipper");
+    const fakeAppServerPath = path.join(tempDir, "fake-codex-app-server.cjs");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: derived-shipper\ndescription: Ship from a derived profile.\n---\n",
+    );
+    // Codex's own skills/list fails, so the client falls back to filesystem discovery.
+    writeFileSync(
+      fakeAppServerPath,
+      `
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.128.0");
+  process.exit(0);
+}
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString();
+  for (;;) {
+    const newlineIndex = buffer.indexOf("\\n");
+    if (newlineIndex === -1) break;
+    const line = buffer.slice(0, newlineIndex).trim();
+    buffer = buffer.slice(newlineIndex + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    const reply =
+      message.method === "skills/list"
+        ? { id: message.id, error: { message: "skills unavailable" } }
+        : { id: message.id, result: message.method === "model/list" || message.method === "collaborationMode/list" ? { data: [] } : {} };
+    process.stdout.write(JSON.stringify(reply) + "\\n");
+  }
+});
+`,
+    );
+
+    try {
+      const registry = buildProviderRegistry(createTestLogger(), {
+        workspaceGitService: { resolveRepoRoot: async () => repoRoot },
+        providerOverrides: {
+          "codex-work": {
+            extends: "codex",
+            label: "Codex Work",
+            command: [process.execPath, fakeAppServerPath],
+            env: { CODEX_HOME: path.join(tempDir, "codex-home") },
+          },
+        },
+      });
+      const session = await registry["codex-work"]
+        .createClient(createTestLogger())
+        .createSession(createConfig({ cwd, provider: "codex-work" }));
+
+      try {
+        await expect(session.listCommands!()).resolves.toContainEqual({
+          name: "derived-shipper",
+          description: "Ship from a derived profile.",
+          argumentHint: "",
+          kind: "skill",
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   const logger = createTestLogger();
 
   test("extracts context window usage from snake_case token payloads", () => {
@@ -7164,18 +7870,7 @@ describe("Codex app-server provider", () => {
   });
 
   test("does not treat no active turn to interrupt during startup as idle", async () => {
-    const interruptedTurns: unknown[] = [];
-    const appServer = createFakeCodexAppServer({
-      "turn/interrupt": (params) => {
-        interruptedTurns.push(params);
-        const turnId = (params as { turnId?: string }).turnId;
-        if (turnId === "") {
-          // Older Codex before turn/started landed on its listener.
-          return { __jsonRpcError: { code: -32600, message: "no active turn to interrupt" } };
-        }
-        return {};
-      },
-    });
+    const appServer = createFakeCodexAppServer(legacyInterrupt);
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
       null,
@@ -7190,22 +7885,7 @@ describe("Codex app-server provider", () => {
       const resultPromise = session.run("Start working.");
       await appServer.waitForTurnStart();
 
-      let interruptSettled = false;
-      const interruptPromise = session.interrupt().finally(() => {
-        interruptSettled = true;
-      });
-      await appServer.waitForRequest("turn/interrupt");
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-      expect(interruptSettled).toBe(false);
-
-      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
-      await expect.poll(() => interruptedTurns.length, { timeout: 1_000 }).toBe(2);
-      expect(interruptedTurns).toEqual([
-        { threadId: "thread-1", turnId: "" },
-        { threadId: "thread-1", turnId: "turn-identified-late" },
-      ]);
-      appServer.completeTurn({ status: "interrupted" });
-      await interruptPromise;
+      await interruptBeforeIdentification(session, appServer);
       await resultPromise;
       expect(events).toContainEqual(expect.objectContaining({ type: "turn_canceled" }));
       appServer.assertNoErrors();
@@ -10431,7 +11111,7 @@ describe("Codex importable sessions", () => {
       runtimeSettings: {
         env: { OPENAI_BASE_URL: "https://llm.example.test/v1", OPENAI_API_KEY: "test-key" },
       },
-      customProvider: { id: "my-codex", label: "My Codex", extends: "codex" },
+      providerInstance: { id: "my-codex", label: "My Codex", extends: "codex" },
     });
 
     const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });
@@ -10460,7 +11140,7 @@ describe("Codex importable sessions", () => {
         runtimeSettings: {
           env: { OPENAI_BASE_URL: "https://llm.example.test/v1", OPENAI_API_KEY: "test-key" },
         },
-        customProvider: { id: providerId, label: "Custom Codex", extends: "codex" },
+        providerInstance: { id: providerId, label: "Custom Codex", extends: "codex" },
       });
 
       const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });

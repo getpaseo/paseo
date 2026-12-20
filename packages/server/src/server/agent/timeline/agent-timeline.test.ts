@@ -44,6 +44,38 @@ describe.each(
     },
   ]),
 )("AgentTimeline over a $name backend", ({ create, createTimeline }) => {
+  it("checks delivery after a queued retirement and before committing the next row", async () => {
+    const timeline = createTimeline();
+    const scope = root("ordered");
+    await timeline.create(scope);
+    await append(timeline, scope.agentId, { type: "user_message", messageId: "u", text: "prompt" });
+    const intent = await timeline.beginRewind(scope, "u");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    const steps: string[] = [];
+    const retirement = timeline.completeRewind(scope, intent.id, {
+      publish: () => {
+        steps.push("retire");
+      },
+    });
+    const write = timeline.ingest(
+      scope,
+      { item: { type: "notification", level: "info", message: "ready" } },
+      {
+        delivery: () => {
+          steps.push("check");
+          return () => {
+            steps.push("record");
+          };
+        },
+        publish: () => {
+          steps.push("publish");
+        },
+      },
+    );
+    await Promise.all([retirement, write]);
+    expect(steps).toEqual(["retire", "check", "record", "publish"]);
+  });
+
   it("lets a read observe writes called before it without awaiting them", async () => {
     const timeline = createTimeline();
     void timeline.create(root("a"), { epoch: "e" });

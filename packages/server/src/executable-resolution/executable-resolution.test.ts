@@ -296,6 +296,46 @@ describe("findExecutable", () => {
       }
     });
 
+    test("respects PATH order when the working directory is listed later", async () => {
+      const first = makeTempDir();
+      const cwd = makeTempDir();
+      const previousCwd = process.cwd();
+      const preferred = writeExecutable(
+        path.join(first, "ordered.cmd"),
+        "@echo off\r\nexit /b 0\r\n",
+      );
+      writeExecutable(path.join(cwd, "ordered.cmd"), "@echo off\r\nexit /b 0\r\n");
+      process.chdir(cwd);
+      try {
+        const env = {
+          ...process.env,
+          PATH: [first, cwd, first].join(path.delimiter),
+          PATHEXT: ".CMD",
+        };
+        expectWindowsPathsEqual(await findExecutable("ordered", { env, probe: false }), preferred);
+        expectWindowsPathsEqual(await findExecutable("ordered", { env }), preferred);
+      } finally {
+        process.chdir(previousCwd);
+      }
+    });
+
+    test("keeps PATHEXT order within the first matching PATH directory", async () => {
+      const first = makeTempDir();
+      const second = makeTempDir();
+      const exe = writeExecutable(path.join(first, "ordered.exe"), "");
+      const cmd = writeExecutable(path.join(first, "ordered.cmd"), "");
+      writeExecutable(path.join(second, "ordered.cmd"), "");
+      const PATH = [first, second].join(path.delimiter);
+      expectWindowsPathsEqual(
+        await findExecutable("ordered", { env: { PATH, PATHEXT: ".CMD;.EXE" }, probe: false }),
+        cmd,
+      );
+      expectWindowsPathsEqual(
+        await findExecutable("ordered", { env: { PATH, PATHEXT: ".EXE;.CMD" }, probe: false }),
+        exe,
+      );
+    });
+
     test("ignores commands in the current working directory when not explicitly on PATH", async () => {
       const repoDir = makeTempDir();
       const emptyPathDir = makeTempDir();
@@ -385,6 +425,39 @@ describe("findExecutable", () => {
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
     }
+  });
+
+  test("searches fallbackDirs only after PATH misses and keys cache by fallbackDirs", async () => {
+    const emptyPathDir = makeTempDir();
+    const primaryPathDir = makeTempDir();
+    const fallbackDir = makeTempDir();
+    const cmdName = "paseo-fallback-cmd";
+    const fallbackBin = writeExecutable(
+      path.join(fallbackDir, process.platform === "win32" ? `${cmdName}.cmd` : cmdName),
+      process.platform === "win32" ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+    );
+
+    await expect(
+      findExecutable(cmdName, { env: { PATH: emptyPathDir }, probe: false }),
+    ).resolves.toBeNull();
+
+    const resolvedFallback = await findExecutable(cmdName, {
+      env: { PATH: emptyPathDir },
+      fallbackDirs: [fallbackDir],
+      probe: false,
+    });
+    expect(resolvedFallback?.toLowerCase()).toBe(fallbackBin.toLowerCase());
+
+    const pathBin = writeExecutable(
+      path.join(primaryPathDir, process.platform === "win32" ? `${cmdName}.cmd` : cmdName),
+      process.platform === "win32" ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+    );
+    const resolvedPrimary = await findExecutable(cmdName, {
+      env: { PATH: primaryPathDir },
+      fallbackDirs: [fallbackDir],
+      probe: false,
+    });
+    expect(resolvedPrimary?.toLowerCase()).toBe(pathBin.toLowerCase());
   });
 });
 

@@ -41,8 +41,8 @@ import {
   evaluateStringExpression,
   isJsonObject,
   type ExpressionContext,
-  type StepEvalState,
 } from "./expression.js";
+import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition } from "./machine.js";
 
@@ -246,50 +246,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
   };
 
-  const buildExpressionContext = (
-    workflow: WorkflowIR,
-    run: WorkflowRunSnapshot,
-    executionId: string | null,
-  ): ExpressionContext => {
-    const stepMap: Record<string, StepEvalState> = {};
-    for (const attempt of run.attempts) {
-      const prev = stepMap[attempt.stepId];
-      const attemptsCount = Math.max(prev?.attempts ?? 0, attempt.attempt);
-      if (attempt.status === "completed") {
-        stepMap[attempt.stepId] = {
-          outcome: attempt.outcome ?? null,
-          outputs: attempt.output ?? null,
-          attempts: attemptsCount,
-        };
-      } else if (prev === undefined) {
-        stepMap[attempt.stepId] = {
-          outcome: null,
-          outputs: null,
-          attempts: attemptsCount,
-        };
-      } else {
-        stepMap[attempt.stepId] = {
-          ...prev,
-          attempts: attemptsCount,
-        };
-      }
-    }
-
-    return {
-      event: run.event?.payload ?? null,
-      prompt: run.event?.prompt ?? "",
-      inputs: run.inputs,
-      subject: {
-        key: run.subjectKey ?? null,
-        data: run.subjectData,
-      },
-      steps: stepMap,
-      gate: run.lastGate ?? { choice: null, note: null, actor: null },
-      values: workflow.values ?? {},
-      executionId,
-    };
-  };
-
   const evaluateExprMap = (
     record: Readonly<Record<string, ExprNode>> | undefined,
     ctx: ExpressionContext,
@@ -329,7 +285,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (latest === undefined) {
       throw new Error(`run "${runId}" not found`);
     }
-    const ctx = buildExpressionContext(workflow, latest, latest.id);
+    const ctx = buildExpressionContext(workflow, latest);
     const terminalOutputs =
       outputsExpr === undefined ? undefined : evaluateExprMap(outputsExpr, ctx);
 
@@ -342,7 +298,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     });
 
     if (terminalStatus === "done" && workflow.publish !== undefined) {
-      const pubCtx = buildExpressionContext(workflow, terminalRun, terminalRun.id);
+      const pubCtx = buildExpressionContext(workflow, terminalRun);
       const outputKey = evaluateStringExpression(workflow.publish.key, pubCtx);
       const rawPayload =
         "kind" in workflow.publish.payload
@@ -436,7 +392,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: AgentStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const prompt = evaluateStringExpression(step.prompt, ctx);
     const title = step.title === undefined ? undefined : evaluateStringExpression(step.title, ctx);
     const stepEnv = evaluateStringMap(step.env, ctx);
@@ -564,7 +520,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: false };
     }
 
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const evaluatedInput = evaluateExprMap(step.input, ctx);
 
     const inputCheck = validateAgainstSchema(stepSpec.inputSchema, evaluatedInput, "input");
@@ -663,7 +619,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: WaitWorkflowStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const outputKey = evaluateStringExpression(step.outputKey, ctx);
 
     // 1. Race-free cache hit check before registering any wait.
@@ -721,7 +677,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: GateStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const title = evaluateStringExpression(step.title, ctx);
     const summary =
       step.summary === undefined ? undefined : evaluateStringExpression(step.summary, ctx);
@@ -768,7 +724,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (step.durationMs !== undefined) {
       wakeAt = new Date(now.getTime() + step.durationMs);
     } else if (step.until !== undefined) {
-      const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+      const ctx = buildExpressionContext(workflow, run, attempt);
       const iso = evaluateStringExpression(step.until, ctx);
       const parsed = new Date(iso);
       if (Number.isNaN(parsed.getTime())) {
@@ -872,9 +828,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
         if (
           step.when !== undefined &&
-          !isTruthyJson(
-            evaluateExpression(step.when, buildExpressionContext(workflow, run, run.id)),
-          )
+          !isTruthyJson(evaluateExpression(step.when, buildExpressionContext(workflow, run)))
         ) {
           const skippedAttempt = await store.beginStepAttempt({
             runId: run.id,
@@ -1218,6 +1172,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     async start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot> {
       return startInternal(input);
+    },
+
+    async advance(runId: string): Promise<WorkflowRunSnapshot | undefined> {
+      const run = await store.loadRun(runId);
+      if (run === undefined || run.status !== "running") {
+        return run;
+      }
+      return advanceRun(runId);
     },
 
     async ingest(event: NormalizedIntegrationEvent): Promise<IngestResult> {

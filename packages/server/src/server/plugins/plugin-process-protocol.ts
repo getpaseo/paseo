@@ -1,5 +1,11 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import {
+  DaemonPermissionSchema,
+  type DaemonPermission,
+} from "@getpaseo/protocol/daemon-permissions";
 import type {
+  PluginAccount,
+  PluginCallOrigin,
   PluginHookAgent,
   PluginNotificationSendResult,
   TunnelEvent,
@@ -12,6 +18,13 @@ import type {
 } from "@getpaseo/plugin/server";
 import { PLUGIN_FORGE_SERVICE_METHODS } from "@getpaseo/plugin/server";
 import { UsageScopeSchema, type UsageScope } from "@getpaseo/plugin/server/usage";
+import {
+  WORKER_INSTANCE_OPERATIONS,
+  WorkerInstanceRequestSchema,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceRequest,
+} from "../agent/provider-instances/worker.js";
+import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import type {
   ProviderCatalogOptions,
   ProviderCatalogRefreshMode,
@@ -32,14 +45,59 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { ForgeProviderDescriptorSchema } from "./forge-validation.js";
+import {
+  AuthSourceSchema,
+  AuthenticationLinkSchema,
+  type AuthSource,
+} from "@getpaseo/protocol/messages";
 
-export interface PluginProviderMetadata {
+/** Internal default permission for plugin RPCs and subscriptions that omit `permissions`. */
+export const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
+
+/** Normalizes a contract's optional `permissions` declaration into a non-empty deduplicated list. */
+export function normalizeContractPermissions(
+  permissions: DaemonPermission | readonly DaemonPermission[] | undefined,
+): DaemonPermission[] {
+  if (permissions === undefined) return [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
+  const list = typeof permissions === "string" ? [permissions] : [...new Set(permissions)];
+  return list.length > 0 ? list : [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
+}
+
+/** Serializes a handler registry's declared permissions using the single default policy. */
+export function buildContractPermissionsCatalog(
+  entries: Iterable<
+    readonly [
+      string,
+      { contract: { permissions?: DaemonPermission | readonly DaemonPermission[] } },
+    ]
+  >,
+): Record<string, DaemonPermission[]> {
+  const catalog: Record<string, DaemonPermission[]> = {};
+  for (const [name, { contract }] of entries) {
+    catalog[name] = normalizeContractPermissions(contract.permissions);
+  }
+  return catalog;
+}
+
+/** Builds a method-to-permissions map from a plugin's `ready` payload using the single default policy. */
+export function buildContractPermissionsMap(
+  names: readonly string[],
+  declared: Record<string, DaemonPermission[]> | undefined,
+): ReadonlyMap<string, readonly DaemonPermission[]> {
+  const map = new Map<string, readonly DaemonPermission[]>();
+  for (const name of names) {
+    map.set(name, normalizeContractPermissions(declared?.[name]));
+  }
+  return map;
+}
+
+interface PluginProviderMetadataBase {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
+  authentication?: { sourceId: string; credentialType?: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   installation?: PluginProviderInstallationMetadata;
-  command?: readonly [string, ...string[]];
   launchWrap?: boolean;
   id: string;
   label: string;
@@ -47,6 +105,15 @@ export interface PluginProviderMetadata {
   iconPath?: string;
   docsUrl?: string;
 }
+
+type PluginProviderCommand = readonly [string, ...string[]];
+
+/** Instance hooks travel with the command their arguments are added to, as in `ProviderRegistration`. */
+export type PluginProviderMetadata = PluginProviderMetadataBase &
+  (
+    | { command?: PluginProviderCommand; instance?: undefined }
+    | { command: PluginProviderCommand; instance: WorkerInstanceMetadata }
+  );
 
 export interface PluginProviderInstallationMetadata {
   installUrl?: string;
@@ -70,6 +137,10 @@ export interface PluginUsageSourceMetadata {
 export interface PluginWorktreeManagerCapabilities {
   hasRemove: boolean;
   hasRestore: boolean;
+}
+
+export interface PluginAuthenticationSourceMetadata extends Omit<AuthSource, "status"> {
+  credentialBindingKey?: string;
 }
 
 export interface PluginTunnelProviderMetadata {
@@ -150,10 +221,26 @@ export type PluginProcessRequest =
   | { type: "tool.cancel"; requestId: string }
   | { type: "tools.detach"; agentId: string }
   | {
+      type: "auth.call";
+      requestId: string;
+      sourceId: string;
+      operation: "status" | "authenticate" | "acquire" | "disconnect" | "revoke";
+      input: unknown;
+    }
+  | { type: "auth.cancel"; requestId: string }
+  | { type: "auth.response"; requestId: string; output?: unknown; error?: string }
+  | { type: "auth.changed"; sourceId: string }
+  | {
       type: "provider.status";
       requestId: string;
       providerId: string;
       request: ProviderStatusRequest;
+    }
+  | {
+      type: "provider.instance";
+      requestId: string;
+      providerId: string;
+      request: WorkerInstanceRequest;
     }
   | {
       type: "provider.installation.inspect" | "provider.installation.update";
@@ -182,7 +269,14 @@ export type PluginProcessRequest =
       providerId: string;
       options: ProviderCatalogOptions;
     }
-  | { type: "hook"; requestId: string; name: string; input: unknown }
+  | {
+      type: "hook";
+      requestId: string;
+      name: string;
+      input: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
   | { type: "hook.cancel"; requestId: string }
   | { type: "worktree.create"; requestId: string; request: unknown }
   | { type: "worktree.remove"; requestId: string; request: unknown }
@@ -194,13 +288,24 @@ export type PluginProcessRequest =
   | { type: "tunnel.close"; exposureId: string }
   | { type: "usage.fetch"; requestId: string; sourceId: string; input: unknown }
   | { type: "usage.discover"; requestId: string; sourceId: string; scope: UsageScope }
-  | { type: "invoke"; requestId: string; method: string; input: unknown }
+  | {
+      type: "invoke";
+      requestId: string;
+      method: string;
+      input: unknown;
+      callScopeId?: string;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
   | {
       type: "subscribe";
       requestId: string;
       subscriptionId: string;
       method: string;
       input: unknown;
+      callScopeId?: string;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
     }
   | { type: "unsubscribe"; subscriptionId: string }
   | {
@@ -227,10 +332,17 @@ export type PluginProcessRequest =
     }
   | { type: "shutdown" }
   | { type: "presence.result"; requestId: string; presence: PluginPresence }
-  | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
-  | { type: "paseo_close" };
+  | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean; callScopeId?: string }
+  | { type: "paseo_close"; callScopeId?: string };
 
 export type PluginProcessMessage =
+  | {
+      type: "auth.request";
+      requestId: string;
+      operation: "acquire" | "publish" | "input" | "commit" | "saved" | "changed";
+      input: unknown;
+    }
+  | { type: "auth.abort"; requestId: string }
   | { type: "settings.changed"; settingsId: string }
   | { type: "hooks.changed"; hooks: string[] }
   | {
@@ -245,8 +357,11 @@ export type PluginProcessMessage =
       type: "ready";
       methods: string[];
       subscriptions?: string[];
+      methodPermissions?: Record<string, DaemonPermission[]>;
+      subscriptionPermissions?: Record<string, DaemonPermission[]>;
       providers: PluginProviderMetadata[];
       usageSources?: PluginUsageSourceMetadata[];
+      authenticationSources?: PluginAuthenticationSourceMetadata[];
       hooks?: string[];
       worktreeManager?: PluginWorktreeManagerCapabilities | null;
       tunnelProviders?: PluginTunnelProviderMetadata[];
@@ -279,8 +394,29 @@ export type PluginProcessMessage =
   | { type: "provider.closed"; connectionId: string; error?: string }
   | { type: "notification.send"; requestId: string; input: unknown }
   | { type: "presence.request"; requestId: string }
-  | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
-  | { type: "paseo_close" };
+  | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean; callScopeId?: string }
+  | { type: "paseo_close"; callScopeId?: string };
+
+const pluginAccountSchema = z
+  .object({
+    id: z.string().min(1),
+    service: z.boolean(),
+    label: z.string(),
+    permissions: z.array(DaemonPermissionSchema),
+    metadata: z.record(z.string(), z.custom<JsonValue>()),
+  })
+  .strict();
+
+const pluginCallOriginSchema = z
+  .object({
+    sessionId: z.string().optional(),
+    agentId: z.string().optional(),
+    scheduleId: z.string().optional(),
+    transport: z.enum(["local_ipc", "direct", "relay", "hub", "plugin"]).optional(),
+  })
+  .strict();
+
+const permissionsByMethodSchema = z.record(z.string(), z.array(DaemonPermissionSchema));
 
 const hooksSchema = z.array(z.string());
 const worktreeManagerCapabilitiesSchema = z
@@ -299,31 +435,56 @@ const tunnelProviderMetadataSchema = z
   })
   .strict();
 
-const providerMetadataSchema = z
-  .object({
-    id: z.string().min(1),
-    label: z.string().min(1),
-    description: z.string().optional(),
-    iconPath: z.string().optional(),
-    docsUrl: z.string().optional(),
-    requiresConfiguration: z.boolean().optional(),
-    catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
-    hasCatalogCacheKey: z.boolean().optional(),
-    hasStatus: z.boolean().optional(),
-    installation: z
-      .object({
-        installUrl: z.string().optional(),
-        updateUrl: z.string().optional(),
-        hasInspect: z.boolean(),
-        hasCheckForUpdates: z.boolean(),
-        hasUpdate: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
-    command: z.tuple([z.string().min(1)], z.string()).optional(),
-    launchWrap: z.boolean().optional(),
-  })
-  .strict();
+const pluginAuthenticationSourceMetadataSchema = AuthSourceSchema.omit({ status: true }).extend({
+  credentialBindingKey: z.string().min(1).optional(),
+});
+
+const providerMetadataFields = {
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+  iconPath: z.string().optional(),
+  docsUrl: z.string().optional(),
+  requiresConfiguration: z.boolean().optional(),
+  catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
+  authentication: AuthenticationLinkSchema.optional(),
+  hasCatalogCacheKey: z.boolean().optional(),
+  hasStatus: z.boolean().optional(),
+  installation: z
+    .object({
+      installUrl: z.string().optional(),
+      updateUrl: z.string().optional(),
+      hasInspect: z.boolean(),
+      hasCheckForUpdates: z.boolean(),
+      hasUpdate: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
+  launchWrap: z.boolean().optional(),
+};
+const providerCommandSchema = z.tuple([z.string().min(1)], z.string());
+// Instance hooks arrive with the command their arguments are added to.
+const providerMetadataSchema = z.union([
+  z
+    .object({
+      ...providerMetadataFields,
+      command: providerCommandSchema,
+      instance: z
+        .object({
+          fields: z.array(ProviderConfigFieldSchema).optional(),
+          operations: z.array(z.enum(WORKER_INSTANCE_OPERATIONS)),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerMetadataFields,
+      command: providerCommandSchema.optional(),
+      instance: z.undefined().optional(),
+    })
+    .strict(),
+]);
 const usageSourceMetadataSchema = z
   .object({
     id: z.string().min(1),
@@ -379,6 +540,7 @@ const presenceSchema = z
 const frameFields = {
   data: z.union([z.string(), z.instanceof(Uint8Array)]),
   isBinary: z.boolean(),
+  callScopeId: z.string().min(1).optional(),
 };
 
 export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.discriminatedUnion(
@@ -406,6 +568,25 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       .strict(),
     z.object({ type: z.literal("tool.cancel"), requestId: z.string() }).strict(),
     z.object({ type: z.literal("tools.detach"), agentId: z.string() }).strict(),
+    z
+      .object({
+        type: z.literal("auth.call"),
+        requestId: z.string(),
+        sourceId: z.string(),
+        operation: z.enum(["status", "authenticate", "acquire", "disconnect", "revoke"]),
+        input: z.unknown(),
+      })
+      .strict(),
+    z.object({ type: z.literal("auth.cancel"), requestId: z.string() }).strict(),
+    z
+      .object({
+        type: z.literal("auth.response"),
+        requestId: z.string(),
+        output: z.unknown().optional(),
+        error: z.string().optional(),
+      })
+      .strict(),
+    z.object({ type: z.literal("auth.changed"), sourceId: z.string() }).strict(),
     z
       .object({
         type: z.literal("provider.status"),
@@ -448,6 +629,14 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       .strict(),
     z
       .object({
+        type: z.literal("provider.instance"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        request: WorkerInstanceRequestSchema,
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("provider.catalog_key"),
         requestId: z.string().min(1),
         providerId: z.string().min(1),
@@ -476,6 +665,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         requestId: z.string(),
         name: z.string(),
         input: z.unknown(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z.object({ type: z.literal("hook.cancel"), requestId: z.string() }).strict(),
@@ -526,6 +717,9 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         requestId: z.string().min(1),
         method: z.string().min(1),
         input: z.unknown(),
+        callScopeId: z.string().min(1).optional(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z
@@ -535,6 +729,9 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         subscriptionId: z.string().min(1),
         method: z.string().min(1),
         input: z.unknown(),
+        callScopeId: z.string().min(1).optional(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z.object({ type: z.literal("unsubscribe"), subscriptionId: z.string().min(1) }).strict(),
@@ -597,13 +794,24 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       })
       .strict(),
     z.object({ type: z.literal("paseo_frame"), ...frameFields }).strict(),
-    z.object({ type: z.literal("paseo_close") }).strict(),
+    z
+      .object({ type: z.literal("paseo_close"), callScopeId: z.string().min(1).optional() })
+      .strict(),
   ],
 );
 
 export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.discriminatedUnion(
   "type",
   [
+    z
+      .object({
+        type: z.literal("auth.request"),
+        requestId: z.string(),
+        operation: z.enum(["acquire", "publish", "input", "commit", "saved", "changed"]),
+        input: z.unknown(),
+      })
+      .strict(),
+    z.object({ type: z.literal("auth.abort"), requestId: z.string() }).strict(),
     z.object({ type: z.literal("settings.changed"), settingsId: z.string() }).strict(),
     z.object({ type: z.literal("hooks.changed"), hooks: hooksSchema }).strict(),
     z
@@ -623,8 +831,11 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         type: z.literal("ready"),
         methods: z.array(z.string()),
         subscriptions: z.array(z.string()).optional(),
+        methodPermissions: permissionsByMethodSchema.optional(),
+        subscriptionPermissions: permissionsByMethodSchema.optional(),
         providers: z.array(providerMetadataSchema),
         usageSources: z.array(usageSourceMetadataSchema).optional(),
+        authenticationSources: z.array(pluginAuthenticationSourceMetadataSchema).optional(),
         hooks: hooksSchema.optional(),
         worktreeManager: worktreeManagerCapabilitiesSchema.nullable().optional(),
         tunnelProviders: z.array(tunnelProviderMetadataSchema).optional(),
@@ -733,6 +944,8 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
       .strict(),
     z.object({ type: z.literal("presence.request"), requestId: z.string().min(1) }).strict(),
     z.object({ type: z.literal("paseo_frame"), ...frameFields }).strict(),
-    z.object({ type: z.literal("paseo_close") }).strict(),
+    z
+      .object({ type: z.literal("paseo_close"), callScopeId: z.string().min(1).optional() })
+      .strict(),
   ],
 );
