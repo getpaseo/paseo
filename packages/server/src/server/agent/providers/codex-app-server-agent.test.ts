@@ -9201,6 +9201,56 @@ process.stdin.on("data", (chunk) => {
     }
   });
 
+  test("explains how to fork when the image limit blocks a pending compaction", async () => {
+    const { appServer, session, events, terminalEvent } = await startCompactionTurnTest();
+    const message =
+      '400 Bad Request: {"message":"Exceeded maximum number of images (50) allowed in the request."}';
+    try {
+      appServer.startsCompaction({ threadId: "thread-1", itemId: "compact-1" });
+      appServer.completeTurn({
+        status: "failed",
+        error: { message, codexErrorInfo: "badRequest" },
+      });
+
+      expect(await terminalEvent).toMatchObject({
+        type: "turn_failed",
+        error: message,
+        code: "badRequest",
+        diagnostic: expect.stringMatching(
+          /did not confirm compaction.*50 images.*Fork chat from here/s,
+        ),
+      });
+      expect(
+        events.map((event) => (event.type === "timeline" ? event.item.status : event.type)),
+      ).toEqual(["loading", "completed", "turn_failed"]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("uses the reported image limit for a regular failure after confirmed compaction", async () => {
+    const { appServer, session, terminalEvent } = await startCompactionTurnTest();
+    const message = "Exceeded maximum number of images (20) allowed in the request.";
+    const compaction = { threadId: "thread-1", itemId: "compact-1" };
+    try {
+      appServer.startsCompaction(compaction);
+      appServer.completesCompaction(compaction);
+      appServer.completeTurn({ status: "failed", error: { message } });
+
+      expect(await terminalEvent).toMatchObject({
+        type: "turn_failed",
+        error: message,
+        diagnostic: expect.stringMatching(
+          /^The limit of 20 images.*tool screenshots.*Fork chat from here/,
+        ),
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test.each([
     { info: { httpConnectionFailed: { httpStatusCode: 503 } }, code: "httpConnectionFailed" },
     { info: "serverOverloaded", code: "serverOverloaded" },
@@ -9220,6 +9270,7 @@ process.stdin.on("data", (chunk) => {
         const event = await terminalEvent;
 
         expect(event).toMatchObject({ type: "turn_failed", error: "Request failed." });
+        expect(event).not.toHaveProperty("diagnostic");
         expect((event as Extract<AgentStreamEvent, { type: "turn_failed" }>).code).toBe(code);
         appServer.assertNoErrors();
       } finally {
