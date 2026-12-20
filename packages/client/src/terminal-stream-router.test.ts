@@ -193,6 +193,16 @@ test("suppression survives releasing one of two listeners sharing a slot", () =>
   expect(b).toEqual([]);
 
   releaseA();
+
+  // Suppression is per-slot: a valid replay on slot 2 in between must not
+  // clear slot 1's flag (only slot 2's listener receives it), and slot 1's
+  // rejected data/end that follow must still be dropped for B.
+  const slot2: TerminalStreamEvent[] = [];
+  router.attach("subscription-c", "term-2", 2, (event) => slot2.push(event));
+  sendReplay(router, 2, JSON.stringify(SANE_REPLAY));
+  expectRecoveredReplay(slot2);
+  expect(b).toEqual([]);
+
   router.handleFrame({
     opcode: TerminalStreamOpcode.ReplayData,
     slot: 1,
