@@ -171,3 +171,12 @@ export async function toggleDiagramSourceAndVerifyControls(page: Page): Promise<
   await viewport.getByRole("button", { name: "Reset view" }).click();
   await expect(viewport.getByRole("button", { name: "Reset view" })).toBeDisabled();
 }
+
+export async function diagramLabelLines(page: Page, label: string): Promise<number> {
+  const { svg } = renderedDiagram(page);
+  return svg.getByText(label, { exact: true }).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
+  });
+}
