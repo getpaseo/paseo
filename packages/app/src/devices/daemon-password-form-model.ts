@@ -43,8 +43,16 @@ export interface PasswordRemoval {
   forget(): Promise<unknown>;
 }
 
+/** `incomplete`: the password is gone from the host and a later step failed. */
+export type DisableAccessControlOutcome =
+  | { status: "done" }
+  | { status: "busy" }
+  | { status: "incomplete"; error: unknown };
+
 /** Removes the password and disables access control as one change. */
-export type DisableAccessControl = (password: PasswordRemoval) => Promise<"done" | "busy">;
+export type DisableAccessControl = (
+  password: PasswordRemoval,
+) => Promise<DisableAccessControlOutcome>;
 
 /** What the password form is open to do. */
 export type DaemonPasswordOperation =

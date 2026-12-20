@@ -2225,6 +2225,7 @@ export const ar: TranslationResources = {
       sharedTitle: "الوصول المشترك",
       enableLabel: "تفعيل التحكم في الوصول",
       enableHint: "الحسابات المدعوة فقط يمكنها الاتصال",
+      enableHintPassword: "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال",
       enableEnvHint: "يتحكم فيه PASEO_PASSWORD",
       relayUpgradeLabel: "روابط الترحيل القديمة لا تزال تتصل بدون دعوة.",
       relayUpgradeAction: "طلب الدعوات عبر الترحيل",

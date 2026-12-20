@@ -2223,6 +2223,7 @@ export const en = {
       sharedTitle: "Shared access",
       enableLabel: "Enable access control",
       enableHint: "Only invited accounts can connect",
+      enableHintPassword: "Invited accounts and anyone with the password can connect",
       enableEnvHint: "Controlled by PASEO_PASSWORD",
       relayUpgradeLabel: "Old relay links still connect without an invite.",
       relayUpgradeAction: "Require invites over relay",

@@ -2265,6 +2265,8 @@ export const fr: TranslationResources = {
       sharedTitle: "Accès partagé",
       enableLabel: "Activer le contrôle d'accès",
       enableHint: "Seuls les comptes invités peuvent se connecter",
+      enableHintPassword:
+        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
       enableEnvHint: "Contrôlé par PASEO_PASSWORD",
       relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
       relayUpgradeAction: "Exiger une invitation via le relais",

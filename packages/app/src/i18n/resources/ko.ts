@@ -2220,6 +2220,7 @@ export const ko: TranslationResources = {
       sharedTitle: "공유 액세스",
       enableLabel: "액세스 제어 켜기",
       enableHint: "초대받은 계정만 연결할 수 있습니다",
+      enableHintPassword: "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다",
       enableEnvHint: "PASEO_PASSWORD로 제어됩니다",
       relayUpgradeLabel: "이전 릴레이 링크는 아직 초대 없이 연결됩니다.",
       relayUpgradeAction: "릴레이 연결에 초대 요구",

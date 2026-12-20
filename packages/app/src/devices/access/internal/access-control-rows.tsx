@@ -5,15 +5,24 @@ import { SettingsAction, SettingsSwitch } from "@/components/settings";
 // Each row is its own component, not one fragment, so the card around them can divide them.
 
 /** The change is confirmed by a surface the caller owns, so this only asks to open it. */
+function enableHintKey(input: { managedByEnv: boolean; passwordConfigured: boolean }) {
+  if (input.managedByEnv) return "devices.access.enableEnvHint";
+  return input.passwordConfigured
+    ? "devices.access.enableHintPassword"
+    : "devices.access.enableHint";
+}
+
 export function AccessControlSwitchRow({
   enabled,
   managedByEnv,
+  passwordConfigured,
   onRequestEnable,
   onRequestDisable,
 }: {
   enabled: boolean;
   /** `PASEO_PASSWORD` holds access control on. */
   managedByEnv: boolean;
+  passwordConfigured: boolean;
   onRequestEnable: () => void;
   onRequestDisable: () => void;
 }) {
@@ -28,7 +37,7 @@ export function AccessControlSwitchRow({
   return (
     <SettingsSwitch
       label={t("devices.access.enableLabel")}
-      hint={t(managedByEnv ? "devices.access.enableEnvHint" : "devices.access.enableHint")}
+      hint={t(enableHintKey({ managedByEnv, passwordConfigured }))}
       value={enabled}
       onValueChange={handleToggle}
       disabled={managedByEnv}

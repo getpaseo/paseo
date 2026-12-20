@@ -2245,6 +2245,7 @@ export const ru: TranslationResources = {
       sharedTitle: "Общий доступ",
       enableLabel: "Включить управление доступом",
       enableHint: "Подключаться могут только приглашённые аккаунты",
+      enableHintPassword: "Подключиться могут приглашённые аккаунты и все, кто знает пароль",
       enableEnvHint: "Управляется переменной PASEO_PASSWORD",
       relayUpgradeLabel: "Старые ссылки через relay всё ещё подключаются без приглашения.",
       relayUpgradeAction: "Требовать приглашение через relay",

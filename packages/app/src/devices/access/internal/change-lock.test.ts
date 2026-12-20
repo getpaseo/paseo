@@ -117,13 +117,14 @@ describe("removePasswordAndDisable", () => {
     await disableStarted.promise;
     expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
     disabling.resolve();
-    expect(await running).toBe("done");
+    expect(await running).toEqual({ status: "done" });
     expect(sent).toEqual(["remove password", "disable", "forget password"]);
   });
 
-  it("forgets a removed password when disabling fails", async () => {
+  it("reports an incomplete change, and forgets the removed password, when disabling fails", async () => {
     const sent: string[] = [];
-    const failed = removePasswordAndDisable(
+    const denied = new Error("Permission denied");
+    const outcome = await removePasswordAndDisable(
       createChangeLock(),
       {
         remove: async () => {},
@@ -132,11 +133,26 @@ describe("removePasswordAndDisable", () => {
         },
       },
       async () => {
-        throw new Error("Permission denied");
+        throw denied;
       },
     );
-    await expect(failed).rejects.toThrow("Permission denied");
+    expect(outcome).toEqual({ status: "incomplete", error: denied });
     expect(sent).toEqual(["forget password"]);
+  });
+
+  it("reports an incomplete change when the removed password cannot be forgotten", async () => {
+    const unsaved = new Error("Storage is full");
+    const outcome = await removePasswordAndDisable(
+      createChangeLock(),
+      {
+        remove: async () => {},
+        forget: async () => {
+          throw unsaved;
+        },
+      },
+      async () => {},
+    );
+    expect(outcome).toEqual({ status: "incomplete", error: unsaved });
   });
 
   it("changes nothing else when the password is not removed", async () => {

@@ -123,6 +123,7 @@ function useAccessControl(input: {
       key="access-control"
       enabled={owner.mode === "owner_protected"}
       managedByEnv={serverInfo?.passwordManagedByEnv === true}
+      passwordConfigured={passwordConfigured}
       onRequestEnable={requestEnable}
       onRequestDisable={requestDisable}
     />,

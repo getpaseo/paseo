@@ -2188,6 +2188,7 @@ export const zhCN: TranslationResources = {
       sharedTitle: "共享访问",
       enableLabel: "开启访问控制",
       enableHint: "只有受邀账户可以连接",
+      enableHintPassword: "受邀账号和知道密码的人都可以连接",
       enableEnvHint: "由 PASEO_PASSWORD 控制",
       relayUpgradeLabel: "旧的中继链接仍可在没有邀请的情况下连接。",
       relayUpgradeAction: "中继连接需要邀请",

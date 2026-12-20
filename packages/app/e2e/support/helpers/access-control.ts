@@ -17,10 +17,19 @@ export async function requireInvitesOverRelay(page: Page): Promise<void> {
   await expect(upgrade).toHaveCount(0);
 }
 
-/** The browser is on its account card, so no list of live sessions repeats it. */
-export async function expectNoSecondListing(page: Page): Promise<void> {
+/** The browser is on its account card, and no list of live sessions repeats it. */
+export async function expectThisDeviceListedOnce(page: Page): Promise<void> {
+  const account = page.getByTestId("devices-your-account-card");
+  await expect(account.getByText("This device", { exact: true })).toHaveCount(1);
   await expect(page.getByTestId("devices-connected-clients-card")).toHaveCount(0);
   await expect(page.getByTestId("devices-other-connections-card")).toHaveCount(0);
+}
+
+/** With a password set, the switch names it as a way in besides an invite. */
+export async function expectPasswordNamedAsWayIn(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-access-control-row")).toContainText(
+    "Invited accounts and anyone with the password can connect",
+  );
 }
 
 interface ServerInfoFrame {

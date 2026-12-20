@@ -273,10 +273,8 @@ export function DaemonPasswordFormContent({
         return;
       }
       let disconnectedSessionCount = 0;
-      let removedFromHost = false;
       const changeOnHost = async () => {
         ({ disconnectedSessionCount } = await client.setDaemonPassword(payload));
-        removedFromHost = payload.password === null;
       };
       // Saving it reconnects the host and retires `client`, so it is the last step.
       const saveOnThisDevice = () => syncProfilePasswordIfNeeded(payload.password);
@@ -284,14 +282,21 @@ export function DaemonPasswordFormContent({
         if (operation.mode !== "disableAccessControl") {
           await changeOnHost();
           await saveOnThisDevice();
-        } else if (
-          (await operation.disableAccessControl({
+        } else {
+          const outcome = await operation.disableAccessControl({
             remove: changeOnHost,
             forget: saveOnThisDevice,
-          })) === "busy"
-        ) {
-          model.finishSubmitError({ message: t("devices.access.changeError") });
-          return;
+          });
+          if (outcome.status === "busy") {
+            model.finishSubmitError({ message: t("devices.access.changeError") });
+            return;
+          }
+          if (outcome.status === "incomplete") {
+            // Forgetting the password reconnects, which drops this form, so say it outside.
+            toast.error(extractRpcError(outcome.error, t("errors.unableToSave")).message);
+            onCompleted();
+            return;
+          }
         }
         model.finishSubmitSuccess();
         toast.show(formatSuccessToast(action, disconnectedSessionCount, t), {
@@ -299,14 +304,7 @@ export function DaemonPasswordFormContent({
         });
         onCompleted();
       } catch (error) {
-        const failure = extractRpcError(error, t("errors.unableToSave"));
-        if (operation.mode === "disableAccessControl" && removedFromHost) {
-          // Forgetting the password reconnects, which drops this form, so say it outside.
-          toast.error(failure.message);
-          onCompleted();
-          return;
-        }
-        model.finishSubmitError(failure);
+        model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
       }
     },
     [client, model, onCompleted, operation, syncProfilePasswordIfNeeded, t, toast],

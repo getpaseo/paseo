@@ -2216,6 +2216,7 @@ export const ja: TranslationResources = {
       sharedTitle: "共有アクセス",
       enableLabel: "アクセス制御を有効にする",
       enableHint: "招待されたアカウントだけが接続できます",
+      enableHintPassword: "招待されたアカウントとパスワードを知っている人が接続できます",
       enableEnvHint: "PASEO_PASSWORD で管理されています",
       relayUpgradeLabel: "古いリレーリンクは今も招待なしで接続できます。",
       relayUpgradeAction: "リレー経由は招待を必須にする",
