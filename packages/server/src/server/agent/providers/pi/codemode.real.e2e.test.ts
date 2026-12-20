@@ -19,6 +19,7 @@ import type { ToolHosts } from "../../host-operations/index.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
 import { startPiPaseoToolBridge, type PiPaseoToolBridge } from "./host-tools.js";
+import { resolveDefaultPiBinaryCommand } from "./runtime.js";
 import { loadPiExtensionBridge } from "./test-utils/extension-bridge.js";
 
 interface PiCodemodeExecuteModule {
@@ -62,7 +63,7 @@ interface PiCodemodeExecuteModule {
 }
 
 async function resolvePiCodingAgentPackageRoot(): Promise<string | null> {
-  const piCommand = process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
+  const piCommand = resolveDefaultPiBinaryCommand();
   let resolvedBin: string | null;
   if (path.isAbsolute(piCommand)) {
     resolvedBin = existsSync(piCommand) ? piCommand : null;

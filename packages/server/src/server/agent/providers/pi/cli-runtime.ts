@@ -11,6 +11,7 @@ import {
 } from "../jsonl-rpc-process.js";
 import {
   buildPiLaunch,
+  resolveDefaultPiBinaryCommand,
   type PiRuntime,
   type PiRuntimeLaunch,
   type PiRuntimeSession,
@@ -26,9 +27,6 @@ import type {
   PiSessionStats,
 } from "./rpc-types.js";
 
-const DEFAULT_PI_COMMAND: [string, ...string[]] = [
-  process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi",
-];
 const DEFAULT_COMMANDS_RPC_NAME = "get_commands";
 
 export interface PiCliRuntimeOptions {
@@ -46,7 +44,7 @@ export class PiCliRuntime implements PiRuntime {
   private readonly spawnProcess?: (launch: PiRuntimeLaunch) => ChildProcessWithoutNullStreams;
 
   constructor(private readonly options: PiCliRuntimeOptions) {
-    this.command = options.command ?? DEFAULT_PI_COMMAND;
+    this.command = options.command ?? [resolveDefaultPiBinaryCommand()];
     this.commandsRpcName = options.commandsRpcName ?? DEFAULT_COMMANDS_RPC_NAME;
     this.spawnProcess = options.spawnProcess;
   }

@@ -107,7 +107,12 @@ import {
   readPiImportSessionConfig,
 } from "./session-descriptor.js";
 import { modelDisplayLabel } from "../model-label.js";
-import type { PiRuntime, PiRuntimeSession, PiStartSessionInput } from "./runtime.js";
+import {
+  resolveDefaultPiBinaryCommand,
+  type PiRuntime,
+  type PiRuntimeSession,
+  type PiStartSessionInput,
+} from "./runtime.js";
 import type {
   PiAgentSessionEvent,
   PiAgentMessage,
@@ -143,7 +148,6 @@ import {
 const PI_PROVIDER = "pi";
 const PI_PROJECT_TRUST_ARGS = ["--approve"];
 const DEFAULT_PI_THINKING_LEVEL: PiThinkingLevel = "medium";
-const PI_BINARY_COMMAND = process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
 const PASEO_PI_TREE_EXTENSION_COMMAND = "paseo_tree";
 const PASEO_PI_CAPTURE_EXTENSION_COMMAND = "paseo_capture_entries";
 const PASEO_PI_REWIND_ENTRY_TYPE = "paseo_rewind";
@@ -1272,7 +1276,7 @@ function createRuntime(
   return new PiCliRuntime({
     logger,
     runtimeSettings,
-    command: [PI_BINARY_COMMAND],
+    command: [resolveDefaultPiBinaryCommand()],
     commandsRpcName: "get_commands",
     requestTimeoutMs,
   });
@@ -2917,7 +2921,7 @@ export class PiRpcAgentClient implements AgentClient {
     const lookup = options.lookupLatestRelease ?? lookupLatestPiRelease;
     this.installation = createCliInstallation({
       name: "Pi",
-      defaultBinary: PI_BINARY_COMMAND,
+      defaultBinary: resolveDefaultPiBinaryCommand(),
       runtimeSettings: options.runtimeSettings,
       installUrl: PI_INSTALL_URL,
       updateUrl: PI_INSTALL_URL,
@@ -3455,7 +3459,7 @@ export class PiRpcAgentClient implements AgentClient {
   private async resolvePiLaunch(): Promise<ResolvedProviderLaunch> {
     return resolveProviderLaunch({
       commandConfig: this.runtimeSettings?.command,
-      defaultBinary: PI_BINARY_COMMAND,
+      defaultBinary: resolveDefaultPiBinaryCommand(),
     });
   }
 }
