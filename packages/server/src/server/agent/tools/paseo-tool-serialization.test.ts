@@ -63,29 +63,4 @@ test("serializes outputSchema to draft-2020-12 JSON Schema when present and unde
     },
     required: ["profiles"],
   });
-
-  const discriminated = serializePaseoToolOutputSchema(
-    createTool(
-      z.discriminatedUnion("ok", [
-        z.object({ ok: z.literal(true), value: z.string() }),
-        z.object({ ok: z.literal(false), error: z.object({ code: z.string() }) }),
-      ]),
-    ),
-  );
-
-  expect(discriminated).toMatchObject({
-    $schema: "https://json-schema.org/draft/2020-12/schema",
-    oneOf: [
-      {
-        type: "object",
-        properties: { ok: { const: true }, value: { type: "string" } },
-        required: ["ok", "value"],
-      },
-      {
-        type: "object",
-        properties: { ok: { const: false }, error: { type: "object" } },
-        required: ["ok", "error"],
-      },
-    ],
-  });
 });

@@ -8,11 +8,6 @@ import { z } from "zod";
 import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
-import { BrowserToolsBroker } from "../../../browser-tools/broker.js";
-import {
-  createTestAgentClient,
-  createTestAgentClients,
-} from "../../../test-utils/fake-agent-client.js";
 import { AgentManager } from "../../agent-manager.js";
 import { AgentStorage } from "../../agent-storage.js";
 import type { ToolHosts } from "../../host-operations/index.js";
@@ -555,7 +550,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     );
   });
 
-  test("omits structuredContent when bridge returns isError: true and ignores unrelated image tools", async () => {
+  test("omits structuredContent when bridge returns isError: true and preserves image blocks on unrelated tools", async () => {
     const bridge = await startPiPaseoToolBridge({
       catalog: createCatalog([
         createTool({
@@ -595,9 +590,6 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
       type: "object",
       properties: { workspaceId: { type: "string" } },
     });
-    expect(otherImageTool.outputSchema).not.toMatchObject({
-      properties: { image: expect.anything() },
-    });
 
     const archiveResult = await archiveTool.execute("call-err", {});
     expect(archiveResult).toEqual({
@@ -608,10 +600,13 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     expect(archiveResult).not.toHaveProperty("structuredContent");
 
     const otherImageResult = await otherImageTool.execute("call-other", {});
+    expect(otherImageResult.content).toEqual([
+      { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    ]);
     expect(otherImageResult.structuredContent).toEqual({ ok: true });
   });
 
-  test("forwards real list_profiles, list_hosts, and browser_* outputSchemas and preserves direct text + structuredContent", async () => {
+  test("forwards real list_profiles and list_hosts outputSchemas and preserves direct text + structuredContent", async () => {
     const logger = createTestLogger();
     const stateDir = createTempDirSync("paseo-pi-host-tools-catalog-");
     const parsedConfig = MutableDaemonConfigSchema.parse({
@@ -636,231 +631,69 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
         throw new Error("Unused");
       },
     };
-    const clients = {
-      ...createTestAgentClients(),
-      pi: createTestAgentClient("pi"),
-    };
     const agentStorage = new AgentStorage(path.join(stateDir, "agents"), logger);
-    const agentManager = new AgentManager({ clients, registry: agentStorage, logger });
-    const broker = new BrowserToolsBroker({});
-    const unregisterHost = broker.registerClient({
-      id: "browser-client-1",
-      hostKind: "desktop",
-      label: "Local Desktop",
-      supportedCommands: ["list_tabs", "screenshot"],
-      sendBrowserAutomationRequest(request) {
-        if (request.command.command === "screenshot") {
-          broker.receiveResponse({
-            type: "browser.automation.execute.response",
-            payload: {
-              requestId: request.requestId,
-              ok: true,
-              result: {
-                command: "screenshot",
-                browserId: "11111111-1111-4111-8111-111111111111",
-                mimeType: "image/png",
-                dataBase64: "iVBORw0KGgo=",
-                width: 800,
-                height: 600,
-              },
-            },
-          });
-          return;
-        }
-        broker.receiveResponse({
-          type: "browser.automation.execute.response",
-          payload: {
-            requestId: request.requestId,
-            ok: true,
-            result: {
-              command: "list_tabs",
-              tabs: [
-                {
-                  browserId: "11111111-1111-4111-8111-111111111111",
-                  url: "https://example.com",
-                  title: "Example",
-                  isActive: true,
-                  isLoading: false,
-                },
-              ],
-            },
-          },
-        });
+    const catalog = createPaseoToolCatalog({
+      agentManager: new AgentManager({ logger }),
+      agentStorage,
+      providerSnapshotManager: new ProviderSnapshotManager({ logger }),
+      projectConfigStore: createTestProjectConfigStore(),
+      daemonConfigStore: { get: () => parsedConfig },
+      hosts: () => hosts,
+      toolsConfig: {
+        enabled: true,
+        groups: {
+          orchestration: true,
+          schedules: true,
+          changeRequests: true,
+          browser: false,
+        },
       },
+      logger,
     });
-    const caller = await agentManager.createAgent({ provider: "pi", cwd: stateDir }, undefined, {
-      workspaceId: "wks_1",
+
+    const bridge = await startPiPaseoToolBridge({ catalog, logger });
+    expect(bridge).not.toBeNull();
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const listProfilesTool = ext.registeredTools.find((tool) => tool.name === "list_profiles")!;
+    const listHostsTool = ext.registeredTools.find((tool) => tool.name === "list_hosts")!;
+
+    expect(listProfilesTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: { profiles: { type: "array" } },
+      required: ["profiles"],
     });
-    try {
-      const catalog = createPaseoToolCatalog({
-        agentManager,
-        agentStorage,
-        providerSnapshotManager: new ProviderSnapshotManager({ logger }),
-        projectConfigStore: createTestProjectConfigStore(),
-        daemonConfigStore: { get: () => parsedConfig },
-        hosts: () => hosts,
-        browserToolsBroker: broker,
-        browserToolsEnabled: true,
-        callerAgentId: caller.id,
-        toolsConfig: {
-          enabled: true,
-          groups: {
-            orchestration: true,
-            schedules: true,
-            changeRequests: true,
-            browser: true,
-          },
+    expect(listHostsTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        self: { type: "object" },
+        hosts: { type: "array" },
+      },
+      required: ["self", "hosts"],
+    });
+
+    const directProfiles = await listProfilesTool.execute("direct-profiles", {});
+    expect(directProfiles.isError).not.toBe(true);
+    expect(directProfiles.content[0]?.text).toContain("profiles_count=1");
+    expect(directProfiles.structuredContent).toEqual({
+      profiles: [
+        {
+          id: "prof-1",
+          name: "Fast Reviewer",
+          provider: "pi",
+          model: "openrouter/test",
+          notes: "Fast review profile",
         },
-        logger,
-      });
+      ],
+    });
 
-      const bridge = await startPiPaseoToolBridge({ catalog, logger });
-      expect(bridge).not.toBeNull();
-      bridges.push(bridge!);
-
-      const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
-      const listProfilesTool = ext.registeredTools.find((tool) => tool.name === "list_profiles")!;
-      const listHostsTool = ext.registeredTools.find((tool) => tool.name === "list_hosts")!;
-      const listBrowserHosts = ext.registeredTools.find(
-        (tool) => tool.name === "browser_list_hosts",
-      )!;
-      const listTabs = ext.registeredTools.find((tool) => tool.name === "browser_list_tabs")!;
-      const screenshot = ext.registeredTools.find((tool) => tool.name === "browser_screenshot")!;
-
-      expect(listProfilesTool.outputSchema).toMatchObject({
-        type: "object",
-        properties: { profiles: { type: "array" } },
-        required: ["profiles"],
-      });
-      expect(listHostsTool.outputSchema).toMatchObject({
-        type: "object",
-        properties: {
-          self: { type: "object" },
-          hosts: { type: "array" },
-        },
-        required: ["self", "hosts"],
-      });
-      expect(listBrowserHosts.outputSchema).toMatchObject({
-        type: "object",
-        properties: { browserHosts: { type: "array" } },
-      });
-      expect(listTabs.outputSchema).toMatchObject({
-        oneOf: [
-          {
-            type: "object",
-            properties: {
-              ok: { type: "boolean", const: true },
-              result: { type: "object", properties: { tabs: { type: "array" } } },
-              context: { type: "object" },
-            },
-            required: ["ok", "result", "context"],
-          },
-          {
-            type: "object",
-            properties: {
-              ok: { type: "boolean", const: false },
-              error: { type: "object" },
-              context: { type: "object" },
-            },
-            required: ["ok", "error", "context"],
-          },
-        ],
-      });
-      expect(screenshot.outputSchema).toMatchObject({
-        oneOf: [
-          {
-            type: "object",
-            properties: {
-              ok: { type: "boolean", const: true },
-              context: { type: "object" },
-              image: {
-                type: "object",
-                properties: {
-                  type: { const: "image" },
-                  data: { type: "string" },
-                  mimeType: { type: "string" },
-                },
-              },
-            },
-            required: ["ok", "result", "context"],
-          },
-          {
-            type: "object",
-            properties: {
-              ok: { type: "boolean", const: false },
-              error: { type: "object" },
-              context: { type: "object" },
-            },
-            required: ["ok", "error", "context"],
-          },
-        ],
-      });
-      const screenshotBranches = screenshot.outputSchema.oneOf as Array<{
-        properties?: Record<string, unknown>;
-      }>;
-      expect(screenshotBranches[1]?.properties).not.toHaveProperty("image");
-
-      const directProfiles = await listProfilesTool.execute("direct-profiles", {});
-      expect(directProfiles.isError).not.toBe(true);
-      expect(directProfiles.content[0]?.text).toContain("profiles_count=1");
-      expect(directProfiles.structuredContent).toEqual({
-        profiles: [
-          {
-            id: "prof-1",
-            name: "Fast Reviewer",
-            provider: "pi",
-            model: "openrouter/test",
-            notes: "Fast review profile",
-          },
-        ],
-      });
-
-      const directHosts = await listHostsTool.execute("direct-hosts", {});
-      expect(directHosts.content[0]?.text).toContain("hosts_count=0");
-      expect(directHosts.structuredContent).toEqual({
-        self: { serverId: "srv_self", label: "Local Host" },
-        hosts: [],
-      });
-
-      const tabsResult = await listTabs.execute("call-tabs", {});
-      expect(tabsResult.structuredContent).toMatchObject({
-        ok: true,
-        result: {
-          command: "list_tabs",
-          tabs: [{ browserId: "11111111-1111-4111-8111-111111111111" }],
-        },
-      });
-
-      // Catalog keeps screenshot structuredContent metadata-only; Pi bridge attaches image.
-      const rawShot = await catalog.executeTool("browser_screenshot", {
-        browserId: "11111111-1111-4111-8111-111111111111",
-        fullPage: false,
-      });
-      expect(JSON.stringify(rawShot.structuredContent)).not.toContain("iVBORw0KGgo=");
-
-      const piShot = await screenshot.execute("call-pi-shot", {
-        browserId: "11111111-1111-4111-8111-111111111111",
-        fullPage: false,
-      });
-      const imageBlock = piShot.content.find((block) => block.type === "image");
-      expect(imageBlock).toEqual({
-        type: "image",
-        data: "iVBORw0KGgo=",
-        mimeType: "image/png",
-      });
-      expect(piShot.content[0]).toEqual({
-        type: "text",
-        text: "Captured browser screenshot (800x600).",
-      });
-      expect(piShot.structuredContent).toMatchObject({
-        ok: true,
-        result: { command: "screenshot", width: 800, height: 600 },
-        image: imageBlock,
-      });
-    } finally {
-      unregisterHost();
-      await agentManager.closeAgent(caller.id);
-    }
+    const directHosts = await listHostsTool.execute("direct-hosts", {});
+    expect(directHosts.content[0]?.text).toContain("hosts_count=0");
+    expect(directHosts.structuredContent).toEqual({
+      self: { serverId: "srv_self", label: "Local Host" },
+      hosts: [],
+    });
   });
 
   test("handles schema-less plugin tools: structured returns object, text-only returns text, isError omits structuredContent", async () => {

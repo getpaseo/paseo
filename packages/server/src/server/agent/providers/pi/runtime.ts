@@ -82,12 +82,6 @@ export interface PiRuntime {
   startSession(input: PiStartSessionInput): Promise<PiRuntimeSession>;
 }
 
-export function resolveDefaultPiBinaryCommand(
-  env: Record<string, string | undefined> = process.env,
-): string {
-  return env.PI_COMMAND ?? env.PI_ACP_PI_COMMAND ?? "pi";
-}
-
 export function buildPiLaunch(input: {
   command: [string, ...string[]];
   runtimeSettings?: ProviderRuntimeSettings;

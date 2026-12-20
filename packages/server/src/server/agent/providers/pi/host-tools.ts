@@ -24,7 +24,6 @@ export interface PiSerializedPaseoTool {
   description: string;
   parameters: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
-  attachImageContent?: boolean;
   exposure: "direct" | "deferred";
 }
 
@@ -56,106 +55,17 @@ function normalizePiToolParameters(schema: Record<string, unknown>): Record<stri
   };
 }
 
-const PI_IMAGE_OUTPUT_TOOL_NAMES = new Set(["browser_screenshot"]);
-
-const PI_IMAGE_BLOCK_JSON_SCHEMA: Record<string, unknown> = {
-  type: "object",
-  properties: {
-    type: { const: "image" },
-    data: { type: "string" },
-    mimeType: { type: "string" },
-  },
-  required: ["type", "data", "mimeType"],
-  additionalProperties: false,
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function withImageProperty(schema: Record<string, unknown>): Record<string, unknown> {
-  const properties = isRecord(schema.properties) ? schema.properties : {};
-  return {
-    ...schema,
-    properties: {
-      ...properties,
-      image: PI_IMAGE_BLOCK_JSON_SCHEMA,
-    },
-  };
-}
-
-function hasOkDiscriminator(variants: readonly unknown[]): boolean {
-  return variants.some(
-    (variant) =>
-      isRecord(variant) &&
-      isRecord(variant.properties) &&
-      isRecord(variant.properties.ok) &&
-      "const" in variant.properties.ok,
-  );
-}
-
-function resolveUnionKey(schema: Record<string, unknown>): "oneOf" | "anyOf" | null {
-  if (Array.isArray(schema.oneOf)) {
-    return "oneOf";
-  }
-  if (Array.isArray(schema.anyOf)) {
-    return "anyOf";
-  }
-  return null;
-}
-
-function withPiImageOutputSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  const branchKey = resolveUnionKey(schema);
-  if (branchKey) {
-    const variants = schema[branchKey] as unknown[];
-    const discriminateOk = hasOkDiscriminator(variants);
-    return {
-      ...schema,
-      [branchKey]: variants.map((variant) => {
-        if (!isRecord(variant)) {
-          return variant;
-        }
-        if (
-          discriminateOk &&
-          !(
-            isRecord(variant.properties) &&
-            isRecord(variant.properties.ok) &&
-            variant.properties.ok.const === true
-          )
-        ) {
-          return variant;
-        }
-        return withImageProperty(variant);
-      }),
-    };
-  }
-  return withImageProperty(schema);
-}
-
 export function serializePiPaseoTools(catalog: PaseoToolCatalog): PiSerializedPaseoTool[] {
-  return [...catalog.tools.values()].map((tool) => {
-    const serializedOutputSchema = serializePaseoToolOutputSchema(tool);
-    // Pi's bridge attaches content image blocks onto structuredContent.image for eligible tools
-    // so codemode scripts can pass screenshots to image() while keeping MCP results metadata-only.
-    const attachImageContent =
-      serializedOutputSchema !== undefined && PI_IMAGE_OUTPUT_TOOL_NAMES.has(tool.name);
-    const serialized: PiSerializedPaseoTool = {
-      name: tool.name,
-      label: tool.title ?? tool.name,
-      description: tool.description,
-      parameters: normalizePiToolParameters(serializePaseoToolInputParameters(tool)),
-      // Empty JSON Schema `{}` renders as `Promise<unknown>` in Pi codemode so schema-less plugin
-      // tools resolve to `structuredContent` when present and fall back to text when absent.
-      outputSchema: attachImageContent
-        ? withPiImageOutputSchema(serializedOutputSchema)
-        : (serializedOutputSchema ?? {}),
-      exposure: DIRECT_PASEO_TOOL_NAMES.has(tool.name) ? "direct" : "deferred",
-    };
-    if (attachImageContent) {
-      serialized.attachImageContent = true;
-    }
-    return serialized;
-  });
+  return [...catalog.tools.values()].map((tool) => ({
+    name: tool.name,
+    label: tool.title ?? tool.name,
+    description: tool.description,
+    parameters: normalizePiToolParameters(serializePaseoToolInputParameters(tool)),
+    // Empty JSON Schema `{}` renders as `Promise<unknown>` in Pi codemode so schema-less
+    // tools resolve to `structuredContent` when present and fall back to text when absent.
+    outputSchema: serializePaseoToolOutputSchema(tool) ?? {},
+    exposure: DIRECT_PASEO_TOOL_NAMES.has(tool.name) ? "direct" : "deferred",
+  }));
 }
 
 /**
@@ -415,25 +325,6 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
     return payload;
   }
 
-  function withPiImageStructuredContent(structuredContent, content) {
-    if (
-      !structuredContent ||
-      typeof structuredContent !== "object" ||
-      Array.isArray(structuredContent) ||
-      structuredContent.image !== undefined
-    ) {
-      return structuredContent;
-    }
-    const imagePart = content.find((part) => part && part.type === "image");
-    if (!imagePart) {
-      return structuredContent;
-    }
-    return {
-      ...structuredContent,
-      image: imagePart,
-    };
-  }
-
   if (typeof pi.registerTool === "function") {
     for (const tool of paseoToolsConfig.tools) {
       if (tool.exposure === "direct") {
@@ -486,11 +377,7 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
             // Pi codemode's toScriptValue() checks tool.outputSchema && structuredContent !== undefined
             // before isError, so omit structuredContent on error results so failed calls reject cleanly.
             ...(!isError && payload.structuredContent !== undefined
-              ? {
-                  structuredContent: tool.attachImageContent
-                    ? withPiImageStructuredContent(payload.structuredContent, content)
-                    : payload.structuredContent,
-                }
+              ? { structuredContent: payload.structuredContent }
               : {}),
             ...(isError ? { isError: true } : {}),
           };

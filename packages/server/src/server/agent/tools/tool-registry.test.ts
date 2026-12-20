@@ -280,7 +280,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     }
   });
 
-  test("every built-in tool (including list_hosts and all browser_* tools) declares a serializable outputSchema", () => {
+  test("every typed built-in tool (including list_hosts) declares a serializable outputSchema while schema-less tools omit it", () => {
     const catalog = createPaseoToolCatalog(
       createMinimalDeps({
         callerAgentId: "agent-1",
@@ -298,35 +298,35 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     );
 
-    const builtins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
-    const expectedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
-      .filter(([, meta]) => meta.scope === "agent" || meta.scope === "both")
+    const typedBuiltins = [...catalog.tools.values()].filter(
+      (tool) => tool.group !== "plugin" && tool.group !== "browser",
+    );
+    const expectedTypedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
+      .filter(
+        ([, meta]) => meta.group !== "browser" && (meta.scope === "agent" || meta.scope === "both"),
+      )
       .map(([name]) => name)
       .sort();
-    expect(builtins.map((tool) => tool.name).sort()).toEqual(expectedBuiltinNames);
+    expect(typedBuiltins.map((tool) => tool.name).sort()).toEqual(expectedTypedBuiltinNames);
 
-    const missingOutputSchema = builtins
+    const missingOutputSchema = typedBuiltins
       .filter((tool) => tool.outputSchema === undefined)
       .map((tool) => tool.name);
     expect(missingOutputSchema).toEqual([]);
 
-    for (const tool of builtins) {
+    for (const tool of typedBuiltins) {
       const serialized = serializePaseoToolOutputSchema(tool);
-      expect(serialized, `${tool.name} outputSchema`).toBeDefined();
-      if (Array.isArray(serialized?.oneOf) || Array.isArray(serialized?.anyOf)) {
-        const variants = (serialized.oneOf ?? serialized.anyOf) as unknown[];
-        expect(variants.length, `${tool.name} union variants`).toBeGreaterThan(0);
-        for (const variant of variants) {
-          expect(variant, `${tool.name} variant`).toMatchObject({ type: "object" });
-        }
-      } else {
-        expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
-      }
+      expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
     }
 
     const pluginTool = catalog.getTool("demo_plugin_tool");
     expect(pluginTool).toBeDefined();
     expect(pluginTool?.outputSchema).toBeUndefined();
     expect(serializePaseoToolOutputSchema(pluginTool!)).toBeUndefined();
+
+    const browserTool = catalog.getTool("browser_list_tabs");
+    expect(browserTool).toBeDefined();
+    expect(browserTool?.outputSchema).toBeUndefined();
+    expect(serializePaseoToolOutputSchema(browserTool!)).toBeUndefined();
   });
 });
