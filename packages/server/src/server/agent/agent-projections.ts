@@ -646,12 +646,21 @@ function projectSessionMetrics(metrics: AgentMetric[] | undefined): {
   return metrics?.length ? { sessionMetrics: metrics.map((metric) => ({ ...metric })) } : {};
 }
 
-type UsageNumericField = Exclude<keyof AgentUsage, never>;
+const usageFields = Object.keys({
+  inputTokens: true,
+  cachedInputTokens: true,
+  cacheWriteTokens: true,
+  reasoningTokens: true,
+  outputTokens: true,
+  totalCostUsd: true,
+  contextWindowMaxTokens: true,
+  contextWindowUsedTokens: true,
+} satisfies Record<keyof AgentUsage, true>) as (keyof AgentUsage)[];
 
 function assignFiniteNumber(
   source: { [key: string]: JsonValue },
   target: AgentUsage,
-  field: UsageNumericField,
+  field: keyof AgentUsage,
 ): boolean {
   const raw = source[field];
   if (typeof raw === "number" && Number.isFinite(raw)) {
@@ -667,17 +676,7 @@ function sanitizeUsage(value: unknown): AgentUsage | undefined {
     return undefined;
   }
   const result: AgentUsage = {};
-  const fields: UsageNumericField[] = [
-    "inputTokens",
-    "cachedInputTokens",
-    "cacheWriteTokens",
-    "reasoningTokens",
-    "outputTokens",
-    "totalCostUsd",
-    "contextWindowMaxTokens",
-    "contextWindowUsedTokens",
-  ];
-  for (const field of fields) {
+  for (const field of usageFields) {
     if (!assignFiniteNumber(sanitized, result, field)) {
       return undefined;
     }

@@ -9,7 +9,7 @@ import {
   toStoredAgentRecord,
   type ManagedAgent,
 } from "./agent-projections.js";
-import type { AgentSession } from "./agent-sdk-types.js";
+import type { AgentSession, AgentUsage } from "./agent-sdk-types.js";
 import type {
   AgentOptionControl,
   ImportableProviderSession,
@@ -283,31 +283,22 @@ describe("toAgentPayload", () => {
     expect(usageScopeKey(null)).toBeUndefined();
   });
 
-  it("omits usage when any numeric usage field is NaN", () => {
-    const fields = [
-      "inputTokens",
-      "cachedInputTokens",
-      "cacheWriteTokens",
-      "outputTokens",
-      "reasoningTokens",
-      "totalCostUsd",
-      "contextWindowMaxTokens",
-      "contextWindowUsedTokens",
-    ] as const;
+  it("preserves every usage field and rejects usage if any count is NaN", () => {
+    const usage: Required<AgentUsage> = {
+      inputTokens: 10,
+      cachedInputTokens: 5,
+      cacheWriteTokens: 3,
+      outputTokens: 20,
+      reasoningTokens: 2,
+      totalCostUsd: 0.5,
+      contextWindowMaxTokens: 200_000,
+      contextWindowUsedTokens: 100_000,
+    };
+    expect(toAgentPayload(createManagedAgent({ lastUsage: usage })).lastUsage).toEqual(usage);
 
-    for (const field of fields) {
+    for (const field of Object.keys(usage)) {
       const agent = createManagedAgent({
-        lastUsage: {
-          inputTokens: 10,
-          cachedInputTokens: 5,
-          cacheWriteTokens: 3,
-          outputTokens: 20,
-          reasoningTokens: 2,
-          totalCostUsd: 0.5,
-          contextWindowMaxTokens: 200_000,
-          contextWindowUsedTokens: 100_000,
-          [field]: Number.NaN,
-        },
+        lastUsage: { ...usage, [field]: Number.NaN },
       });
 
       const payload = toAgentPayload(agent);
