@@ -311,33 +311,23 @@ export async function expectEnvOverrideWithoutKey(journey: AuthenticationJourney
 }
 
 export async function injectUnknownAuthActionOnAttempt(journey: AuthenticationJourney) {
-  journey.gate.setServerMessageRewriter((raw) => {
-    try {
-      const parsed = JSON.parse(raw) as {
-        type?: string;
-        message?: {
-          type?: string;
-          payload?: { attempt?: { step?: { actions?: unknown[] } } };
-        };
-      };
-      if (parsed.type !== "session" || !parsed.message) return null;
-      const msgType = parsed.message.type;
-      if (
-        msgType !== "authentication.attempt.update" &&
-        msgType !== "authentication.observe_attempt.response"
-      ) {
-        return null;
-      }
-      const actions = parsed.message.payload?.attempt?.step?.actions;
-      if (Array.isArray(actions)) {
-        actions.push({ type: "future_action_v99", title: "Should be skipped cleanly" });
-        return JSON.stringify(parsed);
-      }
-      return null;
-    } catch {
-      return null;
+  let injected = false;
+  journey.gate.setServerMessageTransformer((message) => {
+    if (
+      message.type !== "authentication.attempt.update" &&
+      message.type !== "authentication.observe_attempt.response"
+    ) {
+      return false;
     }
+    const actions = (
+      message.payload as { attempt?: { step?: { actions?: unknown[] } } } | undefined
+    )?.attempt?.step?.actions;
+    if (!Array.isArray(actions)) return false;
+    actions.push({ type: "future_action_v99", title: "Should be skipped cleanly" });
+    injected = true;
+    return true;
   });
   await journey.page.reload();
   await expectProviderAccount(journey.page);
+  return () => injected;
 }

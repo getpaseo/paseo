@@ -1064,9 +1064,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       };
       return () => dropped;
     },
-    setServerMessageTransformer(
-      transformer: ((message: ClientRequest) => boolean) | null,
-    ): void {
+    setServerMessageTransformer(transformer: ((message: ClientRequest) => boolean) | null): void {
       serverMessageTransformer = transformer;
     },
     getDirectoryRequestStartCounts(): DirectoryRequestStartCounts {

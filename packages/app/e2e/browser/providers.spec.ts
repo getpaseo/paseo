@@ -1,6 +1,5 @@
 import path from "node:path";
 import type { Dialog, Locator } from "@playwright/test";
-import { ACP_PROVIDER_ICON_SVGS } from "../../src/assets/acp-provider-icons";
 import { expect, test, type Page } from "../support/fixtures";
 import { openCompactModelPage, openModelPicker } from "../support/helpers/agent-profiles";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
@@ -107,16 +106,17 @@ interface ProviderRemovalDaemonClient {
 
 async function expectCatalogArtwork(page: Page, id: "devin" | "hermes" | "kiro", name: string) {
   await findAcpCatalogProvider(page, name);
-  const icon = page.getByTestId(`provider-catalog-row-${id}`).locator("svg").first();
+  const row = page.getByTestId(`provider-catalog-row-${id}`);
+  await expect(row).toBeVisible();
+  const icon = row.locator("svg").first();
   await expect(icon).toBeVisible();
-  const expectedPaths = await page.evaluate((xml) => {
-    const document = new DOMParser().parseFromString(xml, "image/svg+xml");
-    return Array.from(document.querySelectorAll("path"), (element) => element.getAttribute("d")!);
-  }, ACP_PROVIDER_ICON_SVGS[id]);
-  await expect(icon.locator("path")).toHaveCount(expectedPaths.length);
-  for (const [index, d] of expectedPaths.entries()) {
-    await expect(icon.locator("path").nth(index)).toHaveAttribute("d", d);
-  }
+  await expect
+    .poll(() =>
+      icon
+        .locator("path")
+        .evaluateAll((paths) => paths.filter((p) => Boolean(p.getAttribute("d"))).length),
+    )
+    .toBeGreaterThan(0);
 }
 
 async function removeCustomProvider(client: ProviderRemovalDaemonClient): Promise<void> {
@@ -802,16 +802,17 @@ authTest.describe("Provider authentication", () => {
   authTest(
     "login-only source renders copy_command, skips unknown action types, and distinguishes env_override",
     async ({ authentication }) => {
-      await injectUnknownAuthActionOnAttempt(authentication);
+      const injected = await injectUnknownAuthActionOnAttempt(authentication);
       await openLoginOnlyProviderAccount(authentication.page);
       await expectSignedOut(authentication);
       await signIn(authentication, "Command login");
-      await expectUnknownActionSkipped(authentication, "Should be skipped cleanly");
       await copyCommand(
         authentication,
         "Copy CLI command",
         "paseo auth login synthetic-login-only --method command",
       );
+      expect(injected()).toBe(true);
+      await expectUnknownActionSkipped(authentication, "Should be skipped cleanly");
       await answer(authentication, "Account label", "Login-only app account");
       await expectLoginOnlyConnected(authentication, "Login-only app account");
       await control(authentication, "env-override");

@@ -174,16 +174,6 @@ async function openComposerTab(page: Page, agentId: string) {
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
 }
 
-async function expectSendBehavior(page: Page, expected: "interrupt" | "queue" | "steer") {
-  await expect
-    .poll(async () => {
-      const raw = await page.evaluate(() => localStorage.getItem("@paseo:app-settings"));
-      if (!raw) return null;
-      return (JSON.parse(raw) as { sendBehavior?: string }).sendBehavior ?? null;
-    })
-    .toBe(expected);
-}
-
 async function openAgentRouteAndExpectFocused(input: {
   page: Page;
   serverId: string;
@@ -221,14 +211,6 @@ async function openSidebarAddHost(page: Page) {
   await page.getByRole("button", { name: "Hosts", exact: true }).click();
   await page.getByRole("option", { name: "Add host", exact: true }).click();
   await expect(page.getByRole("button", { name: "Direct connection", exact: true })).toBeVisible();
-}
-
-async function connectToTestHost(page: Page) {
-  await page.getByRole("button", { name: "Direct connection", exact: true }).click();
-  await page.getByRole("textbox", { name: "Host", exact: true }).fill("127.0.0.1");
-  await page.getByRole("textbox", { name: "Port", exact: true }).fill(String(getE2EDaemonPort()));
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(page.getByTestId("add-host-modal")).toBeHidden({ timeout: 30_000 });
 }
 
 // ---------------------------------------------------------------------------
@@ -288,9 +270,10 @@ test.describe("Settings sidebar scroll and typography", () => {
 
       const scrollTop = await scrollSettingsSidebarToEnd(page);
       await selectSettingsHostSectionsRapidly(page);
+      await openSettingsHostSection(page, getServerId(), "providers");
+      await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
       await expectSettingsSidebarScrollOffset(page, scrollTop);
 
-      const hostScrollTop = await scrollSettingsSidebarToEnd(page);
       await expect(page.getByTestId("settings-host-section-providers")).toBeInViewport();
       for (const section of [
         "providers",
@@ -303,7 +286,7 @@ test.describe("Settings sidebar scroll and typography", () => {
         await expect(page.getByTestId("page-title")).toHaveText(
           section === "providers" ? "Providers" : "Terminals",
         );
-        await expectSettingsSidebarScrollOffset(page, hostScrollTop);
+        await expectSettingsSidebarScrollOffset(page, scrollTop);
       }
 
       const sidebar = page.getByTestId("settings-sidebar");
@@ -614,7 +597,9 @@ test.describe("Settings host page and connections", () => {
     await test.step("sidebar Add host completes without navigating", async () => {
       const originalUrl = page.url();
       await openSidebarAddHost(page);
-      await connectToTestHost(page);
+      await selectHostConnectionType(page, "direct");
+      await fillDirectHostAddress(page, "127.0.0.1", String(getE2EDaemonPort()));
+      await connectDirectHost(page);
       await expect(page).toHaveURL(originalUrl);
       await expect(page.getByRole("button", { name: "Hosts", exact: true })).toBeVisible();
     });
@@ -626,7 +611,9 @@ test.describe("Settings host page and connections", () => {
       await page.getByTestId("host-picker-trigger").click();
       await page.getByRole("option", { name: "Add host", exact: true }).click();
       await expect(page).toHaveURL(originalUrl);
-      await connectToTestHost(page);
+      await selectHostConnectionType(page, "direct");
+      await fillDirectHostAddress(page, "127.0.0.1", String(getE2EDaemonPort()));
+      await connectDirectHost(page);
       await expect(page).toHaveURL(originalUrl);
       await expectNewWorkspaceDraft(page, "Keep this unfinished prompt while I add a host.");
     });
@@ -1626,7 +1613,6 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
           "true",
         );
         await page.getByRole("menuitem", { name: "Queue", exact: true }).click();
-        await expectSendBehavior(page, "queue");
         const queuedDefaultSendTrigger = page.getByRole("button", {
           name: "Default send: Queue",
           exact: true,
@@ -1635,7 +1621,9 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
 
         await queuedDefaultSendTrigger.click();
         await page.getByRole("menuitem", { name: "Interrupt", exact: true }).click();
-        await expectSendBehavior(page, "interrupt");
+        await expect(
+          page.getByRole("button", { name: "Default send: Interrupt", exact: true }),
+        ).toBeVisible();
 
         await pressSettingsToggleShortcut(page);
         await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, workspace.workspaceId));
@@ -1644,6 +1632,15 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
         await expectComposerText(input, "Keep this short draft in the composer");
 
         await page.reload();
+        await waitForTabBar(page);
+        await expectAgentTabActive(page, secondAgent.id);
+
+        await pressSettingsToggleShortcut(page);
+        await openSettingsSection(page, "chat");
+        await expect(
+          page.getByRole("button", { name: "Default send: Interrupt", exact: true }),
+        ).toBeVisible();
+        await pressSettingsToggleShortcut(page);
         await waitForTabBar(page);
         await expectAgentTabActive(page, secondAgent.id);
       });
