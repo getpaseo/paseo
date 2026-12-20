@@ -425,6 +425,29 @@ describe("device presence", () => {
   });
 });
 
+describe("live sessions on an open host", () => {
+  const open = (accounts: AccessAccountEntry[]) =>
+    build({
+      access: snapshot({ policy: { mode: "open", relayRequiresAuth: true }, accounts }),
+      clients: {
+        status: "ready",
+        sessions: [session("mine", { credentialId: "mac" }), session("stranger")],
+      },
+    });
+
+  it("lists only the sessions no account card stands for", () => {
+    const model = open([account("owner", [credential("mac", "owner")])]);
+    if (model.mode !== "owner_open") throw new Error(`got ${model.mode}`);
+    expect(model.otherConnections?.map((entry) => entry.sessionId)).toEqual(["stranger"]);
+  });
+
+  it("leaves every client to the full list while no card lists a device", () => {
+    const model = open([account("owner")]);
+    if (model.mode !== "owner_open") throw new Error(`got ${model.mode}`);
+    expect(model.otherConnections).toBeNull();
+  });
+});
+
 describe("pending invitations", () => {
   it("names an invite to your own account by that account and its role", () => {
     const model = protectedModel({

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { createPaseoApi, type DaemonClientsSnapshot } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  createPaseoApi,
+  type DaemonClientsSnapshot,
+} from "@getpaseo/client";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createHostClient } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
@@ -15,6 +20,23 @@ async function startDaemon(): Promise<TestPaseoDaemon> {
   const instance = await createTestPaseoDaemon();
   cleanup.push(() => instance.close());
   return instance;
+}
+
+/** A client that holds a device key, as the app does. */
+async function connectDevice(
+  port: number,
+  options: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+): Promise<DaemonClient> {
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${port}/ws`,
+    clientId: "cid_browser",
+    clientType: "browser",
+    reconnect: { enabled: false },
+    ...options,
+  });
+  cleanup.push(() => client.close());
+  await client.connect();
+  return client;
 }
 
 function findSessionSocketCount(
@@ -140,6 +162,23 @@ describe("daemon.clients.list", () => {
     await expect
       .poll(() => findSessionSocketCount(observed, "Mo's iPhone"), { timeout: 5000 })
       .toBe(0);
+  });
+
+  // A password with no spaces is also sent as a bearer header, which the host reads before `hello`.
+  test("keeps one session for a device that reconnects with the password it just set", async () => {
+    const host = await startDaemon();
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const before = await connectDevice(host.port, { deviceKeyStore });
+    await before.setDaemonPassword({ password: "correct-horse" });
+    await before.close();
+
+    const after = await connectDevice(host.port, { deviceKeyStore, password: "correct-horse" });
+
+    const { sessions } = await after.listConnectedClients();
+    const { accounts } = await after.listAccessAccounts();
+    expect(sessions.map((session) => session.credentialId)).toEqual(
+      accounts[0]?.credentials?.map((credential) => credential.id),
+    );
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {

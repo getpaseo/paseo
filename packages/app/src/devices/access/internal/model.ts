@@ -106,6 +106,8 @@ export type DevicesScreenModel =
       enableImpact: AccessImpact;
       /** Set while old relay links still connect without an invite. */
       relayUpgradeImpact: AccessImpact | null;
+      /** Set once a card lists a device. Null while none does, and every client is listed. */
+      otherConnections: DaemonSessionSummary[] | null;
     }
   | {
       mode: "owner_protected";
@@ -137,8 +139,12 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
   if (policy.mode === "open") {
     const impact = buildAccessImpact(input.clients);
+    const cards = [yourAccount, ...sharedAccounts];
     return {
       mode: "owner_open",
+      otherConnections: cards.some((card) => card.devices.length > 0)
+        ? buildOtherConnections(context, cards)
+        : null,
       yourAccount: policy.relayRequiresAuth || yourAccount.devices.length > 0 ? yourAccount : null,
       sharedAccounts,
       pendingInvitations,

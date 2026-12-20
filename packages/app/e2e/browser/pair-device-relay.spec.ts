@@ -44,6 +44,7 @@ import {
   disableAccessControlRemovingPassword,
   enableAccessControl,
   expectAccessControl,
+  expectNoSecondListing,
   requireInvitesOverRelay,
   setHostPassword,
 } from "../support/helpers/access-control";
@@ -124,11 +125,14 @@ test("requires relay invites once, and disabling access control removes the pass
     await preparePairingHost(page, daemon);
     await expectAccessControl(page, "off");
     await requireInvitesOverRelay(page);
+    await expectNoSecondListing(page);
 
-    await setHostPassword(page, "correct horse battery");
+    // A password without spaces also travels as a bearer header.
+    await setHostPassword(page, daemon, "correct-horse-battery");
     await expectAccessControl(page, "on");
+    await expectNoSecondListing(page);
 
-    await disableAccessControlRemovingPassword(page, "correct horse battery");
+    await disableAccessControlRemovingPassword(page, "correct-horse-battery");
     await expectAccessControl(page, "off");
     await expect(page.getByTestId("devices-relay-upgrade-row")).toHaveCount(0);
 

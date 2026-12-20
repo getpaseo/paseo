@@ -1209,7 +1209,8 @@ describe("AccessService", () => {
       transport: "relay",
     });
 
-    expect(change?.enrolledCredential).not.toBeNull();
+    const credentialId = change?.enrolledCredential?.id;
+    expect(credentialId).toEqual(expect.any(String));
     await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
     const reconnect = await harness.service.resolveHello({
       hello: {
@@ -1222,7 +1223,10 @@ describe("AccessService", () => {
       transport: "relay",
       provenDevice: device,
     });
-    expect(reconnect.kind).toBe("admitted");
+    expect(reconnect).toMatchObject({
+      kind: "admitted",
+      admission: { authMethod: "device_key", credentialId },
+    });
   });
 
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {

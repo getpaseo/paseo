@@ -578,6 +578,39 @@ describe("WebSocketServer network tunnel E2E", () => {
   );
 
   test(
+    "setting a password closes the tunnels opened without credentials after their control session is gone",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-password-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-password-opener", {
+        reconnect: { enabled: false },
+      });
+      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
+      const openerSessionId = await currentSessionId(opener);
+      const { ticket } = await opener.createNetworkTunnelTicket();
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
+
+      await expireDisconnectedSession({
+        socket: openerSocket,
+        observer: admin,
+        sessionId: openerSessionId,
+      });
+      await expectTunnelServes(tunnel, httpTarget.port);
+
+      await admin.setDaemonPassword({ password: "correct horse battery" });
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
     "revoking a device credential closes the tunnels it opened after its control session is gone",
     async () => {
       daemon = await createTestPaseoDaemon();

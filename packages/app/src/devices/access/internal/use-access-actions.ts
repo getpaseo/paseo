@@ -10,6 +10,7 @@ import {
   runFromSheet,
   type SheetOutcome,
 } from "./change-lock";
+import type { DisableAccessControl } from "@/devices/daemon-password-form-model";
 import { messageOf } from "@/utils/message-of";
 import type { DaemonAccess } from "./use-daemon-access";
 
@@ -19,9 +20,7 @@ export interface AccessActions {
   /** One-way: the host keeps requiring invites over the relay from then on. */
   requireRelayInvites(): Promise<SheetOutcome>;
   disableAccessControl(effect: { relayRequiresAuth: boolean }): Promise<void>;
-  disableAccessControlRemovingPassword(
-    removePassword: () => Promise<unknown>,
-  ): Promise<"done" | "busy">;
+  disableAccessControlRemovingPassword: DisableAccessControl;
   revokeDevice(device: DeviceView): Promise<void>;
   revokeAccount(account: AccountView): Promise<void>;
   revokeInvitation(invitation: InvitationView, name: string): Promise<void>;
@@ -92,8 +91,8 @@ export function useAccessActions(
             ),
           () => attempt(t("devices.access.changeError"), () => setPolicy({ mode: "open" })),
         ),
-      disableAccessControlRemovingPassword: (removePassword) =>
-        removePasswordAndDisable(lock, removePassword, () => setPolicy({ mode: "open" })),
+      disableAccessControlRemovingPassword: (password) =>
+        removePasswordAndDisable(lock, password, () => setPolicy({ mode: "open" })),
       revokeDevice: (device) =>
         revokeWithConfirmation(
           t("devices.access.revokeDeviceTitle", { name: device.label }),

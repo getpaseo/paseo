@@ -2223,6 +2223,7 @@ export const ko: TranslationResources = {
       enableEnvHint: "PASEO_PASSWORD로 제어됩니다",
       relayUpgradeLabel: "이전 릴레이 링크는 아직 초대 없이 연결됩니다.",
       relayUpgradeAction: "릴레이 연결에 초대 요구",
+      relayLatchWarning: "나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
       roleOwner: "소유자",
       roleCollaborator: "협업자",
       deviceCountNone: "기기 없음",
@@ -2244,7 +2245,6 @@ export const ko: TranslationResources = {
       disableConfirm: "끄기",
       disableRemovePasswordMessage:
         "네트워크의 누구나 초대 없이 연결할 수 있게 되며 호스트 비밀번호가 제거됩니다.",
-      disableRemovePasswordConfirm: "끄고 비밀번호 제거",
       disabling: "끄는 중...",
       otherConnectionsTitle: "기타 연결",
       revokeDeviceTitle: "{{name}}을(를) 취소할까요?",

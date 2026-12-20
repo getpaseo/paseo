@@ -1,4 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type WebSocket } from "@playwright/test";
+import { parseWsJsonFrame } from "./ws-frames";
 
 function accessControlSwitch(page: Page) {
   return page.getByRole("switch", { name: "Enable access control" });
@@ -16,19 +17,41 @@ export async function requireInvitesOverRelay(page: Page): Promise<void> {
   await expect(upgrade).toHaveCount(0);
 }
 
-/** The app saves the password and reconnects with it. What follows belongs on that connection. */
-function reconnected(page: Page): Promise<void> {
+/** The browser is on its account card, so no list of live sessions repeats it. */
+export async function expectNoSecondListing(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-connected-clients-card")).toHaveCount(0);
+  await expect(page.getByTestId("devices-other-connections-card")).toHaveCount(0);
+}
+
+interface ServerInfoFrame {
+  message?: { payload?: { status?: unknown } };
+}
+
+/**
+ * The app saves a new password and reconnects with it. What follows belongs on that connection, so
+ * this resolves once the host on `port` has greeted a new one.
+ */
+function reconnected(page: Page, port: number): Promise<void> {
   return new Promise((resolve) => {
-    page.on("websocket", (socket) => {
+    function watch(socket: WebSocket) {
+      if (!socket.url().includes(`:${port}`)) return;
       socket.on("framereceived", ({ payload }) => {
-        if (String(payload).includes('"server_info"')) resolve();
+        const frame = parseWsJsonFrame<ServerInfoFrame>(payload);
+        if (frame?.message?.payload?.status !== "server_info") return;
+        page.off("websocket", watch);
+        resolve();
       });
-    });
+    }
+    page.on("websocket", watch);
   });
 }
 
-export async function setHostPassword(page: Page, password: string): Promise<void> {
-  const onNewConnection = reconnected(page);
+export async function setHostPassword(
+  page: Page,
+  daemon: { port: number },
+  password: string,
+): Promise<void> {
+  const onNewConnection = reconnected(page, daemon.port);
   await page.getByTestId("devices-password-row").click();
   await page.getByTestId("daemon-password-new-input").fill(password);
   await page.getByTestId("daemon-password-confirm-input").fill(password);
@@ -47,7 +70,7 @@ export async function disableAccessControlRemovingPassword(
   const sheet = page.getByTestId("daemon-password-sheet");
   await expect(sheet).toContainText("the host password will be removed");
   await page.getByTestId("daemon-password-current-input").fill(currentPassword);
-  await sheet.getByRole("button", { name: "Disable & remove password" }).click();
+  await sheet.getByRole("button", { name: "Disable", exact: true }).click();
   await expect(sheet).toHaveCount(0);
   await expect(page.getByTestId("devices-password-row")).toContainText("Not set");
 }

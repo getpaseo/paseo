@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -42,6 +42,8 @@ export interface AccessImpactSheetProps {
   change: keyof typeof CHANGES;
   hostName: string;
   impact: AccessImpact;
+  /** A consequence beyond who is connected right now. */
+  warning?: ReactNode;
   /** Anything but `done` keeps the sheet open and shows why. */
   onConfirm: () => Promise<SheetOutcome>;
   onClose: () => void;
@@ -61,6 +63,7 @@ function AccessImpactSheetOpen({
   change,
   hostName,
   impact,
+  warning,
   onConfirm,
   onClose,
 }: Omit<AccessImpactSheetProps, "visible">) {
@@ -123,6 +126,7 @@ function AccessImpactSheetOpen({
       testID={`${copy.testID}-sheet`}
     >
       <Text style={styles.intro}>{t(copy.intro)}</Text>
+      {warning}
       {impact.clientsStatus === "ready" ? (
         <>
           <SessionGroup

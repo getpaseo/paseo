@@ -2235,6 +2235,8 @@ export const ptBR: TranslationResources = {
       enableEnvHint: "Controlado por PASEO_PASSWORD",
       relayUpgradeLabel: "Links de relay antigos ainda conectam sem convite.",
       relayUpgradeAction: "Exigir convites pelo relay",
+      relayLatchWarning:
+        "Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
       roleOwner: "Proprietário",
       roleCollaborator: "Colaborador",
       deviceCountNone: "Nenhum dispositivo",
@@ -2256,7 +2258,6 @@ export const ptBR: TranslationResources = {
       disableConfirm: "Desativar",
       disableRemovePasswordMessage:
         "Qualquer pessoa na sua rede poderá se conectar sem convite, e a senha do host será removida.",
-      disableRemovePasswordConfirm: "Desativar e remover a senha",
       disabling: "Desativando...",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",

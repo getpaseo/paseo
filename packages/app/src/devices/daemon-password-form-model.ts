@@ -35,6 +35,25 @@ export interface DaemonPasswordFormState {
 }
 
 /** `disableAccessControl` opens straight on removal: disabling takes the password with it. */
+/** The two steps of taking the password away, for a caller that does more in between. */
+export interface PasswordRemoval {
+  /** Removes it from the host. */
+  remove(): Promise<unknown>;
+  /** Drops this device's saved copy, which reconnects to the host. */
+  forget(): Promise<unknown>;
+}
+
+/** Removes the password and disables access control as one change. */
+export type DisableAccessControl = (password: PasswordRemoval) => Promise<"done" | "busy">;
+
+/** What the password form is open to do. */
+export type DaemonPasswordOperation =
+  | { mode: "set" | "change" }
+  | { mode: "disableAccessControl"; disableAccessControl: DisableAccessControl };
+
+export const SET_PASSWORD: DaemonPasswordOperation = { mode: "set" };
+export const CHANGE_PASSWORD: DaemonPasswordOperation = { mode: "change" };
+
 export type DaemonPasswordFormMode = "set" | "change" | "disableAccessControl";
 
 export interface DaemonPasswordFormSnapshot {

@@ -2226,6 +2226,8 @@ export const en = {
       enableEnvHint: "Controlled by PASEO_PASSWORD",
       relayUpgradeLabel: "Old relay links still connect without an invite.",
       relayUpgradeAction: "Require invites over relay",
+      relayLatchWarning:
+        "If you disable access control later, relay connections will still need an invite.",
       roleOwner: "Owner",
       roleCollaborator: "Collaborator",
       deviceCountNone: "No devices",
@@ -2247,7 +2249,6 @@ export const en = {
       disableConfirm: "Disable",
       disableRemovePasswordMessage:
         "Anyone on your network will be able to connect without an invite, and the host password will be removed.",
-      disableRemovePasswordConfirm: "Disable & remove password",
       disabling: "Disabling...",
       otherConnectionsTitle: "Other connections",
       revokeDeviceTitle: "Revoke {{name}}?",

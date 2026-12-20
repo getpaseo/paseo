@@ -652,7 +652,13 @@ export class AccessService {
     if (this.relaxesPolicy(input)) {
       this.requireOwnerGradeAuthority(caller);
     }
-    return this.applyPolicy(caller, input);
+    const change = this.applyPolicy(caller, input);
+    this.emit({
+      kind: "policy_changed",
+      ...change,
+      ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
+    });
+    return change;
   }
 
   /**
@@ -660,7 +666,8 @@ export class AccessService {
    * password later leaves it on, and enrolls the caller's device in the same write.
    *
    * A `PASEO_PASSWORD` is never written down: unsetting it brings back what was stored. Returns
-   * null when there was nothing to record.
+   * null when there was nothing to record. Announces no policy change: setting a password drops
+   * sessions itself, and that one pass covers what the change would.
    */
   recordPasswordLogin(caller?: AccessCallerIdentity): AccessPolicyChange | null {
     const password = this.passwordStore?.getStatus();
@@ -698,11 +705,6 @@ export class AccessService {
     if (change.enrolledCredential) {
       this.emit({ kind: "accounts_changed" });
     }
-    this.emit({
-      kind: "policy_changed",
-      ...change,
-      ...(caller?.sessionId ? { originSessionId: caller.sessionId } : {}),
-    });
     return change;
   }
 

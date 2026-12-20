@@ -2248,6 +2248,8 @@ export const ru: TranslationResources = {
       enableEnvHint: "Управляется переменной PASEO_PASSWORD",
       relayUpgradeLabel: "Старые ссылки через relay всё ещё подключаются без приглашения.",
       relayUpgradeAction: "Требовать приглашение через relay",
+      relayLatchWarning:
+        "Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
       roleOwner: "Владелец",
       roleCollaborator: "Участник",
       deviceCountNone: "Нет устройств",
@@ -2271,7 +2273,6 @@ export const ru: TranslationResources = {
       disableConfirm: "Отключить",
       disableRemovePasswordMessage:
         "Любой в вашей сети сможет подключиться без приглашения, а пароль хоста будет удалён.",
-      disableRemovePasswordConfirm: "Отключить и удалить пароль",
       disabling: "Отключение...",
       otherConnectionsTitle: "Другие подключения",
       revokeDeviceTitle: "Отозвать {{name}}?",

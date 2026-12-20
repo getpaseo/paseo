@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, useMemo } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { EditAccountSheet } from "@/accounts";
@@ -12,6 +12,8 @@ import {
 } from "@/devices/connected-devices-view";
 import { DaemonPasswordSheet } from "@/devices/daemon-password-sheet";
 import { canManageDaemon } from "@/devices/can-manage-access";
+import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
+import type { DaemonPasswordOperation } from "@/devices/daemon-password-form-model";
 import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHosts } from "@/runtime/host-runtime";
 import {
@@ -22,7 +24,7 @@ import {
 import type { InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
-import { AccessControlRows } from "./access-control-rows";
+import { AccessControlSwitchRow, RelayUpgradeRow } from "./access-control-rows";
 import { AccessImpactSheet } from "./access-impact-sheet";
 import { useAccessActions, type AccessActions } from "./use-access-actions";
 import { useDaemonAccess, type DaemonAccess } from "./use-daemon-access";
@@ -106,17 +108,28 @@ function useAccessControl(input: {
     else void disableAccessControl({ relayRequiresAuth });
   }, [disableAccessControl, passwordConfigured, relayRequiresAuth]);
 
-  const rows = (owner: OwnerModel) => (
-    <AccessControlRows
+  const { disableAccessControlRemovingPassword } = actions;
+  const disableWithPassword = useMemo<DaemonPasswordOperation>(
+    () => ({
+      mode: "disableAccessControl",
+      disableAccessControl: disableAccessControlRemovingPassword,
+    }),
+    [disableAccessControlRemovingPassword],
+  );
+  const relayLatchWarning = useMemo(() => <RelayLatchWarning serverId={serverId} />, [serverId]);
+
+  const rows = (owner: OwnerModel) => [
+    <AccessControlSwitchRow
+      key="access-control"
       enabled={owner.mode === "owner_protected"}
       managedByEnv={serverInfo?.passwordManagedByEnv === true}
       onRequestEnable={requestEnable}
       onRequestDisable={requestDisable}
-      onRequestRelayInvites={
-        owner.mode === "owner_open" && owner.relayUpgradeImpact ? requestRelayInvites : null
-      }
-    />
-  );
+    />,
+    owner.mode === "owner_open" && owner.relayUpgradeImpact ? (
+      <RelayUpgradeRow key="relay-invites" onRequest={requestRelayInvites} />
+    ) : null,
+  ];
 
   const hostName = hostLabel ?? serverInfo?.hostname ?? t("devices.hosts.unnamed");
   const openModel = model?.mode === "owner_open" ? model : null;
@@ -128,6 +141,7 @@ function useAccessControl(input: {
           visible={confirming === "enable"}
           hostName={hostName}
           impact={openModel.enableImpact}
+          warning={relayLatchWarning}
           onConfirm={actions.enableAccessControl}
           onClose={close}
         />
@@ -145,8 +159,7 @@ function useAccessControl(input: {
       <DaemonPasswordSheet
         serverId={serverId}
         visible={confirming === "disable"}
-        initialMode="disableAccessControl"
-        disableAccessControl={actions.disableAccessControlRemovingPassword}
+        operation={disableWithPassword}
         onClose={close}
       />
     </>
@@ -225,11 +238,11 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         actions={actions}
         onAddDeviceForAccount={setInviteFor}
       />
-      {model.mode === "owner_protected" ? (
+      {model.otherConnections ? (
         <OtherConnectionsSection sessions={model.otherConnections} />
       ) : null}
       {connectivity}
-      {model.mode === "owner_open" ? <ConnectedClientsSection data={data} /> : null}
+      {model.otherConnections ? null : <ConnectedClientsSection data={data} />}
       <HostsSectionIfAny data={data} />
       {editProfileSheet}
       <PairOrInviteModal

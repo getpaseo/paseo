@@ -89,40 +89,73 @@ describe("runConfirmed", () => {
 });
 
 describe("removePasswordAndDisable", () => {
-  it("removes the password before disabling, holding the lock across both", async () => {
+  it("removes the password, disables, then forgets it, holding the lock throughout", async () => {
     const exclusive = createChangeLock();
     const removal = deferred();
+    const disabling = deferred();
+    const disableStarted = deferred();
     const sent: string[] = [];
     const running = removePasswordAndDisable(
       exclusive,
+      {
+        remove: async () => {
+          sent.push("remove password");
+          await removal.promise;
+        },
+        forget: async () => {
+          sent.push("forget password");
+        },
+      },
       async () => {
-        sent.push("remove password");
-        await removal.promise;
+        sent.push("disable");
+        disableStarted.resolve();
+        await disabling.promise;
+      },
+    );
+    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
+    removal.resolve();
+    await disableStarted.promise;
+    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
+    disabling.resolve();
+    expect(await running).toBe("done");
+    expect(sent).toEqual(["remove password", "disable", "forget password"]);
+  });
+
+  it("forgets a removed password when disabling fails", async () => {
+    const sent: string[] = [];
+    const failed = removePasswordAndDisable(
+      createChangeLock(),
+      {
+        remove: async () => {},
+        forget: async () => {
+          sent.push("forget password");
+        },
+      },
+      async () => {
+        throw new Error("Permission denied");
+      },
+    );
+    await expect(failed).rejects.toThrow("Permission denied");
+    expect(sent).toEqual(["forget password"]);
+  });
+
+  it("changes nothing else when the password is not removed", async () => {
+    const sent: string[] = [];
+    const failed = removePasswordAndDisable(
+      createChangeLock(),
+      {
+        remove: async () => {
+          throw new Error("Current password is incorrect");
+        },
+        forget: async () => {
+          sent.push("forget password");
+        },
       },
       async () => {
         sent.push("disable");
       },
     );
-    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
-    expect(sent).toEqual(["remove password"]);
-    removal.resolve();
-    expect(await running).toBe("done");
-    expect(sent).toEqual(["remove password", "disable"]);
-  });
-
-  it("leaves access control on when the password is not removed", async () => {
-    const exclusive = createChangeLock();
-    let disabled = false;
-    const failed = removePasswordAndDisable(
-      exclusive,
-      async () => {
-        throw new Error("Current password is incorrect");
-      },
-      async () => {
-        disabled = true;
-      },
-    );
     await expect(failed).rejects.toThrow("Current password is incorrect");
-    expect(disabled).toBe(false);
+    expect(sent).toEqual([]);
   });
 });

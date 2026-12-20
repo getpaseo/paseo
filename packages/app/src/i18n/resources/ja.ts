@@ -2219,6 +2219,8 @@ export const ja: TranslationResources = {
       enableEnvHint: "PASEO_PASSWORD で管理されています",
       relayUpgradeLabel: "古いリレーリンクは今も招待なしで接続できます。",
       relayUpgradeAction: "リレー経由は招待を必須にする",
+      relayLatchWarning:
+        "後でアクセス制御を無効にしても、リレー経由の接続には引き続き招待が必要です。",
       roleOwner: "オーナー",
       roleCollaborator: "コラボレーター",
       deviceCountNone: "デバイスなし",
@@ -2240,7 +2242,6 @@ export const ja: TranslationResources = {
       disableConfirm: "無効にする",
       disableRemovePasswordMessage:
         "ネットワーク上の誰でも招待なしで接続できるようになり、ホストのパスワードは削除されます。",
-      disableRemovePasswordConfirm: "無効にしてパスワードを削除",
       disabling: "無効にしています...",
       otherConnectionsTitle: "その他の接続",
       revokeDeviceTitle: "{{name}} を取り消しますか？",

@@ -2228,6 +2228,7 @@ export const ar: TranslationResources = {
       enableEnvHint: "يتحكم فيه PASEO_PASSWORD",
       relayUpgradeLabel: "روابط الترحيل القديمة لا تزال تتصل بدون دعوة.",
       relayUpgradeAction: "طلب الدعوات عبر الترحيل",
+      relayLatchWarning: "إذا عطّلت التحكم في الوصول لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
       roleOwner: "المالك",
       roleCollaborator: "متعاون",
       deviceCountNone: "لا توجد أجهزة",
@@ -2253,7 +2254,6 @@ export const ar: TranslationResources = {
       disableConfirm: "تعطيل",
       disableRemovePasswordMessage:
         "سيتمكن أي شخص على شبكتك من الاتصال بدون دعوة، وستتم إزالة كلمة مرور المضيف.",
-      disableRemovePasswordConfirm: "تعطيل وإزالة كلمة المرور",
       disabling: "جارٍ التعطيل...",
       otherConnectionsTitle: "اتصالات أخرى",
       revokeDeviceTitle: "إلغاء {{name}}؟",

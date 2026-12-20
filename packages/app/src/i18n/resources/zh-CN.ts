@@ -2191,6 +2191,7 @@ export const zhCN: TranslationResources = {
       enableEnvHint: "由 PASEO_PASSWORD 控制",
       relayUpgradeLabel: "旧的中继链接仍可在没有邀请的情况下连接。",
       relayUpgradeAction: "中继连接需要邀请",
+      relayLatchWarning: "即使以后关闭访问控制，中继连接仍需要邀请。",
       roleOwner: "所有者",
       roleCollaborator: "协作者",
       deviceCountNone: "没有设备",
@@ -2212,7 +2213,6 @@ export const zhCN: TranslationResources = {
       disableConfirm: "关闭",
       disableRemovePasswordMessage:
         "您网络中的任何人都可以在没有邀请的情况下连接，并且主机密码将被移除。",
-      disableRemovePasswordConfirm: "关闭并移除密码",
       disabling: "正在关闭...",
       otherConnectionsTitle: "其他连接",
       revokeDeviceTitle: "撤销 {{name}}？",

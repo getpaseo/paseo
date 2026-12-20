@@ -2512,6 +2512,16 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
+    // A bearer header admits a socket before its `hello` is read, for clients that send the
+    // password only there. A `hello` with the password and a device key is admitted on those
+    // instead, so the device is enrolled and its session stands on that credential.
+    if (
+      pending.admission?.authMethod === "header_bearer" &&
+      message.auth?.kind === "password" &&
+      message.device
+    ) {
+      pending.admission = null;
+    }
     if (!pending.admission) {
       const admissionStatus = await this.admitPendingHello(ws, message, pending);
       if (admissionStatus !== "admitted") {
@@ -3422,8 +3432,6 @@ export class VoiceAssistantWebSocketServer {
       };
     }
     if (result.passwordConfigured) {
-      // Eviction detaches sessions before it first yields, so these are counted and told why
-      // before the policy change below looks for sessions to drop.
       const eviction = this.evictSessionsAfterPasswordChange({
         exceptSessionId: connection.session.getSessionId(),
         closeReason: result.previousConfigured ? "Incorrect password" : "Password required",
@@ -3635,6 +3643,11 @@ export class VoiceAssistantWebSocketServer {
     exceptSessionId?: string;
     closeReason: "Password required" | "Incorrect password";
   }): Promise<number> {
+    // A password means access control, and tunnels outlive the session that issued them.
+    this.networkTunnel.revokeUnprotected({
+      relayOnly: false,
+      exceptSessionId: options.exceptSessionId,
+    });
     return this.evictSessionsMatching({
       shouldEvict: (connection) =>
         !this.shouldPreserveSessionOnPasswordChange(connection, options.exceptSessionId),

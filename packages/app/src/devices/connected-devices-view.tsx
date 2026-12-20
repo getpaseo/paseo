@@ -34,6 +34,7 @@ import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import { CHANGE_PASSWORD, SET_PASSWORD } from "./daemon-password-form-model";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -533,7 +534,7 @@ export function DevicesAccessSection({
         <DaemonPasswordSheet
           serverId={serverId}
           visible={passwordSheetMode !== null}
-          initialMode={passwordSheetMode ?? "set"}
+          operation={passwordSheetMode === "change" ? CHANGE_PASSWORD : SET_PASSWORD}
           onClose={handleClosePasswordSheet}
         />
       ) : null}

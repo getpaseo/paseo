@@ -1,3 +1,4 @@
+import type { PasswordRemoval } from "@/devices/daemon-password-form-model";
 import { messageOf } from "@/utils/message-of";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */
@@ -51,17 +52,22 @@ export async function runFromSheet(
 }
 
 /**
- * Disabling access control takes the daemon password with it, as one change. A failure throws to
- * the password form, which knows the daemon's password errors.
+ * Disabling access control takes the daemon password with it, as one change. A removed password is
+ * forgotten even when disabling then fails. A failure throws to the password form, which knows the
+ * daemon's password errors.
  */
 export async function removePasswordAndDisable(
   exclusive: Exclusive,
-  removePassword: () => Promise<unknown>,
+  password: PasswordRemoval,
   disable: () => Promise<unknown>,
 ): Promise<"done" | "busy"> {
   const run = await exclusive(async () => {
-    await removePassword();
-    await disable();
+    await password.remove();
+    try {
+      await disable();
+    } finally {
+      await password.forget();
+    }
   });
   return run.status;
 }
