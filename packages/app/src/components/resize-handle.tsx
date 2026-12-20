@@ -4,6 +4,7 @@ import { View, type PointerEvent as RNPointerEvent, type ViewStyle } from "react
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
+  resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
   type ResizeHandleDrag,
@@ -24,7 +25,8 @@ export interface ResizeHandleProps {
   groupId: string;
   index: number;
   sizes: number[];
-  containerSize: number;
+  /** Read when a drag starts, so a container that resizes continuously needs no React state. */
+  readContainerSize: () => number;
   onPreviewResizeSplit: (groupId: string, sizes: number[]) => void;
   onResizeSplit: (groupId: string, sizes: number[]) => void;
 }
@@ -56,7 +58,7 @@ function overlayHitAreaStyle(
     zIndex: 0,
     touchAction: "none",
     pointerEvents: "auto",
-    cursor: vertical ? "col-resize" : "row-resize",
+    cursor: resolveResizeHandleCursor(direction),
   }) as unknown as ViewStyle;
 }
 
@@ -75,7 +77,7 @@ export function ResizeHandle({
   groupId,
   index,
   sizes,
-  containerSize,
+  readContainerSize,
   onPreviewResizeSplit,
   onResizeSplit,
 }: ResizeHandleProps) {
@@ -117,7 +119,7 @@ export function ResizeHandle({
     for (const node of handleAnchor.parentElement?.children ?? []) observer.observe(node);
     measureHandleBounds();
     return () => observer.disconnect();
-  }, [trackOverlayHitArea, handleAnchor, containerSize, measureHandleBounds]);
+  }, [trackOverlayHitArea, handleAnchor, measureHandleBounds]);
   // Some callers move the divider by resizing an ancestor through React (a dock width change)
   // while this element, its siblings, the window and the container all stay put, so the sibling
   // observer never fires. Remeasure after such a render commits — but not mid-drag, where the
@@ -144,6 +146,7 @@ export function ResizeHandle({
         return;
       }
 
+      const containerSize = readContainerSize();
       if (containerSize <= 0) {
         return;
       }
@@ -171,8 +174,7 @@ export function ResizeHandle({
       if (pointerStatesRef.current.size === 1) {
         cursorBeforeDragRef.current = document.body.style.cursor;
       }
-      const nextCursor = direction === "horizontal" ? "col-resize" : "row-resize";
-      document.body.style.cursor = nextCursor;
+      document.body.style.cursor = resolveResizeHandleCursor(direction);
       event.preventDefault();
       event.stopPropagation();
       const pointerCaptureElement = hitAreaElement;
@@ -232,13 +234,13 @@ export function ResizeHandle({
       window.addEventListener("pointercancel", handlePointerUp);
     },
     [
-      containerSize,
       direction,
       groupId,
       index,
       measureHandleBounds,
       onPreviewResizeSplit,
       onResizeSplit,
+      readContainerSize,
       sizes,
     ],
   );
@@ -250,7 +252,7 @@ export function ResizeHandle({
         setDragging(true);
         dragActiveRef.current = true;
         touchStateRef.current = {
-          containerSize,
+          containerSize: readContainerSize(),
           pointerStart: direction === "horizontal" ? event.absoluteX : event.absoluteY,
           drag: startResizeHandleDrag({
             sizes,
@@ -284,13 +286,13 @@ export function ResizeHandle({
           .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
           .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
   }, [
-    containerSize,
     direction,
     groupId,
     index,
     measureHandleBounds,
     onPreviewResizeSplit,
     onResizeSplit,
+    readContainerSize,
     sizes,
   ]);
 
@@ -332,12 +334,8 @@ export function ResizeHandle({
         ...(direction === "horizontal"
           ? { left: hitAreaAlignment === "end" ? 0 : -5 }
           : { top: hitAreaAlignment === "end" ? 0 : -5 }),
-        ...(isWeb
-          ? {
-              cursor: direction === "horizontal" ? "col-resize" : "row-resize",
-              touchAction: "none",
-            }
-          : {}),
+        cursor: resolveResizeHandleCursor(direction),
+        ...(isWeb ? { touchAction: "none" } : {}),
       } as object,
     ],
     [direction, hitAreaAlignment],

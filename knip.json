@@ -70,7 +70,7 @@
       "project": ["src/**/*.ts"]
     },
     "packages/highlight": {
-      "entry": ["src/index.ts", "src/**/*.test.ts"],
+      "entry": ["src/index.ts", "src/legacy.ts", "src/**/*.test.ts"],
       "project": ["src/**/*.ts"]
     },
     "packages/workflows": {

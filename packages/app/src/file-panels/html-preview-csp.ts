@@ -1,3 +1,5 @@
+import { PREVIEW_STORAGE_SHIM } from "./html-preview-storage";
+
 // A preview renders a self-contained document and nothing else. Inline styles and
 // scripts run so a plan page keeps its layout and its diagrams; fetch, XHR,
 // WebSocket, beacon, remote script, remote font, remote image, and form posts are
@@ -91,13 +93,13 @@ function policyMeta(origins?: PreviewCspOrigins): string {
 const BOM = "\uFEFF";
 
 /**
- * `head` is host-authored markup (never page content) placed right after the policy, so the policy
- * stays the first element. `origins` come from a validator, never straight from a page.
+ * `head` is host-authored markup (never page content) placed after the policy and the storage
+ * stand-in, so the policy stays the first element and the stand-in runs before any other script. `origins` come from a validator, never straight from a page.
  */
 export function withPreviewCsp(
   html: string,
   options: { origins?: PreviewCspOrigins; head?: string } = {},
 ): string {
-  const prologue = `<!doctype html>${policyMeta(options.origins)}${options.head ?? ""}`;
+  const prologue = `<!doctype html>${policyMeta(options.origins)}${PREVIEW_STORAGE_SHIM}${options.head ?? ""}`;
   return prologue + (html.startsWith(BOM) ? html.slice(BOM.length) : html);
 }

@@ -10,6 +10,7 @@ import {
   agentsOfWorkspaces,
   archivedCandidates,
   latestArchiveFirst,
+  projectNameOf,
   projectNamesOf,
   toArchivedWorkspacePayload,
 } from "./rows.js";
@@ -26,11 +27,15 @@ export interface WorkspaceArchiveListDependencies {
 export type WorkspaceArchiveListQuery = Pick<
   WorkspaceArchiveListRequest,
   "limit" | "query" | "workspaceId" | "includeBackground" | "before"
->;
+> & {
+  /** Whether workspaces without a project count toward the page. Legacy clients cannot show them. */
+  includeProjectless?: boolean;
+};
 
 /**
  * Archived workspaces, latest archive first. A workspace whose project was removed is left out:
- * the host can no longer restore it.
+ * the host can no longer restore it. A projectless workspace has no project and is always listed
+ * unless the client cannot show it.
  */
 export async function listArchivedWorkspaces({
   dependencies,
@@ -41,7 +46,9 @@ export async function listArchivedWorkspaces({
 }): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
   const projectNames = projectNamesOf(await dependencies.listProjects());
   const { before } = request;
-  const candidates = archivedCandidates(await dependencies.listWorkspaces(), projectNames).filter(
+  const candidates = archivedCandidates(await dependencies.listWorkspaces(), projectNames, {
+    includeProjectless: request.includeProjectless ?? true,
+  }).filter(
     (workspace) =>
       (request.includeBackground || !workspace.background) &&
       (!request.workspaceId || workspace.workspaceId === request.workspaceId) &&
@@ -54,12 +61,16 @@ export async function listArchivedWorkspaces({
   const agentsByWorkspace = await agentsOfWorkspaces(dependencies.agentStorage, read);
   const workspaces: ArchivedWorkspacePayload[] = [];
   for (const workspace of read) {
-    const projectName = projectNames.get(workspace.projectId)!;
+    const projectName = projectNameOf(workspace, projectNames);
     const agents = agentsByWorkspace.get(workspace.workspaceId)!;
     const match = query
       ? matchArchivedWorkspace({
           query,
-          names: [resolveWorkspaceDisplayName(workspace), projectName, workspace.branch ?? ""],
+          names: [
+            resolveWorkspaceDisplayName(workspace),
+            projectName ?? "",
+            workspace.branch ?? "",
+          ],
           agents,
         })
       : { agents: [] };

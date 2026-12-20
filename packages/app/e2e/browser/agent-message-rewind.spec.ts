@@ -5,7 +5,7 @@ import {
   blurComposerInput,
   cancelAgent,
   fillComposerDraft,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerNotFocused,
   expectComposerVisible,
   submitMessage,
@@ -168,7 +168,7 @@ test.describe("Agent message rewind", () => {
         await expectPrompts(page, [retainedPrompt]);
         await expectStillMounted(retainedMessage);
         expect(rewindCompletion.timelineFetchCount()).toBe(0);
-        await expectComposerDraft(page, preservedDraft);
+        await expectComposerText(page, preservedDraft);
         await expectComposerNotFocused(page);
         await expectNearBottom(page);
         await expectPrompts(otherClient, [retainedPrompt]);

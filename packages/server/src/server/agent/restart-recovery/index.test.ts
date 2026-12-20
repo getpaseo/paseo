@@ -107,6 +107,61 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
   }
 });
 
+test("startup recovery rewrites only records whose recovery state changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    for (const extra of [
+      { id: "running", lastStatus: "running" },
+      { id: "initializing", lastStatus: "initializing" },
+      { id: "pending-closed", lastStatus: "closed", resumeOnStartup: true },
+      { id: "stale-intent", lastStatus: "closed", resumeOnStartup: true, archivedAt: "today" },
+      { id: "idle", lastStatus: "idle" },
+      { id: "closed", lastStatus: "closed", resumeOnStartup: false },
+      { id: "archived", lastStatus: "closed", archivedAt: "today" },
+    ]) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          provider: "codex",
+          cwd: root,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          ...extra,
+        }),
+      );
+    }
+    const written: string[] = [];
+    storage.onRecordChange((change) => {
+      if (change.next) written.push(change.next.id);
+    });
+    const dispatched: string[] = [];
+    const recovery = createRestartRecovery({
+      storage,
+      settings: () => ({ enabled: true, prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: async (id) => {
+        dispatched.push(id);
+      },
+      report: () => {},
+    });
+    await recovery.prepareStartup();
+    expect(written.sort()).toEqual(["initializing", "running", "stale-intent"]);
+    expect((await storage.get("running"))?.lastStatus).toBe("closed");
+    expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
+    expect((await storage.get("initializing"))?.lastStatus).toBe("closed");
+    expect((await storage.get("pending-closed"))?.resumeOnStartup).toBe(true);
+    expect((await storage.get("stale-intent"))?.resumeOnStartup).toBe(false);
+    recovery.resumePending();
+    const signal = new AbortController().signal;
+    await recovery.waitForResume("pending-closed", signal);
+    await recovery.waitForResume("running", signal);
+    expect(dispatched.sort()).toEqual(["pending-closed", "running"]);
+    expect((await storage.get("pending-closed"))?.resumeOnStartup).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 const bashAvailable =
   process.platform !== "win32" &&
   spawnSync("bash", ["-c", "true"], { stdio: "ignore" }).status === 0;

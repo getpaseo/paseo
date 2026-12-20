@@ -11,7 +11,8 @@ import { DiffDocument } from "@/git/diff-document";
 import { RetainedPanel } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { ChangesSurface } from "@/git/diff-pane";
 import {
   checkoutCommitFileDiffQueryKey,
@@ -26,6 +27,7 @@ import {
 import { commitDiffPanelRegistration } from "@/panels/diff-panel";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
 import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { workspaceRef } from "@/workspace/ref";
 import {
   addReviewDraftComment,
   buildReviewDraftKey,
@@ -116,8 +118,7 @@ const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const BOTTOM_CLEARANCE_INSETS = { top: 0, right: 0, bottom: 80, left: 0 };
 
 const COMMIT_PANE_CONTEXT: PaneContextValue = {
-  serverId: "srv-1",
-  workspaceId: "ws-1",
+  workspace: workspaceRef("srv-1", "ws-1"),
   host: "main",
   tabId: "commit-tab",
   target: { kind: "commit_diff", sha: "abc1234" },
@@ -146,6 +147,7 @@ function TestProviders({
   withBottomClearance?: boolean;
   children: React.ReactNode;
 }) {
+  const [model] = useState(() => createTestWorkspaceScreenModel(workspaceRef("srv-1", "ws-1")));
   return (
     <SafeAreaInsetsContext.Provider
       value={withBottomClearance ? BOTTOM_CLEARANCE_INSETS : ZERO_INSETS}
@@ -154,7 +156,7 @@ function TestProviders({
         <QueryClientProvider client={queryClient}>
           <ToastApiProvider api={SILENT_TOASTS}>
             <PortalProvider>
-              <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
+              <WorkspaceScreenModelProvider model={model}>{children}</WorkspaceScreenModelProvider>
             </PortalProvider>
           </ToastApiProvider>
         </QueryClientProvider>
@@ -305,6 +307,8 @@ function TouchReviewOverlayHarness({
   );
 }
 
+const TEST_WORKSPACE = workspaceRef("srv-1", "ws-1");
+
 describe("inactive DiffDocument unmounting", () => {
   it("unmounts DiffDocument when its RetainedPanel becomes inactive while preserving collapse and review draft state", async () => {
     const queryClient = seedWorkingDiffQueryClient();
@@ -335,8 +339,7 @@ describe("inactive DiffDocument unmounting", () => {
         <TestProviders queryClient={queryClient}>
           <RetainedPanel active={active}>
             <ChangesSurface
-              serverId="srv-1"
-              workspaceId="ws-1"
+              workspace={TEST_WORKSPACE}
               cwd="/repo"
               presentation="diff"
               state={changesState}
@@ -490,8 +493,7 @@ describe("inactive DiffDocument unmounting", () => {
         <TestProviders queryClient={queryClient} withBottomClearance>
           <RetainedPanel active={active}>
             <ChangesSurface
-              serverId="srv-1"
-              workspaceId="ws-1"
+              workspace={TEST_WORKSPACE}
               cwd="/repo"
               presentation="diff"
               focusPath="src/second.ts"
@@ -725,8 +727,7 @@ describe("ChangesSurface worktree path translation", () => {
       root?.render(
         <TestProviders queryClient={input.queryClient}>
           <ChangesSurface
-            serverId="srv-1"
-            workspaceId="ws-1"
+            workspace={TEST_WORKSPACE}
             cwd={input.cwd}
             presentation="tree"
             onOpenFile={input.onOpenFile}

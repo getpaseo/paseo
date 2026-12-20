@@ -12,9 +12,15 @@ import React, {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PointerEvent as RNPointerEvent,
+} from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
-import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
+import { FileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
 import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
 import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
@@ -82,6 +88,7 @@ import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { formatCompactTimeAgoAsProse } from "@/utils/time";
 import { WorkspaceNewTabMenuContent } from "@/screens/workspace/workspace-new-tab-menu";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   paneContentToolbarIconSize,
   paneContentToolbarTrailingPadding,
@@ -95,6 +102,8 @@ import {
 } from "@/components/ui/horizontal-scroll-boundary";
 import { useSessionStore } from "@/stores/session-store";
 import { usePostUnarchiveRevealHold } from "@/screens/workspace/post-unarchive-reveal-holds";
+import { useWorkspaceScreenModel } from "@/workspace/context";
+import type { TabLabelMeasurement } from "@/workspace/screen-model";
 
 const DROPDOWN_WIDTH = 220;
 const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
@@ -221,8 +230,7 @@ interface WorkspaceNewTabButtonProps {
   panePanelKinds: PanePanelKinds;
   host: PaneHost;
   launchPurpose: WorkspaceTabLaunchPurpose;
-  serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef;
   paneId?: string;
   shortcutKeys: ShortcutKey[][] | null;
   placement: "inline" | "toolbar";
@@ -232,8 +240,7 @@ function WorkspaceNewTabButton({
   panePanelKinds,
   host,
   launchPurpose,
-  serverId,
-  workspaceId,
+  workspace,
   paneId,
   shortcutKeys,
   placement,
@@ -252,8 +259,7 @@ function WorkspaceNewTabButton({
         <ThemedPlus size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />
       </ToolbarButton>
       <WorkspaceNewTabMenuContent
-        serverId={serverId}
-        workspaceId={workspaceId}
+        workspace={workspace}
         purpose={launchPurpose}
         host={host}
         panePanelKinds={panePanelKinds}
@@ -273,8 +279,7 @@ function WorkspacePaneToolbarActions({
   showSplitActions,
   showMaximizeAction,
   paneMaximized,
-  serverId,
-  workspaceId,
+  workspace,
   paneId,
   newTabShortcutKeys,
   onSplitRight,
@@ -288,8 +293,7 @@ function WorkspacePaneToolbarActions({
   showSplitActions: boolean;
   showMaximizeAction: boolean;
   paneMaximized: boolean;
-  serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef;
   paneId?: string;
   newTabShortcutKeys: ShortcutKey[][] | null;
   onSplitRight?: () => void;
@@ -327,8 +331,7 @@ function WorkspacePaneToolbarActions({
           host={host}
           launchPurpose={launchPurpose}
           placement="toolbar"
-          serverId={serverId}
-          workspaceId={workspaceId}
+          workspace={workspace}
           paneId={paneId}
           shortcutKeys={newTabShortcutKeys}
         />
@@ -482,23 +485,6 @@ interface WorkspaceTabLabel {
   modified: boolean;
 }
 
-interface WorkspaceTabLabelMeasurement {
-  label: string;
-  width: number;
-}
-
-const TabMeasurementCache = createContext<Map<string, WorkspaceTabLabelMeasurement> | null>(null);
-
-export function WorkspaceTabMeasurementScope({ children }: { children: React.ReactNode }) {
-  const parentCache = useContext(TabMeasurementCache);
-  const localCache = useMemo(() => new Map<string, WorkspaceTabLabelMeasurement>(), []);
-  return (
-    <TabMeasurementCache.Provider value={parentCache ?? localCache}>
-      {children}
-    </TabMeasurementCache.Provider>
-  );
-}
-
 interface WorkspaceTabTrackSnapshot {
   signature: string;
   tabs: ResolvedWorkspaceDesktopTabRowItem[];
@@ -512,7 +498,7 @@ function workspaceTabLabelSignature(labels: WorkspaceTabLabel[]): string {
 
 function completeWorkspaceTabLabelWidths(
   labels: WorkspaceTabLabel[],
-  measurements: Map<string, WorkspaceTabLabelMeasurement>,
+  measurements: Map<string, TabLabelMeasurement>,
 ): number[] | null {
   const widths: number[] = [];
   for (const { key, label, modified } of labels) {
@@ -539,8 +525,7 @@ export interface WorkspaceDesktopTabsRowProps {
   isFocused?: boolean;
   ownsKeyboardShortcuts?: boolean;
   tabs: WorkspaceDesktopTabRowItem[];
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   setHoveredCloseTabKey: Dispatch<SetStateAction<string | null>>;
   onNavigateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
@@ -576,8 +561,7 @@ interface ResolvedWorkspaceDesktopTabsRowProps extends Omit<WorkspaceDesktopTabs
 
 interface WorkspaceDesktopTabPresentationSlotProps {
   tab: WorkspaceTabDescriptor;
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   onResolve: (tabKey: string, presentation: WorkspaceTabPresentation) => void;
 }
 
@@ -585,12 +569,11 @@ const EMPTY_RESOLVED_TAB_ROWS: ResolvedWorkspaceDesktopTabRowItem[] = [];
 
 function WorkspaceDesktopTabPresentationSlot({
   tab,
-  serverId,
-  workspaceId,
+  workspace,
   onResolve,
 }: WorkspaceDesktopTabPresentationSlotProps) {
   return (
-    <WorkspaceTabPresentationResolver tab={tab} serverId={serverId} workspaceId={workspaceId}>
+    <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
       {(presentation) => (
         <WorkspaceDesktopTabPresentationCommit
           tabKey={tab.key}
@@ -739,9 +722,17 @@ function TabHandleContent({
   );
 }
 
+interface TabPointer {
+  x: number;
+  y: number;
+}
+const TabRowHover = createContext<{
+  pointer: React.RefObject<TabPointer | null>;
+  tabCount: number;
+} | null>(null);
+
 function TabChip({
-  serverId,
-  workspaceId,
+  workspace,
   tab,
   isActive,
   isDragging,
@@ -761,8 +752,7 @@ function TabChip({
   onCloseTab,
   dragHandleProps,
 }: {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   tab: WorkspaceTabDescriptor;
   isActive: boolean;
   isDragging: boolean;
@@ -785,21 +775,21 @@ function TabChip({
 }) {
   const { closeButtonTestId, contextMenuTestId, menuEntries } = resolvedTab;
   const { t } = useTranslation();
-  const openWith = useFilePanelOpenWithMenu(
-    { serverId, workspaceId, tabId: tab.tabId },
-    contextMenuTestId,
-  );
-  const fileMenu = useFileTabMenu({
-    serverId,
-    workspaceId,
-    tab,
-    testIDBase: contextMenuTestId,
-  });
   const middleClickRef = useMiddleClickClose(
     useCallback(() => void onCloseTab(tab.tabId), [onCloseTab, tab.tabId]),
   );
   const revealsWithoutHover = useRevealsWithoutHover();
   const [hovered, setHovered] = useState(false);
+  const rowHover = useContext(TabRowHover);
+  // An async close can move a different chip under a still pointer without a
+  // pointerenter. Check the actual hit target so a covering menu wins too.
+  useLayoutEffect(() => {
+    const point = rowHover?.pointer.current;
+    const node = middleClickRef.current as unknown as HTMLElement | null;
+    if (!point || !node) return;
+    setHovered(node.contains(node.ownerDocument.elementFromPoint(point.x, point.y)));
+  }, [middleClickRef, rowHover]);
+
   // An active tab in a pane that does not have focus stays legible but quiet: it keeps the fill of
   // a hovered chip and the muted label, so only one chip in the window reads as the live one.
   const isActiveFocused = isActive && isFocused;
@@ -943,7 +933,7 @@ function TabChip({
           >
             {tab.target.kind === "agent" ? (
               <AgentTabTooltipBody
-                serverId={serverId}
+                serverId={workspace.serverId}
                 agentId={tab.target.agentId}
                 title={tooltipLabel}
               />
@@ -995,25 +985,66 @@ function TabChip({
           </View>
         ) : null}
 
-        <ContextMenuContent
-          align="start"
-          minWidth={DROPDOWN_WIDTH}
-          pages={openWith.pages}
-          testID={contextMenuTestId}
-        >
-          {tabMenuEntries.map((entry) => {
-            if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
-            if (entry.kind === "file-actions") {
-              return <Fragment key={entry.key}>{fileMenu}</Fragment>;
-            }
-            if (entry.kind === "file-panel-open-with") {
-              return <Fragment key={entry.key}>{openWith.trigger}</Fragment>;
-            }
-            return <TabContextMenuItem key={entry.key} entry={entry} />;
-          })}
-        </ContextMenuContent>
+        {tabMenuEntries.some((entry) => entry.kind === "file-panel-open-with") ? (
+          <DesktopFileTabMenu
+            workspace={workspace}
+            tab={tab}
+            testId={contextMenuTestId}
+            entries={tabMenuEntries}
+          />
+        ) : (
+          renderDesktopTabMenu({
+            workspace,
+            tab,
+            testId: contextMenuTestId,
+            entries: tabMenuEntries,
+          })
+        )}
       </ContextMenu>
     </View>
+  );
+}
+
+interface DesktopTabMenuProps {
+  workspace: WorkspaceRef;
+  tab: WorkspaceTabDescriptor;
+  testId: string;
+  entries: readonly WorkspaceTabMenuEntry[];
+}
+
+function DesktopFileTabMenu(props: DesktopTabMenuProps) {
+  const { workspace, tab, testId } = props;
+  const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, testId);
+  return renderDesktopTabMenu({ ...props, openWith });
+}
+
+function renderDesktopTabMenu({
+  workspace,
+  tab,
+  testId,
+  entries,
+  openWith,
+}: DesktopTabMenuProps & { openWith?: ReturnType<typeof useFilePanelOpenWithMenu> }) {
+  return (
+    <ContextMenuContent
+      align="start"
+      minWidth={DROPDOWN_WIDTH}
+      pages={openWith?.pages}
+      testID={testId}
+    >
+      {entries.map((entry) => {
+        if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
+        if (entry.kind === "file-actions") {
+          return (
+            <FileTabMenu key={entry.key} workspace={workspace} tab={tab} testIDBase={testId} />
+          );
+        }
+        if (entry.kind === "file-panel-open-with") {
+          return <Fragment key={entry.key}>{openWith?.trigger}</Fragment>;
+        }
+        return <TabContextMenuItem key={entry.key} entry={entry} />;
+      })}
+    </ContextMenuContent>
   );
 }
 
@@ -1088,8 +1119,7 @@ export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
         <WorkspaceDesktopTabPresentationSlot
           key={`${tab.key}:${tab.kind}`}
           tab={tab}
-          serverId={props.normalizedServerId}
-          workspaceId={props.normalizedWorkspaceId}
+          workspace={props.workspace}
           onResolve={handlePresentation}
         />
       ))}
@@ -1123,17 +1153,8 @@ function buildWorkspaceTabLayoutMetrics(input: {
 }
 
 function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
-  const measurementCache = useContext(TabMeasurementCache);
-  const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(measurementCache ?? []));
-
-  useLayoutEffect(() => {
-    if (!measurementCache) return;
-    // Merge this row's measurements without clearing sibling panes' cached widths inside a shared
-    // WorkspaceTabMeasurementScope (e.g. split panes + Explorer dock).
-    for (const [key, value] of labelMeasurements) {
-      measurementCache.set(key, value);
-    }
-  }, [measurementCache, labelMeasurements]);
+  const { tabMeasurements } = useWorkspaceScreenModel();
+  const [labelMeasurements, setLabelMeasurements] = useState(() => tabMeasurements.read());
 
   useEffect(() => {
     setLabelMeasurements((current) => {
@@ -1155,6 +1176,7 @@ function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
       if (width <= 0) {
         return;
       }
+      tabMeasurements.record(key, { label, width });
       setLabelMeasurements((current) => {
         const measurement = current.get(key);
         if (measurement?.label === label && measurement.width === width) {
@@ -1165,7 +1187,7 @@ function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
         return next;
       });
     },
-    [],
+    [tabMeasurements],
   );
 
   return { labelMeasurements, handleTabLabelLayout };
@@ -1176,7 +1198,7 @@ function useWorkspaceTabTrackSnapshot(input: {
   tabLabels: WorkspaceTabLabel[];
   tabLabelSignature: string;
   tabsContainerWidth: number;
-  labelMeasurements: Map<string, WorkspaceTabLabelMeasurement>;
+  labelMeasurements: Map<string, TabLabelMeasurement>;
 }): WorkspaceTabTrackSnapshot | null {
   const { tabs, tabLabels, tabLabelSignature, tabsContainerWidth, labelMeasurements } = input;
   const [retainedTrackSnapshot, setRetainedTrackSnapshot] =
@@ -1230,8 +1252,7 @@ function ResolvedWorkspaceDesktopTabsRow({
   ownsKeyboardShortcuts = isFocused,
   tabs,
   expectedTabKeys,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   setHoveredCloseTabKey,
   onNavigateTab,
   onCloseTab,
@@ -1408,8 +1429,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       return (
         <ResolvedDesktopTabChip
           key={`${item.tab.key}:${item.tab.kind}`}
-          serverId={normalizedServerId}
-          workspaceId={normalizedWorkspaceId}
+          workspace={workspace}
           item={item}
           isFocused={isFocused}
           isDragging={isActive}
@@ -1442,8 +1462,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       isFocused,
       layout.closeButtonPolicy,
       layout.items,
-      normalizedServerId,
-      normalizedWorkspaceId,
+      workspace,
       onCloseOtherTabs,
       onCloseTab,
       onCloseTabsToLeft,
@@ -1472,10 +1491,36 @@ function ResolvedWorkspaceDesktopTabsRow({
     [layout.requiresHorizontalScrollFallback],
   );
 
+  const pointer = useRef<TabPointer | null>(null);
+  // Moving the pointer only updates the ref. Notify chips when the visible
+  // tab count changes, after the measurement snapshot has caught up.
+  const rowHover = useMemo(
+    () => ({ pointer, tabCount: displayedTabs.length }),
+    [displayedTabs.length],
+  );
+  const recordPointer = useCallback(({ nativeEvent }: RNPointerEvent) => {
+    if (!isWeb) return;
+    pointer.current =
+      nativeEvent.pointerType === "touch"
+        ? null
+        : { x: nativeEvent.clientX, y: nativeEvent.clientY };
+  }, []);
+  const clearPointer = useCallback(() => {
+    pointer.current = null;
+  }, []);
+  useEffect(() => {
+    if (!isWeb) return;
+    window.addEventListener("blur", clearPointer);
+    return () => window.removeEventListener("blur", clearPointer);
+  }, [clearPointer]);
+
   const row = (
     <View
       style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
       testID="workspace-tabs-row"
+      onPointerMove={recordPointer}
+      onPointerDown={recordPointer}
+      onPointerLeave={clearPointer}
     >
       <View
         style={styles.tabLabelMeasurements}
@@ -1524,8 +1569,7 @@ function ResolvedWorkspaceDesktopTabsRow({
               host={host}
               launchPurpose={launchPurpose}
               placement="inline"
-              serverId={normalizedServerId}
-              workspaceId={normalizedWorkspaceId}
+              workspace={workspace}
               paneId={paneId}
               shortcutKeys={newTabKeys}
             />
@@ -1547,8 +1591,7 @@ function ResolvedWorkspaceDesktopTabsRow({
         showSplitActions={showPaneSplitActions}
         showMaximizeAction={showPaneMaximizeAction}
         paneMaximized={paneMaximized}
-        serverId={normalizedServerId}
-        workspaceId={normalizedWorkspaceId}
+        workspace={workspace}
         paneId={paneId}
         newTabShortcutKeys={newTabKeys}
         onSplitRight={onSplitRight}
@@ -1558,11 +1601,14 @@ function ResolvedWorkspaceDesktopTabsRow({
     </View>
   );
 
-  return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
+  return (
+    <RenderProfile id="WorkspaceDesktopTabsRow">
+      <TabRowHover.Provider value={rowHover}>{row}</TabRowHover.Provider>
+    </RenderProfile>
+  );
 }
 function ResolvedDesktopTabChip({
-  serverId,
-  workspaceId,
+  workspace,
   item,
   isFocused,
   isDragging,
@@ -1588,8 +1634,7 @@ function ResolvedDesktopTabChip({
   showDropIndicatorBefore,
   showDropIndicatorAfter,
 }: {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   item: ResolvedWorkspaceDesktopTabRowItem;
   isFocused: boolean;
   isDragging: boolean;
@@ -1668,8 +1713,7 @@ function ResolvedDesktopTabChip({
         <View style={[styles.tabDropIndicator, styles.tabDropIndicatorBefore]} />
       ) : null}
       <TabChip
-        serverId={serverId}
-        workspaceId={workspaceId}
+        workspace={workspace}
         tab={item.tab}
         isActive={item.isActive}
         isDragging={isDragging}

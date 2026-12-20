@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
@@ -17,9 +17,11 @@ import { useTimeAgo } from "@/hooks/use-time-ago";
 import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
 import { formatConnectionStatus } from "@/utils/daemons";
 import { useNativeSplashHold } from "@/native-splash";
+import { useSwitchDestination, useSwitchDestinationReport } from "@/mobile-panels/switch-cover";
 import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import { useEnterToUnarchive } from "@/screens/workspace/use-enter-to-unarchive";
 import type {
+  GatedWorkspaceRouteState,
   WorkspaceLoadingSource,
   WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
@@ -28,7 +30,7 @@ const ARCHIVED_GLYPH_SIZE = 40;
 const ARCHIVED_GLYPH_STROKE = 1.25;
 const ENTER_HINT = isWeb ? <Shortcut keys={["Enter"]} /> : undefined;
 
-interface WorkspaceRouteStateActions {
+export interface WorkspaceRouteStateActions {
   onRetryHost: () => void;
   onManageHost: () => void;
   onDismissMissingWorkspace: () => void;
@@ -38,10 +40,10 @@ interface WorkspaceRouteStateActions {
 
 export function renderWorkspaceRouteGate(input: {
   serverId: string;
-  state: WorkspaceRouteState;
+  state: GatedWorkspaceRouteState;
   isRouteFocused: boolean;
   actions: WorkspaceRouteStateActions;
-}): React.ReactNode {
+}): ReactElement {
   switch (input.state.kind) {
     case "loading":
       return <WorkspaceLoading waitingFor={input.state.waitingFor} />;
@@ -95,9 +97,6 @@ export function renderWorkspaceRouteGate(input: {
           onDismiss={input.actions.onDismissMissingWorkspace}
         />
       );
-    case "ready":
-    case "reconnecting":
-      return null;
   }
 }
 
@@ -118,11 +117,18 @@ function getWorkspaceHostStateTitle(
  */
 export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingSource }) {
   const { t } = useTranslation();
+  const switchDestination = useSwitchDestination();
   useNativeSplashHold(waitingFor === "cache");
-  if (waitingFor === "cache") return <LoadingState testID="workspace-loading" />;
+  const report = useMemo(() => ({ kind: "waiting" as const, reason: waitingFor }), [waitingFor]);
+  useSwitchDestinationReport(switchDestination, report);
+  const hideSpinner = switchDestination !== null;
+  if (waitingFor === "cache") {
+    return <LoadingState testID="workspace-loading" hideSpinner={hideSpinner} />;
+  }
   return (
     <LoadingState
       testID="workspace-loading"
+      hideSpinner={hideSpinner}
       accessibilityLabel={
         waitingFor === "connection" ? t("workspace.route.connecting") : t("workspace.route.loading")
       }

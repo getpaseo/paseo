@@ -29,7 +29,7 @@ function dockStyle(dockWidth: number) {
 }
 const baseProps = {
   direction: "horizontal" as const,
-  containerSize: 800,
+  readContainerSize: () => 800,
   onPreviewResizeSplit: noop,
   onResizeSplit: noop,
 };

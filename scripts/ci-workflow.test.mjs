@@ -27,6 +27,22 @@ const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
 const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoRoot);
 const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
 
+function loadWorkflowYaml(relativeWorkflowPath) {
+  return JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        "puts JSON.generate(YAML.safe_load_file(ARGV[0], aliases: true))",
+        relativeWorkflowPath,
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    ),
+  );
+}
+
 const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
   ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
@@ -453,6 +469,29 @@ test("Docker image installs the daemon closure traced from the lockfile tree", (
   assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
 });
 
+test("Docker checks build every published platform on a native runner without publishing", () => {
+  const source = readFileSync(dockerWorkflowPath, "utf8");
+  const jobs = jobBlocks(source);
+  const build = jobs.get("build").join("\n");
+  const publish = jobs.get("publish").join("\n");
+  const platforms = /^  PLATFORMS: (.+)$/m.exec(source)[1].split(",");
+  const targets = [...build.matchAll(/- platform: (\S+)\s+runner: (\S+)/g)];
+  assert.deepEqual(
+    targets.map(([, platform]) => platform),
+    platforms,
+  );
+  for (const [, platform, runner] of targets) {
+    assert.equal(runner.endsWith("-arm"), platform === "linux/arm64");
+  }
+  assert.match(build, /runs-on: \$\{\{ matrix.runner \}\}/);
+  assert.match(build, /platforms: \$\{\{ matrix.platform \}\}/);
+  assert.match(build, /fail-fast: false/);
+  assert.match(build, /push: false/);
+  assert.doesNotMatch(build, /setup-qemu|packages: write|push: true/);
+  assert.match(publish, /platforms: \$\{\{ env.PLATFORMS \}\}/);
+  assert.match(publish, /push: true/);
+});
+
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
   const dockerTrigger = docker.split("jobs:", 1)[0];
@@ -544,6 +583,7 @@ test("stable iOS releases upload once and distribute to external testers before 
   assert.match(distribution, /^    type: testflight$/m);
   assert.match(distribution, /external_groups:\s*\n\s+- Paseo Beta/);
   assert.match(distribution, /^      submit_beta_review: true$/m);
+  assert.match(distribution, /^      wait_processing_timeout_seconds: 3600$/m);
 
   const review = jobs.get("submit_ios_for_review").join("\n");
   assert.match(review, new RegExp(`needs: \\[build_ios, ${distributionId}\\]`));
@@ -585,20 +625,19 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
 
   // Validate all EAS workflow YAML files with Ruby's built-in Psych YAML parser,
   // check Ruby syntax on Fastlane files, and run the Ruby unit test suite.
-  const yamlCheck = spawnSync(
-    "ruby",
-    [
-      "-ryaml",
-      "-e",
-      'ARGV.each { |p| data = YAML.safe_load_file(p); raise "Invalid YAML: #{p}" unless data.is_a?(Hash) && data["jobs"].is_a?(Hash) }',
-      "packages/app/.eas/workflows/release-mobile.yml",
-      "packages/app/.eas/workflows/resubmit-ios-review.yml",
-      "packages/app/.eas/workflows/ios-review-status.yml",
-      "packages/app/.eas/workflows/cancel-ios-review.yml",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  assert.equal(yamlCheck.status, 0, yamlCheck.stderr || yamlCheck.stdout);
+  for (const easWorkflowPath of [
+    "packages/app/.eas/workflows/release-mobile.yml",
+    "packages/app/.eas/workflows/nightly-ios.yml",
+    "packages/app/.eas/workflows/resubmit-ios-review.yml",
+    "packages/app/.eas/workflows/ios-review-status.yml",
+    "packages/app/.eas/workflows/cancel-ios-review.yml",
+  ]) {
+    const parsed = loadWorkflowYaml(easWorkflowPath);
+    assert.ok(
+      parsed && typeof parsed === "object" && parsed.jobs && typeof parsed.jobs === "object",
+      `Invalid YAML: ${easWorkflowPath}`,
+    );
+  }
 
   for (const rubyFile of [
     "packages/app/fastlane/Fastfile",
@@ -679,7 +718,7 @@ test("quality preserves commands and routes each domain independently after fail
   const commands = {
     format: ["npm run format:check"],
     quality: [
-      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
+      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --allowed-urls https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz --validate-https --validate-integrity",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
     ],
@@ -1284,19 +1323,24 @@ test("release attestation jobs require checkout to match the workflow commit", (
 });
 
 test("android release jobs check out the explicit tag ref and verify it before running release scripts", () => {
-  const jobs = jobBlocks(
-    readFileSync(new URL(".github/workflows/android-apk-release.yml", repoRoot), "utf8"),
+  const workflowSource = readFileSync(
+    new URL(".github/workflows/android-apk-release.yml", repoRoot),
+    "utf8",
   );
-  for (const name of ["ensure-release", "publish-android-apk"]) {
-    const job = jobs.get(name).join("\n");
-    assert.match(
-      job,
-      /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
-      name,
-    );
-  }
-
+  const jobs = jobBlocks(workflowSource);
   const ensureRelease = jobs.get("ensure-release").join("\n");
+  assert.match(
+    ensureRelease,
+    /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
+    "ensure-release",
+  );
+  const publishAndroid = jobs.get("publish-android-apk").join("\n");
+  assert.match(publishAndroid, /^\s+ref: \$\{\{ env\.CHECKOUT_REF \}\}$/m, "publish-android-apk");
+  assert.match(
+    workflowSource,
+    /^\s+CHECKOUT_REF: \$\{\{ github\.event_name == 'workflow_dispatch' && \(github\.event\.inputs\.checkout_ref \|\| \(startsWith\(github\.event\.inputs\.tag, 'refs\/tags\/'\) && github\.event\.inputs\.tag \|\| format\('refs\/tags\/\{0\}', github\.event\.inputs\.tag\)\)\) \|\| github\.ref \}\}$/m,
+  );
+
   const verifyStep = ensureRelease.indexOf("Verify checkout is the release tag");
   assert.ok(verifyStep >= 0, "ensure-release verifies the checkout");
   const verifyScript = ensureRelease.slice(
@@ -1469,25 +1513,17 @@ test("update-nix.sh --check reports the exact expected hash when stale without m
   }
 });
 
-test("gpui-experimental is manual-only and publishes timestamped prereleases via draft staging", async (t) => {
-  const parsed = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'data = YAML.safe_load_file(".github/workflows/gpui-nightly.yml"); puts JSON.generate(data)',
-      ],
-      { cwd: repoRoot, encoding: "utf8" },
-    ),
-  );
-  assert.equal(parsed.name, "GPUI Experimental");
-  const trigger = parsed.true ?? parsed.on;
-  assert.equal(trigger.schedule, undefined, "must not run on a cron schedule");
-  assert.ok(trigger.workflow_dispatch, "must support manual workflow_dispatch");
+test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with Electron", () => {
+  const workflowSource = readFileSync(new URL(".github/workflows/nightly.yml", repoRoot), "utf8");
+  const parsed = loadWorkflowYaml(".github/workflows/nightly.yml");
+  assert.equal(parsed.name, "Nightly");
   assert.deepEqual(parsed.permissions, { contents: "read" });
-  const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
+  assert.equal(parsed.concurrency["cancel-in-progress"], false);
+  for (const line of workflowSource.match(/^\s*-?\s*uses:.*$/gm)) {
+    assert.match(line, /@[a-f0-9]{40}\s+# /);
+  }
+
+  const linuxDepsStep = parsed.jobs["gpui-linux"].steps.find(
     (step) => step.name === "Install Linux GPUI build dependencies",
   );
   assert.ok(linuxDepsStep, "linux deps step exists");
@@ -1495,334 +1531,143 @@ test("gpui-experimental is manual-only and publishes timestamped prereleases via
   assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
 
   for (const [jobName, platformDir, buildStepName] of [
-    ["build-macos", "macos", "Build macOS GPUI app bundle"],
-    ["build-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
+    ["gpui-macos", "macos", "Build macOS GPUI app bundle"],
+    ["gpui-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
   ]) {
-    const steps = parsed.jobs[jobName].steps;
-    const cacheStep = steps.find((step) => step.name === "Cache Cargo and GPUI target");
+    const job = parsed.jobs[jobName];
+    assert.deepEqual(job.permissions, { contents: "read" });
+    assert.equal(job.needs, "plan");
+    const checkoutStep = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkoutStep?.with?.ref, "${{ needs.plan.outputs.commit }}");
+    const verifyShaStep = job.steps.find(
+      (step) => step.name === "Verify checked-out Nightly commit",
+    );
+    assert.ok(verifyShaStep, `${jobName} verifies checked-out commit`);
+    const cacheStep = job.steps.find((step) => step.name === "Cache Cargo and GPUI target");
     assert.ok(cacheStep, `${jobName} cache step exists`);
     assert.match(cacheStep.with.path, new RegExp(`\\.artifacts/gpui/${platformDir}/native-deps`));
-    const clearCmakeStep = steps.find(
+    const clearCmakeStep = job.steps.find(
       (step) => step.name === "Clear restored CMake cache before configure",
     );
     assert.ok(clearCmakeStep, `${jobName} clears restored CMakeCache.txt`);
-    const buildStep = steps.find((step) => step.name === buildStepName);
+    const buildStep = job.steps.find((step) => step.name === buildStepName);
     assert.equal(
       buildStep?.env?.RN_GPUI_NATIVE_DEPS_CACHE,
       `\${{ github.workspace }}/.artifacts/gpui/${platformDir}/native-deps`,
     );
   }
 
+  const macosJob = parsed.jobs["gpui-macos"];
+  assert.match(
+    macosJob.outputs.signed_notarized,
+    /steps\.signing_secrets\.outputs\.enabled == 'true' && steps\.sign_notarize\.outcome == 'success'/,
+  );
+  assert.equal(macosJob.outputs.artifact_id, "${{ steps.upload_macos.outputs.artifact-id }}");
+  assert.equal(
+    parsed.jobs["gpui-linux"].outputs.artifact_id,
+    "${{ steps.upload_linux.outputs.artifact-id }}",
+  );
+
+  const planJob = parsed.jobs.plan;
+  const saveStep = planJob.steps.find((step) => step.name === "Save the draft release");
+  assert.ok(saveStep, "save draft release step exists");
+  assert.match(saveStep.run, /node scripts\/nightly-release\.mjs find-release/);
+  assert.doesNotMatch(saveStep.run, /gh api[^\n]*--jq[^\n]*--arg/);
+
   const publishJob = parsed.jobs.publish;
-  assert.deepEqual(publishJob.permissions, { contents: "write" });
-  assert.deepEqual(publishJob.concurrency, {
-    group: "gpui-experimental-release",
-    "cancel-in-progress": false,
-  });
-
-  const publishStep = publishJob.steps.find(
-    (step) => step.name === "Publish gpui-experimental prerelease",
+  assert.deepEqual(publishJob.needs, [
+    "plan",
+    "desktop",
+    "gpui-macos",
+    "gpui-linux",
+    "npm",
+    "android",
+    "ios",
+  ]);
+  assert.match(publishJob.if, /!cancelled\(\)/);
+  const downloads = publishJob.steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
   );
-  assert.ok(publishStep, "publish step exists");
-
-  const script = publishStep.run.replaceAll("${{ github.repository }}", "getpaseo/paseo");
-
-  const runPublishScript = (initialState) => {
-    const directory = mkdtempSync(join(tmpdir(), "gpui-experimental-test-"));
-    try {
-      const binDir = join(directory, "bin");
-      const runnerTemp = join(directory, "runner-temp");
-      const assetsDir = join(runnerTemp, "experimental-assets");
-      const scriptsDir = join(directory, "scripts");
-      const statePath = join(directory, "state.json");
-
-      mkdirSync(binDir, { recursive: true });
-      mkdirSync(assetsDir, { recursive: true });
-      mkdirSync(scriptsDir, { recursive: true });
-
-      writeFileSync(
-        join(scriptsDir, "upload-release-assets.mjs"),
-        readFileSync(new URL("scripts/upload-release-assets.mjs", repoRoot), "utf8"),
-      );
-      writeFileSync(
-        join(scriptsDir, "is-main-module.mjs"),
-        readFileSync(new URL("scripts/is-main-module.mjs", repoRoot), "utf8"),
-      );
-
-      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.dmg"), "dmg");
-      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.zip"), "zip");
-      writeFileSync(join(assetsDir, "paseo-gpui-experimental-linux-x64.tar.gz"), "tgz");
-      writeFileSync(
-        join(assetsDir, "SHA256SUMS-gpui-experimental-macos-arm64.txt"),
-        "aaa  Paseo-GPUI-experimental-macos-arm64.dmg\nbbb  Paseo-GPUI-experimental-macos-arm64.zip\n",
-      );
-      writeFileSync(
-        join(assetsDir, "SHA256SUMS-gpui-experimental-linux-x64.txt"),
-        "ccc  paseo-gpui-experimental-linux-x64.tar.gz\n",
-      );
-
-      writeFileSync(statePath, JSON.stringify({ ...initialState, calls: [] }));
-
-      writeFileSync(
-        join(binDir, "gh"),
-        `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-
-const statePath = process.env.GH_TEST_STATE;
-const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-const args = process.argv.slice(2);
-
-const record = { args };
-for (let i = 0; i < args.length; i += 1) {
-  if ((args[i] === "-F" || args[i] === "--notes-file") && args[i + 1]) {
-    const val = args[i + 1];
-    if (args[i] === "--notes-file" && fs.existsSync(val)) {
-      record.notesFileContent = fs.readFileSync(val, "utf8");
-    } else if (val.startsWith("body=@")) {
-      const p = val.slice("body=@".length);
-      if (fs.existsSync(p)) record.bodyFileContent = fs.readFileSync(p, "utf8");
-    }
-  }
-}
-state.calls.push(record);
-
-const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
-
-if (args[0] === "api") {
-  let method = "GET";
-  let endpoint = "";
-  let jq = "";
-  const fields = {};
-  for (let i = 1; i < args.length; i += 1) {
-    if (args[i] === "-X") {
-      method = args[++i];
-    } else if (args[i] === "-f" || args[i] === "-F") {
-      const kv = args[++i];
-      const eq = kv.indexOf("=");
-      if (eq !== -1) fields[kv.slice(0, eq)] = kv.slice(eq + 1);
-    } else if (args[i] === "--jq") {
-      jq = args[++i];
-    } else if (args[i] === "--paginate") {
-      // ignore
-    } else if (!args[i].startsWith("-")) {
-      endpoint = args[i];
-    }
-  }
-
-  if (method === "GET" && endpoint.startsWith("repos/getpaseo/paseo/releases/") && endpoint.includes("/assets")) {
-    const id = Number(endpoint.split("/")[4]);
-    const rel = state.releases?.[id];
-    const assets = rel?.assets ?? [];
-    save();
-    if (jq === ".[].name") {
-      for (const a of assets) process.stdout.write(a.name + "\\n");
-    } else {
-      process.stdout.write(JSON.stringify(assets) + "\\n");
-    }
-    process.exit(0);
-  }
-
-  if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/git/refs/tags/")) {
-    delete state.tagSha;
-    save();
-    process.exit(0);
-  }
-
-  if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/releases/")) {
-    const id = Number(endpoint.split("/").pop());
-    delete state.releases[id];
-    save();
-    process.exit(0);
-  }
-
-  if (method === "POST" && endpoint === "repos/getpaseo/paseo/git/refs") {
-    state.tagSha = fields.sha;
-    save();
-    process.stdout.write(JSON.stringify({ ref: fields.ref, object: { sha: state.tagSha } }) + "\\n");
-    process.exit(0);
-  }
-
-  if (method === "PATCH" && endpoint.startsWith("repos/getpaseo/paseo/releases/")) {
-    if (state.failPromote) {
-      save();
-      process.stderr.write("gh: promote failed (HTTP 500)\\n");
-      process.exit(1);
-    }
-    const id = Number(endpoint.split("/").pop());
-    const rel = state.releases[id];
-    if (fields.name !== undefined) rel.name = fields.name;
-    if (fields.draft !== undefined) rel.draft = fields.draft === "true";
-    if (fields.prerelease !== undefined) rel.prerelease = fields.prerelease === "true";
-    if (fields.make_latest !== undefined) rel.make_latest = fields.make_latest;
-    if (fields.tag_name !== undefined) rel.tag_name = fields.tag_name;
-    if (fields.target_commitish !== undefined) rel.target_commitish = fields.target_commitish;
-    if (record.bodyFileContent !== undefined) rel.body = record.bodyFileContent;
-    save();
-    if (jq === ".draft") {
-      process.stdout.write(String(rel.draft) + "\\n");
-    } else if (jq === ".id") {
-      process.stdout.write(String(rel.id) + "\\n");
-    } else {
-      process.stdout.write(JSON.stringify(rel) + "\\n");
-    }
-    process.exit(0);
-  }
-}
-
-if (args[0] === "release" && args[1] === "create") {
-  const tag = args[2];
-  const id = state.nextReleaseId ?? 500;
-  state.nextReleaseId = id + 1;
-  const titleIdx = args.indexOf("--title");
-  state.releases = state.releases ?? {};
-  state.releases[id] = {
-    id,
-    tag_name: tag,
-    name: titleIdx !== -1 ? args[titleIdx + 1] : "",
-    draft: args.includes("--draft"),
-    prerelease: args.includes("--prerelease"),
-    body: record.notesFileContent ?? "",
-    assets: [],
-  };
-  save();
-  process.exit(0);
-}
-
-if (args[0] === "release" && args[1] === "view") {
-  const tag = args[2];
-  const rel = Object.values(state.releases ?? {}).find((r) => r.tag_name === tag);
-  save();
-  if (!rel) {
-    process.stderr.write("release not found\\n");
-    process.exit(1);
-  }
-  if (args.includes("--jq") && args[args.indexOf("--jq") + 1] === ".databaseId") {
-    process.stdout.write(String(rel.id) + "\\n");
-  } else if (args.includes("--jq") && args[args.indexOf("--jq") + 1] === ".assets[].name") {
-    for (const a of rel.assets) {
-      process.stdout.write(a.name + "\\n");
-    }
-  } else {
-    process.stdout.write(JSON.stringify({ databaseId: rel.id, assets: rel.assets }) + "\\n");
-  }
-  process.exit(0);
-}
-
-if (args[0] === "release" && args[1] === "upload") {
-  const tag = args[2];
-  const file = args[3];
-  const rel = Object.values(state.releases ?? {}).find((r) => r.tag_name === tag);
-  if (!rel) process.exit(1);
-  const name = path.basename(file);
-  rel.assets = (rel.assets ?? []).filter((a) => a.name !== name);
-  if (!state.omitAsset || name !== state.omitAsset) {
-    const assetId = state.nextAssetId ?? 1000;
-    state.nextAssetId = assetId + 1;
-    rel.assets.push({ id: assetId, name, content: fs.readFileSync(file, "utf8") });
-  }
-  save();
-  process.exit(0);
-}
-
-save();
-process.stderr.write("Unexpected gh call: " + args.join(" ") + "\\n");
-process.exit(1);
-`,
-        { mode: 0o755 },
-      );
-
-      const sha = "1234567890abcdef1234567890abcdef12345678";
-      const result = spawnSync("bash", ["-c", script], {
-        cwd: directory,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          PATH: `${binDir}:${process.env.PATH}`,
-          RUNNER_TEMP: runnerTemp,
-          GITHUB_SHA: sha,
-          GITHUB_RUN_ID: "42",
-          GITHUB_RUN_ATTEMPT: "1",
-          GH_TOKEN: "test-token",
-          GH_TEST_STATE: statePath,
-        },
-        timeout: 10000,
-      });
-
-      return {
-        status: result.status,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        state: JSON.parse(readFileSync(statePath, "utf8")),
-      };
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  };
-
-  const expectedBodyPattern = new RegExp(
-    [
-      "^This build is the native desktop app for Paseo\\. It runs on GPUI instead of Electron\\.",
-      "",
-      "It is under heavy development and is not ready for daily use\\. It is not a Paseo beta\\.",
-      "",
-      "If you want to use Paseo normally, download the \\[latest release\\]\\(https://github\\.com/getpaseo/paseo/releases/latest\\)\\.",
-      "",
-      "This app connects to a running Paseo daemon\\. It does not bundle the daemon\\.",
-      "",
-      "- Commit: `1234567890abcdef1234567890abcdef12345678` \\(`123456789`\\)",
-      "- Built: `\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC`",
-      "",
-      "### SHA-256 Checksums",
-      "",
-      "```",
-      "ccc  paseo-gpui-experimental-linux-x64\\.tar\\.gz",
-      "aaa  Paseo-GPUI-experimental-macos-arm64\\.dmg",
-      "bbb  Paseo-GPUI-experimental-macos-arm64\\.zip",
-      "```\\n$",
-    ].join("\\n"),
+  assert.deepEqual(
+    downloads.map((step) => step.with["artifact-ids"]),
+    ["${{ needs.gpui-macos.outputs.artifact_id }}", "${{ needs.gpui-linux.outputs.artifact_id }}"],
   );
+  assert.equal(downloads[0]["continue-on-error"], true);
+  assert.equal(downloads[1]["continue-on-error"], true);
+  assert.match(downloads[0].if, /needs\.gpui-macos\.outputs\.signed_notarized == 'true'/);
+});
 
-  await t.test(
-    "stages draft, verifies assets, tags timestamped release, and promotes prerelease",
-    () => {
-      const res = runPublishScript({ releases: {} });
-      assert.equal(res.status, 0, res.stdout + res.stderr);
-      const created = res.state.releases[500];
-      assert.ok(created, "release created");
-      assert.match(created.tag_name, /^gpui-experimental-\d{2}-\d{2}-\d{4}-\d{4}$/);
-      assert.equal(created.draft, false);
-      assert.equal(created.prerelease, true);
-      assert.equal(created.make_latest, "false");
-      assert.match(created.name, /^Paseo GPUI Experimental \d{2}-\d{2}-\d{4} \d{2}:\d{2} UTC$/);
-      assert.match(created.body, expectedBodyPattern);
-      assert.equal(res.state.tagSha, "1234567890abcdef1234567890abcdef12345678");
-      assert.deepEqual(created.assets.map((a) => a.name).sort(), [
-        "Paseo-GPUI-experimental-macos-arm64.dmg",
-        "Paseo-GPUI-experimental-macos-arm64.zip",
-        "SHA256SUMS-gpui-experimental.txt",
-        "paseo-gpui-experimental-linux-x64.tar.gz",
-      ]);
-    },
+test("Nightly iOS passes nightly.json via workflow artifact under least-privilege permissions and gives ASC processing a 60-minute budget", () => {
+  const nightlyParsed = loadWorkflowYaml(".github/workflows/nightly.yml");
+
+  const planJob = nightlyParsed.jobs.plan;
+  const uploadStateStep = planJob.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
   );
+  assert.ok(uploadStateStep, "plan uploads nightly.json as a workflow artifact");
+  assert.equal(uploadStateStep.with.path, "nightly/nightly.json");
+  assert.equal(uploadStateStep["continue-on-error"], true);
+  assert.match(uploadStateStep.if, /steps\.mode\.outputs\.publish == 'true'/);
+  assert.match(uploadStateStep.if, /steps\.plan\.outputs\.action == 'build'/);
+  assert.match(uploadStateStep.if, /' ios '/);
+  assert.ok(planJob.outputs.state_artifact_name, "plan exposes state_artifact_name output");
+  assert.equal(planJob.outputs.release_lookup, undefined);
 
-  await t.test("cleans up staging draft if asset verification fails", () => {
-    const res = runPublishScript({
-      releases: {},
-      omitAsset: "Paseo-GPUI-experimental-macos-arm64.dmg",
-    });
-    assert.notEqual(res.status, 0);
-    assert.deepEqual(res.state.releases, {});
-    assert.equal(res.state.tagSha, undefined);
-  });
+  const iosJob = nightlyParsed.jobs.ios;
+  assert.equal(iosJob["timeout-minutes"], 90);
+  assert.deepEqual(iosJob.permissions, { contents: "read", packages: "read" });
+  const downloadStateStep = iosJob.steps.find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.ok(downloadStateStep, "ios downloads nightly.json via workflow artifact");
+  assert.equal(downloadStateStep.if, "needs.plan.outputs.action == 'build'");
+  assert.equal(downloadStateStep.with.name, "${{ needs.plan.outputs.state_artifact_name }}");
+  assert.equal(downloadStateStep.with.path, "nightly");
+  for (const step of iosJob.steps) {
+    if (typeof step.run === "string") {
+      assert.doesNotMatch(
+        step.run,
+        /gh release download/,
+        "ios job must not download nightly.json from a draft release under contents: read",
+      );
+    }
+  }
 
-  await t.test("cleans up staging draft and newly created tag if promotion fails", () => {
-    const res = runPublishScript({
-      releases: {},
-      failPromote: true,
-    });
-    assert.notEqual(res.status, 0);
-    assert.deepEqual(res.state.releases, {});
-    assert.equal(res.state.tagSha, undefined);
-  });
+  const easNightlyParsed = loadWorkflowYaml("packages/app/.eas/workflows/nightly-ios.yml");
+  assert.equal(easNightlyParsed.jobs.distribute_ios.params.wait_processing_timeout_seconds, 3600);
+  assert.ok(easNightlyParsed.jobs.check_review.outputs.status);
+  assert.ok(easNightlyParsed.jobs.check_review.outputs.target_build_number);
+  assert.equal(easNightlyParsed.jobs.check_review.outputs.should_build, undefined);
+  assert.equal(easNightlyParsed.jobs.check_review.outputs.should_distribute_existing, undefined);
+
+  const distributeExisting = easNightlyParsed.jobs.distribute_existing_ios;
+  assert.ok(distributeExisting, "nightly-ios.yml defines distribute_existing_ios recovery job");
+  assert.deepEqual(distributeExisting.needs, ["check_review"]);
+  assert.equal(
+    distributeExisting.env?.APP_BUILD_VERSION,
+    "${{ needs.check_review.outputs.target_build_number }}",
+  );
+  assert.equal(distributeExisting.env?.TESTFLIGHT_CHANGELOG, "${{ inputs.changelog }}");
+  const distributeRunStep = distributeExisting.steps.find((step) =>
+    step.run?.includes("distribute_existing_nightly_build"),
+  );
+  assert.ok(distributeRunStep, "distribute_existing_ios invokes Fastlane recovery lane");
+  assert.doesNotMatch(distributeRunStep.run, /\$\{\{\s*inputs\.changelog\s*\}\}/);
+
+  const verifyJob = easNightlyParsed.jobs.verify_beta_state;
+  assert.deepEqual(verifyJob.after, [
+    "check_review",
+    "build_ios",
+    "distribute_ios",
+    "distribute_existing_ios",
+  ]);
+  assert.equal(verifyJob.needs, undefined);
+  for (const [jobId, job] of Object.entries(easNightlyParsed.jobs)) {
+    if (typeof job.if === "string") {
+      assert.ok(
+        job.if.length <= 250,
+        `EAS workflow job ${jobId} if condition exceeds 250-char schema limit (${job.if.length})`,
+      );
+    }
+  }
 });

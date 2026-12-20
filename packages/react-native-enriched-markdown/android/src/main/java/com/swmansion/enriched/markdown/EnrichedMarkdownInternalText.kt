@@ -32,6 +32,20 @@ class EnrichedMarkdownInternalText
     SpoilerCapable {
     var lastElementMarginBottom: Float = 0f
 
+    var onLinkPressCallback: ((String, String) -> Unit)? = null
+    var onLinkLongPressCallback: ((String) -> Unit)? = null
+
+    internal fun dispatchLinkPress(
+      url: String,
+      sourceType: String,
+    ) {
+      onLinkPressCallback?.invoke(url, sourceType)
+    }
+
+    internal fun dispatchLinkLongPress(url: String) {
+      onLinkLongPressCallback?.invoke(url)
+    }
+
     private val checkboxTouchHelper = CheckboxTouchHelper(this)
 
     var onTaskListItemPressCallback: ((taskIndex: Int, checked: Boolean, itemText: String) -> Unit)?
