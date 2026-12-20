@@ -14,6 +14,17 @@ export type ScheduleScopeTarget =
   | { readonly type: "agent"; readonly agentId: string }
   | { readonly type: "new-agent"; readonly cwd: string };
 
+/** Converts a protocol/service schedule target into the scope target checked across all RPCs. */
+export function toScheduleScopeTarget(
+  target:
+    | { readonly type: "agent" | "self"; readonly agentId: string }
+    | { readonly type: "new-agent"; readonly config: { readonly cwd: string } },
+): ScheduleScopeTarget {
+  return target.type === "new-agent"
+    ? { type: "new-agent", cwd: target.config.cwd }
+    : { type: "agent", agentId: target.agentId };
+}
+
 /** Narrow lookup surface supplied by `Session` so all scope checks share one ownership rule. */
 export interface SessionScopeResolver {
   readonly authorization: SessionAuthorization;
@@ -155,7 +166,7 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     return getWorkspaceForPath(cwd)?.projectId ?? getProjectForPath(cwd)?.id;
   };
   const allowsLocationSync = (target: ScopedLocationTarget): boolean =>
-    deps.authorization.allowsAgent({
+    deps.authorization.allowsLocation({
       ...target,
       projectId:
         target.projectId ??
@@ -301,11 +312,7 @@ async function checkScheduleMessage(
   ctx: SessionScopeResolver,
 ): Promise<ScopeCheckResult> {
   if (msg.type === "schedule/create") {
-    const target =
-      msg.target.type === "new-agent"
-        ? ({ type: "new-agent", cwd: msg.target.config.cwd } as const)
-        : ({ type: "agent", agentId: msg.target.agentId } as const);
-    return (await ctx.allowsScheduleTarget(target))
+    return (await ctx.allowsScheduleTarget(toScheduleScopeTarget(msg.target)))
       ? ALLOW
       : deny("Schedule target is outside session scope");
   }
@@ -1137,11 +1144,7 @@ const OUTBOUND_FILTERS: {
     payload: {
       ...msg.payload,
       schedules: msg.payload.schedules.filter((schedule) =>
-        ctx.allowsScheduleTargetSync(
-          schedule.target.type === "agent"
-            ? { type: "agent", agentId: schedule.target.agentId }
-            : { type: "new-agent", cwd: schedule.target.config.cwd },
-        ),
+        ctx.allowsScheduleTargetSync(toScheduleScopeTarget(schedule.target)),
       ),
     },
   }),
@@ -1175,7 +1178,8 @@ const OUTBOUND_FILTERS: {
     ctx.allowsLocationSync({ workspaceId: msg.payload.workspaceId, cwd: msg.payload.cwd })
       ? msg
       : null,
-  terminal_stream_exit: (msg, ctx) => (ctx.allowsTerminalId(msg.payload.terminalId) ? msg : null),
+  // Emitted exclusively through stream.owner, whose captured terminal allow() predicate runs even after worker cleanup removes the terminal record.
+  terminal_stream_exit: "handled_elsewhere",
   terminals_changed: (msg, ctx) => {
     const workspaceId = msg.payload.workspaceId;
     if (workspaceId && !ctx.allowsWorkspaceId(workspaceId)) return null;

@@ -55,11 +55,6 @@ export function normalizeScopePath(raw: string): string {
   return normalizePathForIdentity(absolute);
 }
 
-/** Returns true when `candidate` equals `prefix` or lies strictly underneath it on a path boundary. */
-export function isPathWithinScopePrefix(prefix: string, candidate: string): boolean {
-  return isPathInsideRoot(normalizeScopePath(prefix), normalizeScopePath(candidate));
-}
-
 function deduplicatePrefixes(prefixes: readonly string[]): string[] {
   const unique = [...new Set(prefixes.map(normalizeScopePath))].sort();
   const kept: string[] = [];

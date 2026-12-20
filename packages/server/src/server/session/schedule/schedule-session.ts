@@ -1,6 +1,7 @@
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { ScheduleService } from "../../schedule/service.js";
+import { toScheduleScopeTarget, type ScheduleScopeTarget } from "../session-scope-guard.js";
 
 export interface ScheduleSessionHost {
   emit(msg: SessionOutboundMessage): void;
@@ -23,18 +24,10 @@ export class ScheduleSession {
     this.logger = options.logger;
   }
 
-  async inspectScheduleTarget(
-    scheduleId: string,
-  ): Promise<
-    | { readonly type: "agent"; readonly agentId: string }
-    | { readonly type: "new-agent"; readonly cwd: string }
-    | undefined
-  > {
+  async inspectScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined> {
     try {
       const schedule = await this.scheduleService.inspect(scheduleId);
-      return schedule.target.type === "agent"
-        ? { type: "agent", agentId: schedule.target.agentId }
-        : { type: "new-agent", cwd: schedule.target.config.cwd };
+      return toScheduleScopeTarget(schedule.target);
     } catch {
       return undefined;
     }

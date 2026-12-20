@@ -3229,7 +3229,7 @@ export class Session {
         if (!scopeCheck.allowed) {
           this.emitAccessDenied({
             operation: msg.type,
-            requirement: { kind: "authenticated_account" },
+            requirement: SCOPE_DENIAL_REQUIREMENT,
             reason: scopeCheck.reason,
           });
           const requestId = sessionRequestId(msg);
@@ -3404,14 +3404,27 @@ export class Session {
         }) =>
           candidate.provider === handle.provider &&
           (candidate.persistence?.sessionId === handle.sessionId ||
+            candidate.persistence?.nativeHandle === handle.sessionId ||
             (handle.nativeHandle !== undefined &&
               candidate.persistence?.nativeHandle === handle.nativeHandle));
         const results: Array<{ workspaceId?: string | null; cwd: string }> = [];
         for (const live of this.agentManager.listAgents()) {
           if (matches(live)) results.push({ workspaceId: live.workspaceId, cwd: live.cwd });
         }
-        for (const stored of await this.agentStorage.listAll()) {
-          if (matches(stored)) results.push({ workspaceId: stored.workspaceId, cwd: stored.cwd });
+        // Match the exact storage lookup used by unarchiveAgentByHandle (including native aliases).
+        for (const stored of await this.agentStorage.listByProviderSession(
+          handle.provider,
+          handle.sessionId,
+        )) {
+          results.push({ workspaceId: stored.workspaceId, cwd: stored.cwd });
+        }
+        if (handle.nativeHandle !== undefined && handle.nativeHandle !== handle.sessionId) {
+          for (const stored of await this.agentStorage.listByProviderSession(
+            handle.provider,
+            handle.nativeHandle,
+          )) {
+            results.push({ workspaceId: stored.workspaceId, cwd: stored.cwd });
+          }
         }
         return results;
       },
@@ -6027,7 +6040,7 @@ export class Session {
         const reason = `Creation ${request.idempotencyKey} is outside session scope`;
         this.emitAccessDenied({
           operation: request.type,
-          requirement: { kind: "authenticated_account" },
+          requirement: SCOPE_DENIAL_REQUIREMENT,
           reason,
         });
         this.emitForSource(
@@ -12902,6 +12915,8 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
       }),
   });
 }
+
+const SCOPE_DENIAL_REQUIREMENT: PluginAccessRequirement = Object.freeze({ kind: "scope" });
 
 function requirementFromPermissionRequirement(
   requirement: PermissionRequirement,

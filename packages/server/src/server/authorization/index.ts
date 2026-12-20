@@ -7,7 +7,6 @@ import {
   requiredPermissionForOutbound,
 } from "./operation-permissions.js";
 import {
-  isPathWithinScopePrefix,
   normalizeScopePath,
   normalizeSessionScope,
   normalizedScopeToWire,
@@ -26,7 +25,6 @@ import {
 
 export {
   DAEMON_PERMISSIONS,
-  isPathWithinScopePrefix,
   normalizeScopePath,
   normalizeSessionScope,
   toWireSessionScope,
@@ -234,12 +232,8 @@ export class SessionAuthorization {
     return scopeAllowsWorkspace(this.normalizedScope, workspace);
   }
 
-  allowsAgent(agent: ScopedLocationTarget): boolean {
-    return scopeAllowsLocation(this.normalizedScope, agent);
-  }
-
-  allowsTerminal(terminal: ScopedLocationTarget): boolean {
-    return scopeAllowsLocation(this.normalizedScope, terminal);
+  allowsLocation(target: ScopedLocationTarget): boolean {
+    return scopeAllowsLocation(this.normalizedScope, target);
   }
 
   listPermissions(): DaemonPermission[] {

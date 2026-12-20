@@ -56,12 +56,14 @@ test("daemon-enforced SessionScope isolates projects, workspaces, agents, termin
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 
-const deniedEvents: Array<{ operation: string; reason: string }> = [];
+const deniedEvents: Array<{ operation: string; requirementKind: string; reason: string }> = [];
 const getDenied = defineRpc({
   name: "denied",
   permissions: ["daemon.manage"],
   input: z.object({}),
-  output: z.object({ events: z.array(z.object({ operation: z.string(), reason: z.string() })) }),
+  output: z.object({
+    events: z.array(z.object({ operation: z.string(), requirementKind: z.string(), reason: z.string() })),
+  }),
 });
 const listViaCtx = defineRpc({
   name: "list-via-ctx",
@@ -109,7 +111,11 @@ export default function contribute(server: PluginServerContext) {
     },
   });
   server.addHook("access.denied.after", async (event) => {
-    deniedEvents.push({ operation: event.operation, reason: event.reason });
+    deniedEvents.push({
+      operation: event.operation,
+      requirementKind: event.requirement.kind,
+      reason: event.reason,
+    });
   });
   server.handle(getDenied, async () => ({ events: [...deniedEvents] }));
   server.handle(probeScope, async (_input, ctx) => ({ sessionId: ctx.origin.sessionId ?? null }));
@@ -343,18 +349,30 @@ export default function contribute(server: PluginServerContext) {
       }),
       "schedule/create B",
     );
-    // Owner receives real HOME directories with omitted cwd; Alice gets zero out-of-scope rows.
-    const ownerHomeSuggestions = await owner.getDirectorySuggestions({
-      query: "d",
-      includeDirectories: true,
-    });
-    expect(ownerHomeSuggestions.directories.length).toBeGreaterThan(0);
-    const aliceHomeSuggestions = await alice.getDirectorySuggestions({
-      query: "d",
-      includeDirectories: true,
-    });
-    expect(aliceHomeSuggestions.directories).toEqual([]);
-    expect(aliceHomeSuggestions.entries).toEqual([]);
+    // Controlled HOME ensures omitted-cwd directory suggestions always find a known out-of-scope match.
+    const prevHome = process.env.HOME;
+    const controlledHome = path.join(root, "fake-home");
+    const homeSecretDir = path.join(controlledHome, "owner-secret-dir");
+    await mkdir(homeSecretDir, { recursive: true });
+    process.env.HOME = controlledHome;
+    try {
+      const ownerHomeSuggestions = await owner.getDirectorySuggestions({
+        query: "owner-secret-dir",
+        includeDirectories: true,
+      });
+      expect(ownerHomeSuggestions.directories.some((d) => d.includes("owner-secret-dir"))).toBe(
+        true,
+      );
+      const aliceHomeSuggestions = await alice.getDirectorySuggestions({
+        query: "owner-secret-dir",
+        includeDirectories: true,
+      });
+      expect(aliceHomeSuggestions.directories).toEqual([]);
+      expect(aliceHomeSuggestions.entries).toEqual([]);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
     await expectAccessDenied(
       alice.getDirectorySuggestions({ query: "secret", cwd: dirB }),
       "directory_suggestions cwd dirB",
@@ -537,10 +555,14 @@ export default function contribute(server: PluginServerContext) {
       async () =>
         (
           (await owner.invokePluginRpc("scope-auth", "denied", {})) as {
-            events: Array<{ operation: string }>;
+            events: Array<{ operation: string; requirementKind: string }>;
           }
         ).events,
-      (events) => events.some((event) => event.operation === "file_explorer_request"),
+      (events) =>
+        events.some(
+          (event) =>
+            event.operation === "file_explorer_request" && event.requirementKind === "scope",
+        ),
     );
   } finally {
     await alice.close().catch(() => undefined);

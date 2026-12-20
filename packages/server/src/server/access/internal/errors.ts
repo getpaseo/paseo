@@ -5,7 +5,8 @@ export type AccessDenialRequirement =
   | { readonly kind: "all_permissions"; readonly permissions: readonly DaemonPermission[] }
   | { readonly kind: "proven_device" }
   | { readonly kind: "owner_account" }
-  | { readonly kind: "authenticated_account" };
+  | { readonly kind: "authenticated_account" }
+  | { readonly kind: "scope" };
 
 export type AccessErrorCode =
   | "permission_denied"
