@@ -55,15 +55,25 @@ async function selectRewindOption(page: Page, name: string): Promise<void> {
   await option.click();
 }
 
-async function expectAcceptedImage(page: Page, session: MockAgentWorkspace) {
+async function expectAcceptedImage(
+  page: Page,
+  session: MockAgentWorkspace,
+  expectedUserMessageCount?: number,
+) {
   await expect(page.getByTestId("user-message").last()).toHaveAttribute("aria-busy", "false");
-  await expectTimelineImage(session);
+  await expectTimelineImage(session, expectedUserMessageCount);
 }
 
-async function expectTimelineImage(session: MockAgentWorkspace) {
+async function expectTimelineImage(session: MockAgentWorkspace, expectedUserMessageCount?: number) {
   await session.client.waitForFinish(session.agentId);
   const timeline = await session.client.fetchAgentTimeline(session.agentId);
-  const message = timeline.entries.findLast(({ item }) => item.type === "user_message")?.item;
+  const userMessages = timeline.entries
+    .filter(({ item }) => item.type === "user_message")
+    .map(({ item }) => item);
+  if (expectedUserMessageCount !== undefined) {
+    expect(userMessages).toHaveLength(expectedUserMessageCount);
+  }
+  const message = userMessages.at(-1);
   const images = message?.type === "user_message" ? message.images : undefined;
   expect(images).toMatchObject([{ mimeType: "image/png" }]);
   return images![0]!;
@@ -434,13 +444,14 @@ test.describe("Rewind sheet", () => {
           await expectUserMessageCount(page, expectedCount);
           await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
           await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);
-          await expectAcceptedImage(page, session);
+          await expectAcceptedImage(page, session, expectedCount);
 
           const sentMessage = page.getByTestId("user-message").last();
           await sentMessage.getByText("notes.txt", { exact: true }).hover();
           await sentMessage.getByTestId("rewind-menu-trigger").click();
           await selectRewindOption(page, "Rewind conversation");
           await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
+          await expectUserMessageCount(page, expectedCount - 1);
           await expectComposerText(page, prompt);
           await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
           await expect(page.getByTestId("composer-file-attachment-pill")).toContainText(
@@ -448,6 +459,7 @@ test.describe("Rewind sheet", () => {
           );
 
           await page.getByRole("button", { name: "Send message", exact: true }).click();
+          await expectUserMessageCount(page, expectedCount);
           await expect(page.getByTestId("user-message").last()).toContainText("notes.txt");
           await expect(
             page
@@ -455,7 +467,7 @@ test.describe("Rewind sheet", () => {
               .last()
               .getByRole("button", { name: "Open image attachment" }),
           ).toBeVisible();
-          await expectAcceptedImage(page, session);
+          await expectAcceptedImage(page, session, expectedCount);
           await expectComposerText(page, "");
           await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
           await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);

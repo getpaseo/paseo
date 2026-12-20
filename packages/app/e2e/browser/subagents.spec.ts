@@ -62,57 +62,53 @@ test.describe("Subagents", () => {
     await workspace?.cleanup();
   });
 
-  test("omits same-project cross-workspace meta and branch, and detaches into a focused tab", async ({
-    page,
-  }) => {
-    await test.step("a subagent in another workspace of the same project adds no meta line and no branch", async () => {
-      const branch = execFileSync("git", ["-C", workspace.repoPath, "branch", "--show-current"], {
-        encoding: "utf8",
-      }).trim();
-      const agents = await seedParentWithCrossWorkspaceSubagent(workspace, {
-        parentTitle: "Meta parent agent",
-        childTitle: "Cross-workspace subagent",
-      });
-      const sibling = await seedSubagent(workspace, {
-        parentId: agents.parent.id,
-        title: "Same-workspace subagent",
-      });
-
-      await gotoWorkspace(page, agents.parent.workspaceId);
-      await waitForSidebarHydration(page);
-      await openSubagentsTrack(page);
-      await expectSubagentRowVisible(page, agents.child.id);
-      await expectSubagentRowVisible(page, sibling.id);
-
-      // Same project, no change request and no diff: nothing to add, and never the branch.
-      const childRow = page.getByTestId(`subagents-track-row-${agents.child.id}`);
-      await expect(childRow).not.toContainText(branch);
-      await expect(page.getByTestId(`subagents-track-row-meta-${agents.child.id}`)).toHaveCount(0);
-      await expect(page.getByTestId(`subagents-track-row-meta-${sibling.id}`)).toHaveCount(0);
-
-      await childRow.click();
-      await expectWorkspaceTabVisible(page, agents.child.id);
+  test("omits same-project cross-workspace meta and branch", async ({ page }) => {
+    const branch = execFileSync("git", ["-C", workspace.repoPath, "branch", "--show-current"], {
+      encoding: "utf8",
+    }).trim();
+    const agents = await seedParentWithCrossWorkspaceSubagent(workspace, {
+      parentTitle: "Meta parent agent",
+      childTitle: "Cross-workspace subagent",
+    });
+    const sibling = await seedSubagent(workspace, {
+      parentId: agents.parent.id,
+      title: "Same-workspace subagent",
     });
 
-    await test.step("detaching a subagent removes it from the track and focuses it as a workspace tab", async () => {
-      const agents = await seedParentWithSubagent(workspace, {
-        parentTitle: "Detach parent",
-        childTitle: "Detached child",
-      });
+    await gotoWorkspace(page, agents.parent.workspaceId);
+    await waitForSidebarHydration(page);
+    await openSubagentsTrack(page);
+    await expectSubagentRowVisible(page, agents.child.id);
+    await expectSubagentRowVisible(page, sibling.id);
 
-      await openAgentRoute(page, {
-        workspaceId: agents.workspaceId,
-        agentId: agents.parent.id,
-      });
-      await openSubagentsTrack(page);
-      await expectSubagentRowVisible(page, agents.child.id);
+    // Same project, no change request and no diff: nothing to add, and never the branch.
+    const childRow = page.getByTestId(`subagents-track-row-${agents.child.id}`);
+    await expect(childRow).not.toContainText(branch);
+    await expect(page.getByTestId(`subagents-track-row-meta-${agents.child.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`subagents-track-row-meta-${sibling.id}`)).toHaveCount(0);
 
-      await detachSubagentFromTrack(page, agents.child.id);
+    await childRow.click();
+    await expectWorkspaceTabVisible(page, agents.child.id);
+  });
 
-      await expectSubagentRowGone(page, agents.child.id);
-      await expectWorkspaceTabVisible(page, agents.child.id);
-      await expectAgentTabActive(page, agents.child.id);
+  test("detaches a subagent into a focused workspace tab", async ({ page }) => {
+    const agents = await seedParentWithSubagent(workspace, {
+      parentTitle: "Detach parent",
+      childTitle: "Detached child",
     });
+
+    await openAgentRoute(page, {
+      workspaceId: agents.workspaceId,
+      agentId: agents.parent.id,
+    });
+    await openSubagentsTrack(page);
+    await expectSubagentRowVisible(page, agents.child.id);
+
+    await detachSubagentFromTrack(page, agents.child.id);
+
+    await expectSubagentRowGone(page, agents.child.id);
+    await expectWorkspaceTabVisible(page, agents.child.id);
+    await expectAgentTabActive(page, agents.child.id);
   });
 
   test("shows a cross-project subagent's model facts and project name once its catalog loads", async ({

@@ -33,7 +33,6 @@ import {
 } from "./new-workspace-launch";
 import { switchWorkspaceViaSidebar, waitForSidebarHydration } from "./workspace-ui";
 import { dropFileOnComposer, expectAttachmentPill } from "./composer";
-import { parseWsJsonFrame } from "./ws-frames";
 
 const PROMPT = "Hello from the navigation guard";
 const NEXT_PROMPT = "Keep this newer draft";
@@ -60,18 +59,6 @@ export async function verifyDelayedWorkspaceCreation(
   const profileSeed = await seedTerminalProfiles([PROFILE]);
   const delay = await delayBrowserWorkspaceCreatedResponse(page);
   const serverId = getServerId();
-  let terminalResponseReceived = false;
-  const onWebSocket = (socket: {
-    on(event: "framereceived", listener: (data: { payload: string | Buffer }) => void): void;
-  }) => {
-    socket.on("framereceived", ({ payload }) => {
-      const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(payload);
-      if (envelope?.type === "session" && envelope.message?.type === "create_terminal_response") {
-        terminalResponseReceived = true;
-      }
-    });
-  };
-  page.on("websocket", onWebSocket);
   let localWorkspaceId: string | undefined;
   let createdDirectory: string | undefined;
   let newDraftRoute = "";
@@ -124,15 +111,25 @@ export async function verifyDelayedWorkspaceCreation(
       await expect
         .poll(() => countWorkspaceTerminals(client, created.id))
         .toBe(launch === "terminal" ? 1 : 0);
-      // Wait for the browser to apply the released creation response (and terminal reply, if any)
-      // before asserting that the navigation guard kept the user on the chosen route.
+      // Wait for the delayed creation response (and correlated terminal creation reply, if any)
+      // to be forwarded to the browser before checking the navigation guard outcome. Directory-sync
+      // workspace updates stay held until release, so the sidebar row can appear only afterward.
+      await delay.waitForCreateResponseForwarded();
+      if (launch === "terminal") {
+        await delay.waitForTerminalResponseForwarded(created.id);
+      }
       await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${created.id}`)).toBeVisible(
         { timeout: 30_000 },
       );
-      if (launch === "terminal") {
-        await expect.poll(() => terminalResponseReceived, { timeout: 30_000 }).toBe(true);
+      if (launch === "chat" && destination === "leave") {
+        // Background chat completion calls clearConsumedDraft() after checking the route guard.
+        await expect
+          .poll(async () => {
+            const raw = await page.evaluate(() => localStorage.getItem("paseo-drafts"));
+            return raw === null || !raw.includes(PROMPT);
+          })
+          .toBe(true);
       }
-      // Verify the submit handler released its pending state without navigating away.
       if (destination === "new-draft") {
         await expectNewWorkspaceDraft(page, NEXT_PROMPT);
       }
@@ -205,7 +202,6 @@ export async function verifyDelayedWorkspaceCreation(
     console.error(error);
     throw error;
   } finally {
-    page.off("websocket", onWebSocket);
     delay.release();
     if (createdDirectory) await archiveWorkspaceFromDaemon(client, createdDirectory);
     if (localWorkspaceId) await archiveLocalWorkspaceFromDaemon(client, localWorkspaceId);

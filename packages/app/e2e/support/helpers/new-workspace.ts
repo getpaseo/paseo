@@ -647,6 +647,8 @@ export interface WorkspaceCreatedDelayControl {
   agentRequests: readonly AgentCreationIntent[];
   release(): void;
   waitForCreateRequest(): Promise<void>;
+  waitForCreateResponseForwarded(): Promise<void>;
+  waitForTerminalResponseForwarded(workspaceId: string): Promise<void>;
 }
 
 /**
@@ -661,12 +663,48 @@ export async function delayBrowserWorkspaceCreatedResponse(
   const agentRequests: AgentCreationIntent[] = [];
   const creationKeys = new Set<string>();
   const createRequestIds = new Set<string>();
-  const delayedForwards: Array<() => void> = [];
+  const terminalRequestIdsByWorkspace = new Map<string, Set<string>>();
+  const forwardedTerminalWorkspaces = new Set<string>();
+  const terminalResponseWaiters = new Map<string, Array<() => void>>();
+  const delayedCreationForwards: Array<() => void> = [];
+  const delayedWorkspaceUpdates: Array<() => void> = [];
   let releaseRequested = false;
+  let createResponseForwarded = false;
   let resolveCreateRequest: (() => void) | null = null;
+  let resolveCreateResponseForwarded: (() => void) | null = null;
   const createRequestSeen = new Promise<void>((resolve) => {
     resolveCreateRequest = resolve;
   });
+  const createResponseSeen = new Promise<void>((resolve) => {
+    resolveCreateResponseForwarded = resolve;
+  });
+
+  const recordTerminalRequest = (request: {
+    type?: unknown;
+    requestId?: unknown;
+    workspaceId?: unknown;
+  }) => {
+    if (
+      request.type !== "create_terminal_request" ||
+      typeof request.requestId !== "string" ||
+      typeof request.workspaceId !== "string"
+    ) {
+      return;
+    }
+    const existing = terminalRequestIdsByWorkspace.get(request.workspaceId) ?? new Set<string>();
+    existing.add(request.requestId);
+    terminalRequestIdsByWorkspace.set(request.workspaceId, existing);
+  };
+
+  const markTerminalResponseForwarded = (requestId: string) => {
+    for (const [workspaceId, requestIds] of terminalRequestIdsByWorkspace) {
+      if (!requestIds.has(requestId)) continue;
+      forwardedTerminalWorkspaces.add(workspaceId);
+      const waiters = terminalResponseWaiters.get(workspaceId) ?? [];
+      terminalResponseWaiters.delete(workspaceId);
+      for (const resolve of waiters) resolve();
+    }
+  };
 
   await page.routeWebSocket(daemonPortPattern, (ws) => {
     const server = ws.connectToServer();
@@ -680,22 +718,51 @@ export async function delayBrowserWorkspaceCreatedResponse(
         if (sessionMessage.agent) agentRequests.push(sessionMessage.agent);
         resolveCreateRequest?.();
       }
+      if (sessionMessage) {
+        recordTerminalRequest(
+          sessionMessage as { type?: unknown; requestId?: unknown; workspaceId?: unknown },
+        );
+      }
       server.send(message);
     });
 
     server.onMessage((message) => {
       const sessionMessage = frames.server(message);
+      const isCreateResponse =
+        sessionMessage?.type === "workspace.create.response" &&
+        createRequestIds.has(sessionMessage.payload.requestId);
       const isCreation =
-        (sessionMessage?.type === "workspace.create.response" &&
-          createRequestIds.has(sessionMessage.payload.requestId)) ||
+        isCreateResponse ||
         (sessionMessage?.type === "workspace.create.update" &&
           creationKeys.has(sessionMessage.payload.idempotencyKey));
       if (isCreation && !releaseRequested) {
-        delayedForwards.push(() => ws.send(message));
+        delayedCreationForwards.push(() => {
+          ws.send(message);
+          if (isCreateResponse && !createResponseForwarded) {
+            createResponseForwarded = true;
+            resolveCreateResponseForwarded?.();
+          }
+        });
+        return;
+      }
+      // Hold directory-sync workspace updates until release so the sidebar cannot render the
+      // new workspace row before the delayed creation response itself is forwarded.
+      if (sessionMessage?.type === "workspace_update" && !releaseRequested) {
+        delayedWorkspaceUpdates.push(() => ws.send(message));
         return;
       }
 
       ws.send(message);
+      if (isCreateResponse && !createResponseForwarded) {
+        createResponseForwarded = true;
+        resolveCreateResponseForwarded?.();
+      }
+      if (
+        sessionMessage?.type === "create_terminal_response" &&
+        typeof sessionMessage.payload?.requestId === "string"
+      ) {
+        markTerminalResponseForwarded(sessionMessage.payload.requestId);
+      }
     });
   });
 
@@ -703,11 +770,23 @@ export async function delayBrowserWorkspaceCreatedResponse(
     agentRequests,
     release() {
       releaseRequested = true;
-      for (const forward of delayedForwards.splice(0)) {
+      for (const forward of delayedCreationForwards.splice(0)) {
+        forward();
+      }
+      for (const forward of delayedWorkspaceUpdates.splice(0)) {
         forward();
       }
     },
     waitForCreateRequest: () => createRequestSeen,
+    waitForCreateResponseForwarded: () => createResponseSeen,
+    waitForTerminalResponseForwarded(workspaceId: string): Promise<void> {
+      if (forwardedTerminalWorkspaces.has(workspaceId)) return Promise.resolve();
+      return new Promise((resolve) => {
+        const waiters = terminalResponseWaiters.get(workspaceId) ?? [];
+        waiters.push(resolve);
+        terminalResponseWaiters.set(workspaceId, waiters);
+      });
+    },
   };
 }
 
