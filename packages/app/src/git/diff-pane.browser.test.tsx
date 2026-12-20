@@ -11,7 +11,8 @@ import { DiffDocument } from "@/git/diff-document";
 import { RetainedPanel } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { ChangesSurface } from "@/git/diff-pane";
 import {
   checkoutCommitFileDiffQueryKey,
@@ -146,6 +147,7 @@ function TestProviders({
   withBottomClearance?: boolean;
   children: React.ReactNode;
 }) {
+  const [model] = useState(() => createTestWorkspaceScreenModel(workspaceRef("srv-1", "ws-1")));
   return (
     <SafeAreaInsetsContext.Provider
       value={withBottomClearance ? BOTTOM_CLEARANCE_INSETS : ZERO_INSETS}
@@ -154,7 +156,7 @@ function TestProviders({
         <QueryClientProvider client={queryClient}>
           <ToastApiProvider api={SILENT_TOASTS}>
             <PortalProvider>
-              <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
+              <WorkspaceScreenModelProvider model={model}>{children}</WorkspaceScreenModelProvider>
             </PortalProvider>
           </ToastApiProvider>
         </QueryClientProvider>

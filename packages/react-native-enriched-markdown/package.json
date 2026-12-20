@@ -1,6 +1,6 @@
 {
   "name": "react-native-enriched-markdown",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "private": true,
   "description": "Markdown-based Rich Text solution for React Native",
   "main": "./lib/module/index",
@@ -43,7 +43,7 @@
   },
   "codegenConfig": {
     "name": "EnrichedMarkdownTextSpec",
-    "type": "components",
+    "type": "all",
     "jsSrcsDir": "src",
     "outputDir": {
       "ios": "ios/generated",
@@ -53,6 +53,9 @@
       "javaPackageName": "com.swmansion.enriched.markdown"
     },
     "ios": {
+      "modulesProvider": {
+        "NativeCodeHighlighter": "ENRMCodeHighlighter"
+      },
       "components": {
         "EnrichedMarkdownText": {
           "className": "EnrichedMarkdownText"

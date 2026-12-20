@@ -10,7 +10,6 @@ import {
 } from "@/composer/editing-session";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
   createPaneFocusContextValue,
@@ -28,7 +27,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
-import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { providerSubagentPanelRegistration } from "./provider-subagent-panel";
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -36,10 +35,7 @@ beforeEach(() => vi.stubGlobal("React", React));
 const SERVER_ID = "server-1";
 const WORKSPACE_ID = "ws-1";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
-const WORKSPACE_MODEL = createWorkspaceScreenModel(
-  WORKSPACE_REF,
-  createWorkspaceHostPort({ onUserAction: () => {} }),
-);
+const WORKSPACE_MODEL = createTestWorkspaceScreenModel(WORKSPACE_REF);
 const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,
   buildContent: () => {
@@ -100,19 +96,17 @@ function WorkspaceProviders({
 
 function PaneProviders({ pane, children }: { pane: PaneContextValue; children: ReactNode }) {
   return (
-    <DiffDocumentWorkspaceCacheProvider>
-      <AssistantFileLinkResolverProvider workspaceRoot="/work/app" onOpenWorkspaceFile={noop}>
-        <WorkspaceProvider workspace={WORKSPACE_REF}>
-          <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
-            <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-              <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-                <PaneProvider value={pane}>{children}</PaneProvider>
-              </PaneFocusProvider>
-            </SheetPaneHostProvider>
-          </WorkspaceScreenModelProvider>
-        </WorkspaceProvider>
-      </AssistantFileLinkResolverProvider>
-    </DiffDocumentWorkspaceCacheProvider>
+    <AssistantFileLinkResolverProvider workspaceRoot="/work/app" onOpenWorkspaceFile={noop}>
+      <WorkspaceProvider workspace={WORKSPACE_REF}>
+        <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
+          <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+            <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+              <PaneProvider value={pane}>{children}</PaneProvider>
+            </PaneFocusProvider>
+          </SheetPaneHostProvider>
+        </WorkspaceScreenModelProvider>
+      </WorkspaceProvider>
+    </AssistantFileLinkResolverProvider>
   );
 }
 

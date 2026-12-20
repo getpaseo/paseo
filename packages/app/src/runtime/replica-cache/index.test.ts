@@ -1533,6 +1533,29 @@ it("heals cached user_message rows whose stored id collided on a shared provider
   ]);
 });
 
+it("keeps who wrote a cached prompt", async () => {
+  const storage = new MemoryStorage();
+  const author = { accountId: "alex", label: "Alex", avatarRevision: null };
+  const value = timeline();
+  value.items = [
+    {
+      kind: "user_message",
+      id: "m1",
+      messageId: "m1",
+      text: "from Alex",
+      author,
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    },
+  ];
+  const writer = createCache(storage);
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items).toMatchObject([{ kind: "user_message", author }]);
+});
+
 it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
