@@ -11,17 +11,14 @@ import {
   BrowserAutomationForwardResultSchema,
   BrowserAutomationHoverResultSchema,
   BrowserAutomationKeypressResultSchema,
-  BrowserAutomationListTabsResultSchema,
   BrowserAutomationLogsResultSchema,
   BrowserAutomationNavigateResultSchema,
-  BrowserAutomationNewTabResultSchema,
   BrowserAutomationReloadResultSchema,
   BrowserAutomationResizeResultSchema,
   BrowserAutomationScreenshotResultSchema,
   BrowserAutomationScrollResultSchema,
   BrowserAutomationSelectResultSchema,
   BrowserAutomationSnapshotResultSchema,
-  BrowserAutomationTabInfoSchema,
   BrowserAutomationTypeResultSchema,
   BrowserAutomationUploadResultSchema,
   BrowserAutomationWaitResultSchema,
@@ -31,8 +28,11 @@ import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
 import {
   BrowserHostTargetSchema,
   BrowserToolsErrorSchema,
+  BrowserToolsListTabsResultSchema,
+  BrowserToolsNewTabResultSchema,
   type BrowserHostTarget,
   type BrowserToolsResponsePayload,
+  type BrowserToolsResult,
 } from "./errors.js";
 import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type {
@@ -68,22 +68,14 @@ const WORKSPACE_CONTEXT_MESSAGE =
 const URL_WHITESPACE_PATTERN = /\s/;
 const NON_HTTP_EXPLICIT_SCHEME_PATTERN = /^(?!https?:\/\/)[a-z][a-z0-9+.-]*:\/\//i;
 
-const BrowserToolsListTabsResultSchema = BrowserAutomationListTabsResultSchema.extend({
-  tabs: z.array(
-    BrowserAutomationTabInfoSchema.extend({
-      browserHost: BrowserHostTargetSchema,
-    }),
-  ),
-});
-
-const BrowserToolsNewTabResultSchema = BrowserAutomationNewTabResultSchema.extend({
-  browserHost: BrowserHostTargetSchema,
-});
-
 // browserToolStructuredResult strips base64 pixels from structuredContent and emits them as an image content block.
 const BrowserToolsScreenshotResultSchema = BrowserAutomationScreenshotResultSchema.omit({
   dataBase64: true,
 }).strict();
+
+type BrowserToolStructuredResult<C extends BrowserAutomationCommandName> = C extends "screenshot"
+  ? Omit<Extract<BrowserToolsResult, { command: "screenshot" }>, "dataBase64">
+  : Extract<BrowserToolsResult, { command: C }>;
 
 const BROWSER_TOOL_RESULT_SCHEMAS = {
   list_tabs: BrowserToolsListTabsResultSchema,
@@ -108,7 +100,9 @@ const BROWSER_TOOL_RESULT_SCHEMAS = {
   scroll: BrowserAutomationScrollResultSchema,
   resize: BrowserAutomationResizeResultSchema,
   close_tab: BrowserAutomationCloseTabResultSchema,
-} satisfies Record<BrowserAutomationCommandName, z.ZodType>;
+} satisfies {
+  [C in BrowserAutomationCommandName]: z.ZodType<BrowserToolStructuredResult<C>>;
+};
 
 const BrowserToolContextSchema = z.object({
   agentId: z.string().optional(),
@@ -141,25 +135,33 @@ type BrowserCommandArgs<C extends BrowserAutomationCommandName> = Extract<
   { command: C }
 >["args"];
 
-function registerWorkspaceBrowserTool<C extends BrowserAutomationCommandName>(
+type BrowserToolInputSchema = z.ZodRawShape | z.ZodType;
+type InferBrowserToolInput<S extends BrowserToolInputSchema> = S extends z.ZodType
+  ? z.output<S>
+  : S extends z.ZodRawShape
+    ? z.output<z.ZodObject<S>>
+    : never;
+
+function registerWorkspaceBrowserTool<
+  C extends BrowserAutomationCommandName,
+  S extends BrowserToolInputSchema,
+>(
   options: RegisterBrowserToolsOptions,
   spec: {
-    name: BuiltInToolName;
     command: C;
     title: string;
     description: string;
-    inputSchema: PaseoToolConfig["inputSchema"];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Tool inputs are validated by the catalog before execution.
-    prepare: (input: any) => {
-      browserId?: string;
+    inputSchema: S;
+    prepare: (input: InferBrowserToolInput<S>) => {
       browserHostId?: string;
       timeoutMs?: number;
       args: BrowserCommandArgs<C>;
     };
   },
 ): void {
+  const name: BuiltInToolName = `browser_${spec.command}`;
   options.registerTool(
-    spec.name,
+    name,
     {
       title: spec.title,
       description: spec.description,
@@ -167,9 +169,13 @@ function registerWorkspaceBrowserTool<C extends BrowserAutomationCommandName>(
       outputSchema: createBrowserToolOutputSchema(spec.command),
     },
     async (input) => {
-      const prepared = spec.prepare(input);
+      const prepared = spec.prepare(input as InferBrowserToolInput<S>);
+      const browserId =
+        "browserId" in prepared.args && typeof prepared.args.browserId === "string"
+          ? prepared.args.browserId
+          : undefined;
       return executeWorkspaceBrowserTool(options, {
-        ...(prepared.browserId ? { browserId: prepared.browserId } : {}),
+        ...(browserId ? { browserId } : {}),
         ...(prepared.browserHostId ? { browserHostId: prepared.browserHostId } : {}),
         ...(prepared.timeoutMs ? { timeoutMs: prepared.timeoutMs } : {}),
         command: {
@@ -232,7 +238,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   );
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_list_tabs",
     command: "list_tabs",
     title: "List browser tabs",
     description:
@@ -242,7 +247,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_new_tab",
     command: "new_tab",
     title: "Create browser tab",
     description:
@@ -265,7 +269,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_snapshot",
     command: "snapshot",
     title: "Snapshot browser page",
     description:
@@ -274,13 +277,11 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ browserId }) => ({
-      browserId,
       args: { browserId },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_click",
     command: "click",
     title: "Click browser element",
     description:
@@ -293,7 +294,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       modifiers: z.array(BrowserClickModifierInputSchema).optional(),
     },
     prepare: ({ ref, browserId, button, doubleClick, modifiers }) => ({
-      browserId,
       args: {
         browserId,
         ref,
@@ -305,7 +305,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_fill",
     command: "fill",
     title: "Fill browser element",
     description:
@@ -316,20 +315,17 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ ref, value, browserId }) => ({
-      browserId,
       args: { browserId, ref, value },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_wait",
     command: "wait",
     title: "Wait for browser condition",
     description:
       "Wait until a Paseo browser tab contains text or reaches a URL fragment. Use browserId from browser_new_tab or browser_list_tabs; waits up to 5s by default on the browser host.",
     inputSchema: BrowserWaitInputSchema,
     prepare: ({ text, url, timeoutMs, browserId }) => ({
-      browserId,
       ...(timeoutMs ? { timeoutMs: timeoutMs + 1_000 } : {}),
       args: {
         browserId,
@@ -341,7 +337,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_type",
     command: "type",
     title: "Type into browser",
     description:
@@ -352,7 +347,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ text, ref, browserId }) => ({
-      browserId,
       args: {
         browserId,
         ...(ref ? { ref } : {}),
@@ -362,7 +356,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_keypress",
     command: "keypress",
     title: "Press browser key",
     description:
@@ -373,7 +366,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ key, ref, browserId }) => ({
-      browserId,
       args: {
         browserId,
         ...(ref ? { ref } : {}),
@@ -383,35 +375,30 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_navigate",
     command: "navigate",
     title: "Navigate browser",
     description:
       "Navigate a Paseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
     inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
     prepare: ({ url, browserId }) => ({
-      browserId,
       args: { browserId, url },
     }),
   });
 
   for (const toolConfig of [
     {
-      name: "browser_back",
       command: "back",
       title: "Browser back",
       description:
         "Go back in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
     {
-      name: "browser_forward",
       command: "forward",
       title: "Browser forward",
       description:
         "Go forward in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
     {
-      name: "browser_reload",
       command: "reload",
       title: "Browser reload",
       description:
@@ -419,20 +406,17 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     },
   ] as const) {
     registerWorkspaceBrowserTool(options, {
-      name: toolConfig.name,
       command: toolConfig.command,
       title: toolConfig.title,
       description: toolConfig.description,
       inputSchema: { browserId: BrowserAutomationBrowserIdSchema },
       prepare: ({ browserId }) => ({
-        browserId,
         args: { browserId },
       }),
     });
   }
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_screenshot",
     command: "screenshot",
     title: "Capture browser screenshot",
     description:
@@ -442,7 +426,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       fullPage: z.boolean().default(false),
     },
     prepare: ({ browserId, fullPage }) => ({
-      browserId,
       args: {
         browserId,
         fullPage: fullPage ?? false,
@@ -451,7 +434,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_upload",
     command: "upload",
     title: "Upload files in browser",
     description:
@@ -462,26 +444,22 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ ref, filePaths, browserId }) => ({
-      browserId,
       args: { browserId, ref, filePaths },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_hover",
     command: "hover",
     title: "Hover browser element",
     description:
       "Hover an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
     inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserAutomationBrowserIdSchema },
     prepare: ({ ref, browserId }) => ({
-      browserId,
       args: { browserId, ref },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_select",
     command: "select",
     title: "Select browser option",
     description:
@@ -492,13 +470,11 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ ref, value, browserId }) => ({
-      browserId,
       args: { browserId, ref, value },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_drag",
     command: "drag",
     title: "Drag browser element",
     description:
@@ -509,13 +485,11 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ sourceRef, targetRef, browserId }) => ({
-      browserId,
       args: { browserId, sourceRef, targetRef },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_logs",
     command: "logs",
     title: "Read browser logs",
     description:
@@ -525,7 +499,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ maxEntries, browserId }) => ({
-      browserId,
       args: {
         browserId,
         maxEntries: maxEntries ?? 50,
@@ -534,7 +507,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_evaluate",
     command: "evaluate",
     title: "Evaluate browser JavaScript",
     description:
@@ -545,7 +517,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ function: functionSource, ref, browserId }) => ({
-      browserId,
       args: {
         browserId,
         function: functionSource,
@@ -555,7 +526,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_scroll",
     command: "scroll",
     title: "Scroll browser",
     description:
@@ -567,7 +537,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       deltaY: z.number(),
     },
     prepare: ({ browserId, ref, deltaX, deltaY }) => ({
-      browserId,
       args: {
         browserId,
         ...(ref ? { ref } : {}),
@@ -578,7 +547,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_resize",
     command: "resize",
     title: "Resize browser viewport",
     description:
@@ -589,13 +557,11 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       height: z.number().int().positive(),
     },
     prepare: ({ browserId, width, height }) => ({
-      browserId,
       args: { browserId, width, height },
     }),
   });
 
   registerWorkspaceBrowserTool(options, {
-    name: "browser_close_tab",
     command: "close_tab",
     title: "Close browser tab",
     description:
@@ -604,7 +570,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       browserId: BrowserAutomationBrowserIdSchema,
     },
     prepare: ({ browserId }) => ({
-      browserId,
       args: { browserId },
     }),
   });

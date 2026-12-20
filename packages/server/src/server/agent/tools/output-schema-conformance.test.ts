@@ -828,6 +828,43 @@ describe("Paseo built-in tool output schema conformance", () => {
           ],
         });
       }
+      if (WORKSPACE_BROWSER_TOOL_NAMES.includes(name)) {
+        const expectedCommand = name.slice("browser_".length);
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          result: { command: expectedCommand },
+        });
+      }
+      if (name === "browser_list_tabs") {
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          result: {
+            command: "list_tabs",
+            tabs: [
+              expect.objectContaining({
+                browserHost: {
+                  browserHostId: expect.any(String),
+                  label: "MacBook Pro",
+                  canOpenTabs: true,
+                },
+              }),
+            ],
+          },
+        });
+      }
+      if (name === "browser_new_tab") {
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          result: {
+            command: "new_tab",
+            browserHost: {
+              browserHostId: expect.any(String),
+              label: "MacBook Pro",
+              canOpenTabs: true,
+            },
+          },
+        });
+      }
       if (name === "browser_screenshot") {
         expect(result.structuredContent).not.toHaveProperty("image");
         expect(JSON.stringify(result.structuredContent ?? {})).not.toContain("dataBase64");
