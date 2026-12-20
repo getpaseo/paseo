@@ -26,13 +26,19 @@ export interface ClientRequest {
   payload?: unknown;
   mode?: unknown;
   path?: unknown;
+  cwd?: unknown;
   agentId?: unknown;
   messageId?: unknown;
   text?: unknown;
   activeTurnBehavior?: unknown;
 }
 
-export type ClientRequestRouteDecision = "answer" | "refuse" | "hold" | "drop";
+export type ClientRequestRouteDecision =
+  | "answer"
+  | "refuse"
+  | "hold"
+  | "drop"
+  | { respond: Record<string, unknown> };
 
 export interface ClientRequestRouteHandle {
   /** Releases held requests onto the server and returns their non-null request IDs. */
@@ -390,6 +396,14 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (decision === "drop") {
         activeSockets.delete(ws);
         void ws.close({ code: 1008, reason: rule.error }).catch(() => undefined);
+        return true;
+      }
+      if (typeof decision === "object") {
+        try {
+          sendWsFrames(ws, [JSON.stringify({ type: "session", message: decision.respond })]);
+        } catch {
+          activeSockets.delete(ws);
+        }
         return true;
       }
       try {

@@ -1508,10 +1508,21 @@ async function verifyDeleteFailure(
   gate: DaemonWebSocketGate,
   workspaceId: string,
 ): Promise<void> {
-  const deleteRoute = gate.routeClientRequests(
-    (request) => (request.type === "fs.entry.delete.request" ? "refuse" : null),
-    "Injected delete failure",
-  );
+  const deleteRoute = gate.routeClientRequests((request) => {
+    if (request.type !== "fs.entry.delete.request") return null;
+    return {
+      respond: {
+        type: "fs.entry.delete.response",
+        payload: {
+          cwd: request.cwd,
+          path: request.path,
+          success: false,
+          error: "Injected delete failure",
+          requestId: request.requestId,
+        },
+      },
+    };
+  }, "Injected delete failure");
   await gotoWorkspace(page, workspaceId);
   await openFileExplorer(page);
 
@@ -3410,22 +3421,23 @@ test.describe("Assistant file links, line targets, and context menus", () => {
     await verifyMixedAssistantMarkdownFileLinks(page);
   });
 
-  test("opens literal and encoded percent filenames independently", async ({ page }) => {
+  for (const order of ["raw-first", "href-first"] as const) {
+    test(`opens literal and encoded percent filenames independently (${order})`, async ({
+      page,
+    }) => {
+      test.setTimeout(90_000);
+      await verifyPercentEncodedFileLinks(page, order);
+    });
+  }
+
+  test("shows relative path tooltip on absolute POSIX file links on hover", async ({ page }) => {
     test.setTimeout(90_000);
-    for (const order of ["raw-first", "href-first"] as const) {
-      await test.step(`opens literal and encoded percent filenames (${order})`, () =>
-        verifyPercentEncodedFileLinks(page, order));
-    }
+    await verifyAbsolutePosixLinkTooltip(page);
   });
 
-  test("shows relative path tooltip on absolute POSIX file links and opens HTML line targets as source", async ({
-    page,
-  }) => {
+  test("opens an HTML line target as source", async ({ page }) => {
     test.setTimeout(90_000);
-    await test.step("absolute POSIX assistant file link shows relative path tooltip on hover", () =>
-      verifyAbsolutePosixLinkTooltip(page));
-    await test.step("opens an HTML line target as source", () =>
-      verifyHtmlLineTargetOpensAsSource(page));
+    await verifyHtmlLineTargetOpensAsSource(page);
   });
 
   test("opens an assistant file link at its referenced line and focuses side-pane editor", async ({

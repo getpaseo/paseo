@@ -394,12 +394,10 @@ async function verifyUnrecoverableMissingWorkspace(
   page: Page,
   client: SeedClient,
   worktreeClient: WorktreeClient,
-  createdProjectIds: Set<string>,
 ): Promise<void> {
   const secondRepo = await createTempGitRepo("wt-unrecoverable-");
   try {
     const project = await openProjectViaDaemon(worktreeClient, secondRepo.path);
-    createdProjectIds.add(project.projectKey);
     const agent = await createIdleAgent(client, {
       cwd: project.workspaceDirectory,
       workspaceId: project.workspaceId,
@@ -786,7 +784,6 @@ test.describe("Worktree restore", () => {
   let worktreeClient: WorktreeClient;
   let tempRepo: { path: string; cleanup: () => Promise<void> };
   const createdWorktreeDirectories = new Set<string>();
-  const createdProjectIds = new Set<string>();
 
   test.describe.configure({ timeout: 120_000 });
 
@@ -801,7 +798,6 @@ test.describe("Worktree restore", () => {
       worktreeClient,
       client,
       createdWorktreeDirectories,
-      createdProjectIds,
       tempRepo,
     });
   });
@@ -810,13 +806,11 @@ test.describe("Worktree restore", () => {
     prefix: string,
     options: { agentCount?: number; keepAgentsArchived?: boolean } = {},
   ) {
-    const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
-    createdProjectIds.add(project.projectKey);
+    await openProjectViaDaemon(worktreeClient, tempRepo.path);
     const worktree = await createWorktreeViaDaemon(worktreeClient, {
       cwd: tempRepo.path,
       slug: `${prefix}-${randomUUID().slice(0, 8)}`,
     });
-    createdProjectIds.add(worktree.projectKey);
     createdWorktreeDirectories.add(worktree.workspaceDirectory);
     const agents: Awaited<ReturnType<typeof createIdleAgent>>[] = [];
     for (let index = 0; index < (options.agentCount ?? 1); index++) {
@@ -879,7 +873,6 @@ test.describe("Worktree restore", () => {
       cwd: tempRepo.path,
       slug: `restore-diff-${randomUUID().slice(0, 8)}`,
     });
-    createdProjectIds.add(worktree.projectKey);
     createdWorktreeDirectories.add(worktree.workspaceDirectory);
     writeFileSync(path.join(worktree.workspaceDirectory, "restored-change.txt"), "preserved\n");
     execFileSync("git", ["add", "restored-change.txt"], {
@@ -916,13 +909,11 @@ test.describe("Worktree restore", () => {
 
   test("opening an active agent navigates without restoring or unarchiving", async ({ page }) => {
     const serverId = getServerId();
-    const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
-    createdProjectIds.add(project.projectKey);
+    await openProjectViaDaemon(worktreeClient, tempRepo.path);
     const worktree = await createWorktreeViaDaemon(worktreeClient, {
       cwd: tempRepo.path,
       slug: `restore-inplace-${randomUUID().slice(0, 8)}`,
     });
-    createdProjectIds.add(worktree.projectKey);
     createdWorktreeDirectories.add(worktree.workspaceDirectory);
 
     const agent = await createIdleAgent(client, {
@@ -1075,13 +1066,11 @@ test.describe("Worktree restore", () => {
   test("restores a branchless workspace so its archived agent can be used again", async ({
     page,
   }) => {
-    const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
-    createdProjectIds.add(project.projectKey);
+    await openProjectViaDaemon(worktreeClient, tempRepo.path);
     const backingWorktree = await createWorktreeViaDaemon(worktreeClient, {
       cwd: tempRepo.path,
       slug: `branchless-${randomUUID().slice(0, 8)}`,
     });
-    createdProjectIds.add(backingWorktree.projectKey);
     createdWorktreeDirectories.add(backingWorktree.workspaceDirectory);
 
     execFileSync("git", ["switch", "--detach", "main"], {
@@ -1146,7 +1135,7 @@ test.describe("Worktree restore", () => {
   test("an unrecoverable missing workspace shows no misleading recovery action", async ({
     page,
   }) => {
-    await verifyUnrecoverableMissingWorkspace(page, client, worktreeClient, createdProjectIds);
+    await verifyUnrecoverableMissingWorkspace(page, client, worktreeClient);
   });
 });
 
@@ -1209,12 +1198,12 @@ metroTest.describe("Worktree restore after daemon restart", () => {
       const worktreeSlug = `restart-restore-${randomUUID().slice(0, 8)}`;
 
       const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
-      createdProjectIds.add(project.projectKey);
+      createdProjectIds.add(project.projectId);
       const worktree = await createWorktreeViaDaemon(worktreeClient, {
         cwd: tempRepo.path,
         slug: worktreeSlug,
       });
-      createdProjectIds.add(worktree.projectKey);
+      createdProjectIds.add(worktree.projectId);
       createdWorktreeDirectories.add(worktree.workspaceDirectory);
 
       writeFileSync(path.join(worktree.workspaceDirectory, "restart-change.txt"), "persisted\n");
