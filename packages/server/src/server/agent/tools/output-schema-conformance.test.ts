@@ -1,0 +1,751 @@
+import {
+  Client as McpClientV2,
+  InMemoryTransport as InMemoryTransportV2,
+} from "@modelcontextprotocol/client";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
+import { Client as McpClientV1 } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport as InMemoryTransportV1 } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { AgentProfile } from "@getpaseo/protocol/messages";
+import type { StoredSchedule } from "@getpaseo/protocol/schedule/types";
+import { afterAll, describe, expect, test } from "vitest";
+import { z } from "zod";
+
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
+import type { PersistedWorkspaceRecord, ProjectRegistry } from "../../workspace-registry.js";
+import type { WorkspaceArchive } from "../../workspace-archive/index.js";
+import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
+import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
+import type { TerminalManager } from "../../../terminal/terminal-manager.js";
+import type { ScheduleService } from "../../schedule/service.js";
+import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import type { AgentStorage } from "../agent-storage.js";
+import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
+import type { ChangeRequestWatches } from "../change-request-watches/index.js";
+import type { ToolHosts } from "../host-operations/index.js";
+import { createAgentMcpServer } from "../mcp-server.js";
+import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
+import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
+import { serializePaseoToolOutputSchema } from "./paseo-tool-serialization.js";
+import { BUILTIN_TOOL_METADATA } from "./tool-metadata.js";
+
+const SERVER_ID = "server-local";
+const CALLER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
+const TARGET_AGENT_ID = "22222222-2222-4222-8222-222222222222";
+const WORKSPACE_ID = "wks-local-1";
+const PROJECT_ID = "prj-local-1";
+const REPO_CWD = createTempDirSync("paseo-conformance-repo-", { cleanup: "manual" });
+const NOW_ISO = "2026-12-20T00:00:00.000Z";
+const BROWSER_ID = "33333333-3333-4333-8333-333333333333";
+
+afterAll(() => {
+  removeTempDirSync(REPO_CWD);
+});
+
+function createAgent(id: string, overrides: Partial<ManagedAgent> = {}): ManagedAgent {
+  return {
+    id,
+    provider: "codex",
+    cwd: REPO_CWD,
+    workspaceId: WORKSPACE_ID,
+    lifecycle: "idle",
+    activeTurn: null,
+    currentModeId: "default",
+    availableModes: [{ id: "default", label: "Default" }],
+    labels: id === TARGET_AGENT_ID ? { "paseo.parent-agent-id": CALLER_AGENT_ID } : {},
+    pendingPermissions: new Map(),
+    model: "gpt-5.4",
+    config: {
+      provider: "codex",
+      cwd: REPO_CWD,
+      modeId: "default",
+      model: "gpt-5.4",
+      title: id === CALLER_AGENT_ID ? "Caller Agent" : "Target Agent",
+    },
+    createdAt: new Date(NOW_ISO),
+    updatedAt: new Date(NOW_ISO),
+    lastUserMessageAt: null,
+    lastActivityAt: new Date(NOW_ISO),
+    requiresAttention: false,
+    attentionReason: null,
+    attentionTimestamp: null,
+    attention: { requiresAttention: false },
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: false,
+      supportsToolInvocations: true,
+      supportsRewindConversation: false,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+    },
+    session: { getActivity: () => ({ status: "idle" }) },
+    controls: undefined,
+    sessionMetrics: null,
+    metadata: {},
+    persistence: null,
+    ...overrides,
+  } as unknown as ManagedAgent;
+}
+
+function createWorkspaceRecord(
+  overrides: Partial<PersistedWorkspaceRecord> = {},
+): PersistedWorkspaceRecord {
+  return {
+    workspaceId: WORKSPACE_ID,
+    projectId: PROJECT_ID,
+    placement: {
+      kind: "directory",
+      cwd: REPO_CWD,
+    },
+    title: "Conformance Workspace",
+    cwd: REPO_CWD,
+    kind: "directory",
+    isPaseoOwnedDirectory: false,
+    background: false,
+    metadata: {},
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    archivedAt: null,
+    ...overrides,
+  } as unknown as PersistedWorkspaceRecord;
+}
+
+function createStoredSchedule(overrides: Partial<StoredSchedule> = {}): StoredSchedule {
+  return {
+    id: "sch-1",
+    name: "Daily check",
+    prompt: "Run status check",
+    cadence: { type: "cron", expression: "0 9 * * *" },
+    target: {
+      type: "new-agent",
+      config: { provider: "codex", cwd: REPO_CWD, isolation: "local" },
+    },
+    status: "active",
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    nextRunAt: NOW_ISO,
+    lastRunAt: null,
+    pausedAt: null,
+    expiresAt: null,
+    maxRuns: null,
+    runs: [
+      {
+        id: "run-1",
+        scheduledFor: NOW_ISO,
+        startedAt: NOW_ISO,
+        endedAt: NOW_ISO,
+        status: "succeeded",
+        agentId: TARGET_AGENT_ID,
+        output: "ok",
+        error: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToolHostDependencies {
+  const callerAgent = createAgent(CALLER_AGENT_ID);
+  const targetAgent = createAgent(TARGET_AGENT_ID, {
+    pendingPermissions: new Map([
+      [
+        "perm-1",
+        {
+          id: "perm-1",
+          provider: "codex",
+          name: "Bash",
+          kind: "tool",
+          title: "Run command",
+          input: {},
+          suggestions: [],
+          actions: [],
+          metadata: {},
+        },
+      ],
+    ]),
+  });
+  const agents = new Map<string, ManagedAgent>([
+    [CALLER_AGENT_ID, callerAgent],
+    [TARGET_AGENT_ID, targetAgent],
+  ]);
+  const workspace = createWorkspaceRecord();
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([[WORKSPACE_ID, workspace]]);
+  const schedule = createStoredSchedule();
+  const heartbeat = createStoredSchedule({
+    id: "hb-1",
+    name: "Check-in",
+    target: { type: "agent", agentId: CALLER_AGENT_ID },
+  });
+  const scriptPayload = {
+    scriptName: "dev",
+    type: "service" as const,
+    hostname: "localhost",
+    port: null,
+    proxyUrl: null,
+    tunnel: null,
+    lifecycle: "stopped" as const,
+    health: null,
+    exitCode: null,
+    terminalId: null,
+  };
+  const terminalRecord = {
+    id: "term-1",
+    name: "Shell",
+    cwd: REPO_CWD,
+    workspaceId: WORKSPACE_ID,
+    getActivity: () => ({ status: "idle", lastActivityAt: null }),
+    kill: () => {},
+    send: () => {},
+    getReplayPreamble: () => "",
+  };
+  const profile: AgentProfile = {
+    id: "prof-1",
+    name: "Default Codex",
+    provider: "codex",
+    model: "gpt-5.4",
+    notes: "Conformance profile",
+  };
+  const agentManager = {
+    getAgent: (id: string) => agents.get(id),
+    listAgents: () => [...agents.values()],
+    getTimeline: async () => [],
+    getPluginTools: () => [],
+    getPendingPermissions: () => [],
+    getAgentDirectoryState: () => ({
+      backgroundWorkCount: 0,
+      hasRunningRun: false,
+      activeTurnId: null,
+      settledTurnId: null,
+    }),
+    canSteer: () => true,
+    isActive: () => false,
+    hasInFlightRun: () => false,
+    hasPendingWakeup: () => false,
+    hasPendingPermissions: () => false,
+    tryRunOutOfBand: async () => false,
+    streamAgent: (
+      _id: string,
+      _prompt: unknown,
+      _opts: unknown,
+      promptStart?: {
+        bind?: (run: {
+          start: { status: "started"; turnId: string };
+          turnStartedPromise: Promise<void>;
+          settledPromise: Promise<void>;
+        }) => void;
+      },
+    ) => {
+      promptStart?.bind?.({
+        start: { status: "started", turnId: "turn-1" },
+        turnStartedPromise: Promise.resolve(),
+        settledPromise: new Promise(() => {}),
+      });
+      return (async function* () {})();
+    },
+    waitForAgentRunStart: async () => undefined,
+    reloadStalePluginSession: async () => targetAgent,
+    getAgentWaitingOn: () => 0,
+    getAgentBackgroundWorkSummary: () => undefined,
+    assertSettingsMutationAllowedDuringSwitch: () => {},
+    createAgent: async () => targetAgent,
+    setAgentMode: async () => ({ modeId: "default" }),
+    setAgentModel: async () => {},
+    setAgentThinkingOption: async () => {},
+    setAgentOptions: async () => {},
+    updateAgent: async () => {},
+    updateAgentMetadata: async () => {},
+    archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
+    cancelAgentRun: async () => ({ cancelled: true }),
+    closeAgent: async () => {},
+    sendPrompt: async () => ({
+      disposition: "turn_started",
+      status: "running",
+      messageId: "msg-1",
+    }),
+    respondToPermission: async () => {},
+    listDraftControls: async () => ({ controls: [], options: {} }),
+    getRuntimeInfo: () => ({
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+    }),
+    getPendingPermissionRequests: () => [],
+    listProviderSubagentActivity: async () => [],
+    listBackgroundWork: () => [],
+  } as unknown as AgentManager;
+
+  const agentStorage = {
+    get: async () => null,
+    getAgent: async () => null,
+    listAgents: async () => [],
+    listActive: async () => [],
+    listByWorkspaces: async () => [],
+    lastUserMessageAtByWorkspace: async () => new Map(),
+    list: async () => [],
+    upsert: async () => {},
+    markArchived: async () => {},
+  } as unknown as AgentStorage;
+
+  const providerEntries = [
+    {
+      provider: "codex",
+      label: "Codex",
+      description: "Codex provider",
+      enabled: true,
+      modes: [{ id: "default", label: "Default" }],
+      status: "ready",
+    },
+    {
+      provider: "claude",
+      label: "Claude",
+      description: "Claude provider",
+      enabled: true,
+      modes: [],
+      status: "unavailable",
+      error: "Missing API key",
+    },
+  ];
+  const providerSnapshotManager = {
+    getSnapshot: () => providerEntries,
+    listProviders: async () => providerEntries,
+    getProvider: async ({ provider }: { provider: string }) =>
+      providerEntries.find((entry) => entry.provider === provider) ?? providerEntries[0],
+    listModels: async () => [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4" }],
+    resolveCreateConfig: async ({
+      requestedMode,
+      providerOptions,
+    }: {
+      requestedMode?: string;
+      providerOptions?: Record<string, unknown>;
+    }) => ({
+      modeId: requestedMode ?? "default",
+      providerOptions,
+    }),
+  } as unknown as ProviderSnapshotManager;
+
+  const workspaceRegistry = {
+    get: async (id: string) => workspaces.get(id) ?? null,
+    listActive: async () => [...workspaces.values()],
+    upsert: async (record: PersistedWorkspaceRecord) => {
+      workspaces.set(record.workspaceId, record);
+      return record;
+    },
+    update: async (id: string, patch: Partial<PersistedWorkspaceRecord>) => {
+      const next = { ...(workspaces.get(id) ?? workspace), ...patch };
+      workspaces.set(id, next);
+      return next;
+    },
+  };
+
+  const projectRecord = {
+    projectId: PROJECT_ID,
+    displayName: "Conformance Project",
+    customName: null,
+    repoRoot: REPO_CWD,
+  };
+  const projectRegistry = {
+    get: async () => projectRecord,
+    list: async () => [projectRecord],
+  } as unknown as ProjectRegistry;
+
+  const workspaceRuntimeStore = {
+    get: () => null,
+    list: () => [],
+  } as unknown as WorkspaceRuntimeStore;
+
+  const workspaceScripts = {
+    list: async () => [scriptPayload],
+    launch: async () => ({ ...scriptPayload, lifecycle: "running" as const, terminalId: "term-1" }),
+    stop: async () => scriptPayload,
+  } as unknown as WorkspaceScriptsService;
+
+  const terminalManager = {
+    listDirectories: () => [REPO_CWD],
+    getTerminals: async () => [terminalRecord],
+    getTerminal: (id: string) => (id === "term-1" ? terminalRecord : undefined),
+    createTerminal: async () => terminalRecord,
+    captureTerminal: async () => ({ lines: ["hello"], totalLines: 1 }),
+  } as unknown as TerminalManager;
+
+  const scheduleService = {
+    createOrReplace: async (input: { target: StoredSchedule["target"] }) =>
+      input.target.type === "agent" ? heartbeat : schedule,
+    list: async () => [schedule, heartbeat],
+    get: async (id: string) => (id === "hb-1" ? heartbeat : schedule),
+    inspect: async (id: string) => (id === "hb-1" ? heartbeat : schedule),
+    pause: async () => schedule,
+    resume: async () => schedule,
+    delete: async () => {},
+    update: async () => schedule,
+    logs: async () => schedule.runs,
+    runOnce: async () => schedule,
+  } as unknown as ScheduleService;
+
+  const subscriptionRecord = {
+    targetAgentId: TARGET_AGENT_ID,
+    targetServerId: null,
+    boundToParent: false,
+    createdAt: NOW_ISO,
+  };
+  const listedSubscription = {
+    agentId: TARGET_AGENT_ID,
+    boundToParent: false,
+    createdAt: NOW_ISO,
+  };
+  const agentSubscriptions = {
+    subscribe: async () => subscriptionRecord,
+    unsubscribe: async () => true,
+    listBySubscriber: async () => [listedSubscription],
+    isSubscribed: () => false,
+  } as unknown as AgentSubscriptions;
+
+  const changeRequestWatches = {
+    subscribe: async () => ({
+      url: "https://github.com/getpaseo/paseo/pull/1",
+      state: "open",
+      headSha: "deadbeef",
+      checksState: "passed",
+      checks: [],
+      reviewDecision: null,
+      subscribed: true,
+      stale: false,
+    }),
+    unsubscribe: async () => ({
+      url: "https://github.com/getpaseo/paseo/pull/1",
+      removed: true,
+    }),
+  } as unknown as ChangeRequestWatches;
+
+  const hosts = {
+    list: () => [],
+    resolve: () => {
+      throw new Error("Remote host not configured");
+    },
+    directory: async () => ({
+      self: { serverId: SERVER_ID, label: "Local" },
+      hosts: [],
+    }),
+  } as unknown as ToolHosts;
+
+  const browserToolsBroker = {
+    listBrowserHosts: () => [],
+    execute: async (input: { command: { command: string } }) => {
+      if (input.command.command === "screenshot") {
+        return {
+          requestId: "req-shot-1",
+          ok: true as const,
+          result: {
+            command: "screenshot" as const,
+            browserId: BROWSER_ID,
+            mimeType: "image/png" as const,
+            dataBase64: "iVBORw0KGgo=",
+            width: 640,
+            height: 480,
+          },
+        };
+      }
+      return {
+        requestId: "req-list-1",
+        ok: true as const,
+        result: { command: "list_tabs" as const, tabs: [] },
+      };
+    },
+  } as unknown as BrowserToolsBroker;
+
+  const workspaceArchive = {
+    archive: async () =>
+      options?.archiveBlocked
+        ? {
+            status: "blocked" as const,
+            warnings: [{ code: "active_agents" as const, message: "Agent is still running" }],
+          }
+        : {
+            status: "archived" as const,
+            archivedAgentIds: [TARGET_AGENT_ID],
+            removedDirectory: false,
+          },
+  } as unknown as WorkspaceArchive;
+
+  const agentMessages = {
+    hasPending: () => false,
+    sendDirect: async () => ({
+      disposition: "turn_started" as const,
+      status: "queued" as const,
+      messageId: "msg-1",
+      activeTurnBehavior: "queue" as const,
+    }),
+    enqueue: async () => ({
+      status: "queued" as const,
+      messageId: "msg-1",
+      activeTurnBehavior: "queue" as const,
+    }),
+  };
+
+  return {
+    serverId: SERVER_ID,
+    hosts: () => hosts,
+    agentManager,
+    agentStorage,
+    agentMessages: () =>
+      agentMessages as unknown as ReturnType<
+        NonNullable<PaseoToolHostDependencies["agentMessages"]>
+      >,
+    agentSubscriptions: () => agentSubscriptions,
+    changeRequestWatches,
+    providerSnapshotManager,
+    daemonConfigStore: {
+      get: () => ({ agentProfiles: [profile] }),
+    } as PaseoToolHostDependencies["daemonConfigStore"],
+    workspaceRegistry,
+    projectRegistry,
+    workspaceRuntimeStore,
+    workspaceScripts,
+    terminalManager,
+    scheduleService,
+    projectConfigStore: createTestProjectConfigStore(),
+    listActiveWorkspaces: async () => [workspace],
+    createWorkspaceArchive: () => workspaceArchive,
+    createDirectoryWorkspace: async (_cwd, title) =>
+      createWorkspaceRecord({ title: title ?? "Created Workspace" }),
+    emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+    resolveSpeakHandler: () => async () => {},
+    enableVoiceTools: true,
+    browserToolsEnabled: true,
+    browserToolsBroker,
+    callerAgentId: CALLER_AGENT_ID,
+    logger: createTestLogger(),
+  };
+}
+
+const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
+  speak: { text: "Hello world" },
+  list_hosts: {},
+  create_workspace: { isolation: "local", path: REPO_CWD, title: "New WS" },
+  list_workspaces: {},
+  inspect_workspace: { workspaceId: WORKSPACE_ID },
+  archive_workspace: { workspaceId: WORKSPACE_ID },
+  rename_workspace: { workspaceId: WORKSPACE_ID, title: "Renamed WS" },
+  update_workspace: { workspaceId: WORKSPACE_ID, title: "Updated WS" },
+  create_agent: {
+    title: "Child Agent",
+    provider: "codex/gpt-5.4",
+    initialPrompt: "Say hi",
+    workspaceId: WORKSPACE_ID,
+  },
+  send_agent_prompt: { agentId: TARGET_AGENT_ID, prompt: "Ping" },
+  subscribe_agent: { agentId: TARGET_AGENT_ID },
+  unsubscribe_agent: { agentId: TARGET_AGENT_ID },
+  list_agent_subscriptions: {},
+  get_agent_status: { agentId: TARGET_AGENT_ID },
+  get_agent_activity: { agentId: TARGET_AGENT_ID },
+  list_agents: {},
+  cancel_agent: { agentId: TARGET_AGENT_ID },
+  archive_agent: { agentId: TARGET_AGENT_ID },
+  kill_agent: { agentId: TARGET_AGENT_ID },
+  update_agent: { agentId: TARGET_AGENT_ID, name: "Renamed Agent" },
+  set_agent_mode: { agentId: TARGET_AGENT_ID, modeId: "default" },
+  list_pending_permissions: {},
+  respond_to_permission: {
+    agentId: TARGET_AGENT_ID,
+    requestId: "perm-1",
+    response: { behavior: "allow" },
+  },
+  list_providers: {},
+  list_models: { provider: "codex" },
+  list_profiles: {},
+  inspect_provider: { provider: "codex/gpt-5.4", cwd: REPO_CWD },
+  list_workspace_scripts: { workspaceId: WORKSPACE_ID },
+  start_workspace_script: { workspaceId: WORKSPACE_ID, scriptName: "dev" },
+  stop_workspace_script: { workspaceId: WORKSPACE_ID, scriptName: "dev" },
+  list_terminals: { cwd: REPO_CWD },
+  create_terminal: { cwd: REPO_CWD, name: "Shell" },
+  kill_terminal: { terminalId: "term-1" },
+  capture_terminal: { terminalId: "term-1" },
+  send_terminal_keys: { terminalId: "term-1", keys: "Enter" },
+  create_schedule: {
+    prompt: "Run check",
+    cron: "0 9 * * *",
+    provider: "codex/gpt-5.4",
+    cwd: REPO_CWD,
+  },
+  create_heartbeat: { prompt: "Ping me", cron: "*/15 * * * *" },
+  delete_heartbeat: { id: "hb-1" },
+  list_schedules: {},
+  inspect_schedule: { id: "sch-1" },
+  pause_schedule: { id: "sch-1" },
+  resume_schedule: { id: "sch-1" },
+  delete_schedule: { id: "sch-1" },
+  update_schedule: { id: "sch-1", name: "Updated check" },
+  schedule_logs: { id: "sch-1" },
+  run_schedule_once: { id: "sch-1" },
+  subscribe_change_request: { url: "https://github.com/getpaseo/paseo/pull/1" },
+  unsubscribe_change_request: { url: "https://github.com/getpaseo/paseo/pull/1" },
+};
+
+describe("Paseo built-in tool output schema conformance", () => {
+  test("every non-browser built-in tool returns structuredContent valid under both Zod and AJV", async () => {
+    const expectedNames = Object.entries(BUILTIN_TOOL_METADATA)
+      .filter(([, meta]) => meta.group !== "browser")
+      .map(([name]) => name)
+      .sort();
+    expect(Object.keys(TOOL_INPUTS).sort()).toEqual(expectedNames);
+    expect(expectedNames).toHaveLength(48);
+
+    const catalog = createPaseoToolCatalog(createConformanceDeps());
+    const ajv = new AjvJsonSchemaValidator();
+    const failures: string[] = [];
+
+    for (const name of expectedNames) {
+      const tool = catalog.getTool(name);
+      if (!tool) {
+        failures.push(`${name}: missing from catalog`);
+        continue;
+      }
+      if (!tool.outputSchema) {
+        failures.push(`${name}: missing outputSchema`);
+        continue;
+      }
+
+      let result;
+      try {
+        result = await catalog.executeTool(name, TOOL_INPUTS[name]);
+      } catch (error) {
+        failures.push(`${name}: threw ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+
+      if (result.isError) {
+        failures.push(
+          `${name}: returned unexpected isError=true (${JSON.stringify(result.structuredContent ?? result.content)})`,
+        );
+        continue;
+      }
+
+      const zodSchema =
+        tool.outputSchema instanceof z.ZodType ? tool.outputSchema : z.object(tool.outputSchema);
+      const zodCheck = zodSchema.safeParse(result.structuredContent);
+      if (!zodCheck.success) {
+        failures.push(`${name}: Zod failed: ${zodCheck.error.message}`);
+      }
+
+      const serialized = serializePaseoToolOutputSchema(tool);
+      if (!serialized) {
+        failures.push(`${name}: serialized outputSchema was undefined`);
+        continue;
+      }
+      const validate = ajv.getValidator(
+        serialized as Parameters<AjvJsonSchemaValidator["getValidator"]>[0],
+      );
+      const ajvCheck = validate(result.structuredContent);
+      if (!ajvCheck.valid) {
+        failures.push(`${name}: AJV failed: ${ajvCheck.errorMessage}`);
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  test("list_providers explicitly declares status and error in its serialized outputSchema", async () => {
+    const catalog = createPaseoToolCatalog(createConformanceDeps());
+    const tool = catalog.getTool("list_providers");
+    expect(tool).toBeDefined();
+
+    const serialized = serializePaseoToolOutputSchema(tool!) as {
+      properties?: {
+        providers?: {
+          items?: {
+            properties?: Record<string, unknown>;
+          };
+        };
+      };
+    };
+    const itemProps = serialized.properties?.providers?.items?.properties ?? {};
+    expect(itemProps).toHaveProperty("status");
+    expect(itemProps).toHaveProperty("error");
+
+    const result = await catalog.executeTool("list_providers", {});
+    expect(result.isError).not.toBe(true);
+    const providers = (result.structuredContent as { providers: Array<Record<string, unknown>> })
+      .providers;
+    expect(providers.find((entry) => entry.id === "codex")?.status).toBe("available");
+    expect(providers.find((entry) => entry.id === "claude")).toMatchObject({
+      status: "unavailable",
+      error: "Missing API key",
+    });
+  });
+
+  test.each([
+    {
+      label: "@modelcontextprotocol/client v2",
+      connect: async (server: Awaited<ReturnType<typeof createAgentMcpServer>>) => {
+        const client = new McpClientV2({ name: "conformance-v2", version: "1.0.0" });
+        const [clientTransport, serverTransport] = InMemoryTransportV2.createLinkedPair();
+        await server.connect(serverTransport);
+        await client.connect(clientTransport);
+        return client;
+      },
+    },
+    {
+      label: "@modelcontextprotocol/sdk v1",
+      connect: async (server: Awaited<ReturnType<typeof createAgentMcpServer>>) => {
+        const client = new McpClientV1({ name: "conformance-v1", version: "1.0.0" });
+        const [clientTransport, serverTransport] = InMemoryTransportV1.createLinkedPair();
+        await server.connect(serverTransport as Parameters<typeof server.connect>[0]);
+        await client.connect(clientTransport);
+        return client;
+      },
+    },
+  ])(
+    "$label omits outputSchema on tools/list, succeeds on normal/error calls, and keeps browser_screenshot metadata-only",
+    async ({ connect }) => {
+      const server = await createAgentMcpServer(createConformanceDeps({ archiveBlocked: true }));
+      const client = await connect(server);
+      try {
+        const listed = await client.listTools();
+        expect(listed.tools.length).toBeGreaterThan(48);
+        for (const tool of listed.tools) {
+          expect(tool, `${tool.name} must omit outputSchema`).not.toHaveProperty("outputSchema");
+        }
+
+        const agentsResult = await client.callTool({ name: "list_agents", arguments: {} });
+        expect(agentsResult.isError).not.toBe(true);
+        expect(agentsResult.structuredContent).toMatchObject({
+          serverId: SERVER_ID,
+          totalCount: expect.any(Number),
+          hasMore: false,
+        });
+
+        const blockedResult = await client.callTool({
+          name: "archive_workspace",
+          arguments: { workspaceId: WORKSPACE_ID },
+        });
+        expect(blockedResult.isError).toBe(true);
+        expect(blockedResult.structuredContent).toMatchObject({
+          workspaceId: WORKSPACE_ID,
+          blocked: true,
+        });
+
+        const shotResult = await client.callTool({
+          name: "browser_screenshot",
+          arguments: { browserId: BROWSER_ID },
+        });
+        expect(shotResult.isError).not.toBe(true);
+        expect(shotResult.content).toEqual([
+          { type: "text", text: "Captured browser screenshot (640x480)." },
+          { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+        ]);
+        const shotStructured = JSON.stringify(shotResult.structuredContent ?? {});
+        expect(shotStructured).not.toContain("dataBase64");
+        expect(shotResult.structuredContent).not.toHaveProperty("image");
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    },
+  );
+});

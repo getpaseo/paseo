@@ -68,8 +68,8 @@ export function serializePaseoToolOutputSchema(
   if (tool.outputSchema === undefined) {
     return undefined;
   }
-  return {
-    type: "object",
-    ...z.toJSONSchema(z.object(tool.outputSchema), { target: "draft-2020-12", io: "output" }),
-  };
+  const schema =
+    tool.outputSchema instanceof z.ZodType ? tool.outputSchema : z.object(tool.outputSchema);
+  const json = z.toJSONSchema(schema, { target: "draft-2020-12", io: "output" });
+  return json.type === undefined ? { type: "object", ...json } : json;
 }
