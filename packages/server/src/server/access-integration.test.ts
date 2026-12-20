@@ -1637,55 +1637,56 @@ describe("daemon accounts & admission integration", () => {
       expect(linkOpen.type).toBe("hosts.link.open.response");
       const routeId = String(linkOpen.payload.routeId);
 
-      const serverInfoFrame = linkSession.nextEvent(
-        (msg) =>
-          msg.type === "hosts.route.frame" &&
-          msg.payload.subscriptionId === routeId &&
-          String(msg.payload.data).includes('"server_info"'),
+      const sendRouted = (payload: Record<string, unknown>) =>
+        linkSession.ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "hosts.route.frame.request",
+              routeId,
+              binary: false,
+              data: JSON.stringify(payload),
+            },
+          }),
+        );
+
+      const awaitRoutedSessionMessage = async (
+        predicate: (env: SessionMessageFrame) => boolean,
+      ): Promise<SessionMessageFrame> => {
+        let matched: SessionMessageFrame | null = null;
+        await linkSession.nextEvent((msg) => {
+          if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
+            return false;
+          }
+          const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
+          if (!inner || !predicate(inner)) {
+            return false;
+          }
+          matched = inner;
+          return true;
+        });
+        if (!matched) {
+          throw new Error(`Expected routed session message on route ${routeId}`);
+        }
+        return matched;
+      };
+
+      const serverInfoFrame = awaitRoutedSessionMessage(
+        (env) => env.type === "status" && env.payload.status === "server_info",
       );
-      linkSession.ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "hosts.route.frame.request",
-            routeId,
-            binary: false,
-            data: JSON.stringify({
-              type: "hello",
-              protocolVersion: DAEMON_PROTOCOL_VERSION,
-              clientId,
-              clientType: "browser",
-              ...(sessionPermissions ? { sessionPermissions } : {}),
-            }),
-          },
-        }),
-      );
+      sendRouted({
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId,
+        clientType: "browser",
+        ...(sessionPermissions ? { sessionPermissions } : {}),
+      });
       await serverInfoFrame;
 
       const rpc = createSessionRpc({
         prefix: `routed_${clientId}`,
-        send: (message) =>
-          linkSession.ws.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "hosts.route.frame.request",
-                routeId,
-                binary: false,
-                data: JSON.stringify({ type: "session", message }),
-              },
-            }),
-          ),
-        awaitReply: async (predicate) => {
-          const frame = await linkSession.nextEvent((msg) => {
-            if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
-              return false;
-            }
-            const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
-            return inner !== null && predicate(inner);
-          });
-          return asSessionEnvelope(JSON.parse(String(frame.payload.data)))!;
-        },
+        send: (message) => sendRouted({ type: "session", message }),
+        awaitReply: awaitRoutedSessionMessage,
       });
       return { routeId, rpc };
     };
