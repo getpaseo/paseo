@@ -16,8 +16,7 @@ import type { OmpAgentMessage } from "./rpc-types.js";
 import type { OmpRuntimeSession } from "./runtime.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
 import { formatOmpSubagentTitle } from "./subagent-title.js";
-import { mapOmpTodoPhases } from "./todo-mapper.js";
-import { OmpTodoPhaseSchema } from "./rpc-types.js";
+import { isOmpTodoPhaseArray, mapOmpTodoPhases } from "./todo-mapper.js";
 
 interface OmpSessionEntry {
   type?: string;
@@ -44,8 +43,8 @@ export async function readOmpHistoryTodoState(
     if (message?.role !== "toolResult" || message.toolName !== "todo") continue;
     const details = message.details;
     if (!details || typeof details !== "object") return null;
-    const phases = OmpTodoPhaseSchema.array().safeParse(Reflect.get(details, "phases"));
-    return phases.success ? mapOmpTodoPhases(phases.data) : null;
+    const phases = Reflect.get(details, "phases");
+    return isOmpTodoPhaseArray(phases) ? mapOmpTodoPhases(phases) : null;
   }
   return null;
 }
@@ -398,10 +397,18 @@ function stripExtension(filePath: string): string {
   return extension ? filePath.slice(0, -extension.length) : filePath;
 }
 
+const READ_CHUNK_SIZE = 64 * 1024;
+
 interface OmpEntryLocation {
   id: string;
   parentId?: string | null;
   offset: number;
+  length: number;
+}
+
+interface SelectedOmpEntry {
+  location: OmpEntryLocation;
+  resultIndex: number;
 }
 
 // Yield after each bounded IO chunk, including chunks containing only tiny or invalid records.
@@ -413,28 +420,72 @@ async function* readOmpLines(
   line: Buffer;
   offset: number;
 }> {
-  const chunkSize = 64 * 1024;
+  if (size <= 0) return;
+  const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_SIZE, size));
   let fragments: Buffer[] = [];
+  let fragmentBytes = 0;
   let lineOffset = 0;
   for (let position = 0; position < size; ) {
-    const chunk = Buffer.allocUnsafe(Math.min(chunkSize, size - position));
-    const { bytesRead } = await file.read(chunk, 0, chunk.length, position);
+    const toRead = Math.min(chunk.length, size - position);
+    const { bytesRead } = await file.read(chunk, 0, toRead, position);
     if (!bytesRead) break;
+    const activeChunk = bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead);
     let start = 0;
-    for (let index = 0; index < bytesRead; index++) {
-      if (chunk[index] !== 10) continue;
-      const tail = chunk.subarray(start, index);
-      const line = fragments.length ? Buffer.concat([...fragments, tail]) : tail;
+    while (start < bytesRead) {
+      const newlineIndex = activeChunk.indexOf(10, start);
+      if (newlineIndex === -1) break;
+      const tailLen = newlineIndex - start;
+      let line: Buffer;
+      if (fragments.length > 0) {
+        if (tailLen > 0) {
+          fragments.push(activeChunk.subarray(start, newlineIndex));
+          fragmentBytes += tailLen;
+        }
+        line = fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments, fragmentBytes);
+        fragments = [];
+        fragmentBytes = 0;
+      } else {
+        line = activeChunk.subarray(start, newlineIndex);
+      }
       yield { line, offset: lineOffset };
-      fragments = [];
-      start = index + 1;
+      start = newlineIndex + 1;
       lineOffset = position + start;
     }
-    if (start < bytesRead) fragments.push(chunk.subarray(start, bytesRead));
+    if (start < bytesRead) {
+      const remaining = bytesRead - start;
+      const fragment = Buffer.allocUnsafe(remaining);
+      activeChunk.copy(fragment, 0, start, bytesRead);
+      fragments.push(fragment);
+      fragmentBytes += remaining;
+    }
     position += bytesRead;
     await setImmediate();
   }
-  if (fragments.length) yield { line: Buffer.concat(fragments), offset: lineOffset };
+  if (fragments.length > 0) {
+    const line = fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments, fragmentBytes);
+    yield { line, offset: lineOffset };
+  }
+}
+
+async function readExactRange(
+  file: FileHandle,
+  target: Buffer,
+  offset: number,
+  length: number,
+  sessionFile: string,
+): Promise<void> {
+  let received = 0;
+  while (received < length) {
+    const toRead = Math.min(READ_CHUNK_SIZE, length - received);
+    const { bytesRead } = await file.read(target, received, toRead, offset + received);
+    if (!bytesRead) {
+      throw new Error(`OMP transcript changed during replay: ${sessionFile}`);
+    }
+    received += bytesRead;
+    if (received < length) {
+      await setImmediate();
+    }
+  }
 }
 
 function parseOmpEntry(line: Buffer): OmpSessionEntry | null {
@@ -478,6 +529,79 @@ async function selectOmpChain(
   return chain;
 }
 
+async function readSelectedOmpEntries(
+  file: FileHandle,
+  fileSize: number,
+  chain: readonly OmpEntryLocation[],
+  sessionFile: string,
+): Promise<OmpSessionEntry[]> {
+  // Order selected entries by file offset so Pass 2 reads only the active chain in bounded
+  // sequential windows, skipping abandoned branches instead of rescanning from byte 0.
+  const targets: SelectedOmpEntry[] = Array.from({ length: chain.length });
+  let isSorted = true;
+  let prevOffset = -1;
+  for (let resultIndex = 0; resultIndex < chain.length; resultIndex++) {
+    const location = chain[chain.length - 1 - resultIndex]!;
+    targets[resultIndex] = { location, resultIndex };
+    if (location.offset < prevOffset) isSorted = false;
+    prevOffset = location.offset;
+    if (resultIndex % 256 === 0) await setImmediate();
+  }
+  if (!isSorted) {
+    targets.sort((a, b) => a.location.offset - b.location.offset);
+  }
+
+  const entries: OmpSessionEntry[] = Array.from({ length: chain.length });
+  let windowBuffer: Buffer | null = null;
+  for (let index = 0; index < targets.length; ) {
+    const first = targets[index]!;
+    const windowStart = first.location.offset;
+    if (first.location.length > READ_CHUNK_SIZE) {
+      const lineBuffer = Buffer.allocUnsafe(first.location.length);
+      await readExactRange(file, lineBuffer, windowStart, first.location.length, sessionFile);
+      const entry = parseOmpEntry(lineBuffer);
+      // Truncation in place invalidates the indexed snapshot; never publish a partial chain.
+      if (!entry || entry.id !== first.location.id) {
+        throw new Error(`OMP transcript changed during replay: ${sessionFile}`);
+      }
+      entries[first.resultIndex] = entry;
+      index += 1;
+      if (index < targets.length) await setImmediate();
+      continue;
+    }
+
+    let batchEnd = index + 1;
+    let windowEnd = windowStart + first.location.length;
+    while (batchEnd < targets.length) {
+      const next = targets[batchEnd]!;
+      const candidateEnd = next.location.offset + next.location.length;
+      if (candidateEnd - windowStart > READ_CHUNK_SIZE) break;
+      windowEnd = candidateEnd;
+      batchEnd += 1;
+    }
+
+    const windowLength = windowEnd - windowStart;
+    windowBuffer ??= Buffer.allocUnsafe(Math.min(READ_CHUNK_SIZE, fileSize));
+    await readExactRange(file, windowBuffer, windowStart, windowLength, sessionFile);
+
+    for (let cursor = index; cursor < batchEnd; cursor++) {
+      const target = targets[cursor]!;
+      const relativeStart = target.location.offset - windowStart;
+      const line = windowBuffer.subarray(relativeStart, relativeStart + target.location.length);
+      const entry = parseOmpEntry(line);
+      // Truncation in place invalidates the indexed snapshot; never publish a partial chain.
+      if (!entry || entry.id !== target.location.id) {
+        throw new Error(`OMP transcript changed during replay: ${sessionFile}`);
+      }
+      entries[target.resultIndex] = entry;
+    }
+
+    index = batchEnd;
+    if (index < targets.length) await setImmediate();
+  }
+  return entries;
+}
+
 export async function readActiveOmpEntryChain(
   sessionFile: string,
   activeEntryId?: string,
@@ -501,37 +625,56 @@ export async function readActiveOmpEntryChain(
     for await (const { line, offset } of readOmpLines(file, stat.size)) {
       const entry = parseOmpEntry(line);
       if (!entry) continue;
-      const location = { id: entry.id!, parentId: entry.parentId, offset };
+      const location: OmpEntryLocation = {
+        id: entry.id!,
+        parentId: entry.parentId,
+        offset,
+        length: line.length,
+      };
       locations.push(location);
       byId.set(location.id, location);
       if (location.parentId) parentIds.add(location.parentId);
     }
     const chain = await selectOmpChain(locations, byId, parentIds, activeEntryId);
     if (chain.length === 0) return [];
-    const selected = new Map<number, number>();
-    for (let index = 0; index < chain.length; index++) {
-      selected.set(chain[index]!.offset, chain.length - index - 1);
-      if (index % 256 === 0) await setImmediate();
-    }
-    const entries: OmpSessionEntry[] = [];
-    for await (const { line, offset } of readOmpLines(file, stat.size)) {
-      const index = selected.get(offset);
-      if (index === undefined) continue;
-      const entry = parseOmpEntry(line);
-      // Truncation in place invalidates the indexed snapshot; never publish a partial chain.
-      if (!entry || entry.id !== chain[chain.length - index - 1]!.id) {
-        throw new Error(`OMP transcript changed during replay: ${sessionFile}`);
-      }
-      entries[index] = entry;
-      selected.delete(offset);
-      if (selected.size === 0) break;
-    }
-    if (selected.size) throw new Error(`OMP transcript changed during replay: ${sessionFile}`);
-    return entries;
+    return await readSelectedOmpEntries(file, stat.size, chain, sessionFile);
   } finally {
     await file.close();
   }
 }
+
+const PASSTHROUGH_MESSAGE_ROLES = new Set([
+  "user",
+  "assistant",
+  "toolResult",
+  "custom",
+  "bashExecution",
+]);
+
+const IGNORED_MESSAGE_ROLES = new Set([
+  "pythonExecution",
+  "hookMessage",
+  "branchSummary",
+  "compactionSummary",
+  "fileMention",
+]);
+
+const CONTROL_ENTRY_TYPES = new Set([
+  "session",
+  "session_init",
+  "system",
+  "title",
+  "title_change",
+  "custom",
+  "system_prompt",
+  "model_change",
+  "thinking_level_change",
+  "ttsr_injection",
+  "credential_pin",
+  "tool_execution",
+]);
+
+const SYSTEM_REMINDER_START_RE = /^<system-reminder[\s>]/;
 
 function mapEntryMessage(entry: OmpSessionEntry): OmpAgentMessage | null {
   const message = entry.message;
@@ -552,20 +695,12 @@ function mapEntryMessage(entry: OmpSessionEntry): OmpAgentMessage | null {
       }
       return visibleFallback(message.role, message);
     }
-    if (["user", "assistant", "toolResult", "custom", "bashExecution"].includes(message.role)) {
+    if (PASSTHROUGH_MESSAGE_ROLES.has(message.role)) {
       return message as unknown as OmpAgentMessage;
     }
     // OMP roles the live timeline does not render either, such as the fileMention that carries
     // an @-mentioned file's content.
-    if (
-      [
-        "pythonExecution",
-        "hookMessage",
-        "branchSummary",
-        "compactionSummary",
-        "fileMention",
-      ].includes(message.role)
-    ) {
+    if (IGNORED_MESSAGE_ROLES.has(message.role)) {
       return null;
     }
     return visibleFallback(message.role, message);
@@ -610,26 +745,12 @@ function mapCustomMessageEntry(entry: OmpSessionEntry): OmpAgentMessage | null {
 // OMP's rule-violation reminder carries attributes: <system-reminder reason="rule_violation" ...>
 function isSystemReminder(text: string): boolean {
   return (
-    /^<system-reminder[\s>]/.test(text.trimStart()) && text.trimEnd().endsWith("</system-reminder>")
+    SYSTEM_REMINDER_START_RE.test(text.trimStart()) && text.trimEnd().endsWith("</system-reminder>")
   );
 }
 
 function isControlEntryType(type: string): boolean {
-  return (
-    type === "session" ||
-    type === "session_init" ||
-    type === "system" ||
-    type === "title" ||
-    type === "title_change" ||
-    type === "custom" ||
-    type === "system_prompt" ||
-    type === "model_change" ||
-    type === "thinking_level_change" ||
-    type === "ttsr_injection" ||
-    type === "credential_pin" ||
-    type === "tool_execution" ||
-    type.startsWith("tool_execution_")
-  );
+  return CONTROL_ENTRY_TYPES.has(type) || type.startsWith("tool_execution_");
 }
 
 function visibleFallback(role: string, value: Record<string, unknown>): OmpAgentMessage {

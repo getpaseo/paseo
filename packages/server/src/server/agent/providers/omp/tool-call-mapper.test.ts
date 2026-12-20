@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
 
-import { parseToolArgs, parseToolResult } from "./tool-call-detail.js";
+import {
+  mapToolDetail,
+  parseToolArgs,
+  parseToolResult,
+  resolveToolCallName,
+  toolFailureMessage,
+} from "./tool-call-detail.js";
 import { mapOmpToolDetail } from "./tool-call-mapper.js";
 
 describe("OMP tool call mapper", () => {
@@ -669,5 +675,104 @@ describe("OMP tool call mapper", () => {
 
   test("keeps the removed OMP find pattern contract unrecognized", () => {
     expect(parseToolArgs("find", { pattern: "handleToolResult", limit: 5 }).kind).toBe("unknown");
+  });
+
+  describe("OMP tool call detail edge cases", () => {
+    test("omits null optional args, strips unknown keys, and rejects non-finite numbers", () => {
+      expect(
+        parseToolArgs("grep", {
+          pattern: "foo",
+          path: null,
+          glob: "*.ts",
+          ignoreCase: true,
+          limit: null,
+          extra: "stripped",
+        }),
+      ).toEqual({
+        kind: "grep",
+        toolName: "grep",
+        args: { pattern: "foo", glob: "*.ts", ignoreCase: true },
+      });
+      expect(parseToolArgs("bash", { command: "ls", timeout: Number.NaN })).toEqual({
+        kind: "unknown",
+        toolName: "bash",
+        args: { command: "ls", timeout: Number.NaN },
+      });
+      expect(
+        parseToolArgs("edit", { path: "a.ts", old_string: "a", oldString: 42, new_string: "b" }),
+      ).toEqual({
+        kind: "unknown",
+        toolName: "edit",
+        args: { path: "a.ts", old_string: "a", oldString: 42, new_string: "b" },
+      });
+      expect(parseToolArgs("bash", { command: "echo ok" }, 123)).toEqual({
+        kind: "bash",
+        toolName: "bash",
+        args: { command: "echo ok" },
+      });
+    });
+
+    test("validates tool results, strips extra keys on text blocks, and trims xdev execute tool names", () => {
+      expect(
+        parseToolResult({
+          content: [
+            { type: "text", text: "ok", extra: true },
+            { type: "image", data: "abc" },
+          ],
+          details: { error: { message: "boom", code: "E_FAIL" } },
+          passthroughKey: 1,
+        }),
+      ).toEqual({
+        content: [
+          { type: "text", text: "ok" },
+          { type: "image", data: "abc" },
+        ],
+        details: { error: { message: "boom", code: "E_FAIL" } },
+        passthroughKey: 1,
+      });
+      expect(parseToolResult({ details: { error: { message: 123 } } })).toBeNull();
+      expect(parseToolResult({ exitCode: Number.POSITIVE_INFINITY })).toBeNull();
+
+      const writeCall = parseToolArgs("write", { path: "a.txt", content: "hi" });
+      const xdevResult = parseToolResult({
+        content: [{ type: "text", text: "ran" }],
+        details: {
+          xdev: {
+            tool: "  custom_exec  ",
+            mode: "execute",
+            args: { x: 1 },
+            inner: { y: 2 },
+          },
+        },
+      });
+      expect(resolveToolCallName(writeCall, xdevResult)).toBe("custom_exec");
+      expect(mapToolDetail(writeCall, xdevResult)).toEqual({
+        type: "unknown",
+        input: { x: 1 },
+        output: {
+          content: [{ type: "text", text: "ran" }],
+          details: { y: 2 },
+        },
+      });
+    });
+
+    test("scans first non-empty line in toolFailureMessage without splitting full output", () => {
+      expect(
+        toolFailureMessage({
+          content: [{ type: "text", text: "\n   \n\t\n  First real error line  \nsecond line" }],
+        }),
+      ).toBe("First real error line");
+      expect(
+        toolFailureMessage({
+          details: { error: `${"a".repeat(300)}\nsecond line` },
+        }),
+      ).toBe("a".repeat(240));
+      expect(
+        toolFailureMessage({
+          content: [{ type: "text", text: "   \n  \n" }],
+          exitCode: 9,
+        }),
+      ).toBe("Tool exited with code 9");
+    });
   });
 });

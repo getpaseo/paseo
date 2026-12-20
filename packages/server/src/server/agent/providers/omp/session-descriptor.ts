@@ -80,7 +80,71 @@ interface OmpSessionDescriptorReadOptions {
   matchesCwd?: ((cwd: string) => boolean) | null;
 }
 
-const sessionFileReader: OmpSessionFileReader = { readHead: readHeadChunk, readTail };
+const MAX_POOLED_BUFFERS = 8;
+const headBufferPool: Buffer[] = [];
+const tailBufferPool: Buffer[] = [];
+const EMPTY_BUFFER = Buffer.alloc(0);
+
+const NEEDLE_SESSION = Buffer.from('"session"');
+const NEEDLE_SESSION_INFO = Buffer.from('"session_info"');
+const NEEDLE_TITLE = Buffer.from('"title"');
+const NEEDLE_MODEL_CHANGE = Buffer.from('"model_change"');
+const NEEDLE_THINKING_LEVEL_CHANGE = Buffer.from('"thinking_level_change"');
+const NEEDLE_PROVIDER = Buffer.from('"provider"');
+const NEEDLE_TIMESTAMP = Buffer.from('"timestamp"');
+const NEEDLE_KEY_ROLE = Buffer.from('"role"');
+const NEEDLE_VAL_USER = Buffer.from('"user"');
+const NEEDLE_MESSAGE = Buffer.from('"message"');
+
+function acquireBuffer(pool: Buffer[], size: number): Buffer {
+  return pool.pop() ?? Buffer.allocUnsafe(size);
+}
+
+function releaseBuffer(pool: Buffer[], buffer: Buffer): void {
+  if (pool.length < MAX_POOLED_BUFFERS) {
+    pool.push(buffer);
+  }
+}
+
+function isAsciiWhitespace(byte: number): boolean {
+  return (
+    byte === 0x20 ||
+    byte === 0x09 ||
+    byte === 0x0d ||
+    byte === 0x0a ||
+    byte === 0x0b ||
+    byte === 0x0c
+  );
+}
+
+function hasJsonStringField(lineBuf: Buffer, keyNeedle: Buffer, valueNeedle: Buffer): boolean {
+  const len = lineBuf.length;
+  const keyLen = keyNeedle.length;
+  const valLen = valueNeedle.length;
+  let pos = 0;
+  while (pos < len) {
+    const idx = lineBuf.indexOf(keyNeedle, pos);
+    if (idx === -1) return false;
+    let cursor = idx + keyLen;
+    while (cursor < len && isAsciiWhitespace(lineBuf[cursor]!)) {
+      cursor += 1;
+    }
+    if (cursor < len && lineBuf[cursor] === 0x3a /* : */) {
+      cursor += 1;
+      while (cursor < len && isAsciiWhitespace(lineBuf[cursor]!)) {
+        cursor += 1;
+      }
+      if (
+        cursor + valLen <= len &&
+        lineBuf.compare(valueNeedle, 0, valLen, cursor, cursor + valLen) === 0
+      ) {
+        return true;
+      }
+    }
+    pos = idx + keyLen;
+  }
+  return false;
+}
 
 export interface OmpImportSessionConfig {
   title?: string;
@@ -179,9 +243,17 @@ async function isReadableFile(filePath: string): Promise<boolean> {
 }
 
 async function headerSessionIdMatches(filePath: string, sessionId: string): Promise<boolean> {
-  const headChunk = await readHeadChunk(filePath);
-  if (!headChunk) return false;
-  return parseSessionHeaderFromChunk(headChunk)?.sessionId === sessionId;
+  const handle = await open(filePath, "r").catch(() => null);
+  if (!handle) return false;
+  const headBuf = acquireBuffer(headBufferPool, HEAD_BYTES);
+  try {
+    const { bytesRead } = await handle.read(headBuf, 0, HEAD_BYTES, 0);
+    if (bytesRead <= 0) return false;
+    return parseSessionHeaderFromBuffer(headBuf.subarray(0, bytesRead))?.sessionId === sessionId;
+  } finally {
+    releaseBuffer(headBufferPool, headBuf);
+    await handle.close().catch(() => undefined);
+  }
 }
 
 async function resolveOmpSessionsDir(options: OmpSessionDescriptorOptions): Promise<string> {
@@ -327,20 +399,40 @@ async function readOmpImportableSession(
 
 async function readOmpSessionDescriptor({
   filePath,
-  reader = sessionFileReader,
+  reader,
   matchesCwd,
 }: OmpSessionDescriptorReadOptions): Promise<OmpSessionDescriptor | null> {
+  if (reader) {
+    return readOmpSessionDescriptorWithReader(filePath, reader, matchesCwd);
+  }
+  return readOmpSessionDescriptorFromFile(filePath, matchesCwd);
+}
+
+async function readOmpSessionDescriptorWithReader(
+  filePath: string,
+  reader: OmpSessionFileReader,
+  matchesCwd?: ((cwd: string) => boolean) | null,
+): Promise<OmpSessionDescriptor | null> {
   // OMP may emit title/session_info lines before the session header.
   const headChunk = await reader.readHead(filePath);
   if (!headChunk) return null;
-  const header = parseSessionHeaderFromChunk(headChunk);
+  const headBuf = Buffer.from(headChunk, "utf8");
+  const header = parseSessionHeaderFromBuffer(headBuf);
   if (!header) return null;
   // Workspace misses need only the header, even when the match is an older file.
   if (matchesCwd && !matchesCwd(header.cwd)) return null;
 
   const tail = await reader.readTail(filePath).catch(() => "");
-  const tailInfo = parseSessionTail(tail);
-  const headInfo = parseSessionHeadFromChunk(headChunk);
+  const tailInfo = parseSessionTailFromBuffer(tail ? Buffer.from(tail, "utf8") : EMPTY_BUFFER);
+  const headInfo =
+    tailInfo.title && tailInfo.model && tailInfo.thinkingOptionId
+      ? {
+          title: null,
+          firstUserMessage: parseFirstUserMessageFromBuffer(headBuf),
+          model: null,
+          thinkingOptionId: null,
+        }
+      : parseSessionHeadFromBuffer(headBuf);
   const explicitTitle = tailInfo.title ?? headInfo.title;
   const title =
     explicitTitle ?? readReadableSessionTitleFromPath(filePath) ?? headInfo.firstUserMessage;
@@ -361,6 +453,136 @@ async function readOmpSessionDescriptor({
   };
 }
 
+function extractJsonObjectLine(buf: Buffer, rawStart: number, rawEnd: number): Buffer | null {
+  let start = rawStart;
+  let end = rawEnd;
+  while (start < end && isAsciiWhitespace(buf[start]!)) start += 1;
+  while (end > start && isAsciiWhitespace(buf[end - 1]!)) end -= 1;
+  if (start >= end) return null;
+  const first = buf[start]!;
+  const last = buf[end - 1]!;
+  if ((first < 0x80 && first !== 0x7b) || (last < 0x80 && last !== 0x7d)) {
+    return null;
+  }
+  return buf.subarray(start, end);
+}
+
+function resolveOmpHeadInfo(
+  headSlice: Buffer,
+  tailInfo: OmpSessionTail,
+  wholeFileInHead: boolean,
+): OmpSessionHead {
+  if (wholeFileInHead) {
+    return {
+      title: null,
+      firstUserMessage: tailInfo.lastUserMessage
+        ? parseFirstUserMessageFromBuffer(headSlice)
+        : null,
+      model: null,
+      thinkingOptionId: null,
+    };
+  }
+  if (tailInfo.title && tailInfo.model && tailInfo.thinkingOptionId) {
+    return {
+      title: null,
+      firstUserMessage: parseFirstUserMessageFromBuffer(headSlice),
+      model: null,
+      thinkingOptionId: null,
+    };
+  }
+  return parseSessionHeadFromBuffer(headSlice);
+}
+
+async function readTailSliceFromHandle(
+  handle: Awaited<ReturnType<typeof open>>,
+  fileSize: number,
+  tailBuf: Buffer,
+): Promise<Buffer> {
+  const tailStart = Math.max(0, fileSize - TAIL_BYTES);
+  const tailLength = fileSize - tailStart;
+  const tailRead = await handle.read(tailBuf, 0, tailLength, tailStart).catch(() => null);
+  return tailRead && tailRead.bytesRead > 0
+    ? tailBuf.subarray(0, tailRead.bytesRead)
+    : EMPTY_BUFFER;
+}
+
+async function resolveLastActivityAt(
+  tailLastActivityAt: Date | null,
+  fileStats: Awaited<ReturnType<Awaited<ReturnType<typeof open>>["stat"]>> | null,
+  handle: Awaited<ReturnType<typeof open>>,
+  createdAt: Date | null,
+): Promise<Date> {
+  if (tailLastActivityAt) return tailLastActivityAt;
+  const stats = fileStats ?? (await handle.stat().catch(() => null));
+  return stats?.mtime ?? createdAt ?? new Date(0);
+}
+
+async function readOmpSessionDescriptorFromFile(
+  filePath: string,
+  matchesCwd?: ((cwd: string) => boolean) | null,
+): Promise<OmpSessionDescriptor | null> {
+  const handle = await open(filePath, "r").catch(() => null);
+  if (!handle) return null;
+
+  const headBuf = acquireBuffer(headBufferPool, HEAD_BYTES);
+  let tailBuf: Buffer | null = null;
+  try {
+    const headRead = await handle.read(headBuf, 0, HEAD_BYTES, 0);
+    if (headRead.bytesRead <= 0) return null;
+    const headSlice = headBuf.subarray(0, headRead.bytesRead);
+
+    // OMP may emit title/session_info lines before the session header.
+    const header = parseSessionHeaderFromBuffer(headSlice);
+    if (!header) return null;
+    // Workspace misses need only the header, even when the match is an older file.
+    if (matchesCwd && !matchesCwd(header.cwd)) return null;
+
+    let fileStats: Awaited<ReturnType<typeof handle.stat>> | null = null;
+    let wholeFileInHead = headRead.bytesRead < HEAD_BYTES;
+    let tailSlice = headSlice;
+
+    if (!wholeFileInHead) {
+      fileStats = await handle.stat().catch(() => null);
+      if (fileStats && fileStats.size <= HEAD_BYTES && headRead.bytesRead === fileStats.size) {
+        wholeFileInHead = true;
+      } else if (fileStats) {
+        tailBuf = acquireBuffer(tailBufferPool, TAIL_BYTES);
+        tailSlice = await readTailSliceFromHandle(handle, fileStats.size, tailBuf);
+      } else {
+        tailSlice = EMPTY_BUFFER;
+      }
+    }
+
+    const tailInfo = parseSessionTailFromBuffer(tailSlice);
+    const headInfo = resolveOmpHeadInfo(headSlice, tailInfo, wholeFileInHead);
+    const lastActivityAt = await resolveLastActivityAt(
+      tailInfo.lastActivityAt,
+      fileStats,
+      handle,
+      header.createdAt,
+    );
+
+    const explicitTitle = tailInfo.title ?? headInfo.title;
+    return {
+      cwd: header.cwd,
+      title:
+        explicitTitle ?? readReadableSessionTitleFromPath(filePath) ?? headInfo.firstUserMessage,
+      explicitTitle,
+      firstUserMessage: headInfo.firstUserMessage,
+      lastUserMessage: tailInfo.lastUserMessage,
+      lastActivityAt,
+      model: tailInfo.model ?? headInfo.model,
+      thinkingOptionId: tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId,
+    };
+  } finally {
+    releaseBuffer(headBufferPool, headBuf);
+    if (tailBuf) {
+      releaseBuffer(tailBufferPool, tailBuf);
+    }
+    await handle.close().catch(() => undefined);
+  }
+}
+
 function toOmpImportSessionConfig(descriptor: OmpSessionDescriptor): OmpImportSessionConfig {
   return {
     ...(descriptor.explicitTitle ? { title: descriptor.explicitTitle } : {}),
@@ -369,78 +591,119 @@ function toOmpImportSessionConfig(descriptor: OmpSessionDescriptor): OmpImportSe
   };
 }
 
-async function readHeadChunk(filePath: string): Promise<string | null> {
-  const handle = await open(filePath, "r").catch(() => null);
-  if (!handle) return null;
-  try {
-    const buffer = Buffer.alloc(HEAD_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead <= 0) return null;
-    return buffer.subarray(0, bytesRead).toString("utf8");
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
-}
+function parseSessionHeaderFromBuffer(head: Buffer): OmpSessionHeader | null {
+  let lineStart = 0;
+  const len = head.length;
+  while (lineStart < len) {
+    const nl = head.indexOf(0x0a, lineStart);
+    const end = nl === -1 ? len : nl;
+    const lineBuf = extractJsonObjectLine(head, lineStart, end);
+    lineStart = nl === -1 ? len : nl + 1;
+    if (!lineBuf || !lineBuf.includes(NEEDLE_SESSION)) continue;
 
-function parseSessionHeaderFromChunk(chunk: string): OmpSessionHeader | null {
-  for (const line of chunk.split(/\r?\n/u)) {
-    const header = parseSessionHeader(line.trim());
+    const header = parseSessionHeader(lineBuf.toString("utf8").trim());
     if (header) return header;
   }
   return null;
 }
 
-function parseSessionHeadFromChunk(chunk: string): OmpSessionHead {
-  let title: string | null = null;
-  let firstUserMessage: string | null = null;
-  let model: string | null = null;
-  let thinkingOptionId: string | null = null;
-  let lineCount = 0;
-
-  for (const rawLine of chunk.split(/\r?\n/u)) {
-    lineCount += 1;
-    const entry = parseJsonRecord(rawLine.trim());
-    if (!entry) continue;
-
-    if (entry.type === "session_info") {
-      title = readNonEmptyString(entry.name) ?? title;
-    }
-    if (entry.type === "title") {
-      title = readNonEmptyString(entry.title) ?? title;
+function parseFirstUserMessageFromBuffer(head: Buffer): string | null {
+  let lineStart = 0;
+  const len = head.length;
+  while (lineStart < len) {
+    const nl = head.indexOf(0x0a, lineStart);
+    const end = nl === -1 ? len : nl;
+    const lineBuf = extractJsonObjectLine(head, lineStart, end);
+    lineStart = nl === -1 ? len : nl + 1;
+    if (!lineBuf) continue;
+    if (
+      !lineBuf.includes(NEEDLE_VAL_USER) ||
+      !hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER)
+    ) {
+      continue;
     }
 
-    model = extractModel(entry) ?? model;
-    thinkingOptionId = extractThinkingOptionId(entry) ?? thinkingOptionId;
-
-    if (!firstUserMessage && entry.type === "message" && isRecord(entry.message)) {
-      if (entry.message.role === "user") {
-        firstUserMessage = extractMessageText(entry.message.content);
-      }
-    }
-
-    if (title && firstUserMessage && model && thinkingOptionId) {
-      break;
-    }
-    if (lineCount >= FULL_SCAN_LINE_LIMIT && firstUserMessage) {
-      break;
+    const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
+    if (
+      entry &&
+      entry.type === "message" &&
+      isRecord(entry.message) &&
+      entry.message.role === "user"
+    ) {
+      const text = extractMessageText(entry.message.content);
+      if (text) return text;
     }
   }
-
-  return { title, firstUserMessage, model, thinkingOptionId };
+  return null;
 }
 
-async function readTail(filePath: string): Promise<string> {
-  const fileStats = await stat(filePath);
-  const start = Math.max(0, fileStats.size - TAIL_BYTES);
-  const length = fileStats.size - start;
-  const handle = await open(filePath, "r");
-  try {
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    return buffer.subarray(0, bytesRead).toString("utf8");
-  } finally {
-    await handle.close().catch(() => undefined);
+function mightMatchHeadLine(lineBuf: Buffer, needFirstUserMessage: boolean): boolean {
+  return (
+    lineBuf.includes(NEEDLE_SESSION_INFO) ||
+    lineBuf.includes(NEEDLE_TITLE) ||
+    lineBuf.includes(NEEDLE_MODEL_CHANGE) ||
+    lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE) ||
+    lineBuf.includes(NEEDLE_PROVIDER) ||
+    (needFirstUserMessage &&
+      lineBuf.includes(NEEDLE_VAL_USER) &&
+      hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER))
+  );
+}
+
+function applyHeadEntry(state: OmpSessionHead, entry: Record<string, unknown>): boolean {
+  if (entry.type === "session_info") {
+    state.title = readNonEmptyString(entry.name) ?? state.title;
   }
+  if (entry.type === "title") {
+    state.title = readNonEmptyString(entry.title) ?? state.title;
+  }
+
+  state.model = extractModel(entry) ?? state.model;
+  state.thinkingOptionId = extractThinkingOptionId(entry) ?? state.thinkingOptionId;
+
+  if (
+    !state.firstUserMessage &&
+    entry.type === "message" &&
+    isRecord(entry.message) &&
+    entry.message.role === "user"
+  ) {
+    state.firstUserMessage = extractMessageText(entry.message.content);
+  }
+
+  return Boolean(state.title && state.firstUserMessage && state.model && state.thinkingOptionId);
+}
+
+function parseSessionHeadFromBuffer(head: Buffer): OmpSessionHead {
+  const state: OmpSessionHead = {
+    title: null,
+    firstUserMessage: null,
+    model: null,
+    thinkingOptionId: null,
+  };
+  let lineCount = 0;
+  let lineStart = 0;
+  const len = head.length;
+
+  while (lineStart < len) {
+    const nl = head.indexOf(0x0a, lineStart);
+    const end = nl === -1 ? len : nl;
+    const lineBuf = extractJsonObjectLine(head, lineStart, end);
+    lineStart = nl === -1 ? len : nl + 1;
+    lineCount += 1;
+    if (!lineBuf) continue;
+
+    if (mightMatchHeadLine(lineBuf, !state.firstUserMessage)) {
+      const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
+      if (!entry) continue;
+      if (applyHeadEntry(state, entry)) break;
+    }
+
+    if (lineCount >= FULL_SCAN_LINE_LIMIT && state.firstUserMessage) {
+      break;
+    }
+  }
+
+  return state;
 }
 
 async function readFileMtime(filePath: string): Promise<Date | null> {
@@ -461,56 +724,104 @@ function parseSessionHeader(firstLine: string): OmpSessionHeader | null {
   return { sessionId, cwd, createdAt };
 }
 
-function parseSessionTail(tail: string): OmpSessionTail {
-  const lines = tail.split(/\r?\n/u);
-  let title: string | null = null;
-  let lastActivityAt: Date | null = null;
-  let fallbackTimestamp: Date | null = null;
-  let lastUserMessage: string | null = null;
-  let model: string | null = null;
-  let thinkingOptionId: string | null = null;
+interface OmpTailScanState extends OmpSessionTail {
+  fallbackTimestamp: Date | null;
+}
 
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const entry = parseJsonRecord(lines[index].trim());
-    if (!entry) continue;
+function mightMatchTailLine(lineBuf: Buffer, state: OmpTailScanState): boolean {
+  if (!state.title && (lineBuf.includes(NEEDLE_SESSION_INFO) || lineBuf.includes(NEEDLE_TITLE))) {
+    return true;
+  }
+  if (!state.thinkingOptionId && lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE)) return true;
+  if (
+    !state.model &&
+    (lineBuf.includes(NEEDLE_MODEL_CHANGE) || lineBuf.includes(NEEDLE_PROVIDER))
+  ) {
+    return true;
+  }
+  if (
+    !state.lastActivityAt &&
+    lineBuf.includes(NEEDLE_TIMESTAMP) &&
+    (!state.fallbackTimestamp || lineBuf.includes(NEEDLE_MESSAGE))
+  ) {
+    return true;
+  }
+  return (
+    !state.lastUserMessage &&
+    lineBuf.includes(NEEDLE_VAL_USER) &&
+    hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER)
+  );
+}
 
-    if (!title && entry.type === "session_info") {
-      title = readNonEmptyString(entry.name);
+function applyTailEntry(state: OmpTailScanState, entry: Record<string, unknown>): boolean {
+  if (!state.title && entry.type === "session_info") {
+    state.title = readNonEmptyString(entry.name);
+  }
+  if (!state.title && entry.type === "title") {
+    state.title = readNonEmptyString(entry.title);
+  }
+  if (!state.model) {
+    state.model = extractModel(entry);
+  }
+  if (!state.thinkingOptionId) {
+    state.thinkingOptionId = extractThinkingOptionId(entry);
+  }
+
+  const entryTimestamp = !state.lastActivityAt ? parseDate(entry.timestamp) : null;
+  if (!state.fallbackTimestamp && entryTimestamp) {
+    state.fallbackTimestamp = entryTimestamp;
+  }
+
+  if (entry.type === "message") {
+    if (!state.lastActivityAt && entryTimestamp) {
+      state.lastActivityAt = entryTimestamp;
     }
-    if (!title && entry.type === "title") {
-      title = readNonEmptyString(entry.title);
-    }
-
-    if (!model) {
-      model = extractModel(entry);
-    }
-
-    if (!thinkingOptionId) {
-      thinkingOptionId = extractThinkingOptionId(entry);
-    }
-
-    const entryTimestamp = parseDate(entry.timestamp);
-    if (!fallbackTimestamp && entryTimestamp) {
-      fallbackTimestamp = entryTimestamp;
-    }
-
-    if (entry.type !== "message") continue;
-
-    if (!lastActivityAt && entryTimestamp) {
-      lastActivityAt = entryTimestamp;
-    }
-
-    if (!lastUserMessage && isRecord(entry.message) && entry.message.role === "user") {
-      lastUserMessage = extractMessageText(entry.message.content);
+    if (!state.lastUserMessage && isRecord(entry.message) && entry.message.role === "user") {
+      state.lastUserMessage = extractMessageText(entry.message.content);
     }
   }
 
+  return Boolean(
+    state.title &&
+    state.lastActivityAt &&
+    state.lastUserMessage &&
+    state.model &&
+    state.thinkingOptionId,
+  );
+}
+
+function parseSessionTailFromBuffer(tail: Buffer): OmpSessionTail {
+  const state: OmpTailScanState = {
+    title: null,
+    lastActivityAt: null,
+    fallbackTimestamp: null,
+    lastUserMessage: null,
+    model: null,
+    thinkingOptionId: null,
+  };
+
+  let lineEnd = tail.length;
+  while (lineEnd > 0) {
+    const nl = tail.lastIndexOf(0x0a, lineEnd - 1);
+    const lineBuf = extractJsonObjectLine(tail, nl === -1 ? 0 : nl + 1, lineEnd);
+    lineEnd = nl;
+
+    if (lineBuf && mightMatchTailLine(lineBuf, state)) {
+      const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
+      if (entry && applyTailEntry(state, entry)) {
+        break;
+      }
+    }
+
+    if (nl === -1) break;
+  }
+
   return {
-    title,
-    lastActivityAt: lastActivityAt ?? fallbackTimestamp,
-    lastUserMessage,
-    model,
-    thinkingOptionId,
+    title: state.title,
+    lastActivityAt: state.lastActivityAt ?? state.fallbackTimestamp,
+    lastUserMessage: state.lastUserMessage,
+    model: state.model,
+    thinkingOptionId: state.thinkingOptionId,
   };
 }
 

@@ -76,6 +76,80 @@ describe("OMP reply steps", () => {
   test("other messages are not steps", () => {
     expect(ompReplyStep({ role: "user", content: "hi" })).toBeNull();
   });
+
+  test("preserves exact finite nonnegative, empty-label, and nested catch semantics", () => {
+    expect(
+      ompReplyStep(
+        reply({
+          model: "",
+          upstreamModel: "",
+          timestamp: Number.NaN,
+          duration: -1,
+          ttft: Number.POSITIVE_INFINITY,
+          completedAt: Number.NEGATIVE_INFINITY,
+          usage: {
+            input: 10,
+            output: 20,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: { total: -0.5 },
+            extraUsageKey: true,
+          },
+          extraMessageKey: "ignored",
+        }),
+      ),
+    ).toEqual({
+      model: null,
+      tokens: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 },
+      costUsd: null,
+      durationMs: null,
+      ttftMs: null,
+      endedAt: null,
+    });
+
+    // Zero values are valid nonnegative counts, and malformed cost object does not drop tokens.
+    expect(
+      ompReplyStep(
+        reply({
+          upstreamModel: "",
+          model: "fallback-model",
+          timestamp: 0,
+          duration: 0,
+          ttft: 0,
+          completedAt: undefined,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: { total: Number.NaN },
+          },
+        }),
+      ),
+    ).toEqual({
+      model: "fallback-model",
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      costUsd: null,
+      durationMs: 0,
+      ttftMs: 0,
+      endedAt: 0,
+    });
+
+    // Invalid required usage field or non-record usage drops both tokens and cost.
+    for (const badUsage of [
+      null,
+      [],
+      "bad",
+      { input: -1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 1 } },
+      { input: 1, output: Number.NaN, cacheRead: 0, cacheWrite: 0, cost: { total: 1 } },
+      { input: 1, output: 1, cacheRead: Number.POSITIVE_INFINITY, cacheWrite: 0 },
+    ]) {
+      expect(ompReplyStep(reply({ usage: badUsage }))).toMatchObject({
+        tokens: null,
+        costUsd: null,
+      });
+    }
+  });
 });
 
 describe("OMP session metrics", () => {

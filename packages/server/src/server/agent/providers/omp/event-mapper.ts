@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 
 import type { AgentTimelineItem, ToolCallIconName } from "../../agent-sdk-types.js";
 import {
-  OmpAutoCompactionEndEventSchema,
-  OmpAutoCompactionStartEventSchema,
-  OmpAutoRetryEndEventSchema,
-  OmpAutoRetryStartEventSchema,
-  OmpGoalUpdatedEventSchema,
-  OmpNoticeEventSchema,
-  OmpRetryFallbackAppliedEventSchema,
-  OmpRetryFallbackSucceededEventSchema,
+  isOmpAutoCompactionEndEvent,
+  isOmpAutoCompactionStartEvent,
+  isOmpAutoRetryEndEvent,
+  isOmpAutoRetryStartEvent,
+  isOmpGoalUpdatedEvent,
+  isOmpNoticeEvent,
+  isOmpRetryFallbackAppliedEvent,
+  isOmpRetryFallbackSucceededEvent,
   type OmpGoal,
   type OmpGoalUpdatedEvent,
 } from "./rpc-types.js";
@@ -42,8 +42,10 @@ interface StatusLineInput {
 }
 
 export function mapOmpRuntimeEventToTimelineItem(event: unknown): OmpRuntimeEventMapping {
-  const type = readEventType(event);
-  switch (type) {
+  if (!isRecord(event) || typeof event.type !== "string") {
+    return { handled: false };
+  }
+  switch (event.type) {
     case "notice":
       return mapNoticeEvent(event);
     case "goal_updated":
@@ -65,29 +67,27 @@ export function mapOmpRuntimeEventToTimelineItem(event: unknown): OmpRuntimeEven
   }
 }
 
-function mapNoticeEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpNoticeEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapNoticeEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpNoticeEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_notice" };
   }
   return {
     handled: true,
     item: {
       type: "notification",
-      level: parsed.data.level,
-      message: parsed.data.message,
+      level: event.level,
+      message: event.message,
     },
   };
 }
 
-function mapGoalUpdatedEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpGoalUpdatedEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapGoalUpdatedEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpGoalUpdatedEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_goal_updated" };
   }
-  const goal = resolveGoal(parsed.data);
+  const goal = resolveGoal(event);
   const label = goal?.status ? `OMP goal ${goal.status}` : "OMP goal updated";
-  const text = formatGoalText(parsed.data, goal);
+  const text = formatGoalText(event, goal);
   return {
     handled: true,
     item: buildStatusLineItem({
@@ -106,114 +106,105 @@ function mapGoalUpdatedEvent(event: unknown): OmpRuntimeEventMapping {
   };
 }
 
-function mapAutoRetryStartEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpAutoRetryStartEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapAutoRetryStartEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpAutoRetryStartEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_auto_retry_start" };
   }
-  const data = parsed.data;
   return {
     handled: true,
     item: buildStatusLineItem({
-      callId: `omp-auto-retry:${data.attempt}`,
+      callId: `omp-auto-retry:${event.attempt}`,
       name: "omp_auto_retry",
-      label: `OMP retry ${data.attempt}/${data.maxAttempts}`,
-      text: `Retrying in ${formatDelay(data.delayMs)}: ${data.errorMessage}`,
+      label: `OMP retry ${event.attempt}/${event.maxAttempts}`,
+      text: `Retrying in ${formatDelay(event.delayMs)}: ${event.errorMessage}`,
       icon: "sparkles",
       status: "running",
       metadata: {
         synthetic: true,
         source: "omp_auto_retry_start",
-        attempt: data.attempt,
-        maxAttempts: data.maxAttempts,
-        delayMs: data.delayMs,
-        ...(data.errorId !== undefined ? { errorId: data.errorId } : {}),
+        attempt: event.attempt,
+        maxAttempts: event.maxAttempts,
+        delayMs: event.delayMs,
+        ...(event.errorId !== undefined ? { errorId: event.errorId } : {}),
       },
     }),
   };
 }
 
-function mapAutoRetryEndEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpAutoRetryEndEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapAutoRetryEndEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpAutoRetryEndEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_auto_retry_end" };
   }
-  const data = parsed.data;
-  const status = data.success ? "completed" : "failed";
+  const status = event.success ? "completed" : "failed";
   return {
     handled: true,
     item: buildStatusLineItem({
-      callId: `omp-auto-retry:${data.attempt}`,
+      callId: `omp-auto-retry:${event.attempt}`,
       name: "omp_auto_retry",
-      label: data.success
-        ? `OMP retry ${data.attempt} recovered`
-        : `OMP retry ${data.attempt} failed`,
-      text: data.finalError ?? (data.success ? "Retry recovered." : "Retry failed."),
+      label: event.success
+        ? `OMP retry ${event.attempt} recovered`
+        : `OMP retry ${event.attempt} failed`,
+      text: event.finalError ?? (event.success ? "Retry recovered." : "Retry failed."),
       icon: "sparkles",
       status,
-      error: data.success ? undefined : (data.finalError ?? "OMP retry failed"),
+      error: event.success ? undefined : (event.finalError ?? "OMP retry failed"),
       metadata: {
         synthetic: true,
         source: "omp_auto_retry_end",
-        attempt: data.attempt,
-        success: data.success,
+        attempt: event.attempt,
+        success: event.success,
       },
     }),
   };
 }
 
-function mapRetryFallbackAppliedEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpRetryFallbackAppliedEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapRetryFallbackAppliedEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpRetryFallbackAppliedEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_retry_fallback_applied" };
   }
-  const data = parsed.data;
   return {
     handled: true,
     item: buildStatusLineItem({
-      callId: `omp-retry-fallback:${hashParts(data.role, data.from, data.to)}`,
+      callId: `omp-retry-fallback:${hashParts(event.role, event.from, event.to)}`,
       name: "omp_retry_fallback",
-      label: `OMP fallback applied for ${data.role}`,
-      text: `${data.from} -> ${data.to}`,
+      label: `OMP fallback applied for ${event.role}`,
+      text: `${event.from} -> ${event.to}`,
       icon: "sparkles",
       metadata: {
         synthetic: true,
         source: "omp_retry_fallback_applied",
-        role: data.role,
-        from: data.from,
-        to: data.to,
+        role: event.role,
+        from: event.from,
+        to: event.to,
       },
     }),
   };
 }
 
-function mapRetryFallbackSucceededEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpRetryFallbackSucceededEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapRetryFallbackSucceededEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpRetryFallbackSucceededEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_retry_fallback_succeeded" };
   }
-  const data = parsed.data;
   return {
     handled: true,
     item: buildStatusLineItem({
-      callId: `omp-retry-fallback-succeeded:${hashParts(data.role, data.model)}`,
+      callId: `omp-retry-fallback-succeeded:${hashParts(event.role, event.model)}`,
       name: "omp_retry_fallback",
-      label: `OMP fallback succeeded for ${data.role}`,
-      text: `Using ${data.model}`,
+      label: `OMP fallback succeeded for ${event.role}`,
+      text: `Using ${event.model}`,
       icon: "sparkles",
       metadata: {
         synthetic: true,
         source: "omp_retry_fallback_succeeded",
-        role: data.role,
-        model: data.model,
+        role: event.role,
+        model: event.model,
       },
     }),
   };
 }
 
-function mapAutoCompactionStartEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpAutoCompactionStartEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapAutoCompactionStartEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpAutoCompactionStartEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_auto_compaction_start" };
   }
   return {
@@ -226,12 +217,11 @@ function mapAutoCompactionStartEvent(event: unknown): OmpRuntimeEventMapping {
   };
 }
 
-function mapAutoCompactionEndEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpAutoCompactionEndEventSchema.safeParse(event);
-  if (!parsed.success) {
+function mapAutoCompactionEndEvent(event: Record<string, unknown>): OmpRuntimeEventMapping {
+  if (!isOmpAutoCompactionEndEvent(event)) {
     return { handled: true, item: null, logReason: "malformed_omp_auto_compaction_end" };
   }
-  const preTokens = readCompactionPreTokens(parsed.data.result);
+  const preTokens = readCompactionPreTokens(event.result);
   // Wire compaction items only support loading/completed, so every end event clears loading.
   return {
     handled: true,
@@ -283,13 +273,6 @@ function formatGoalText(event: OmpGoalUpdatedEvent, goal: OmpGoal | null): strin
     event.state?.mode ? `Mode: ${event.state.mode}` : null,
   ].filter((part): part is string => part !== null);
   return parts.join("\n");
-}
-
-function readEventType(value: unknown): string | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  return typeof value.type === "string" ? value.type : null;
 }
 
 function readCompactionPreTokens(value: unknown): number | undefined {

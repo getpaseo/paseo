@@ -27,6 +27,8 @@ import {
 import {
   ACPAgentClient,
   ACPAgentSession,
+  ACPToolNameSchema,
+  type ACPToolSnapshot,
   type SpawnedACPProcess,
   type SessionStateResponse,
   buildACPClientCapabilities,
@@ -34,6 +36,8 @@ import {
   deriveModelDefinitionsFromACP,
   deriveModesFromACP,
   mapACPUsage,
+  readACPToolName,
+  readToolIdentity,
   resolveACPModeSelection,
   resolveACPModelSelection,
   summarizeACPRequestError,
@@ -7608,4 +7612,164 @@ rl.on("line", (line) => {
       }
     },
   );
+});
+
+describe("readACPToolName and readToolIdentity parity with ACPToolNameSchema", () => {
+  const cases: Array<{ label: string; input: unknown }> = [
+    { label: "branch 1: direct name", input: { toolCallId: "tc-1", name: "bash" } },
+    {
+      label: "branch 1: direct name takes precedence over _meta.tool_name",
+      input: {
+        toolCallId: "tc-1",
+        name: "direct_tool",
+        _meta: { tool_name: "meta_tool" },
+      },
+    },
+    {
+      label: "branch 1: whitespace-only direct name is preserved (min(1) without trim)",
+      input: { toolCallId: "tc-1", name: " " },
+    },
+    {
+      label: "branch 2: _meta.tool_name when name is omitted",
+      input: { toolCallId: "tc-2", _meta: { tool_name: "mcp_test_mcp_echo_ping" } },
+    },
+    {
+      label: "branch 2: _meta.tool_name when name is empty string",
+      input: { toolCallId: "tc-2", name: "", _meta: { tool_name: "read_file" } },
+    },
+    {
+      label: "branch 2: _meta.tool_name when name is non-string",
+      input: { toolCallId: "tc-2", name: 123, _meta: { tool_name: "read_file" } },
+    },
+    {
+      label: "missing tool name on tool_call_update",
+      input: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "in_progress" },
+    },
+    { label: "malformed: null", input: null },
+    { label: "malformed: undefined", input: undefined },
+    { label: "malformed: primitive", input: "bash" },
+    { label: "malformed: array", input: ["bash"] },
+    { label: "malformed: empty name and no _meta", input: { name: "" } },
+    { label: "malformed: empty _meta.tool_name", input: { _meta: { tool_name: "" } } },
+    { label: "malformed: null _meta", input: { _meta: null } },
+    { label: "malformed: array _meta", input: { _meta: ["tool"] } },
+    { label: "malformed: non-string _meta.tool_name", input: { _meta: { tool_name: 42 } } },
+  ];
+
+  test.each(cases)("$label", ({ input }) => {
+    const zodResult = ACPToolNameSchema.safeParse(input);
+    expect(readACPToolName(input)).toBe(zodResult.data);
+  });
+
+  test("readToolIdentity preserves previous name and MCP identity when follow-up updates omit name", () => {
+    const initial = readToolIdentity({
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-1",
+        title: "Ping",
+        name: "mcp__test_mcp__echo_ping",
+      } as Parameters<typeof readToolIdentity>[0]["update"],
+      mcpServerNames: ["test_mcp"],
+    });
+    expect(initial).toEqual({
+      name: "mcp__test_mcp__echo_ping",
+      mcp: { server: "test_mcp", tool: "echo_ping" },
+    });
+
+    const previousSnapshot: ACPToolSnapshot = {
+      toolCallId: "tc-1",
+      ...initial,
+      title: "Ping",
+      kind: null,
+      status: "in_progress",
+      content: null,
+      locations: null,
+      rawInput: undefined,
+      rawOutput: undefined,
+    };
+
+    const followUp = readToolIdentity({
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-1",
+        status: "completed",
+      },
+      previous: previousSnapshot,
+      mcpServerNames: ["test_mcp"],
+    });
+    expect(followUp).toEqual(initial);
+
+    const unnamed = readToolIdentity({
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-2",
+        status: "in_progress",
+      },
+      mcpServerNames: ["test_mcp"],
+    });
+    expect(unnamed).toEqual({});
+    expect(Object.keys(unnamed)).toEqual([]);
+  });
+});
+
+describe("ACPAgentSession.readTextFile", () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), "paseo-acp-read-"));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function referenceRead(raw: string, line?: number | null, limit?: number | null): string {
+    if (!line && !limit) return raw;
+    const lines = raw.split(/\r?\n/);
+    const start = Math.max((line ?? 1) - 1, 0);
+    const end = limit ? start + limit : undefined;
+    return lines.slice(start, end).join("\n");
+  }
+
+  test("matches split(/\\r?\\n/) across CRLF and multi-byte UTF-8 64 KiB chunk boundaries", async () => {
+    const session = createSession();
+    const chunkSize = 64 * 1024;
+    // Place \r at byte 65535 and \n at byte 65536 (exact 64 KiB chunk boundary).
+    const crlfBoundary = `${"a".repeat(chunkSize - 1)}\r\nline-after-crlf\r\nthird-line\n`;
+    // Place a 4-byte UTF-8 emoji straddling byte 65536 (2 bytes before, 2 bytes after).
+    const utf8Boundary = `${"b".repeat(chunkSize - 2)}🚀\nnext-utf8-line\r\nlast-line`;
+    const trickyControls = "first\r\rsecond\r\n\r\nthird\r\r\nfourth\n";
+
+    const cases = [
+      { name: "crlf-boundary", raw: crlfBoundary },
+      { name: "utf8-boundary", raw: utf8Boundary },
+      { name: "tricky-controls", raw: trickyControls },
+      { name: "empty", raw: "" },
+      { name: "trailing-nl", raw: "one\ntwo\n" },
+    ];
+
+    const windows: Array<{ line?: number; limit?: number }> = [
+      {},
+      { line: 1, limit: 1 },
+      { line: 1, limit: 2 },
+      { line: 1, limit: 3 },
+      { line: 2, limit: 1 },
+      { line: 2, limit: 5 },
+      { line: 3, limit: 2 },
+      { line: 10, limit: 2 },
+      { line: 0, limit: 2 },
+      { line: 2 },
+      { line: 1, limit: 0 },
+      { line: 1, limit: -1 },
+    ];
+
+    for (const { name, raw } of cases) {
+      const filePath = path.join(tempDir, `${name}.txt`);
+      await writeFile(filePath, raw, "utf8");
+      for (const win of windows) {
+        const actual = await session.readTextFile({ path: filePath, ...win });
+        expect(actual).toEqual({ content: referenceRead(raw, win.line, win.limit) });
+      }
+    }
+  });
 });

@@ -745,7 +745,7 @@ export type OmpRuntimeEvent = z.infer<typeof OmpRuntimeEventSchema>;
  * no API key, only as a second failed `response` frame for the prompt id. Later releases
  * report the same outcome as a `prompt_result` with `status: "error"`.
  */
-const OmpLatePromptRejectionSchema = z.object({
+export const OmpLatePromptRejectionSchema = z.object({
   type: z.literal("response"),
   command: z.literal("prompt"),
   id: z.string(),
@@ -753,19 +753,647 @@ const OmpLatePromptRejectionSchema = z.object({
   error: z.string(),
 });
 
-export function parseOmpRuntimeEvent(message: unknown): OmpRuntimeEvent | null {
-  const rejection = OmpLatePromptRejectionSchema.safeParse(message);
-  if (rejection.success) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isOptionalFiniteNumber(value: unknown): boolean {
+  return value === undefined || isFiniteNumber(value);
+}
+
+function isOptionalNullableFiniteNumber(value: unknown): boolean {
+  return value === undefined || value === null || isFiniteNumber(value);
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isOptionalSafeInt(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value));
+}
+
+function isStringArray(value: unknown): value is string[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== "string") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isOmpUserContent(content: unknown): boolean {
+  if (typeof content === "string") {
+    return true;
+  }
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
+    if (!isRecord(item)) {
+      return false;
+    }
+    if (item.type === "text") {
+      if (typeof item.text !== "string") {
+        return false;
+      }
+    } else if (item.type === "image") {
+      if (typeof item.data !== "string" || typeof item.mimeType !== "string") {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isOmpAssistantContent(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value.type) {
+    case "text":
+      return typeof value.text === "string";
+    case "thinking":
+      return typeof value.thinking === "string";
+    case "toolCall":
+      return (
+        typeof value.id === "string" &&
+        typeof value.name === "string" &&
+        isOptionalString(value.intent)
+      );
+    default:
+      return false;
+  }
+}
+
+function isOmpAssistantMessage(value: Record<string, unknown>): boolean {
+  const content = value.content;
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  for (let i = 0; i < content.length; i++) {
+    if (!isOmpAssistantContent(content[i])) {
+      return false;
+    }
+  }
+  return (
+    isOptionalString(value.provider) &&
+    isOptionalString(value.model) &&
+    isOptionalString(value.responseId) &&
+    isOptionalString(value.responseModel) &&
+    isOptionalNullableString(value.errorMessage) &&
+    isOptionalString(value.stopReason)
+  );
+}
+
+function isOmpBashExecutionMessage(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.command === "string" &&
+    isOptionalString(value.output) &&
+    isOptionalNullableFiniteNumber(value.exitCode) &&
+    isOptionalBoolean(value.cancelled) &&
+    isFiniteNumber(value.timestamp)
+  );
+}
+
+function isOmpAgentMessage(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value.role) {
+    case "user":
+    case "developer":
+    case "custom":
+      return isOmpUserContent(value.content);
+    case "assistant":
+      return isOmpAssistantMessage(value);
+    case "toolResult":
+      return (
+        typeof value.toolCallId === "string" &&
+        typeof value.toolName === "string" &&
+        isOptionalBoolean(value.isError)
+      );
+    case "bashExecution":
+      return isOmpBashExecutionMessage(value);
+    case "pythonExecution":
+    case "hookMessage":
+    case "branchSummary":
+    case "compactionSummary":
+    case "fileMention":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isOmpAssistantMessageEvent(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value.type) {
+    case "text_delta":
+    case "thinking_delta":
+    case "toolcall_delta":
+      return isOptionalFiniteNumber(value.contentIndex) && isOptionalString(value.delta);
+    case "text_start":
+    case "text_end":
+    case "thinking_start":
+    case "thinking_end":
+    case "toolcall_start":
+    case "toolcall_end":
+      return isOptionalFiniteNumber(value.contentIndex);
+    case "start":
+    case "done":
+    case "error":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isOmpMessageUpdateMessage(value: unknown): boolean {
+  return isRecord(value) && typeof value.role === "string" && isOptionalString(value.responseId);
+}
+
+function isOmpMessageUpdateBody(value: Record<string, unknown>): boolean {
+  return (
+    isOmpAssistantMessageEvent(value.assistantMessageEvent) &&
+    (value.message === undefined || isOmpMessageUpdateMessage(value.message))
+  );
+}
+
+function isOmpToolExecutionStartBody(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.toolCallId === "string" &&
+    typeof value.toolName === "string" &&
+    isOptionalString(value.intent)
+  );
+}
+
+function isOmpToolExecutionUpdateBody(value: Record<string, unknown>): boolean {
+  return typeof value.toolCallId === "string" && typeof value.toolName === "string";
+}
+
+function isOmpToolExecutionEndBody(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.toolCallId === "string" &&
+    typeof value.toolName === "string" &&
+    isOptionalBoolean(value.isError)
+  );
+}
+
+function isOmpCompactionEndBody(value: Record<string, unknown>): boolean {
+  return (
+    isOptionalString(value.reason) &&
+    isOptionalString(value.errorMessage) &&
+    isOptionalBoolean(value.aborted)
+  );
+}
+
+function isOmpAgentEndBody(value: Record<string, unknown>): boolean {
+  const messages = value.messages;
+  if (messages !== undefined) {
+    if (!Array.isArray(messages)) {
+      return false;
+    }
+    for (let i = 0; i < messages.length; i++) {
+      if (!isOmpAgentMessage(messages[i])) {
+        return false;
+      }
+    }
+  }
+  return isOptionalBoolean(value.isTerminal) && isOptionalBoolean(value.awaitingAsyncWork);
+}
+
+function isOmpAgentSessionEventRecord(value: Record<string, unknown>): boolean {
+  switch (value.type) {
+    case "message_update":
+      return isOmpMessageUpdateBody(value);
+    case "tool_execution_update":
+      return isOmpToolExecutionUpdateBody(value);
+    case "tool_execution_start":
+      return isOmpToolExecutionStartBody(value);
+    case "tool_execution_end":
+      return isOmpToolExecutionEndBody(value);
+    case "message_start":
+    case "message_end":
+      return isOmpAgentMessage(value.message);
+    case "agent_start":
+    case "turn_start":
+      return true;
+    case "compaction_start":
+      return isOptionalString(value.reason);
+    case "compaction_end":
+      return isOmpCompactionEndBody(value);
+    case "agent_end":
+      return isOmpAgentEndBody(value);
+    default:
+      return false;
+  }
+}
+
+function isOmpAgentToolResult(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const content = value.content;
+  if (!Array.isArray(content) || !isOptionalBoolean(value.isError)) {
+    return false;
+  }
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
+    if (!isRecord(item) || typeof item.type !== "string" || !isOptionalString(item.text)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isOmpGoal(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isOptionalString(value.id) &&
+    isOptionalString(value.objective) &&
+    isOptionalString(value.status) &&
+    isOptionalFiniteNumber(value.tokenBudget) &&
+    isOptionalFiniteNumber(value.tokensUsed) &&
+    isOptionalFiniteNumber(value.timeUsedSeconds) &&
+    isOptionalString(value.createdAt) &&
+    isOptionalString(value.updatedAt)
+  );
+}
+
+function isOmpGoalModeState(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isOptionalBoolean(value.enabled) &&
+    isOptionalString(value.mode) &&
+    isOptionalString(value.reason) &&
+    (value.goal === undefined || isOmpGoal(value.goal))
+  );
+}
+
+export function isOmpNoticeEvent(value: Record<string, unknown>): value is OmpNoticeEvent {
+  return (
+    value.type === "notice" &&
+    (value.level === "info" || value.level === "warning" || value.level === "error") &&
+    typeof value.message === "string" &&
+    isOptionalString(value.source)
+  );
+}
+
+export function isOmpGoalUpdatedEvent(
+  value: Record<string, unknown>,
+): value is OmpGoalUpdatedEvent {
+  return (
+    value.type === "goal_updated" &&
+    (value.goal === undefined || value.goal === null || isOmpGoal(value.goal)) &&
+    (value.state === undefined || isOmpGoalModeState(value.state))
+  );
+}
+
+export function isOmpAutoRetryStartEvent(
+  value: Record<string, unknown>,
+): value is OmpAutoRetryStartEvent {
+  return (
+    value.type === "auto_retry_start" &&
+    isNonNegativeSafeInt(value.attempt) &&
+    isPositiveSafeInt(value.maxAttempts) &&
+    isNonNegativeSafeInt(value.delayMs) &&
+    typeof value.errorMessage === "string" &&
+    isOptionalSafeInt(value.errorId)
+  );
+}
+
+export function isOmpAutoRetryEndEvent(
+  value: Record<string, unknown>,
+): value is OmpAutoRetryEndEvent {
+  return (
+    value.type === "auto_retry_end" &&
+    typeof value.success === "boolean" &&
+    isNonNegativeSafeInt(value.attempt) &&
+    isOptionalString(value.finalError)
+  );
+}
+
+export function isOmpRetryFallbackAppliedEvent(
+  value: Record<string, unknown>,
+): value is OmpRetryFallbackAppliedEvent {
+  return (
+    value.type === "retry_fallback_applied" &&
+    typeof value.from === "string" &&
+    typeof value.to === "string" &&
+    typeof value.role === "string"
+  );
+}
+
+export function isOmpRetryFallbackSucceededEvent(
+  value: Record<string, unknown>,
+): value is OmpRetryFallbackSucceededEvent {
+  return (
+    value.type === "retry_fallback_succeeded" &&
+    typeof value.model === "string" &&
+    typeof value.role === "string"
+  );
+}
+
+export function isOmpAutoCompactionStartEvent(
+  value: Record<string, unknown>,
+): value is OmpAutoCompactionStartEvent {
+  return (
+    value.type === "auto_compaction_start" &&
+    typeof value.reason === "string" &&
+    typeof value.action === "string"
+  );
+}
+
+export function isOmpAutoCompactionEndEvent(
+  value: Record<string, unknown>,
+): value is OmpAutoCompactionEndEvent {
+  return (
+    value.type === "auto_compaction_end" &&
+    isOptionalString(value.action) &&
+    typeof value.aborted === "boolean" &&
+    typeof value.willRetry === "boolean" &&
+    isOptionalString(value.errorMessage) &&
+    isOptionalBoolean(value.skipped)
+  );
+}
+
+function isOmpSubagentLifecyclePayload(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    typeof value.agent === "string" &&
+    isOptionalString(value.agentSource) &&
+    isOptionalString(value.description) &&
+    (value.status === "started" ||
+      value.status === "completed" ||
+      value.status === "failed" ||
+      value.status === "aborted") &&
+    isOptionalString(value.sessionFile) &&
+    isOptionalString(value.parentToolCallId) &&
+    isNonNegativeSafeInt(value.index) &&
+    isOptionalBoolean(value.detached)
+  );
+}
+
+function isOmpSubagentProgress(progress: unknown): boolean {
+  if (!isRecord(progress)) {
+    return false;
+  }
+  return (
+    typeof progress.id === "string" &&
+    (progress.status === "pending" ||
+      progress.status === "running" ||
+      progress.status === "completed" ||
+      progress.status === "failed" ||
+      progress.status === "aborted") &&
+    isOptionalString(progress.description) &&
+    (progress.recentTools === undefined || Array.isArray(progress.recentTools)) &&
+    (progress.recentOutput === undefined || Array.isArray(progress.recentOutput)) &&
+    isOptionalString(progress.resolvedModel)
+  );
+}
+
+function isOmpSubagentProgressPayload(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonNegativeSafeInt(value.index) &&
+    typeof value.agent === "string" &&
+    isOptionalString(value.agentSource) &&
+    typeof value.task === "string" &&
+    isOptionalString(value.parentToolCallId) &&
+    isOptionalString(value.assignment) &&
+    isOmpSubagentProgress(value.progress) &&
+    isOptionalString(value.sessionFile) &&
+    isOptionalBoolean(value.detached)
+  );
+}
+
+function isOmpTodoReminderItems(value: unknown): boolean {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (
+      !isRecord(item) ||
+      typeof item.content !== "string" ||
+      (item.status !== "pending" &&
+        item.status !== "in_progress" &&
+        item.status !== "completed" &&
+        item.status !== "abandoned" &&
+        item.status !== "blocked") ||
+      !isOptionalString(item.blocker)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isOmpAvailableCommands(value: unknown): boolean {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const cmd = value[i];
+    if (
+      !isRecord(cmd) ||
+      typeof cmd.name !== "string" ||
+      !isOptionalString(cmd.description) ||
+      !isOptionalString(cmd.source)
+    ) {
+      return false;
+    }
+    const input = cmd.input;
+    if (
+      input !== undefined &&
+      input !== null &&
+      (!isRecord(input) || !isOptionalString(input.hint))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isOmpExtensionUiRequestBody(message: Record<string, unknown>): boolean {
+  return (
+    typeof message.id === "string" &&
+    typeof message.method === "string" &&
+    isOptionalString(message.title) &&
+    isOptionalString(message.message) &&
+    (message.options === undefined || isStringArray(message.options)) &&
+    isOptionalString(message.statusKey) &&
+    isOptionalString(message.statusText) &&
+    isOptionalString(message.placeholder) &&
+    isOptionalString(message.url) &&
+    isOptionalString(message.launchUrl) &&
+    isOptionalString(message.instructions) &&
+    isOptionalString(message.html) &&
+    isOptionalString(message.targetId)
+  );
+}
+
+function isOmpPromptResultBody(message: Record<string, unknown>): boolean {
+  return (
+    isOptionalString(message.id) &&
+    isOptionalBoolean(message.agentInvoked) &&
+    isOptionalString(message.status) &&
+    (message.error === undefined ||
+      (isRecord(message.error) && typeof message.error.message === "string"))
+  );
+}
+
+function isOmpSubagentEventBody(message: Record<string, unknown>): boolean {
+  return (
+    isRecord(message.payload) &&
+    typeof message.payload.id === "string" &&
+    isRecord(message.payload.event) &&
+    isOmpAgentSessionEventRecord(message.payload.event)
+  );
+}
+
+function isOmpHostToolCallBody(message: Record<string, unknown>): boolean {
+  return (
+    typeof message.id === "string" &&
+    typeof message.toolCallId === "string" &&
+    typeof message.toolName === "string" &&
+    isRecord(message.arguments)
+  );
+}
+
+type OmpEventRecordValidator = (message: Record<string, unknown>) => boolean;
+
+const OMP_SECONDARY_EVENT_VALIDATORS = new Map<string, OmpEventRecordValidator>([
+  ["compaction_start", (m) => isOptionalString(m.reason)],
+  ["compaction_end", isOmpCompactionEndBody],
+  ["extension_ui_request", isOmpExtensionUiRequestBody],
+  ["command_output", (m) => isOptionalString(m.text)],
+  ["prompt_result", isOmpPromptResultBody],
+  ["process_exit", (m) => typeof m.error === "string" && isOptionalBoolean(m.stopTimedOut)],
+  ["subagent_lifecycle", (m) => isOmpSubagentLifecyclePayload(m.payload)],
+  ["subagent_progress", (m) => isOmpSubagentProgressPayload(m.payload)],
+  ["subagent_event", isOmpSubagentEventBody],
+  ["todo_reminder", (m) => isOmpTodoReminderItems(m.todos)],
+  ["notice", isOmpNoticeEvent],
+  ["goal_updated", isOmpGoalUpdatedEvent],
+  ["auto_retry_start", isOmpAutoRetryStartEvent],
+  ["auto_retry_end", isOmpAutoRetryEndEvent],
+  ["retry_fallback_applied", isOmpRetryFallbackAppliedEvent],
+  ["retry_fallback_succeeded", isOmpRetryFallbackSucceededEvent],
+  ["auto_compaction_start", isOmpAutoCompactionStartEvent],
+  ["auto_compaction_end", isOmpAutoCompactionEndEvent],
+  ["available_commands_update", (m) => isOmpAvailableCommands(m.commands)],
+  ["host_tool_call", isOmpHostToolCallBody],
+  ["host_tool_cancel", (m) => typeof m.id === "string" && typeof m.targetId === "string"],
+  ["host_tool_update", (m) => typeof m.id === "string" && isOmpAgentToolResult(m.partialResult)],
+  ["model_changed", () => true],
+  [
+    "thinking_level_changed",
+    (m) => isOptionalString(m.thinkingLevel) && isOptionalString(m.configured),
+  ],
+]);
+
+function parseLatePromptRejection(message: Record<string, unknown>): OmpRuntimeEvent | null {
+  if (
+    message.success === false &&
+    message.command === "prompt" &&
+    typeof message.id === "string" &&
+    typeof message.error === "string"
+  ) {
     return {
       type: "prompt_result",
-      id: rejection.data.id,
+      id: message.id,
       agentInvoked: false,
       status: "error",
-      error: { message: rejection.data.error },
+      error: { message: message.error },
     };
   }
-  const event = OmpRuntimeEventSchema.safeParse(message);
-  return event.success ? event.data : null;
+  return null;
+}
+
+export function parseOmpRuntimeEvent(message: unknown): OmpRuntimeEvent | null {
+  if (!isRecord(message)) {
+    return null;
+  }
+  const type = message.type;
+  if (typeof type !== "string") {
+    return null;
+  }
+  if (type === "response") {
+    return message.success === false ? parseLatePromptRejection(message) : null;
+  }
+
+  let valid: boolean;
+  switch (type) {
+    case "message_update":
+      valid = isOmpMessageUpdateBody(message);
+      break;
+    case "tool_execution_update":
+      valid = isOmpToolExecutionUpdateBody(message);
+      break;
+    case "tool_execution_start":
+      valid = isOmpToolExecutionStartBody(message);
+      break;
+    case "tool_execution_end":
+      valid = isOmpToolExecutionEndBody(message);
+      break;
+    case "message_start":
+    case "message_end":
+      valid = isOmpAgentMessage(message.message);
+      break;
+    case "agent_start":
+    case "turn_start":
+      valid = true;
+      break;
+    case "agent_end":
+      valid = isOmpAgentEndBody(message);
+      break;
+    default: {
+      const validator = OMP_SECONDARY_EVENT_VALIDATORS.get(type);
+      valid = validator !== undefined && validator(message);
+      break;
+    }
+  }
+
+  return valid ? (message as OmpRuntimeEvent) : null;
 }
 export type OmpTodoItem = z.infer<typeof OmpTodoItemSchema>;
 export type OmpTodoPhase = z.infer<typeof OmpTodoPhaseSchema>;

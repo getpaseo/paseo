@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
 import { normalizeToolCallStatus } from "../tool-call-mapper-utils.js";
 import { deriveOpencodeToolDetail } from "./tool-call-detail-parser.js";
@@ -16,17 +14,9 @@ interface OpencodeToolCallParams {
   mcp?: McpToolIdentity;
 }
 
-const OpencodeRawToolCallSchema = z
-  .object({
-    toolName: z.string().min(1),
-    callId: z.string().optional().nullable(),
-    status: z.unknown().optional(),
-    input: z.unknown().optional(),
-    output: z.unknown().optional(),
-    error: z.unknown().optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
-  })
-  .passthrough();
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * Reads OpenCode's `<server>_<tool>` name. The separator also occurs inside names, so only a
@@ -36,33 +26,46 @@ export function readOpenCodeMcpTool(
   name: string,
   serverNames: readonly string[],
 ): McpToolIdentity | undefined {
-  const matches = serverNames.flatMap((server) => {
+  let match: McpToolIdentity | undefined;
+  for (let i = 0; i < serverNames.length; i += 1) {
+    const server = serverNames[i]!;
     const prefix = openCodeMcpToolName(server, "");
-    return name.startsWith(prefix) && name.length > prefix.length
-      ? [{ server, tool: name.slice(prefix.length) }]
-      : [];
-  });
-  return matches.length === 1 ? matches[0] : undefined;
+    if (name.startsWith(prefix) && name.length > prefix.length) {
+      if (match !== undefined) {
+        return undefined;
+      }
+      match = { server, tool: name.slice(prefix.length) };
+    }
+  }
+  return match;
 }
 
 export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTimelineItem | null {
-  const parsed = OpencodeRawToolCallSchema.safeParse(params);
-  if (!parsed.success) {
+  if (!isRecord(params)) {
     return null;
   }
-  const raw = parsed.data;
-  const callId =
-    typeof raw.callId === "string" && raw.callId.trim().length > 0 ? raw.callId.trim() : null;
-  if (callId === null) {
+  if (typeof params.toolName !== "string" || params.toolName.length === 0) {
     return null;
   }
-  const name = raw.toolName.trim();
-  const input = raw.input ?? null;
-  const output = raw.output ?? null;
-  const error = raw.error ?? null;
-  const rawStatus = typeof raw.status === "string" ? raw.status : undefined;
+  if (typeof params.callId !== "string") {
+    return null;
+  }
+  const callId = params.callId.trim();
+  if (callId.length === 0) {
+    return null;
+  }
+  const metadata = params.metadata;
+  if (metadata !== undefined && !isRecord(metadata)) {
+    return null;
+  }
+
+  const name = params.toolName.trim();
+  const input = params.input ?? null;
+  const output = params.output ?? null;
+  const error = params.error ?? null;
+  const rawStatus = typeof params.status === "string" ? params.status : undefined;
   const status = normalizeToolCallStatus(rawStatus, error, output);
-  const detail = deriveOpencodeToolDetail(name, input, output, raw.metadata);
+  const detail = deriveOpencodeToolDetail(name, input, output, metadata);
 
   if (status === "failed") {
     return {
@@ -73,7 +76,7 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
       status: "failed",
       detail,
       error: error ?? { message: "Tool call failed" },
-      ...(raw.metadata ? { metadata: raw.metadata } : {}),
+      ...(metadata ? { metadata } : {}),
     };
   }
   return {
@@ -84,6 +87,6 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
     status,
     detail,
     error: null,
-    ...(raw.metadata ? { metadata: raw.metadata } : {}),
+    ...(metadata ? { metadata } : {}),
   };
 }
