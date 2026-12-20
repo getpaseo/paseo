@@ -186,10 +186,17 @@ async function tapFirstAddedDiffLine(
   await page.touchscreen.tap(bounds.x + 120, bounds.y + Math.round(fontSize * 1.5) * 2.5);
 }
 
-async function openReviewDiff(page: Page, workspace: Awaited<ReturnType<typeof seedChangedAgent>>) {
+async function openWideAgentWorkspace(
+  page: Page,
+  workspace: Awaited<ReturnType<typeof seedChangedAgent>>,
+) {
   await page.setViewportSize({ width: 1400, height: 900 });
   await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
   await expect(page.getByTestId("wide-shell")).toBeVisible();
+}
+
+async function openReviewDiff(page: Page, workspace: Awaited<ReturnType<typeof seedChangedAgent>>) {
+  await openWideAgentWorkspace(page, workspace);
   await expect(composerChangesPill(page)).toBeVisible({ timeout: 30000 });
   await revealComposerChangesInExplorer(page);
   await openComposerDiff(page);
@@ -200,9 +207,7 @@ async function returnToReviewDiff(
   page: Page,
   workspace: Awaited<ReturnType<typeof seedChangedAgent>>,
 ) {
-  await page.setViewportSize({ width: 1400, height: 900 });
-  await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
-  await expect(page.getByTestId("wide-shell")).toBeVisible();
+  await openWideAgentWorkspace(page, workspace);
   await expect(page.getByTestId("workspace-tab-working_diff")).toBeVisible({ timeout: 30000 });
   await selectDiffTab(page);
   await expect(page.getByTestId("diff-file-0-body")).toBeVisible();
@@ -805,9 +810,7 @@ async function openCompactReviewExplorer(
   page: Page,
   workspace: Awaited<ReturnType<typeof seedChangedAgent>>,
 ) {
-  await page.setViewportSize({ width: 1400, height: 900 });
-  await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
-  await expect(page.getByTestId("wide-shell")).toBeVisible();
+  await openWideAgentWorkspace(page, workspace);
   await selectAgentTab(page, workspace.agentId);
   await showCompactLayout(page);
   await composerChangesPill(page).click();

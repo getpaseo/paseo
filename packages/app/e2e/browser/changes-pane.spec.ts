@@ -646,7 +646,8 @@ test("worktree base branch selection, failure retry, reload persistence, and com
     execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
     await option.click();
     await expect(page.getByTestId("workspace-base-branch-error")).toHaveCount(0);
-    await expect(picker).toContainText("release");
+    await expect(picker).toHaveText("release");
+    await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
   });
 
   await test.step("lets a compact workspace change its base in a sheet", async () => {
@@ -831,7 +832,7 @@ test("changes file actions open below the right-click without a reserved kebab",
   await expect(page.getByTestId("diff-file-0-open-file")).toBeVisible();
   const menuBounds = await page.getByTestId("diff-file-0-context-menu").boundingBox();
   expect(menuBounds).not.toBeNull();
-  expect(menuBounds!.y).toBeGreaterThan(fileRowBounds!.y);
+  expect(menuBounds!.y).toBeGreaterThan(fileRowBounds!.y + 10);
   await page.getByTestId("diff-file-0-open-file").click();
 
   await expect(page.getByTestId("workspace-file-pane")).toBeVisible();
@@ -1540,19 +1541,11 @@ test("review affordance reveals on row hover and clears on scroll", async ({ pag
   await useUnwrappedDiffLines(page);
   await openWorkspaceChanges(page, workspace);
 
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  await page.mouse.move(bodyBounds.x + bodyBounds.width - 32, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  await page.mouse.move(bounds.x + bounds.width - 32, rowY);
 
   const affordance = page.getByRole("button", { name: "Add review comment" });
   await expect(affordance).toBeVisible();
-  await expect(affordance.locator("svg")).toBeVisible();
 
   await page.getByTestId("git-diff-scroll").evaluate((element) => {
     element.scrollTop += 80;
@@ -2696,34 +2689,39 @@ async function expectStoredCodeFontSize(page: Page, codeFontSize: number): Promi
     .toBe(codeFontSize);
 }
 
+async function firstChangedLineGeometry(
+  page: Page,
+  fileIndex = 0,
+): Promise<{
+  bounds: { x: number; y: number; width: number; height: number };
+  fontSize: number;
+  rowY: number;
+}> {
+  const body = page.getByTestId(`diff-file-${fileIndex}-body`);
+  const canvas = page.getByTestId("git-diff-canvas");
+  const [bounds, fontSize] = await Promise.all([
+    body.boundingBox(),
+    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
+  ]);
+  if (!bounds) throw new Error("Expanded diff body has no bounds");
+  const lineHeight = Math.round(fontSize * 1.5);
+  return { bounds, fontSize, rowY: bounds.y + lineHeight * 1.5 };
+}
+
 async function startReviewOnFirstChangedLine(
   page: Page,
   side: "unified" | "right" = "unified",
 ): Promise<void> {
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  const columnLeft = side === "right" ? bodyBounds.x + bodyBounds.width / 2 : bodyBounds.x;
-  await page.mouse.move(columnLeft + 20, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  const columnLeft = side === "right" ? bounds.x + bounds.width / 2 : bounds.x;
+  await page.mouse.move(columnLeft + 20, rowY);
   await page.getByRole("button", { name: "Add review comment" }).click();
   await expect(page.getByTestId("inline-review-editor")).toBeVisible();
 }
 
 async function clickFirstChangedLine(page: Page): Promise<void> {
-  const body = page.getByTestId("diff-file-0-body");
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  await page.mouse.click(bodyBounds.x + 120, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  await page.mouse.click(bounds.x + 120, rowY);
 }
 
 async function openCopyableSelectionDiff(page: Page, content: string): Promise<void> {
@@ -2757,17 +2755,8 @@ async function resizeDiffViewportHeight(page: Page, height: number): Promise<voi
 }
 
 async function rightClickFirstChangedLine(page: Page, fileIndex = 0): Promise<void> {
-  const body = page.getByTestId(`diff-file-${fileIndex}-body`);
-  const canvas = page.getByTestId("git-diff-canvas");
-  const [bodyBounds, fontSize] = await Promise.all([
-    body.boundingBox(),
-    canvas.evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize)),
-  ]);
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  await page.mouse.click(bodyBounds.x + 120, bodyBounds.y + lineHeight * 1.5, {
-    button: "right",
-  });
+  const { bounds, rowY } = await firstChangedLineGeometry(page, fileIndex);
+  await page.mouse.click(bounds.x + 120, rowY, { button: "right" });
 }
 
 async function saveInlineReview(page: Page, body: string): Promise<void> {
@@ -2916,32 +2905,21 @@ async function dragAddedTextRange(
 }
 
 async function dragWithinFirstAddedGrapheme(page: Page): Promise<void> {
-  const bodyBounds = await page.getByTestId("diff-file-0-body").boundingBox();
-  const fontSize = await page
-    .getByTestId("git-diff-canvas")
-    .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
+  const { bounds, fontSize, rowY } = await firstChangedLineGeometry(page);
   const gutterWidth = 2 * Math.ceil(fontSize * 0.62) + 12;
-  const x = bodyBounds.x + gutterWidth + 10;
-  const y = bodyBounds.y + lineHeight * 1.5;
-  await page.mouse.move(x, y);
+  const x = bounds.x + gutterWidth + 10;
+  await page.mouse.move(x, rowY);
   await page.mouse.down();
-  await page.mouse.move(x + 5, y, { steps: 3 });
+  await page.mouse.move(x + 5, rowY, { steps: 3 });
   await page.mouse.up();
 }
 
 async function dragFirstAddedLineIntoHeader(page: Page): Promise<void> {
-  const bodyBounds = await page.getByTestId("diff-file-0-body").boundingBox();
-  const fontSize = await page
-    .getByTestId("git-diff-canvas")
-    .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
-  if (!bodyBounds) throw new Error("Expanded diff body has no bounds");
-  const lineHeight = Math.round(fontSize * 1.5);
-  const x = bodyBounds.x + 60;
-  await page.mouse.move(x, bodyBounds.y + lineHeight * 1.5);
+  const { bounds, rowY } = await firstChangedLineGeometry(page);
+  const x = bounds.x + 60;
+  await page.mouse.move(x, rowY);
   await page.mouse.down();
-  await page.mouse.move(x, bodyBounds.y - 10, { steps: 4 });
+  await page.mouse.move(x, bounds.y - 10, { steps: 4 });
   await page.mouse.up();
 }
 

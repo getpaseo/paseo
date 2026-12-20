@@ -836,13 +836,6 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
       ).toHaveCount(2);
     });
 
-    await test.step("the control can be activated by keyboard focus", async () => {
-      const control = quoteCopyControl(quote);
-      await control.focus();
-      await expect(control).toBeFocused();
-      await control.blur();
-    });
-
     await test.step("copying the quote takes its body, with a diagram as its fence", async () => {
       await expect(quote.getByRole("img", { name: "Diagram" })).toBeVisible({ timeout: 30_000 });
       await copyQuote(quote);
@@ -861,6 +854,18 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
         "https://example.com/notes",
       );
       await expect(rich).not.toContainText("Text before the quote.");
+    });
+
+    await test.step("keyboard Enter on the focused control copies the quote", async () => {
+      await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      const control = quoteCopyControl(quote);
+      await control.focus();
+      await expect(control).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+      expect((await readRichClipboard(page)).plainText).toBe(QUOTE_BODY);
+      await control.blur();
     });
 
     await test.step("a nested quote copies only itself", async () => {

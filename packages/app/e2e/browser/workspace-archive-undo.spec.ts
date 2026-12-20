@@ -56,15 +56,19 @@ async function clearIndexedDbDatabases(page: Page): Promise<void> {
   });
 }
 
-async function delayRefreshAgentRequests(page: Page, delayMs: number): Promise<void> {
+async function holdNextUnarchiveAgentRequest(page: Page): Promise<{
+  waitForHeld(): Promise<void>;
+  release(): void;
+}> {
+  let releaseHeld: (() => void) | null = null;
   await page.routeWebSocket(/\/ws/, (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((message) => {
       const text = decodeWsTextFrame(message);
-      if (text !== null && isRefreshAgentRequestMessage(text)) {
-        setTimeout(() => {
+      if (text !== null && isUnarchiveAgentRequestMessage(text) && releaseHeld === null) {
+        releaseHeld = () => {
           server.send(message);
-        }, delayMs);
+        };
         return;
       }
       server.send(message);
@@ -73,14 +77,21 @@ async function delayRefreshAgentRequests(page: Page, delayMs: number): Promise<v
       ws.send(message);
     });
   });
+  return {
+    waitForHeld: () => expect.poll(() => releaseHeld !== null).toBe(true),
+    release: () => {
+      const release = releaseHeld;
+      releaseHeld = null;
+      release?.();
+    },
+  };
 }
 
-function isRefreshAgentRequestMessage(message: string): boolean {
+function isUnarchiveAgentRequestMessage(message: string): boolean {
   try {
     const parsed = JSON.parse(message) as { type?: string; message?: { type?: string } };
-    return (
-      parsed.type === "refresh_agent_request" || parsed.message?.type === "refresh_agent_request"
-    );
+    const type = parsed.message?.type ?? parsed.type;
+    return type === "agent.unarchive.request" || type === "refresh_agent_request";
   } catch {
     return false;
   }
@@ -367,11 +378,13 @@ test.describe("Workspace archive undo", () => {
         timeout: 30_000,
       });
 
-      // Verify the compact left sidebar opens above the recovery gate.
+      // Verify the compact left sidebar opens above the recovery gate and receives clicks.
       const desktopViewport = page.viewportSize() ?? { width: 1280, height: 720 };
       await page.setViewportSize({ width: 390, height: 720 });
       await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-      await expect(page.locator('[data-testid="sidebar-more"]:visible')).toBeVisible();
+      const sidebarMore = page.locator('[data-testid="sidebar-more"]:visible');
+      await expect(sidebarMore).toBeVisible();
+      await sidebarMore.click({ trial: true });
       await page.setViewportSize(desktopViewport);
       await expect(page.getByTestId("workspace-recovery-action")).toBeVisible();
 
@@ -420,8 +433,8 @@ test.describe("Workspace archive undo", () => {
       await seedClient.archiveAgent(agent1.id);
       await expect.poll(() => fetchAgentArchivedAt(seedClient, agent1.id)).not.toBeNull();
 
-      // Delay `refresh_agent_request` briefly so the UI renders its busy state on the Unarchive button.
-      await delayRefreshAgentRequests(page, 250);
+      // Hold `agent.unarchive.request` until the unarchiving callout is observed, then release it.
+      const unarchiveGate = await holdNextUnarchiveAgentRequest(page);
 
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
@@ -433,9 +446,11 @@ test.describe("Workspace archive undo", () => {
       ).toBeVisible();
 
       await unarchiveBtn.click();
+      await unarchiveGate.waitForHeld();
       await expect(
         page.getByTestId("agent-unarchiving-callout").filter({ visible: true }),
       ).toBeVisible();
+      unarchiveGate.release();
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
         timeout: 30_000,
       });
