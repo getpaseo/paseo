@@ -203,6 +203,32 @@ async function cycleThemeAndWaitForSidebar(page: Page, workspaceId: string): Pro
     .toBe(false);
 }
 
+async function cleanupWorktreeTestResources(input: {
+  worktreeClient?: WorktreeClient;
+  client?: SeedClient;
+  createdWorktreeDirectories: Set<string>;
+  createdProjectIds?: Set<string>;
+  tempRepo?: { cleanup(): Promise<void> };
+  daemon?: IsolatedHostDaemon;
+}): Promise<void> {
+  if (input.worktreeClient) {
+    for (const directory of input.createdWorktreeDirectories) {
+      await archiveWorkspaceFromDaemon(input.worktreeClient, directory).catch(() => undefined);
+    }
+    input.createdWorktreeDirectories.clear();
+    if (input.createdProjectIds) {
+      for (const projectId of input.createdProjectIds) {
+        await input.worktreeClient.removeProject(projectId).catch(() => undefined);
+      }
+      input.createdProjectIds.clear();
+    }
+  }
+  await input.client?.close().catch(() => undefined);
+  await input.worktreeClient?.close().catch(() => undefined);
+  await input.tempRepo?.cleanup().catch(() => undefined);
+  await input.daemon?.close().catch(() => undefined);
+}
+
 async function openSidebarRow(page: Page, workspaceId: string): Promise<void> {
   await gotoAppShell(page);
   await waitForSidebarHydration(page);
@@ -269,10 +295,7 @@ async function verifyPendingSpinnerInStatusGrouping(
   worktree: { workspaceId: string },
 ): Promise<void> {
   const inspectRequest = await holdArchiveInspectRequest(page, worktree);
-  await waitForWorkspaceInSidebar(page, {
-    serverId: getServerId(),
-    workspaceId: worktree.workspaceId,
-  });
+  await openSidebarRow(page, worktree.workspaceId);
   await selectSidebarStatusGrouping(page);
 
   const doneRows = page.getByTestId("sidebar-status-group-rows-done");
@@ -382,6 +405,8 @@ async function verifyUnrecoverableMissingWorkspace(
     const displacedProjectPath = `${secondRepo.path}-missing`;
     await rename(secondRepo.path, displacedProjectPath);
     try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
       await openArchivedWorkspaceFromSidebar(page, project.workspaceId);
       await expect(page.getByText("Workspace unavailable", { exact: true })).toBeVisible({
         timeout: 30_000,
@@ -580,7 +605,7 @@ test.describe("Worktree archive and risk warnings", () => {
     createdWorktreeDirectories.delete(worktree.workspaceDirectory);
   });
 
-  test("uncached git status and hidden untracked files still warn via the host", async ({
+  test("the row's archive button warns from the host while the row has no git status, and Cancel keeps the worktree", async ({
     page,
   }) => {
     const worktree = await createWorktree("archive-risk-uncached");
@@ -598,15 +623,16 @@ test.describe("Worktree archive and risk warnings", () => {
     await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toHaveCount(0);
     expect(relay.archiveRequests()).toBe(0);
     expect(existsSync(path.join(worktree.workspaceDirectory, "DIRTY.md"))).toBe(true);
+  });
 
+  test("a worktree holding only new files warns when the repository hides untracked files", async ({
+    page,
+  }) => {
     execSync("git config status.showUntrackedFiles no", { cwd: tempRepo.path, stdio: "ignore" });
     const untrackedWorktree = await createWorktree("archive-risk-untracked");
     await writeFile(path.join(untrackedWorktree.workspaceDirectory, "NEW.md"), "# new\n");
     await refreshCheckout(client, untrackedWorktree.workspaceDirectory);
-    await waitForWorkspaceInSidebar(page, {
-      serverId: getServerId(),
-      workspaceId: untrackedWorktree.workspaceId,
-    });
+    await openSidebarRow(page, untrackedWorktree.workspaceId);
 
     const untrackedWarning = await answerArchiveWarning(page, "dismiss", () =>
       clickRowArchiveButton(page, untrackedWorktree.workspaceId),
@@ -617,21 +643,21 @@ test.describe("Worktree archive and risk warnings", () => {
     expect(existsSync(path.join(untrackedWorktree.workspaceDirectory, "NEW.md"))).toBe(true);
   });
 
-  test("row shows a trailing archive spinner and keeps its Done status across grouping", async ({
+  test("the row shows a trailing archive spinner without changing Done status", async ({
     page,
   }) => {
     const worktree = await createWorktree("archive-risk-pending");
-    await test.step("project grouping keeps leading done status while inspect is pending", () =>
-      verifyPendingSpinnerInProjectGrouping(page, worktree));
-
-    const statusWorktree = await createWorktree("archive-risk-status-pending");
-    await test.step("status grouping keeps the row in Done without a Working badge", () =>
-      verifyPendingSpinnerInStatusGrouping(page, statusWorktree));
+    await verifyPendingSpinnerInProjectGrouping(page, worktree);
   });
 
-  test("failed archive checks keep the worktree and leftover folders report on the toast", async ({
+  test("status grouping keeps the row in Done with no Working badge while archiving", async ({
     page,
   }) => {
+    const statusWorktree = await createWorktree("archive-risk-status-pending");
+    await verifyPendingSpinnerInStatusGrouping(page, statusWorktree);
+  });
+
+  test("a failed archive check shows its error and keeps the worktree", async ({ page }) => {
     const worktree = await createWorktree("archive-risk-read-failure");
     await seedUncommittedFile(client, worktree.workspaceDirectory);
     const relay = await relayWorktreeDaemon(page, {
@@ -640,21 +666,21 @@ test.describe("Worktree archive and risk warnings", () => {
     });
     await openSidebarRow(page, worktree.workspaceId);
 
-    try {
-      await clickRowArchiveButton(page, worktree.workspaceId);
+    await clickRowArchiveButton(page, worktree.workspaceId);
 
-      await expect(page.getByTestId("app-toast-message")).toHaveText("archive check failed");
-      await expectWorktreeKept(page, worktree);
-      expect(relay.archiveRequests()).toBe(0);
-      expect(existsSync(path.join(worktree.workspaceDirectory, "DIRTY.md"))).toBe(true);
-    } finally {
-      relay.clear();
-    }
+    await expect(page.getByTestId("app-toast-message")).toHaveText("archive check failed");
+    await expectWorktreeKept(page, worktree);
+    expect(relay.archiveRequests()).toBe(0);
+    expect(existsSync(path.join(worktree.workspaceDirectory, "DIRTY.md"))).toBe(true);
+  });
 
+  test("an archive that leaves the worktree folder behind says so on its toast", async ({
+    page,
+  }) => {
     await verifyTeardownLeftFolderToast(page, client, createdWorktreeDirectories);
   });
 
-  test("switching workspaces during a pending archive keeps the new workspace open", async ({
+  test("opening another workspace while the host answers keeps it open after a row archive", async ({
     page,
   }) => {
     const rowOpenedRoute = await archiveWhileOpeningAnotherWorkspace(
@@ -663,7 +689,11 @@ test.describe("Worktree archive and risk warnings", () => {
       (worktree) => clickRowArchiveButton(page, worktree.workspaceId),
     );
     await expectAppRoute(page, rowOpenedRoute);
+  });
 
+  test("opening another workspace while the host answers keeps it open after a git actions archive", async ({
+    page,
+  }) => {
     const gitOpenedRoute = await archiveWhileOpeningAnotherWorkspace(
       page,
       "archive-risk-switch-git",
@@ -672,75 +702,75 @@ test.describe("Worktree archive and risk warnings", () => {
     await expectAppRoute(page, gitOpenedRoute);
   });
 
-  test("archive shortcut and duplicate triggers behave cleanly while an archive check is held", async ({
+  test("the archive shortcut works in another workspace while an archive check is pending", async ({
     page,
   }) => {
-    await test.step("archive shortcut works in another workspace while an inspect is pending", async () => {
-      const { worktree, inspectRequest } = await openWorktreeWithInspectHeld(
-        page,
-        "archive-risk-switch-shortcut",
-      );
-      await pressArchiveShortcut(page);
-      await inspectRequest.waitForHeld();
-      try {
-        const otherWorkspaceId = worktree.project.workspaceId;
-        await workspaceRow(page, otherWorkspaceId).click();
-        await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), otherWorkspaceId));
-        await pressArchiveShortcut(page);
-        await expectWorkspaceRemovedFromHost(client, otherWorkspaceId);
-      } finally {
-        inspectRequest.release();
-      }
-      await expectWorkspaceRemovedFromHost(client, worktree.workspaceId);
-    });
-
-    await test.step("row button followed by shortcut sends one archive request", async () => {
-      const { worktree, inspectRequest } = await openWorktreeWithInspectHeld(
-        page,
-        "archive-risk-repeat-shortcut",
-      );
-      await clickRowArchiveButton(page, worktree.workspaceId);
-      await inspectRequest.waitForHeld();
-      try {
-        await pressArchiveShortcut(page);
-      } finally {
-        inspectRequest.release();
-      }
-      await expectWorkspaceRemovedFromHost(client, worktree.workspaceId);
-      expect(inspectRequest.archiveRequests()).toBe(1);
-    });
-
-    await test.step("theme cycle during pending archive keeps the newly opened workspace", async () => {
-      const { worktree, inspectRequest } = await openWorktreeWithInspectHeld(
-        page,
-        "archive-risk-theme",
-      );
-      await pressArchiveShortcut(page);
-      await inspectRequest.waitForHeld();
+    const { worktree, inspectRequest } = await openWorktreeWithInspectHeld(
+      page,
+      "archive-risk-switch-shortcut",
+    );
+    await pressArchiveShortcut(page);
+    await inspectRequest.waitForHeld();
+    try {
       const otherWorkspaceId = worktree.project.workspaceId;
-      const otherRoute = buildHostWorkspaceRoute(getServerId(), otherWorkspaceId);
-      try {
-        await cycleThemeAndWaitForSidebar(page, otherWorkspaceId);
-        await workspaceRow(page, otherWorkspaceId).click();
-        await expectAppRoute(page, otherRoute);
-      } finally {
-        inspectRequest.release();
-      }
-      await expectWorkspaceRemovedFromHost(client, worktree.workspaceId);
+      await workspaceRow(page, otherWorkspaceId).click();
+      await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), otherWorkspaceId));
+      await pressArchiveShortcut(page);
+      await expectWorkspaceRemovedFromHost(client, otherWorkspaceId);
+    } finally {
+      inspectRequest.release();
+    }
+    await expectWorkspaceRemovedFromHost(client, worktree.workspaceId);
+  });
+
+  test("the row button and shortcut send one archive for the same worktree", async ({ page }) => {
+    const { worktree, inspectRequest } = await openWorktreeWithInspectHeld(
+      page,
+      "archive-risk-repeat-shortcut",
+    );
+    await clickRowArchiveButton(page, worktree.workspaceId);
+    await inspectRequest.waitForHeld();
+    try {
+      await pressArchiveShortcut(page);
+    } finally {
+      inspectRequest.release();
+    }
+    await expectWorkspaceRemovedFromHost(client, worktree.workspaceId);
+    expect(inspectRequest.archiveRequests()).toBe(1);
+  });
+
+  test("keeps the newly opened workspace after a theme change during an archive check", async ({
+    page,
+  }) => {
+    const { worktree, inspectRequest } = await openWorktreeWithInspectHeld(
+      page,
+      "archive-risk-theme",
+    );
+    await pressArchiveShortcut(page);
+    await inspectRequest.waitForHeld();
+    const otherWorkspaceId = worktree.project.workspaceId;
+    const otherRoute = buildHostWorkspaceRoute(getServerId(), otherWorkspaceId);
+    try {
+      await cycleThemeAndWaitForSidebar(page, otherWorkspaceId);
+      await workspaceRow(page, otherWorkspaceId).click();
       await expectAppRoute(page, otherRoute);
-    });
+    } finally {
+      inspectRequest.release();
+    }
+    await expectWorkspaceRemovedFromHost(client, worktree.workspaceId);
+    await expectAppRoute(page, otherRoute);
+  });
 
-    await test.step("archiving the open worktree from git actions navigates to /new", async () => {
-      const worktree = await createWorktree("archive-risk-git-redirect");
-      await openSidebarRow(page, worktree.workspaceId);
-      await workspaceRow(page, worktree.workspaceId).click();
-      await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), worktree.workspaceId));
+  test("archiving the open worktree from its git actions navigates to /new", async ({ page }) => {
+    const worktree = await createWorktree("archive-risk-git-redirect");
+    await openSidebarRow(page, worktree.workspaceId);
+    await workspaceRow(page, worktree.workspaceId).click();
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), worktree.workspaceId));
 
-      await gitActionsArchiveButton(page).click();
+    await gitActionsArchiveButton(page).click();
 
-      await expect(page).toHaveURL(/\/new(?:\?|$)/);
-      await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
-    });
+    await expect(page).toHaveURL(/\/new(?:\?|$)/);
+    await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
   });
 });
 
@@ -760,17 +790,13 @@ test.describe("Worktree restore", () => {
   });
 
   test.afterEach(async () => {
-    for (const directory of createdWorktreeDirectories) {
-      await archiveWorkspaceFromDaemon(worktreeClient, directory).catch(() => undefined);
-    }
-    createdWorktreeDirectories.clear();
-    for (const projectId of createdProjectIds) {
-      await worktreeClient.removeProject(projectId).catch(() => undefined);
-    }
-    createdProjectIds.clear();
-    await client?.close().catch(() => undefined);
-    await worktreeClient?.close().catch(() => undefined);
-    await tempRepo?.cleanup().catch(() => undefined);
+    await cleanupWorktreeTestResources({
+      worktreeClient,
+      client,
+      createdWorktreeDirectories,
+      createdProjectIds,
+      tempRepo,
+    });
   });
 
   async function createArchivedMissingWorktree(
@@ -1105,11 +1131,14 @@ test.describe("Worktree restore", () => {
     ).toBe("");
   });
 
-  test("restore failure permits retry and unrecoverable missing workspaces hide recovery", async ({
-    page,
-  }) => {
+  test("restore failure stays visible and permits a successful retry", async ({ page }) => {
     const { agent, worktree } = await openArchivedWorkspace(page, "restore-retry");
     await verifyRestoreFailureAndRetry(page, tempRepo.path, worktree, agent.id);
+  });
+
+  test("an unrecoverable missing workspace shows no misleading recovery action", async ({
+    page,
+  }) => {
     await verifyUnrecoverableMissingWorkspace(page, client, worktreeClient, createdProjectIds);
   });
 });
@@ -1136,18 +1165,14 @@ metroTest.describe("Worktree restore after daemon restart", () => {
   });
 
   metroTest.afterEach(async () => {
-    for (const directory of createdWorktreeDirectories) {
-      await archiveWorkspaceFromDaemon(worktreeClient, directory).catch(() => undefined);
-    }
-    createdWorktreeDirectories.clear();
-    for (const projectId of createdProjectIds) {
-      await worktreeClient.removeProject(projectId).catch(() => undefined);
-    }
-    createdProjectIds.clear();
-    await client?.close().catch(() => undefined);
-    await worktreeClient?.close().catch(() => undefined);
-    await tempRepo?.cleanup().catch(() => undefined);
-    await daemon?.close().catch(() => undefined);
+    await cleanupWorktreeTestResources({
+      worktreeClient,
+      client,
+      createdWorktreeDirectories,
+      createdProjectIds,
+      tempRepo,
+      daemon,
+    });
   });
 
   async function seedBrowser(page: Page) {

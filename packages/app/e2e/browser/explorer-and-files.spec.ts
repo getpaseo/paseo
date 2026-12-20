@@ -22,7 +22,6 @@ import {
   openFileExplorer,
   openFileFromExplorer,
 } from "../support/helpers/file-explorer";
-import { delayFileReadResponse } from "../support/helpers/file-read-gate";
 import { gotoWorkspace, pressNewTabShortcut } from "../support/helpers/launcher";
 import {
   buildAgentRoute,
@@ -47,7 +46,6 @@ import {
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 const LAYOUT_VIEWPORTS = {
@@ -101,24 +99,6 @@ async function cycleThemeAndWaitForChange(page: Page): Promise<void> {
   const before = await readAppThemeSetting(page);
   await page.keyboard.press("Control+Alt+t");
   await expect.poll(() => readAppThemeSetting(page)).not.toBe(before);
-}
-
-function recordTerminalAttaches(page: Page): string[] {
-  const attaches: string[] = [];
-  page.on("websocket", (socket) => {
-    socket.on("framesent", (frame) => {
-      const parsed = parseWsJsonFrame<{ message?: { type?: unknown; terminalId?: string } }>(
-        frame.payload,
-      );
-      if (
-        parsed?.message?.type === "subscribe_terminal_request" &&
-        typeof parsed.message.terminalId === "string"
-      ) {
-        attaches.push(parsed.message.terminalId);
-      }
-    });
-  });
-  return attaches;
 }
 
 function readPaneTabIds(pane: Locator): Promise<Array<string | null>> {
@@ -670,6 +650,7 @@ test.describe("Explorer sidebar, upgrade migration, and plugin tabs", () => {
   test("retains Explorer chat drafts, terminal attachments, and main editor comment shortcut", async ({
     page,
   }) => {
+    const gate = await getOrInstallDaemonWebSocketGate(page);
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "explorer-chat-appearance-",
       title: "Retained chat",
@@ -679,7 +660,6 @@ test.describe("Explorer sidebar, upgrade migration, and plugin tabs", () => {
         mockAssistantResponse: "Explorer populated paragraph.\n\n```ts\nconst retained = 42;\n```",
       },
     });
-    const attaches = recordTerminalAttaches(page);
 
     try {
       await writeFile(`${workspace.cwd}/comment.cs`, "public class Example {}");
@@ -718,7 +698,7 @@ test.describe("Explorer sidebar, upgrade migration, and plugin tabs", () => {
         .click();
       const terminal = explorer.getByTestId("terminal-surface");
       await expect(terminal).toBeVisible();
-      await expect.poll(() => attaches.length).toBe(1);
+      await expect.poll(() => gate.getClientRequestCount("subscribe_terminal_request")).toBe(1);
       const terminalNode = await terminal.elementHandle();
 
       await page.getByTestId("workspace-explorer-toggle").first().click();
@@ -730,7 +710,7 @@ test.describe("Explorer sidebar, upgrade migration, and plugin tabs", () => {
       await cycleThemeAndWaitForChange(page);
 
       await expectElementConnected(terminalNode!);
-      expect(attaches).toHaveLength(1);
+      expect(gate.getClientRequestCount("subscribe_terminal_request")).toBe(1);
       await explorer.getByTestId(`workspace-tab-agent_${workspace.agentId}`).click();
       await expectElementConnected(composerNode!);
       await expectComposerText(composer, "Unsubmitted Explorer draft");
@@ -1138,26 +1118,6 @@ function filterMatch(page: Page, name: string): Locator {
   return filterMatches(page).filter({ hasText: name });
 }
 
-function recordDirectoryListings(page: Page): string[] {
-  const listed: string[] = [];
-  page.on("websocket", (socket) => {
-    socket.on("framesent", ({ payload }) => {
-      const parsed = parseWsJsonFrame<{
-        message?: { type?: unknown; mode?: unknown; path?: string };
-      }>(payload);
-      const message = parsed?.message;
-      if (
-        message?.type === "file_explorer_request" &&
-        message.mode === "list" &&
-        typeof message.path === "string"
-      ) {
-        listed.push(message.path);
-      }
-    });
-  });
-  return listed;
-}
-
 async function refreshFiles(page: Page): Promise<void> {
   const refresh = page.getByRole("button", { name: "Refresh files", exact: true });
   await refresh.click();
@@ -1304,23 +1264,7 @@ async function verifyFilterMatchesAndReveal(page: Page): Promise<void> {
   ).toContainText("report.csv");
 }
 
-async function verifyFilterOpenFolderAndRenameDelete(page: Page, listed: string[]): Promise<void> {
-  await collapseFolder(page, "data");
-  await expectExplorerEntryHidden(page, "nested");
-  const dataListsBefore = listed.filter((directory) => directory === "data").length;
-
-  await filterInput(page).fill("nested");
-  await filterMatch(page, "nested").first().click();
-
-  await expect(filterInput(page)).toHaveValue("");
-  await expectExplorerEntryVisible(page, "report.csv");
-  await expect(
-    page.locator('[data-testid^="file-explorer-row-"][aria-selected="true"]'),
-  ).toContainText("nested");
-  expect(
-    listed.filter((directory) => directory === "data").length - dataListsBefore,
-  ).toBeLessThanOrEqual(1);
-
+async function verifyFilterRenameAndDelete(page: Page): Promise<void> {
   await filterInput(page).fill("guide");
   await filterMatch(page, "guide.md").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
@@ -1350,17 +1294,35 @@ test.describe("File explorer filter", () => {
     await workspace?.cleanup();
   });
 
-  test("filters files across collapsed folders, opens matching folders, and renames/deletes matches", async ({
+  test("opens a matching folder in the tree and lists its cold parent once", async ({ page }) => {
+    const gate = await getOrInstallDaemonWebSocketGate(page);
+    await gotoWorkspace(page, workspace.workspaceId);
+    await openFileExplorer(page);
+
+    await filterInput(page).fill("nested");
+    await filterMatch(page, "nested").first().click();
+
+    await expect(filterInput(page)).toHaveValue("");
+    await expectExplorerEntryVisible(page, "report.csv");
+    await expect(
+      page.locator('[data-testid^="file-explorer-row-"][aria-selected="true"]'),
+    ).toContainText("nested");
+    const dataListings = gate
+      .getClientRequests("file_explorer_request")
+      .filter((request) => request.mode === "list" && request.path === "data");
+    expect(dataListings).toHaveLength(1);
+  });
+
+  test("filters files across collapsed folders, reveals matches, and renames/deletes matches", async ({
     page,
   }) => {
-    const listed = recordDirectoryListings(page);
     await gotoWorkspace(page, workspace.workspaceId);
     await openFileExplorer(page);
 
     await test.step("filter finds files in collapsed folders and supports context actions", () =>
       verifyFilterMatchesAndReveal(page));
-    await test.step("opens matching folders once and renames/deletes matches", () =>
-      verifyFilterOpenFolderAndRenameDelete(page, listed));
+    await test.step("renames and deletes a match without leaving the filter", () =>
+      verifyFilterRenameAndDelete(page));
   });
 });
 
@@ -1971,9 +1933,13 @@ test.describe("Workspace file change conflicts", () => {
     await typeEditorReplacement(page, "const saved = true;\n");
     await expect.poll(() => readFile(filePath, "utf8")).toContain("const saved = true;");
     await gate.waitForHeldReadyFileUpdate();
+    await installEditorMutationRecorder(page);
     gate.releaseHeldReadyFileUpdate();
 
-    await expect(visibleEditor(page)).toContainText("const saved = true;");
+    await writeFile(filePath, "const afterSave = true;\n", "utf8");
+    await expect(visibleEditor(page)).toContainText("const afterSave = true;");
+    const snapshots = await collectEditorMutationSnapshots(page);
+    expect(snapshots.some((text) => text.includes("const before = true;"))).toBe(false);
     await expect(fileCallout(page)).toHaveCount(0);
     await expect.poll(() => recordedFileCallouts(page)).toEqual([]);
   });
@@ -1997,6 +1963,33 @@ test.describe("Workspace file change conflicts", () => {
   });
 });
 
+async function installEditorMutationRecorder(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const editor = [
+      ...document.querySelectorAll<HTMLElement>('[data-testid="file-source-editor"] .cm-content'),
+    ].find((el) => el.offsetParent !== null);
+    const snapshots: string[] = [];
+    if (editor) {
+      snapshots.push(editor.textContent ?? "");
+      const observer = new MutationObserver(() => snapshots.push(editor.textContent ?? ""));
+      observer.observe(editor, { childList: true, subtree: true, characterData: true });
+      Object.assign(window, { __savedEditorObserver: observer });
+    }
+    Object.assign(window, { __savedEditorSnapshots: snapshots });
+  });
+}
+
+async function collectEditorMutationSnapshots(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const scope = window as typeof window & {
+      __savedEditorSnapshots?: string[];
+      __savedEditorObserver?: MutationObserver;
+    };
+    scope.__savedEditorObserver?.disconnect();
+    return scope.__savedEditorSnapshots ?? [];
+  });
+}
+
 async function openSourceA(page: Page): Promise<void> {
   await openFileExplorer(page);
   await expandFolder(page, "src");
@@ -2008,7 +2001,7 @@ async function assertHeldFileTransition(
   page: Page,
   targetPath: string,
   finalText: string,
-  gate: Awaited<ReturnType<typeof delayFileReadResponse>>,
+  gate: DaemonWebSocketGate,
 ): Promise<void> {
   await page.evaluate(() => {
     (
@@ -2036,7 +2029,7 @@ async function assertHeldFileTransition(
     });
   }, `workspace-tab-file_${targetPath}`);
   await openFileFromExplorer(page, targetPath.split("/").pop() as string);
-  await gate.waitUntilHeld();
+  await gate.waitForHeldFileRead();
 
   const targetChip = page.getByTestId(`workspace-tab-file_${targetPath}`).first();
   await expect(targetChip).toBeVisible();
@@ -2076,7 +2069,7 @@ async function assertHeldFileTransition(
     expect.objectContaining({ chip: false }),
   );
 
-  gate.release();
+  gate.releaseHeldFileRead();
   await expect(page.getByText(finalText)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("file-preview-loading")).toHaveCount(0);
   const timeline = await page.evaluate(() => {
@@ -2113,21 +2106,21 @@ test.describe("File target transitions", () => {
   test("keeps the Markdown descriptor and loading state stable through a real delayed read", async ({
     page,
   }) => {
-    const gate = await delayFileReadResponse(page, "docs/b.md");
-    await page.reload();
+    const gate = await getOrInstallDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
     await openSourceA(page);
     await expandFolder(page, "docs");
+    gate.holdFileReads("docs/b.md");
     await assertHeldFileTransition(page, "docs/b.md", "Markdown B", gate);
   });
 
   test("keeps the source descriptor and loading state stable through a real delayed read", async ({
     page,
   }) => {
-    const gate = await delayFileReadResponse(page, "src/b.ts");
-    await page.reload();
+    const gate = await getOrInstallDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
     await openSourceA(page);
+    gate.holdFileReads("src/b.ts");
     await assertHeldFileTransition(page, "src/b.ts", "export const sourceB = true;", gate);
   });
 });
@@ -2446,8 +2439,36 @@ async function verifyRasterZoomReloadAndSvg(page: Page, imagePath: string): Prom
   const zoomIn = page.getByRole("button", { name: "Zoom in", exact: true });
   const resetZoom = page.getByRole("button", { name: "Reset view", exact: true });
   await expect(resetZoom).toBeDisabled();
-  await zoomIn.click();
+  const transformedContent = imageCanvas.locator(":scope > div").first();
+  const canvasBox = await imageCanvas.boundingBox();
+  expect(canvasBox).not.toBeNull();
+  for (let clicks = 0; clicks < 6; clicks += 1) {
+    await zoomIn.click();
+    const currentBox = await transformedContent.boundingBox();
+    if (currentBox && currentBox.x + currentBox.width > canvasBox!.x + canvasBox!.width) break;
+  }
   await expect(resetZoom).toBeEnabled();
+  const beforePan = await transformedContent.boundingBox();
+  expect(beforePan).not.toBeNull();
+  expect(beforePan!.x + beforePan!.width).toBeGreaterThan(canvasBox!.x + canvasBox!.width);
+
+  const dragStartX = canvasBox!.x + canvasBox!.width / 2;
+  const dragStartY = canvasBox!.y + canvasBox!.height / 2;
+  await page.mouse.move(dragStartX, dragStartY);
+  await page.mouse.down();
+  await page.mouse.move(dragStartX - 120, dragStartY - 40, { steps: 10 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => {
+      const afterPan = await transformedContent.boundingBox();
+      return Boolean(
+        afterPan &&
+        afterPan.x < beforePan!.x &&
+        afterPan.x + afterPan.width < beforePan!.x + beforePan!.width,
+      );
+    })
+    .toBe(true);
+
   await resetZoom.click();
   await expect(resetZoom).toBeDisabled();
 
@@ -2707,15 +2728,16 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(page.getByTestId("file-preview-mode")).toBeVisible();
     await selectFileView(page, "Source");
 
-    const editorHost = page.getByTestId("file-source-editor").filter({ visible: true });
     const content = visibleEditor(page);
-    await expect(editorHost).toHaveAttribute("data-pmono", "");
+    await expect(page.getByLabel("Line 1, column 1")).toBeVisible();
     await content.click();
-    await expect(editorHost.locator(".cm-cursor-primary")).toBeVisible();
     await content.press("ControlOrMeta+End");
     await expect(page.getByLabel(/Line 12, column \d+/)).toBeVisible();
+    await content.press("ControlOrMeta+Home");
+    await expect(page.getByLabel("Line 1, column 1")).toBeVisible();
     await content.press("ControlOrMeta+a");
-    await expect(editorHost.locator(".cm-selectionBackground").first()).toBeVisible();
+    await content.pressSequentially("replaced");
+    await expect(content).toHaveText("replaced");
   });
 
   test("persists Vim keybindings and reports Vim mode with cursor position", async ({

@@ -810,6 +810,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     }
   };
 
+  const releaseHeldKey = (key: string | null, errorMessage: string): void => {
+    releaseFirstHeldMessage((message) => key === null || message.key === key, errorMessage);
+  };
+
   return {
     waitForFileSubscription(path: string): Promise<void> {
       if (subscribedFilePaths.has(path)) return Promise.resolve();
@@ -929,16 +933,12 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         },
       });
     },
-    async waitForHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
-      const key = `directory-listing:${directoryPath}`;
-      while (!heldServerMessages.some((message) => message.key === key)) {
-        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
-      }
+    waitForHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
+      return waitForHeldKey(`directory-listing:${directoryPath}`);
     },
     releaseHeldDirectoryListingResponse(directoryPath: string): void {
-      const key = `directory-listing:${directoryPath}`;
-      releaseFirstHeldMessage(
-        (message) => message.key === key,
+      releaseHeldKey(
+        `directory-listing:${directoryPath}`,
         `No held directory listing response for ${directoryPath}`,
       );
     },
@@ -992,18 +992,13 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       return waitForHeldKey(type ? serverMessageKey(type) : null);
     },
     releaseHeldServerMessage(type?: string): void {
-      const key = type ? serverMessageKey(type) : null;
-      releaseFirstHeldMessage(
-        (message) => key === null || message.key === key,
-        "No held server message to release",
-      );
+      releaseHeldKey(type ? serverMessageKey(type) : null, "No held server message to release");
     },
     waitForHeldAgentUpdate(agentId: string, status: string): Promise<void> {
       return waitForHeldKey(agentUpdateKey(agentId, status));
     },
     releaseHeldAgentUpdate(agentId: string, status: string): void {
-      const key = agentUpdateKey(agentId, status);
-      releaseFirstHeldMessage((message) => message.key === key, "No held agent update to release");
+      releaseHeldKey(agentUpdateKey(agentId, status), "No held agent update to release");
     },
     releaseHeldAgentUpdates(agentId: string, status: string): void {
       const key = agentUpdateKey(agentId, status);
@@ -1026,28 +1021,19 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       return waitForHeldKey(agentStreamTextKey(agentId, substring));
     },
     releaseHeldAgentStreamText(agentId: string, substring: string): void {
-      const key = agentStreamTextKey(agentId, substring);
-      releaseFirstHeldMessage(
-        (message) => message.key === key,
+      releaseHeldKey(
+        agentStreamTextKey(agentId, substring),
         `No held agent stream text matching "${substring}" to release`,
       );
     },
     releaseHeldAgentStreamEvent(type: string): void {
-      const key = agentStreamEventKey(type);
-      releaseFirstHeldMessage(
-        (message) => message.key === key,
-        "No held agent stream event to release",
-      );
+      releaseHeldKey(agentStreamEventKey(type), "No held agent stream event to release");
     },
     waitForHeldAgentStreamItem(type: string): Promise<void> {
       return waitForHeldKey(agentStreamItemKey(type));
     },
     releaseHeldAgentStreamItem(type: string): void {
-      const key = agentStreamItemKey(type);
-      releaseFirstHeldMessage(
-        (message) => message.key === key,
-        "No held agent stream item to release",
-      );
+      releaseHeldKey(agentStreamItemKey(type), "No held agent stream item to release");
     },
     requestTimelineTail(agentId: string): void {
       if (!latestServer) throw new Error("No daemon WebSocket is connected");
