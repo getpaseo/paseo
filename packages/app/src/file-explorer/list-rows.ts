@@ -1,4 +1,6 @@
 import type { ExplorerTreeRow } from "./tree";
+
+/** Tree entries and filter matches share these fields. */
 export type ExplorerEntryRef = Pick<ExplorerTreeRow["entry"], "kind" | "name" | "path">;
 
 export type ExplorerListRow =

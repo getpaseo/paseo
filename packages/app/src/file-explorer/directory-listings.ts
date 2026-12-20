@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 
 export const DIRECTORY_LISTING_INVALIDATED = Symbol("directory-listing-invalidated");
@@ -21,19 +22,10 @@ function reuseUnchangedEntries(
     previous.entries.length !== listing.entries.length
   )
     return listing;
-  for (let index = 0; index < listing.entries.length; index++) {
-    const before = previous.entries[index]!;
-    const after = listing.entries[index]!;
-    if (
-      before !== after &&
-      (before.name !== after.name ||
-        before.path !== after.path ||
-        before.kind !== after.kind ||
-        before.size !== after.size ||
-        before.modifiedAt !== after.modifiedAt)
-    )
-      return listing;
-  }
+  const unchanged = listing.entries.every((entry, index) =>
+    shallow(entry, previous.entries[index]),
+  );
+  if (!unchanged) return listing;
   return { ...listing, entries: previous.entries };
 }
 

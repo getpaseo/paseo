@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 import {
+  flattenExplorerTree,
   refreshExplorerDirectories,
   restoreExpandedDirectories,
   showHiddenFilesAndRestoreExpandedDirectories,
@@ -193,4 +194,30 @@ it("reuses identical refreshed directory entries and publishes a metadata change
   const stored = model.state().directories.get(".");
   expect(stored?.entries[0]?.modifiedAt).toBe(modifiedAt);
   expect(stored?.entries).not.toBe(root.entries);
+});
+
+it("reorders a cached size sort when only a file size changes", async () => {
+  const model = explorer();
+  const root = directory(".", ["a", "b"]);
+  const names = () =>
+    flattenExplorerTree({
+      directories: model.state().directories,
+      expandedPaths: new Set<string>(),
+      sortOption: "size",
+      showHiddenFiles: true,
+    }).map(({ entry }) => entry.name);
+  await model.load(".", Promise.resolve(root));
+  expect(names()).toEqual(["a", "b"]);
+  const changed = { ...root, entries: [root.entries[0]!, { ...root.entries[1]!, size: 10 }] };
+  await model.load(".", Promise.resolve(changed));
+  expect(names()).toEqual(["b", "a"]);
+});
+
+it("preserves additional metadata received on refresh", async () => {
+  const model = explorer();
+  const root = directory(".", ["a"]);
+  await model.load(".", Promise.resolve(root));
+  const updated = { ...root.entries[0]!, executable: true };
+  await model.load(".", Promise.resolve({ ...root, entries: [updated] }));
+  expect(model.state().directories.get(".")?.entries).toEqual([updated]);
 });

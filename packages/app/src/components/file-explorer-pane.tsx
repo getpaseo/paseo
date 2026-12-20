@@ -135,8 +135,6 @@ function DirectoryChevronIcon({ loading, expanded }: { loading: boolean; expande
   return <TreeChevron expanded={expanded} />;
 }
 
-/** What a row needs to know about its entry; tree entries and filter matches both have it. */
-
 /** What every row can do with its entry, whether the tree or the filter lists it. */
 interface EntryRowActions {
   onEntryPress: (entry: ExplorerEntryRef) => void;
