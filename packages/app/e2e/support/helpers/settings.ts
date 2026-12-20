@@ -875,21 +875,25 @@ export async function changeSettingsTypography(page: Page): Promise<void> {
   const input = page.getByRole("textbox", { name: "Interface font size", exact: true });
   await input.fill("18");
   await input.press("Enter");
-  await expect(input).toHaveValue("18");
 
   const familyInput = page.getByRole("textbox", { name: "Code font family", exact: true });
   await familyInput.fill("Courier New, Courier, monospace");
   await familyInput.press("Enter");
-  await expect(familyInput).toHaveValue("Courier New, Courier, monospace");
 
   const codeInput = page.getByRole("textbox", { name: "Code font size", exact: true });
   await codeInput.fill("16");
   await codeInput.press("Enter");
-  await expect(codeInput).toHaveValue("16");
 
   const contentInput = page.getByRole("textbox", { name: "Content font size", exact: true });
   await contentInput.fill("20");
   await contentInput.press("Enter");
+
+  await page.reload();
+  await openSettingsSection(page, "appearance");
+  await expect(page.getByLabel("Highlight theme: Dracula", { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("18");
+  await expect(familyInput).toHaveValue("Courier New, Courier, monospace");
+  await expect(codeInput).toHaveValue("16");
   await expect(contentInput).toHaveValue("20");
 
   const preview = page.getByRole("img", {
