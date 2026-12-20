@@ -12,12 +12,16 @@ import {
 import { openCommandCenter } from "../support/helpers/command-center";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import {
+  compactWorkspaceMenu,
+  openCompactWorkspaceMenu,
+} from "../support/helpers/compact-workspace-scripts";
+import {
   expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
   visibleComposerLocator,
 } from "../support/helpers/composer";
-import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
+import { fileSource, findInFile, findQuery, openFileSource } from "../support/helpers/file-find";
 import {
   clickNewChat,
   clickNewTerminal,
@@ -491,33 +495,21 @@ function deckEntry(page: Page, workspace: SwitchableWorkspace): Locator {
   return workspaceDeckEntryLocator(page, getServerId(), workspace.workspaceId);
 }
 
+/** The screen's outer node. It outlives a rebind, and not a remount of the screen. */
+function screenShell(page: Page): Locator {
+  return page.getByTestId("workspace-shell").filter({ visible: true });
+}
+
+function screenTitle(page: Page): Locator {
+  return page.getByTestId("workspace-header-title").filter({ visible: true });
+}
+
 async function expectWorkspaceScreen(page: Page, workspace: SwitchableWorkspace): Promise<void> {
   await expectOpenWorkspace(page, workspace.workspaceId);
   await expectWorkspaceDeckEntryCount(page, 1);
   await expect(deckEntry(page, workspace)).toBeVisible();
-  await expect(page.getByTestId("workspace-header-title").filter({ visible: true })).toHaveText(
-    workspace.title,
-  );
+  await expect(screenTitle(page)).toHaveText(workspace.title);
   await expectOnlyWorkspaceAgentTabsVisible(page, [workspace.agent.id]);
-}
-
-async function openNotes(page: Page): Promise<void> {
-  await openFileExplorer(page);
-  await openFileFromExplorer(page, "notes.txt");
-}
-
-function fileSource(page: Page): Locator {
-  return page.getByTestId("file-source-editor").filter({ visible: true }).locator(".cm-content");
-}
-
-function paneFind(page: Page): Locator {
-  return page.getByRole("textbox", { name: "Find in pane", exact: true });
-}
-
-async function findInFile(page: Page, text: string): Promise<void> {
-  await fileSource(page).focus();
-  await fileSource(page).press("ControlOrMeta+f");
-  await paneFind(page).fill(text);
 }
 
 async function showAgentTab(page: Page, workspace: SwitchableWorkspace): Promise<void> {
@@ -540,28 +532,28 @@ test.describe("Switching with one rebound deck slot", () => {
         await expectWorkspaceScreen(page, first);
         await showAgentTab(page, first);
         await fillComposerDraft(page, "draft for A");
-        await openNotes(page);
+        await openFileSource(page, "notes.txt");
         await expect(fileSource(page)).toHaveText(first.note);
         await findInFile(page, "alp");
       });
 
       await test.step("workspace B takes over the same screen with none of A's state", async () => {
-        const slot = await captureRenderedNode(deckEntry(page, first));
+        const screen = await captureRenderedNode(screenShell(page));
         await selectWorkspace(page, second.workspaceId);
         await expectWorkspaceScreen(page, second);
-        await expectSameRenderedNode(slot, deckEntry(page, second));
-        await expect(paneFind(page)).toHaveCount(0);
+        await expectSameRenderedNode(screen, screenShell(page));
+        await expect(findQuery(page)).toHaveCount(0);
         await expectComposerText(visibleComposerLocator(page), "");
-        await openNotes(page);
+        await openFileSource(page, "notes.txt");
         await expect(fileSource(page)).toHaveText(second.note);
-        await expect(paneFind(page)).toHaveCount(0);
+        await expect(findQuery(page)).toHaveCount(0);
       });
 
       await test.step("returning to A restores A's own file, draft and tabs", async () => {
         await selectWorkspace(page, first.workspaceId);
         await expectWorkspaceScreen(page, first);
         await expect(fileSource(page)).toHaveText(first.note);
-        await expect(paneFind(page)).toHaveCount(0);
+        await expect(findQuery(page)).toHaveCount(0);
         await showAgentTab(page, first);
         await expectComposerText(visibleComposerLocator(page), "draft for A");
       });
@@ -570,14 +562,60 @@ test.describe("Switching with one rebound deck slot", () => {
         const menu = page.getByTestId("workspace-header-menu");
         await page.getByTestId("workspace-header-menu-trigger").filter({ visible: true }).click();
         await expect(menu).toBeVisible();
+        const screen = await captureRenderedNode(screenShell(page));
         await clickAgentNotification(page, {
           serverId: getServerId(),
           workspaceId: second.workspaceId,
           agentId: second.agent.id,
         });
         await expectWorkspaceScreen(page, second);
+        await expectSameRenderedNode(screen, screenShell(page));
         await expect(menu).toBeHidden();
       });
+    } finally {
+      await second.cleanup();
+      await first.cleanup();
+    }
+  });
+
+  test("a compact layout takes the next workspace in place, leaving nothing open", async ({
+    page,
+  }) => {
+    const first = await seedSwitchableWorkspace({ title: "Compact A", note: "alpha" });
+    const second = await seedSwitchableWorkspace({ title: "Compact B", note: "bravo" });
+    const openByNotification = (workspace: SwitchableWorkspace) =>
+      clickAgentNotification(page, {
+        serverId: getServerId(),
+        workspaceId: workspace.workspaceId,
+        agentId: workspace.agent.id,
+      });
+
+    try {
+      await useSingleDeckSlot(page);
+      await gotoAppShell(page);
+      await openWorkspaceWithAgents(page, [first.agent, second.agent]);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openByNotification(first);
+      await expect(screenTitle(page)).toHaveText(first.title);
+      const screen = await captureRenderedNode(screenShell(page));
+
+      await test.step("an open header menu closes when B takes over", async () => {
+        await openCompactWorkspaceMenu(page);
+        await openByNotification(second);
+        await expect(screenTitle(page)).toHaveText(second.title);
+        await expect(compactWorkspaceMenu(page)).toBeHidden();
+      });
+
+      await test.step("an open tab switcher closes when A takes over", async () => {
+        const switcherAction = page.getByTestId("workspace-tab-switcher-new-agent");
+        await page.getByTestId("workspace-tab-switcher-trigger").filter({ visible: true }).click();
+        await expect(switcherAction).toBeVisible();
+        await openByNotification(first);
+        await expect(screenTitle(page)).toHaveText(first.title);
+        await expect(switcherAction).toBeHidden();
+      });
+
+      await expectSameRenderedNode(screen, screenShell(page));
     } finally {
       await second.cleanup();
       await first.cleanup();

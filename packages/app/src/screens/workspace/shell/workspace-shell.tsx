@@ -65,7 +65,7 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
   return (
     <WorkspaceMarkdownLinks onOpenWorkspaceFile={onOpenMarkdownFile}>
       <RenderProfile id="WorkspaceScreenContent">
-        <View style={styles.container}>
+        <View style={styles.container} testID="workspace-shell">
           <WorkspaceToastChromeSlot active={isFocused} focusMode={desktopFocusModeEnabled} />
           <WorkspacePanelSurface launcher={launcher} uiTabs={layoutTabs.uiTabs}>
             <FloatingPanelPortalHostNameProvider hostName={portalHostName}>

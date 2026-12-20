@@ -149,6 +149,16 @@ describe("WorkspaceGate", () => {
     await expect.poll(() => second.laidOutCount).toBeGreaterThan(0);
   });
 
+  it("leaves nothing of a covered workspace behind when rebound", () => {
+    render(gateState(LOADING));
+    render(gateState(READY), { workspace: workspaceRef("srv-gate", "ws-next") });
+
+    expect(query("workspace-loading")).toBeNull();
+    expect(document.querySelectorAll('[data-testid="workspace-switch-layout-probe"]')).toHaveLength(
+      1,
+    );
+  });
+
   it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
     const held = gateState(UNARCHIVING, true);
     render(held);

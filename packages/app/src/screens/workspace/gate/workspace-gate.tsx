@@ -60,7 +60,13 @@ function SwitchLaidOutProbe({
     }
   }, [destination, isRouteFocused]);
   return (
-    <View style={styles.probe} pointerEvents="none" collapsable={false} onLayout={handleLayout} />
+    <View
+      style={styles.probe}
+      pointerEvents="none"
+      collapsable={false}
+      onLayout={handleLayout}
+      testID="workspace-switch-layout-probe"
+    />
   );
 }
 
@@ -92,8 +98,9 @@ export function WorkspaceGate({
 
   return (
     <View style={styles.host}>
+      {/* The probe and the cover are siblings, so each needs its own key per workspace. */}
       <SwitchLaidOutProbe
-        key={workspaceKey}
+        key={`probe:${workspaceKey}`}
         destination={switchDestination}
         isRouteFocused={isFocused}
       />
@@ -110,7 +117,7 @@ export function WorkspaceGate({
         </View>
       ) : null}
       {cover ? (
-        <View key={workspaceKey} style={styles.overlay}>
+        <View key={`cover:${workspaceKey}`} style={styles.overlay}>
           <SwitchDestinationProvider value={switchDestination}>
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>

@@ -1,3 +1,4 @@
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -24,7 +25,7 @@ const queryClient = new QueryClient();
 let root: Root | null = null;
 let actions: WorkspaceScriptActions | null = null;
 
-/** A host client that lists one provider, and says whether it was asked. */
+/** A host's client that lists one provider once `answer` is called, and says if it was asked. */
 function tunnelHost(providerId: string) {
   const provider: TunnelProviderInfo = {
     id: providerId,
@@ -36,25 +37,23 @@ function tunnelHost(providerId: string) {
   const answered = new Promise<void>((resolve) => {
     answer = resolve;
   });
-  const host = {
-    asked: false,
-    answer,
-    async listTunnelProviders() {
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:1/${providerId}`,
+    clientId: providerId,
+    reconnect: { enabled: false },
+  });
+  const host = { client, answer, asked: false };
+  Object.assign(client, {
+    listTunnelProviders: async () => {
       host.asked = true;
       await answered;
       return { requestId: "list", providers: [provider] };
     },
-  };
+  });
   return host;
 }
 
-function Harness({
-  serverId,
-  client,
-}: {
-  serverId: string;
-  client: ReturnType<typeof tunnelHost>;
-}) {
+function Harness({ serverId, client }: { serverId: string; client: DaemonClient }) {
   actions = useWorkspaceScriptActions({
     operations: model.scripts,
     operationsState: model.scripts.getSnapshot(),
@@ -64,7 +63,7 @@ function Harness({
   return null;
 }
 
-function render(serverId: string, client: ReturnType<typeof tunnelHost>) {
+function render(serverId: string, client: DaemonClient) {
   root ??= createRoot(document.createElement("div"));
   act(() =>
     root?.render(
@@ -88,8 +87,8 @@ async function until(expected: () => boolean) {
   await act(async () => {});
 }
 
-function supportTunnels(serverId: string) {
-  useSessionStore.getState().initializeSession(serverId, {} as never, 1);
+function supportTunnels(serverId: string, client: DaemonClient) {
+  useSessionStore.getState().initializeSession(serverId, client, 1);
   useSessionStore.getState().updateSessionServerInfo(serverId, {
     serverId,
     hostname: serverId,
@@ -112,17 +111,17 @@ describe("useWorkspaceScriptActions rebound to another host", () => {
     const hostA = tunnelHost("provider-a");
     const hostB = tunnelHost("provider-b");
     act(() => {
-      supportTunnels(HOST_A);
-      supportTunnels(HOST_B);
+      supportTunnels(HOST_A, hostA.client);
+      supportTunnels(HOST_B, hostB.client);
     });
 
-    render(HOST_A, hostA);
+    render(HOST_A, hostA.client);
     act(() => actions?.loadTunnelProviders());
     hostA.answer();
     await until(() => actions?.tunnelProvidersStatus === "ready");
     expect(providerIds()).toEqual(["provider-a"]);
 
-    render(HOST_B, hostB);
+    render(HOST_B, hostB.client);
     await act(async () => {});
     expect(hostB.asked).toBe(false);
     expect(actions?.tunnelProvidersStatus).toBe("idle");

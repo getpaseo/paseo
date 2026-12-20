@@ -78,8 +78,9 @@ export function useWorkspaceScriptActions({
   const tunnelProvidersRequested = requestedServerId === serverId;
 
   const tunnelProvidersQuery = useFetchQuery({
+    // The key differs only by host, so a "list" shape would show another host's providers.
     queryKey: ["tunnel-providers", serverId],
-    dataShape: "list",
+    dataShape: "value",
     queryFn: async () => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -144,13 +145,10 @@ export function useWorkspaceScriptActions({
     [state.tunnelErrors],
   );
 
-  // A list query shows the previous key's data while the next loads: here, another host's.
-  const { isPlaceholderData } = tunnelProvidersQuery;
-  const tunnelProviders =
-    (isPlaceholderData ? undefined : tunnelProvidersQuery.data) ?? EMPTY_PROVIDERS;
+  const tunnelProviders = tunnelProvidersQuery.data ?? EMPTY_PROVIDERS;
   const tunnelProvidersStatus = resolveTunnelProvidersStatus({
     requested: tunnelProvidersRequested,
-    isPending: tunnelProvidersQuery.isPending || isPlaceholderData,
+    isPending: tunnelProvidersQuery.isPending,
     isError: tunnelProvidersQuery.isError,
   });
   const tunnelProvidersError = resolveTunnelProvidersError({
