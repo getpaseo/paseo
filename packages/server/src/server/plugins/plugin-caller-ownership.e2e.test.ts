@@ -18,6 +18,7 @@ interface HookRecord {
   agentId?: string;
   provider?: string;
   turnId?: string | null;
+  requestId?: string;
   name?: string | null;
   account: {
     id: string;
@@ -52,20 +53,29 @@ async function waitForHookRecords(
   client: DaemonClient,
   pluginId: string,
   predicate: (records: HookRecord[]) => boolean,
+  label = "expected plugin hook records",
 ): Promise<HookRecord[]> {
   let latest: HookRecord[] = [];
-  await expect
-    .poll(
-      async () => {
-        const logs = await client.getPluginLogs(pluginId);
-        latest = logs
-          .filter((entry) => entry.message.startsWith('{"hook":'))
-          .map((entry) => JSON.parse(entry.message) as HookRecord);
-        return predicate(latest);
-      },
-      { timeout: 15_000 },
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        async () => {
+          const logs = await client.getPluginLogs(pluginId);
+          latest = logs
+            .filter((entry) => entry.message.startsWith('{"hook":'))
+            .map((entry) => JSON.parse(entry.message) as HookRecord);
+          return predicate(latest);
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+  } catch (error) {
+    const tail = latest.slice(-15);
+    throw new Error(
+      `Timed out waiting for ${label}. Observed recent records (${latest.length} total):\n${JSON.stringify(tail, null, 2)}`,
+      { cause: error },
+    );
+  }
   return latest;
 }
 
@@ -98,6 +108,8 @@ test("propagates caller identity across launchWrap, queues, service callers, mix
     gatesByPrompt.set(promptText, gate);
     return gate;
   };
+  const permissionGate = createTurnGate();
+  let holdPermissionResolve = false;
   let steeredCount = 0;
 
   await writeFile(
@@ -149,8 +161,14 @@ export default function contribute(server) {
   server.addHook("agent.turn.before", ({ agent, turnId }, ctx) => {
     record("agent.turn.before", { agentId: agent.id, provider: agent.provider, turnId }, ctx);
   });
-  server.addHook("agent.turn.after", ({ agent }, ctx) => {
-    record("agent.turn.after", { agentId: agent.id, provider: agent.provider }, ctx);
+  server.addHook("agent.turn.after", ({ agent, turnId }, ctx) => {
+    record("agent.turn.after", { agentId: agent.id, provider: agent.provider, turnId }, ctx);
+  });
+  server.addHook("agent.permission.before", ({ agent, request }, ctx) => {
+    record("agent.permission.before", { agentId: agent.id, requestId: request.id }, ctx);
+  });
+  server.addHook("agent.permission.after", ({ agent, requestId }, ctx) => {
+    record("agent.permission.after", { agentId: agent.id, requestId }, ctx);
   });
   server.addHook("agent.archive.after", ({ agent }, ctx) => {
     record("agent.archive.after", { agentId: agent.id }, ctx);
@@ -193,6 +211,11 @@ export default function contribute(server) {
     steerActiveTurn: async () => {
       steeredCount += 1;
       return { status: "accepted" as const };
+    },
+    beforePermissionResolve: async () => {
+      if (!holdPermissionResolve) return;
+      permissionGate.signalReached();
+      await permissionGate.promise;
     },
   };
   const daemon = await createTestPaseoDaemon({
@@ -332,10 +355,31 @@ export default function contribute(server) {
     );
 
     // 4a. Mixed multi-author queued batch (Alice + Bob) downgrades to "system" with intersected permissions.
+    const seenTurnIds = new Set<string>();
+    const recordSeenTurns = (rows: HookRecord[]) => {
+      for (const row of rows) {
+        if (row.agentId === agent.id && row.turnId) seenTurnIds.add(row.turnId);
+      }
+    };
+    recordSeenTurns(await waitForHookRecords(owner, "caller-guard", () => true));
     await owner.updateAccessAccount({ accountId: bobId, permissions: ["workspace.read"] });
     const gateA = registerGate("Alice holds turn");
     await alice.sendAgentMessage(agent.id, "Alice holds turn");
     await gateA.reached;
+    const gateARows = await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.hook === "agent.turn.before" &&
+            row.agentId === agent.id &&
+            row.turnId &&
+            !seenTurnIds.has(row.turnId),
+        ),
+      "Alice gateA turn.before",
+    );
+    recordSeenTurns(gateARows);
     await alice.sendAgentMessage(agent.id, "Batch item Alice", { activeTurnBehavior: "queue" });
     // Temporarily give Bob write just to enqueue, then narrow Bob back to read before dispatch.
     await owner.updateAccessAccount({
@@ -344,21 +388,25 @@ export default function contribute(server) {
     });
     await bob.sendAgentMessage(agent.id, "Batch item Bob", { activeTurnBehavior: "queue" });
     await owner.updateAccessAccount({ accountId: bobId, permissions: ["workspace.read"] });
-    const beforeBatchCount = (await waitForHookRecords(owner, "caller-guard", () => true)).length;
     gateA.release();
-    await waitForHookRecords(owner, "caller-guard", (rows) =>
-      rows
-        .slice(beforeBatchCount)
-        .some(
+    const batchRows = await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
           (row) =>
             row.hook === "agent.turn.before" &&
             row.agentId === agent.id &&
+            row.turnId &&
+            !seenTurnIds.has(row.turnId) &&
             row.account.id === "system" &&
             row.account.service === true &&
             row.account.permissions.includes("workspace.read") &&
             !row.account.permissions.includes("workspace.write"),
         ),
+      "mixed batch turn.before downgraded to system with workspace.read only",
     );
+    recordSeenTurns(batchRows);
     await owner.waitForFinish(agent.id, 10_000);
 
     // 4b. Cross-account steer (Alice active with RW+daemon.read, Bob steers with RW) downgrades
@@ -374,25 +422,93 @@ export default function contribute(server) {
     const gateB = registerGate("Alice steer target");
     await alice.sendAgentMessage(agent.id, "Alice steer target");
     await gateB.reached;
+    const steerBeforeRows = await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.hook === "agent.turn.before" &&
+            row.agentId === agent.id &&
+            row.turnId &&
+            !seenTurnIds.has(row.turnId),
+        ),
+      "Alice steer target turn.before",
+    );
+    const steerTurnId = steerBeforeRows.find(
+      (row) =>
+        row.hook === "agent.turn.before" &&
+        row.agentId === agent.id &&
+        row.turnId &&
+        !seenTurnIds.has(row.turnId),
+    )!.turnId!;
+    seenTurnIds.add(steerTurnId);
     await bob.sendAgentMessage(agent.id, "Bob steers in", { activeTurnBehavior: "steer" });
     await expect.poll(() => steeredCount, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
-    const beforeSteerEndCount = (await waitForHookRecords(owner, "caller-guard", () => true))
-      .length;
     gateB.release();
     await owner.waitForFinish(agent.id, 10_000);
-    await waitForHookRecords(owner, "caller-guard", (rows) =>
-      rows
-        .slice(beforeSteerEndCount)
-        .some(
+    await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
           (row) =>
             row.hook === "agent.turn.after" &&
             row.agentId === agent.id &&
+            row.turnId === steerTurnId &&
             row.account.id === "system" &&
             row.account.service === true &&
             row.account.permissions.includes("workspace.read") &&
             row.account.permissions.includes("workspace.write") &&
             !row.account.permissions.includes("daemon.read"),
         ),
+      "cross-account steer turn.after downgraded to system with RW only",
+    );
+
+    // 4c. Permission handoff: Alice starts a turn that requests permission; Bob responds while
+    // permission_resolved emits in flight (buffered). agent.permission.before attributes to Alice
+    // and agent.permission.after attributes to Bob.
+    holdPermissionResolve = true;
+    await alice.sendAgentMessage(
+      agent.id,
+      'create a file named "caller-perm.txt" with the content "ok"',
+    );
+    const permBeforeRows = await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.hook === "agent.permission.before" &&
+            row.agentId === agent.id &&
+            Boolean(row.requestId),
+        ),
+      "agent.permission.before for Alice's turn",
+    );
+    const permBefore = permBeforeRows.find(
+      (row) => row.hook === "agent.permission.before" && row.agentId === agent.id,
+    )!;
+    expect(permBefore.account.id).toBe(aliceId);
+    const requestId = permBefore.requestId!;
+    await bob.respondToPermission(agent.id, requestId, { behavior: "allow" });
+    await permissionGate.reached;
+    // Let the provider's permission_resolved hit onStreamPermissionResolved while response is in flight.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    permissionGate.release();
+    holdPermissionResolve = false;
+    await owner.waitForFinish(agent.id, 10_000);
+    await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.hook === "agent.permission.after" &&
+            row.agentId === agent.id &&
+            row.requestId === requestId &&
+            row.account.id === bobId,
+        ),
+      "agent.permission.after attributed to Bob after buffered resolution",
     );
 
     // 5a. Multi-hop create_agent delegation: Alice's active agent spawns a child agent ->
@@ -481,17 +597,18 @@ export default function contribute(server) {
     });
 
     // 5b. Resuming an unloaded agent preserves the initiating prompt sender on agent.open.before.
-    const beforeResumeCount = (await waitForHookRecords(owner, "caller-guard", () => true)).length;
     await daemon.daemon.agentManager.closeAgent(childId);
     await bob.sendAgentMessage(childId, "Bob resumes closed child");
     await owner.waitForFinish(childId, 10_000);
-    await waitForHookRecords(owner, "caller-guard", (rows) =>
-      rows
-        .slice(beforeResumeCount)
-        .some(
+    await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
           (row) =>
             row.hook === "agent.open.before" && row.agentId === childId && row.account.id === bobId,
         ),
+      "agent.open.before for Bob resuming closed child",
     );
 
     // 5c. providerSwitch preserves the initiating caller on target open and turn 1.
@@ -546,6 +663,8 @@ export default function contribute(server) {
       gate.signalReached();
       gate.release();
     }
+    permissionGate.signalReached();
+    permissionGate.release();
     gatesByPrompt.clear();
     await mcp?.close().catch(() => undefined);
     await bob?.close().catch(() => undefined);

@@ -3264,13 +3264,16 @@ export class Session {
       );
   }
 
-  private currentCaller(originAgentId?: string): DaemonCaller | undefined {
-    const rpcCaller = this.getPluginRpcCaller?.();
-    if (!rpcCaller) return undefined;
+  private projectCaller(rpcCaller: PluginRpcCaller, originAgentId?: string): DaemonCaller {
     return {
       account: rpcCaller.account,
       origin: originAgentId ? { ...rpcCaller.origin, agentId: originAgentId } : rpcCaller.origin,
     };
+  }
+
+  private currentCaller(originAgentId?: string): DaemonCaller | undefined {
+    const rpcCaller = this.getPluginRpcCaller?.();
+    return rpcCaller ? this.projectCaller(rpcCaller, originAgentId) : undefined;
   }
 
   private promptIdentity(
@@ -3281,10 +3284,7 @@ export class Session {
     if (!rpcCaller) {
       return { caller: undefined, sender: author };
     }
-    const caller: DaemonCaller = {
-      account: rpcCaller.account,
-      origin: originAgentId ? { ...rpcCaller.origin, agentId: originAgentId } : rpcCaller.origin,
-    };
+    const caller = this.projectCaller(rpcCaller, originAgentId);
     const sender = toQueuedSender(caller, {
       author,
       permissionCeiling: rpcCaller.scopedSession.permissionCeiling,

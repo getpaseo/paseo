@@ -5,6 +5,13 @@ import {
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
+import type { PluginAccount } from "@getpaseo/plugin/server";
+import {
+  EMPTY_PLUGIN_ORIGIN,
+  intersectDaemonCallers,
+  SYSTEM_PLUGIN_CALLER,
+  type DaemonCaller,
+} from "../../authorization/index.js";
 import { randomUUID } from "node:crypto";
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
@@ -133,8 +140,8 @@ interface DispatchRequest {
   uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message in the batch, so every row keeps its own author. */
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
-  /** Unified sender account per message in the batch for live caller resolution at dispatch. */
-  senders: readonly (QueuedMessageSender | undefined)[];
+  /** Resolved live caller for the batch (single sender or system with intersected permissions). */
+  caller: DaemonCaller;
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /** True when this batch may interrupt/replace an active turn if steering is unavailable. */
@@ -219,6 +226,8 @@ interface Dependencies {
     request: DispatchRequest,
     onAccepted: () => boolean | void | Promise<boolean | void>,
   ): Promise<boolean>;
+  /** Live account lookup for resolving queued batch sender identity at dispatch. */
+  resolveSenderAccount?: (sender: QueuedMessageSender) => PluginAccount | null;
   /** Hand a batch to the recipient. Resolves once the provider admitted it. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
@@ -664,7 +673,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
-      senders: messages.map((message) => message.author),
+      caller: resolveBatchCaller(messages.map((message) => message.author)),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: resolvedBehavior,
       replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
@@ -674,6 +683,28 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
       unarchive: messages.some((message) => message.unarchive),
     };
+  }
+
+  function resolveBatchCaller(senders: readonly (QueuedMessageSender | undefined)[]): DaemonCaller {
+    const resolveSenderAccount = dependencies.resolveSenderAccount;
+    if (!resolveSenderAccount || senders.length === 0) {
+      return SYSTEM_PLUGIN_CALLER;
+    }
+    const resolveOne = (sender: QueuedMessageSender | undefined): DaemonCaller => {
+      if (!sender) {
+        return SYSTEM_PLUGIN_CALLER;
+      }
+      const account = resolveSenderAccount(sender);
+      if (!account) {
+        return SYSTEM_PLUGIN_CALLER;
+      }
+      return { account, origin: sender.origin ?? EMPTY_PLUGIN_ORIGIN };
+    };
+    let merged = resolveOne(senders[0]);
+    for (let index = 1; index < senders.length; index += 1) {
+      merged = intersectDaemonCallers(merged, resolveOne(senders[index]));
+    }
+    return merged;
   }
 
   function clearCap(inbox: Inbox): void {

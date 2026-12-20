@@ -24,7 +24,7 @@ import type {
   PluginHookContext,
   PluginLifecycleRegistration,
 } from "@getpaseo/plugin/server";
-import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../../authorization/index.js";
+import { toDaemonCaller } from "../../authorization/index.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
   PluginArchiveWarning,
@@ -610,8 +610,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     const context: PluginHookContext = {
       paseo,
       signal: controller.signal,
-      account: caller?.account ?? SYSTEM_PLUGIN_ACCOUNT,
-      origin: caller?.origin ?? EMPTY_PLUGIN_ORIGIN,
+      ...toDaemonCaller(caller),
     };
     try {
       if (name === "workspace.archive.before") {

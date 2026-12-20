@@ -163,14 +163,7 @@ import {
   resolvePluginActorAccount,
   toPluginAccount,
 } from "./plugins/access-audit.js";
-import {
-  EMPTY_PLUGIN_ORIGIN,
-  intersectDaemonCallers,
-  SYSTEM_PLUGIN_ACCOUNT,
-  SYSTEM_PLUGIN_CALLER,
-  type DaemonCaller,
-} from "./authorization/index.js";
-import type { QueuedMessageSender } from "./agent/agent-messages/index.js";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./authorization/index.js";
 import type { PluginScopedSessionIdentity } from "./plugins/runtime.js";
 import type { PluginRpcCaller } from "./plugins/index.js";
 import type { PluginNotificationDelivery } from "./plugins/notifications.js";
@@ -1117,9 +1110,8 @@ export class VoiceAssistantWebSocketServer {
             fingerprint,
           });
       },
-      tryRunOutOfBand: (request, onAccepted) => {
-        const caller = this.resolveQueuedBatchCaller(request.senders);
-        return agentManager.tryRunOutOfBand(
+      tryRunOutOfBand: (request, onAccepted) =>
+        agentManager.tryRunOutOfBand(
           request.recipientId,
           request.prompt,
           {
@@ -1133,11 +1125,10 @@ export class VoiceAssistantWebSocketServer {
             ...(request.authorsByMessageId.size > 0
               ? { authorsByMessageId: request.authorsByMessageId }
               : {}),
-            caller,
+            caller: request.caller,
           },
           onAccepted,
-        );
-      },
+        ),
       isRunning: (agentId) => agentManager.hasInFlightRun(agentId),
       canSteer: (agentId) => agentManager.canSteer(agentId),
       hasPendingPermission: (agentId) => agentManager.hasPendingPermissions(agentId),
@@ -1150,8 +1141,14 @@ export class VoiceAssistantWebSocketServer {
         ),
       onStop: (notify) => agentManager.onStop(notify),
       onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
+      resolveSenderAccount: (sender) => {
+        const resolved = this.accessService?.resolveAccount(
+          sender.accountId,
+          sender.permissionCeiling,
+        );
+        return resolved ? toPluginAccount(resolved) : null;
+      },
       dispatch: async (batch) => {
-        const caller = this.resolveQueuedBatchCaller(batch.senders);
         const send = {
           agentManager,
           agentStorage,
@@ -1164,7 +1161,7 @@ export class VoiceAssistantWebSocketServer {
           ...(batch.authorsByMessageId.size > 0
             ? { authorsByMessageId: batch.authorsByMessageId }
             : {}),
-          caller,
+          caller: batch.caller,
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
@@ -3765,35 +3762,6 @@ export class VoiceAssistantWebSocketServer {
     this.broadcastServerInfoUpdate();
     this.connectedClientsNotifier.notify();
     return 0;
-  }
-
-  private resolveQueuedBatchCaller(
-    senders: readonly (QueuedMessageSender | undefined)[],
-  ): DaemonCaller {
-    if (senders.length === 0) {
-      return SYSTEM_PLUGIN_CALLER;
-    }
-    const resolveOne = (sender: QueuedMessageSender | undefined): DaemonCaller => {
-      if (!sender) {
-        return SYSTEM_PLUGIN_CALLER;
-      }
-      const resolved = this.accessService?.resolveAccount(
-        sender.accountId,
-        sender.permissionCeiling,
-      );
-      if (!resolved) {
-        return SYSTEM_PLUGIN_CALLER;
-      }
-      return {
-        account: toPluginAccount(resolved),
-        origin: sender.origin ?? EMPTY_PLUGIN_ORIGIN,
-      };
-    };
-    let merged = resolveOne(senders[0]);
-    for (let index = 1; index < senders.length; index += 1) {
-      merged = intersectDaemonCallers(merged, resolveOne(senders[index]));
-    }
-    return merged;
   }
 
   private accessCallerOf(connection: SessionConnection): AccessCallerIdentity {

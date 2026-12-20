@@ -32,17 +32,15 @@ export function toQueuedSender(
   caller: { account: PluginAccount; origin: PluginCallOrigin },
   options?: {
     author?: UserMessageAuthor;
-    origin?: PluginCallOrigin;
     permissionCeiling?: readonly DaemonPermission[];
   },
 ): QueuedMessageSender {
-  const origin = options?.origin ?? caller.origin;
   const author = caller.account.service ? undefined : options?.author;
   return {
     accountId: caller.account.id,
     ...(caller.account.service ? { service: true } : {}),
     ...(author ? { label: author.label, avatarRevision: author.avatarRevision } : {}),
-    ...(Object.keys(origin).length > 0 ? { origin } : {}),
+    ...(Object.keys(caller.origin).length > 0 ? { origin: caller.origin } : {}),
     ...(options?.permissionCeiling !== undefined
       ? { permissionCeiling: [...options.permissionCeiling] }
       : {}),

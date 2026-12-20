@@ -212,8 +212,6 @@ export interface PaseoToolHostDependencies {
     callerWorkspaceId?: string;
     caller?: DaemonCaller;
   }) => Promise<PersistedWorkspaceRecord>;
-  /** Caller identity for top-level (non-agent-scoped) tool calls. */
-  getCaller?: () => DaemonCaller | undefined;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
@@ -1122,7 +1120,7 @@ function createToolCatalog(
         origin: { ...active.origin, agentId: callerAgentId },
       };
     }
-    return options.getCaller?.() ?? SYSTEM_PLUGIN_CALLER;
+    return SYSTEM_PLUGIN_CALLER;
   };
 
   const toQueuedToolSender = (caller: DaemonCaller) =>
