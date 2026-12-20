@@ -1,3 +1,4 @@
+export type { PluginAccount, PluginCallOrigin } from "./account.js";
 export type {
   UsageSourceRegistration,
   UsageReport,

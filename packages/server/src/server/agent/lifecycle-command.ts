@@ -7,6 +7,7 @@ import {
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
+import type { PluginHookCaller } from "../plugins/lifecycle/index.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
@@ -16,9 +17,9 @@ export interface LifecycleAgentManager {
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
   archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; caller?: PluginHookCaller },
   ): Promise<{ archivedAt: string }>;
-  closeAgent(agentId: string): Promise<void>;
+  closeAgent(agentId: string, options?: { caller?: PluginHookCaller }): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -107,13 +108,12 @@ export interface ArchiveAgentResult {
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  options?: { actorAgentId?: string },
+  options?: { actorAgentId?: string; caller?: PluginHookCaller },
 ): Promise<ArchiveAgentResult> {
-  const { archivedAt } = options?.actorAgentId
-    ? await dependencies.agentManager.archiveAgentForClient(agentId, {
-        actorAgentId: options.actorAgentId,
-      })
-    : await dependencies.agentManager.archiveAgentForClient(agentId);
+  const { archivedAt } =
+    options?.actorAgentId || options?.caller
+      ? await dependencies.agentManager.archiveAgentForClient(agentId, options)
+      : await dependencies.agentManager.archiveAgentForClient(agentId);
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }
@@ -121,8 +121,9 @@ export async function archiveAgentCommand(
 export async function closeAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   agentId: string,
+  options?: { caller?: PluginHookCaller },
 ): Promise<void> {
-  await dependencies.agentManager.closeAgent(agentId);
+  await dependencies.agentManager.closeAgent(agentId, options);
 }
 
 export interface UpdateAgentResult {

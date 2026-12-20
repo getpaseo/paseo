@@ -61,7 +61,11 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (runtime !== "server" && serverModule.test(module)) violations.push(label);
         pending.push(local);
       } else if (runtime === "shared") {
-        if (specifier !== "zod" && specifier !== "@getpaseo/protocol/agent-types")
+        if (
+          specifier !== "zod" &&
+          specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/daemon-permissions"
+        )
           violations.push(label);
       } else if (runtime === "server") {
         if (uiDependency.test(specifier) || /^@getpaseo\/plugin\/client(\/|$)/.test(specifier))
@@ -2216,6 +2220,133 @@ describe("provider instance SDK boundary", () => {
           async connect() {
             throw new Error("unused");
           },
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin access context, permissions, and audit SDK boundary", () => {
+  it("exposes homogeneous account, origin, per-RPC permissions, paseo.access, and audit hooks", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import { defineRpc, defineSubscription, type DaemonPermission } from "@getpaseo/plugin";
+      import type {
+        PluginAccount,
+        PluginCallOrigin,
+        PluginHandlerContext,
+        PluginHookContext,
+        PluginServerContext,
+        PluginSubscriptionContext,
+      } from "@getpaseo/plugin/server";
+
+      const defaultRpc = defineRpc({
+        name: "default.op",
+        input: z.object({}),
+        output: z.object({ ok: z.boolean() }),
+      });
+      const teamRpc = defineRpc({
+        name: "team.op",
+        input: z.object({}),
+        output: z.object({ userId: z.string() }),
+        permissions: ["workspace.read"],
+      });
+      const singlePermSub = defineSubscription({
+        name: "team.stream",
+        input: z.object({}),
+        event: z.object({ line: z.string() }),
+        permissions: "workspace.read",
+      });
+      const invalidRpc = defineRpc({
+        name: "bad.op",
+        input: z.object({}),
+        output: z.object({}),
+        // @ts-expect-error permissions must be valid DaemonPermission values
+        permissions: ["not.a.permission"],
+      });
+      void invalidRpc;
+
+      export default function contribute(server: PluginServerContext) {
+        server.handle(defaultRpc, async (_input, ctx: PluginHandlerContext) => {
+          const perm: DaemonPermission = ctx.account.permissions[0]!;
+          void perm;
+          return { ok: true };
+        });
+        server.handle(teamRpc, async (_input, { account, origin, paseo }) => {
+          const acc: PluginAccount = account;
+          const orig: PluginCallOrigin = origin;
+          // @ts-expect-error account fields are read-only
+          account.id = "other";
+          // @ts-expect-error origin fields are read-only
+          origin.sessionId = "other";
+          void orig;
+          const status = await paseo.access.status();
+          void status.policy.mode;
+          await paseo.access.setPolicy({ mode: "protected" });
+          const accounts = await paseo.access.accounts.list();
+          void accounts.accounts;
+          const stopObserve = paseo.access.accounts.observe(() => {});
+          stopObserve();
+          const created = await paseo.access.accounts.upsertExternal({
+            provider: "okta",
+            subject: "u-1",
+            label: "Alice",
+            permissions: ["workspace.read"],
+            metadata: { unixUser: "alice" },
+          });
+          await paseo.access.accounts.update(created.id, { label: "Alice M." });
+          await paseo.access.accounts.revoke(created.id);
+          await paseo.access.credentials.revoke("cred_1");
+          const inv = await paseo.access.invitations.create({
+            targetKind: "new_account",
+            targetLabel: "Bob",
+            targetPermissions: ["workspace.read"],
+          });
+          await paseo.access.invitations.list();
+          await paseo.access.invitations.revoke(inv.invitation.id);
+          await paseo.access.sessions.list();
+          await paseo.access.sessions.evict({ accountId: acc.id });
+          return { userId: acc.id };
+        });
+        server.handle(singlePermSub, (_input, ctx: PluginSubscriptionContext<{ line: string }>) => {
+          void ctx.account.service;
+          void ctx.origin.transport;
+          return () => {};
+        });
+        server.addHook("agent.open.before", async ({ request }, ctx: PluginHookContext) => {
+          if (typeof ctx.account.metadata.unixUser === "string") {
+            return { ...request, env: { ...request.env, USER: ctx.account.metadata.unixUser } };
+          }
+          return;
+        });
+        server.addHook("access.admit.after", async (event, { account }) => {
+          void event.outcome;
+          void event.transport;
+          void account.id;
+        });
+        server.addHook("access.session.close.after", async (event) => {
+          void event.sessionId;
+          void event.reason;
+          void event.durationMs;
+        });
+        server.addHook("access.account.change.after", async (event) => {
+          void event.action;
+          void event.targetAccountId;
+        });
+        server.addHook("access.invitation.change.after", async (event) => {
+          void event.action;
+          void event.invitationId;
+        });
+        server.addHook("access.policy.change.after", async (event) => {
+          void event.previousPolicy;
+          void event.policy;
+        });
+        server.addHook("access.denied.after", async (event) => {
+          void event.operation;
+          void event.reason;
         });
         return () => {};
       }

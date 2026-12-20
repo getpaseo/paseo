@@ -71,6 +71,10 @@ export class SessionAuthorization {
     return this.permissions.has(permission);
   }
 
+  allowsRequirement(requirement: PermissionRequirement): boolean {
+    return this.allows(requirement);
+  }
+
   private allows(requirement: PermissionRequirement): boolean {
     if (requirement === null) return true;
     if (typeof requirement === "string") return this.permissions.has(requirement);

@@ -1,6 +1,6 @@
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { PluginHookCaller, PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -37,6 +37,7 @@ export interface ResolveOrCreateWorkspaceIdInput {
   initialTitle: string | null;
   background?: boolean;
   callerWorkspaceId?: string;
+  caller?: PluginHookCaller;
 }
 
 export interface ImportWorkspaceInput {
@@ -58,6 +59,7 @@ interface CreateDirectoryWorkspaceContext {
   background?: boolean;
   callerWorkspaceId?: string;
   inheritWorktreeProject?: boolean;
+  caller?: PluginHookCaller;
 }
 
 export interface CreateManagedDirectoryWorkspaceInput {
@@ -67,6 +69,7 @@ export interface CreateManagedDirectoryWorkspaceInput {
   expectsInitialAgent?: boolean;
   background?: boolean;
   callerWorkspaceId?: string;
+  caller?: PluginHookCaller;
 }
 
 export { resolveManagedWorkspaceDirectory };
@@ -87,6 +90,7 @@ export interface CreateWorktreeWorkspaceInput {
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
   callerWorkspaceId?: string;
+  caller?: PluginHookCaller;
 }
 
 export interface WorkspaceProvisioningService {
@@ -97,7 +101,10 @@ export interface WorkspaceProvisioningService {
       resolveTitle?: (value: T) => Promise<string | null> | string | null;
     },
   ): Promise<ImportWorkspaceResult<T>>;
-  findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
+  findOrCreateWorkspaceForDirectory(
+    cwd: string,
+    options?: { caller?: PluginHookCaller },
+  ): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
   createWorkspaceForDirectory(
     cwd: string,
@@ -459,7 +466,7 @@ export function createWorkspaceProvisioningService(deps: {
       await workspaceRegistry.upsert(workspace, {
         expectsInitialAgent: context?.expectsInitialAgent,
       });
-      emitWorkspaceCreated(workspace);
+      emitWorkspaceCreated(workspace, context?.caller);
       return workspace;
     };
     return !isManagedProjectless &&
@@ -507,7 +514,7 @@ export function createWorkspaceProvisioningService(deps: {
       await workspaceRegistry.upsert(workspace, {
         expectsInitialAgent: input?.expectsInitialAgent,
       });
-      emitWorkspaceCreated(workspace);
+      emitWorkspaceCreated(workspace, input?.caller);
       return workspace;
     } catch (error) {
       if (!alreadyExists) {
@@ -552,14 +559,21 @@ export function createWorkspaceProvisioningService(deps: {
     await workspaceRegistry.upsert(workspace, {
       expectsInitialAgent: input.expectsInitialAgent,
     });
-    emitWorkspaceCreated(workspace);
+    emitWorkspaceCreated(workspace, input.caller);
     return workspace;
   }
 
-  function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord): void {
-    deps.lifecycle?.emit("workspace.create.after", {
-      workspace: describeHookWorkspace(workspace),
-    });
+  function emitWorkspaceCreated(
+    workspace: PersistedWorkspaceRecord,
+    caller?: PluginHookCaller,
+  ): void {
+    deps.lifecycle?.emit(
+      "workspace.create.after",
+      {
+        workspace: describeHookWorkspace(workspace),
+      },
+      caller,
+    );
   }
 
   async function resolveSourceProjectForWorktree(input: {
@@ -641,10 +655,20 @@ export function createWorkspaceProvisioningService(deps: {
     return project && !project.archivedAt ? archived : null;
   }
 
-  async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
+  async function findOrCreateWorkspaceForDirectory(
+    cwd: string,
+    options?: { caller?: PluginHookCaller },
+  ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
-    if (!existing) return createWorkspaceForDirectory(normalizedCwd);
+    if (!existing) {
+      return createWorkspaceForDirectory(
+        normalizedCwd,
+        undefined,
+        undefined,
+        options?.caller ? { caller: options.caller } : undefined,
+      );
+    }
     // Opening a directory explicitly recovers an archived workspace at that path.
     return existing.archivedAt
       ? ensureWorkspaceRecordUnarchived(existing)
@@ -670,6 +694,7 @@ export function createWorkspaceProvisioningService(deps: {
         expectsInitialAgent: true,
         background: input.background,
         callerWorkspaceId: input.callerWorkspaceId,
+        ...(input.caller ? { caller: input.caller } : {}),
       })
     ).workspaceId;
   }

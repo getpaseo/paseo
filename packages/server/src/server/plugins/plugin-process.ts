@@ -3,10 +3,13 @@ import { createAuthenticationWorker } from "../authentication/worker.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import {
   PluginProcessRequestSchema,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
+  resolveContractPermissions,
+  resolveWorkerCallIdentity,
   type PluginProcessMessage,
   type PluginProcessRequest,
   type PluginTunnelProviderMetadata,
@@ -176,6 +179,7 @@ export function createPluginWorker(options: {
   interface RegisteredRpc {
     contract: PluginRpcContract;
     handler: RpcHandler;
+    permissions: readonly DaemonPermission[];
   }
 
   const agentTools = new PluginAgentTools();
@@ -274,7 +278,8 @@ export function createPluginWorker(options: {
       throw new Error(`Plugin RPC ${contract.name} must provide a handler`);
     }
     const method = validateMethod(contract.name);
-    handlers.set(method, { contract: { ...contract, name: method }, handler });
+    const permissions = resolveContractPermissions(method, contract.permissions);
+    handlers.set(method, { contract: { ...contract, name: method }, handler, permissions });
   }
 
   function registerProvider(provider: ProviderRegistration): void {
@@ -729,10 +734,16 @@ export function createPluginWorker(options: {
             : undefined,
         })),
     );
+    const methodPermissions: Record<string, readonly DaemonPermission[]> = {};
+    for (const [method, registered] of handlers) {
+      methodPermissions[method] = registered.permissions;
+    }
     send({
       type: "ready",
       methods: [...handlers.keys()].sort(),
+      methodPermissions,
       subscriptions: subscriptions.catalog(),
+      subscriptionPermissions: subscriptions.permissionCatalog(),
       hooks: hooks.catalog(),
       worktreeManager: worktreeManagerCapabilities(),
       tunnelProviders: tunnelProviderCatalog(),
@@ -1126,11 +1137,16 @@ export function createPluginWorker(options: {
       });
       return;
     }
+    const identity = resolveWorkerCallIdentity(message);
     void registered.contract.input
       .parseAsync(message.input)
       .then((input) => {
         if (!paseo) throw new Error("Plugin Paseo API is unavailable");
-        return registered.handler(input, { paseo });
+        return registered.handler(input, {
+          paseo,
+          account: identity.account,
+          origin: identity.origin,
+        });
       })
       .then((output: unknown) => {
         assertPluginWireValue(output, "output");
@@ -1160,14 +1176,23 @@ export function createPluginWorker(options: {
         });
         return;
       }
-      void hooks.invoke(message.requestId, message.name, message.input, paseo).then(
-        (output) => {
-          return send({ type: "result", requestId: message.requestId, output });
-        },
-        (error) => {
-          return send({ type: "error", requestId: message.requestId, error: describeError(error) });
-        },
-      );
+      void hooks
+        .invoke(message.requestId, message.name, message.input, paseo, {
+          account: message.account,
+          origin: message.origin,
+        })
+        .then(
+          (output) => {
+            return send({ type: "result", requestId: message.requestId, output });
+          },
+          (error) => {
+            return send({
+              type: "error",
+              requestId: message.requestId,
+              error: describeError(error),
+            });
+          },
+        );
       return;
     }
   }
@@ -1221,7 +1246,7 @@ export function createPluginWorker(options: {
     }
     const controller = new AbortController();
     worktreeRequests.set(message.requestId, controller);
-    const context = { paseo, signal: controller.signal };
+    const context = { paseo, signal: controller.signal, ...resolveWorkerCallIdentity() };
     void (async () => {
       if (message.type === "worktree.create") {
         return (

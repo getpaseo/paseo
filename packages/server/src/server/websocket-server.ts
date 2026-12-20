@@ -632,6 +632,7 @@ interface SessionConnectionBase {
   appVersion: string | null;
   clientCapabilities: Record<string, unknown> | null;
   connectedAt: string;
+  connectedAtMs: number;
   viaSessionId: string | null;
   servesHostLink: boolean;
   lastIdentity: ConnectedClientIdentity | null;
@@ -1462,6 +1463,13 @@ export class VoiceAssistantWebSocketServer {
       });
       if (upgrade.kind === "rejected") {
         const requestMetadata = extractSocketRequestMetadata(request);
+        this.emitAdmitAudit({
+          outcome: "rejected",
+          reason: upgrade.reason,
+          ...(token !== null ? { authMethod: "header_bearer" } : {}),
+          transport: isOwnerSocket(request.socket) ? "local_ipc" : "direct",
+          remoteAddress: requestMetadata.remoteAddress,
+        });
         this.logger.warn(
           { ...requestMetadata, hasToken: token !== null },
           upgrade.throttled
@@ -1488,6 +1496,13 @@ export class VoiceAssistantWebSocketServer {
     const requestMetadata = extractSocketRequestMetadata(request);
     const verification = await this.passwordStore.verify(token);
     if (!verification.ok) {
+      this.emitAdmitAudit({
+        outcome: "rejected",
+        reason: verification.throttled ? "throttled" : "incorrect_password",
+        authMethod: "header_bearer",
+        transport: "direct",
+        remoteAddress: requestMetadata.remoteAddress,
+      });
       if (verification.throttled) {
         this.logger.warn(
           { ...requestMetadata, hasToken: true },
@@ -1504,6 +1519,13 @@ export class VoiceAssistantWebSocketServer {
       return "rejected";
     }
     if (this.passwordStore.getVersion() !== versionBefore && this.passwordStore.getPasswordHash()) {
+      this.emitAdmitAudit({
+        outcome: "rejected",
+        reason: "incorrect_password",
+        authMethod: "header_bearer",
+        transport: "direct",
+        remoteAddress: requestMetadata.remoteAddress,
+      });
       this.logger.warn(
         { ...requestMetadata, hasToken: true },
         "Rejected WebSocket connection after daemon password rotated during authentication",
@@ -1606,6 +1628,9 @@ export class VoiceAssistantWebSocketServer {
     try {
       await this.attachSocket(ws, undefined, undefined, true, {
         ...OWNER_SESSION_ADMISSION,
+        principalId: `plugin:${pluginId}`,
+        accountId: `plugin:${pluginId}`,
+        accountLabel: `Plugin ${pluginId}`,
         authMethod: "plugin",
       });
     } catch (error) {
@@ -2226,6 +2251,7 @@ export class VoiceAssistantWebSocketServer {
       appVersion,
       clientCapabilities,
       connectedAt: new Date().toISOString(),
+      connectedAtMs: Date.now(),
       viaSessionId: this.socketViaSessionIds.get(ws) ?? null,
       lastIdentity: this.toConnectedClientIdentity(ws, identity),
       connectionLogger,
@@ -2606,6 +2632,7 @@ export class VoiceAssistantWebSocketServer {
     pending.identity.sessionId = connection.session.getSessionId();
     this.sendHelloResponse(ws, connection, message);
     this.connectedClientsNotifier.notify();
+    this.emitSessionAdmittedAudit(connection, pending);
     connection.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -2888,7 +2915,64 @@ export class VoiceAssistantWebSocketServer {
     await this.finalizeHello({ ws, message: challengeState.hello, pending });
   }
 
+  private emitSessionAdmittedAudit(
+    connection: SessionConnection,
+    pending: PendingConnection,
+    admissionOverride?: SessionAdmission | null,
+  ): void {
+    this.emitAdmitAudit({
+      outcome: "admitted",
+      authMethod: admissionOverride?.authMethod ?? connection.authMethod,
+      transport: this.accessTransportOf(connection),
+      remoteAddress: pending.identity.remoteAddress,
+      credentialId: admissionOverride?.credentialId ?? connection.credentialId ?? null,
+      accountId: connection.accountId ?? (connection.authMethod === "hub" ? "hub" : "system"),
+      permissions: connection.session.getPermissions(),
+      sessionId: connection.session.getSessionId(),
+    });
+  }
+
+  private emitAdmitAudit(params: {
+    outcome: "admitted" | "rejected";
+    reason?: string;
+    authMethod?: string;
+    transport: "local_ipc" | "direct" | "relay" | "hub";
+    remoteAddress?: string;
+    credentialId?: string | null;
+    accountId?: string;
+    permissions?: readonly DaemonPermission[];
+    sessionId?: string;
+  }): void {
+    this.pluginRuntime?.emit(
+      "access.admit.after",
+      {
+        outcome: params.outcome,
+        ...(params.reason !== undefined ? { reason: params.reason } : {}),
+        ...(params.authMethod !== undefined ? { authMethod: params.authMethod } : {}),
+        transport: params.transport,
+        ...(params.remoteAddress !== undefined ? { remoteAddress: params.remoteAddress } : {}),
+        ...(params.credentialId !== undefined ? { credentialId: params.credentialId } : {}),
+      },
+      {
+        accountId: params.accountId ?? "system",
+        ...(params.permissions ? { permissions: params.permissions } : {}),
+        origin: {
+          ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+          transport: params.transport,
+        },
+      },
+    );
+  }
+
   private closeThrottledHello(ws: WebSocketLike): void {
+    const identity = this.socketIdentities.get(ws);
+    this.emitAdmitAudit({
+      outcome: "rejected",
+      reason: "throttled",
+      authMethod: "password",
+      transport: identity ? resolveIdentityAuditTransport(identity) : "direct",
+      remoteAddress: identity?.remoteAddress,
+    });
     try {
       ws.close(WS_CLOSE_TRY_AGAIN_LATER, "Too many password attempts");
     } catch {
@@ -2901,6 +2985,21 @@ export class VoiceAssistantWebSocketServer {
     hello: WSHelloMessage,
     rejection: HelloRejectionSpec,
   ): Promise<void> {
+    const effectiveReason = resolveEffectiveHelloRejectionReason(hello, rejection);
+    const identity = this.socketIdentities.get(ws);
+    let attemptedAuthMethod: string | undefined;
+    if (hello.device) {
+      attemptedAuthMethod = "device_key";
+    } else if (hello.auth !== undefined) {
+      attemptedAuthMethod = "password";
+    }
+    this.emitAdmitAudit({
+      outcome: "rejected",
+      reason: effectiveReason,
+      ...(attemptedAuthMethod ? { authMethod: attemptedAuthMethod } : {}),
+      transport: identity ? resolveIdentityAuditTransport(identity) : "direct",
+      remoteAddress: identity?.remoteAddress,
+    });
     const frame = formatHelloRejectedFrame(hello, rejection);
     if (frame) {
       try {
@@ -2909,7 +3008,6 @@ export class VoiceAssistantWebSocketServer {
         // The close reason remains the compatibility signal.
       }
     }
-    const effectiveReason = resolveEffectiveHelloRejectionReason(hello, rejection);
     const closeReason = closeReasonForHelloRejection(effectiveReason);
     try {
       ws.close(
@@ -3008,6 +3106,7 @@ export class VoiceAssistantWebSocketServer {
     pending.identity.sessionId = existing.session.getSessionId();
     this.sendHelloResponse(ws, existing, message);
     this.connectedClientsNotifier.notify();
+    this.emitSessionAdmittedAudit(existing, pending, pending.admission);
     pending.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -3499,6 +3598,7 @@ export class VoiceAssistantWebSocketServer {
           this.evictAccountSessions(event.accountId, {
             closeReason: "Account revoked",
             logReason: "Session evicted after daemon account revoked",
+            closeAuditReason: "revoked",
           }),
         );
         return;
@@ -3512,6 +3612,7 @@ export class VoiceAssistantWebSocketServer {
               pending.admission?.credentialId === event.credentialId,
             closeReason: "Credential revoked",
             logReason: "Session evicted after device credential revoked",
+            closeAuditReason: "revoked",
             broadcastServerInfo: true,
           }),
         );
@@ -3565,6 +3666,7 @@ export class VoiceAssistantWebSocketServer {
           pending.admission?.authMethod === "unprotected",
         closeReason: "Authentication required",
         logReason: "Session evicted after daemon protection enabled",
+        closeAuditReason: "policy_changed",
         broadcastServerInfo: true,
       });
     }
@@ -3580,6 +3682,7 @@ export class VoiceAssistantWebSocketServer {
           pending.admission?.authMethod === "unprotected",
         closeReason: "Authentication required",
         logReason: "Relay session evicted after relay authentication required",
+        closeAuditReason: "policy_changed",
         broadcastServerInfo: true,
       });
     }
@@ -3598,7 +3701,10 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private accessTransportOf(connection: SessionConnection): AccessTransport {
-    if (connection.authMethod === "local_credential") {
+    if (connection.authMethod === "hub") {
+      return "hub";
+    }
+    if (connection.authMethod === "local_credential" || connection.authMethod === "plugin") {
       return "local_ipc";
     }
     return this.connectionUsesRelayTransport(connection) ? "relay" : "direct";
@@ -3639,6 +3745,7 @@ export class VoiceAssistantWebSocketServer {
       shouldEvictPending: (ws, pending) => !this.isProtectedPendingExempt(ws, pending),
       closeReason: options.closeReason,
       logReason: "Session evicted after daemon password change",
+      closeAuditReason: "policy_changed",
       broadcastServerInfo: true,
     });
   }
@@ -3654,7 +3761,11 @@ export class VoiceAssistantWebSocketServer {
 
   private evictAccountSessions(
     accountId: string,
-    options: { closeReason: string; logReason: string },
+    options: {
+      closeReason: string;
+      logReason: string;
+      closeAuditReason?: "disconnect" | "revoked" | "expired" | "policy_changed";
+    },
   ): Promise<number> {
     this.networkTunnel.revokePrincipal(accountId);
     return this.evictSessionsMatching({
@@ -3664,6 +3775,7 @@ export class VoiceAssistantWebSocketServer {
         pending.admission?.accountId === accountId || pending.admission?.principalId === accountId,
       closeReason: options.closeReason,
       logReason: options.logReason,
+      closeAuditReason: options.closeAuditReason ?? "revoked",
       broadcastServerInfo: true,
     });
   }
@@ -3677,6 +3789,7 @@ export class VoiceAssistantWebSocketServer {
       return this.evictAccountSessions(target.accountId, {
         closeReason: "Session evicted",
         logReason: "Session evicted by access manager",
+        closeAuditReason: "revoked",
       });
     }
     const matched = this.snapshotSessionConnections().filter(
@@ -3689,6 +3802,7 @@ export class VoiceAssistantWebSocketServer {
     return this.evictConnections(matched, {
       closeReason: "Session evicted",
       logReason: "Session evicted by access manager",
+      closeAuditReason: "revoked",
       broadcastServerInfo: true,
     });
   }
@@ -3698,6 +3812,7 @@ export class VoiceAssistantWebSocketServer {
     shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
     closeReason: string;
     logReason: string;
+    closeAuditReason?: "disconnect" | "revoked" | "expired" | "policy_changed";
     broadcastServerInfo?: boolean;
   }): Promise<number> {
     const evictedConnections = this.snapshotSessionConnections().filter(options.shouldEvict);
@@ -3710,6 +3825,7 @@ export class VoiceAssistantWebSocketServer {
       shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
       closeReason: string;
       logReason: string;
+      closeAuditReason?: "disconnect" | "revoked" | "expired" | "policy_changed";
       broadcastServerInfo?: boolean;
     },
   ): Promise<number> {
@@ -3735,7 +3851,13 @@ export class VoiceAssistantWebSocketServer {
       this.detachEvictedSessionConnection(connection, options.closeReason);
     }
     const cleanups = await Promise.allSettled(
-      evictedConnections.map((connection) => this.cleanupConnection(connection, options.logReason)),
+      evictedConnections.map((connection) =>
+        this.cleanupConnection(
+          connection,
+          options.logReason,
+          options.closeAuditReason ?? "revoked",
+        ),
+      ),
     );
 
     if (options.broadcastServerInfo !== false) {
@@ -3912,7 +4034,7 @@ export class VoiceAssistantWebSocketServer {
           return;
         }
         connection.externalDisconnectCleanupTimeout = null;
-        void this.cleanupConnection(connection, "Client disconnected (grace timeout)");
+        void this.cleanupConnection(connection, "Client disconnected (grace timeout)", "expired");
       }, EXTERNAL_SESSION_DISCONNECT_GRACE_MS);
       connection.externalDisconnectCleanupTimeout = timeout;
 
@@ -3956,6 +4078,7 @@ export class VoiceAssistantWebSocketServer {
   private async cleanupConnection(
     connection: SessionConnection,
     logMessage: string,
+    auditReason: "disconnect" | "revoked" | "expired" | "policy_changed" = "disconnect",
   ): Promise<void> {
     this.incrementRuntimeCounter("sessionCleanup");
     if (connection.lifecycle === "reconnectable" && connection.externalDisconnectCleanupTimeout) {
@@ -3979,7 +4102,25 @@ export class VoiceAssistantWebSocketServer {
       { clientId: connection.clientId, totalSessions: this.sessions.size },
       logMessage,
     );
+    const sessionId = connection.session.getSessionId();
+    const durationMs = Math.max(0, Date.now() - connection.connectedAtMs);
+    const transport = this.accessTransportOf(connection);
+    const accountId = connection.accountId ?? (connection.authMethod === "hub" ? "hub" : "system");
+    const permissions = connection.session.getPermissions();
     await connection.session.cleanup();
+    this.pluginRuntime?.emit(
+      "access.session.close.after",
+      {
+        sessionId,
+        reason: auditReason,
+        durationMs,
+      },
+      {
+        accountId,
+        permissions,
+        origin: { sessionId, transport },
+      },
+    );
     this.connectedClientsNotifier.notify();
   }
 
@@ -4957,6 +5098,14 @@ interface SocketRequestMetadata {
   userAgent?: string;
   remoteAddress?: string;
   proxyForwarded?: boolean;
+}
+
+function resolveIdentityAuditTransport(
+  identity: WebSocketConnectionIdentity,
+): "local_ipc" | "direct" | "relay" | "hub" {
+  if (identity.transport === "hub") return "hub";
+  if (identity.peer === "local_ipc") return "local_ipc";
+  return identity.transport === "relay" ? "relay" : "direct";
 }
 
 function createWebSocketConnectionIdentity(

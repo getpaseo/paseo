@@ -17,11 +17,15 @@ import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import type {
+  PluginAccount,
+  PluginCallOrigin,
   PluginHookAgent,
   PluginHookPayload,
   PluginHookContext,
   PluginLifecycleRegistration,
 } from "@getpaseo/plugin/server";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import { resolveWorkerCallIdentity } from "../plugin-process-protocol.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
   PluginArchiveWarning,
@@ -35,6 +39,12 @@ import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 export type PluginWireBeforeRequests = Omit<PluginHookRequests, "agent.open.before"> & {
   "agent.open.before": SessionOpenWireRequest;
 };
+
+export interface PluginHookCaller {
+  accountId: string;
+  permissions?: readonly DaemonPermission[];
+  origin?: PluginCallOrigin;
+}
 
 /** Session opens run through the plugin runtime's session attachments, which record each plugin's contribution. */
 export type PluginLifecycleBeforeName = Exclude<
@@ -301,11 +311,17 @@ export interface PluginLifecycle {
   wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
+    caller?: PluginHookCaller,
   ): Promise<void>;
-  emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void;
+  emit<Name extends keyof PluginHookEvents>(
+    name: Name,
+    event: PluginHookEvents[Name],
+    caller?: PluginHookCaller,
+  ): void;
   before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     request: PluginWireBeforeRequests[Name],
+    caller?: PluginHookCaller,
   ): Promise<PluginWireBeforeRequests[Name]>;
 }
 
@@ -380,35 +396,52 @@ export function publishAgentStream(
   lifecycle: PluginLifecycle,
   agent: PluginHookAgent,
   event: AgentStreamEvent,
+  caller?: PluginHookCaller,
 ): void {
   if (event.type === "turn_started") {
-    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null });
+    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null }, caller);
   } else if (event.type === "turn_completed") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "completed" },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "completed" },
+      },
+      caller,
+    );
   } else if (event.type === "turn_failed") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "failed", error: { message: event.error, code: event.code } },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "failed", error: { message: event.error, code: event.code } },
+      },
+      caller,
+    );
   } else if (event.type === "turn_canceled") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "canceled", reason: event.reason },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "canceled", reason: event.reason },
+      },
+      caller,
+    );
   } else if (event.type === "permission_requested") {
-    lifecycle.emit("agent.permission.before", { agent, request: event.request });
+    lifecycle.emit("agent.permission.before", { agent, request: event.request }, caller);
   } else if (event.type === "permission_resolved") {
-    lifecycle.emit("agent.permission.after", {
-      agent,
-      requestId: event.requestId,
-      resolution: event.resolution,
-    });
+    lifecycle.emit(
+      "agent.permission.after",
+      {
+        agent,
+        requestId: event.requestId,
+        resolution: event.resolution,
+      },
+      caller,
+    );
   }
 }
 
@@ -572,25 +605,30 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     name: string,
     input: unknown,
     paseo: PluginHookContext["paseo"],
+    caller?: { account?: PluginAccount; origin?: PluginCallOrigin },
   ): Promise<unknown> {
     const controller = new AbortController();
     this.active.set(id, controller);
+    const identity = resolveWorkerCallIdentity(caller);
+    const context: PluginHookContext = {
+      paseo,
+      signal: controller.signal,
+      account: identity.account,
+      origin: identity.origin,
+    };
     try {
       if (name === "workspace.archive.before") {
-        return await this.checkArchive(input, { paseo, signal: controller.signal });
+        return await this.checkArchive(input, context);
       }
       if (Object.hasOwn(beforeSchemas, name)) {
         const hookName = name as keyof PluginHookRequests;
         if (hookName === "agent.open.before") {
-          return await this.openSession(input, { paseo, signal: controller.signal });
+          return await this.openSession(input, context);
         }
         let request = validateBeforeRequest(hookName, input);
         for (const handler of this.handlers.get(name) ?? []) {
           controller.signal.throwIfAborted();
-          const result = await handler(
-            { request: structuredClone(request) },
-            { paseo, signal: controller.signal },
-          );
+          const result = await handler({ request: structuredClone(request) }, context);
           if (result !== undefined) request = await validateBeforeResult(hookName, request, result);
         }
         return request;
@@ -598,7 +636,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
       for (const handler of this.handlers.get(name) ?? []) {
         controller.signal.throwIfAborted();
         try {
-          await handler(structuredClone(input), { paseo, signal: controller.signal });
+          await handler(structuredClone(input), context);
         } catch (error) {
           if (
             Object.hasOwn(pluginHookRegistry, name) &&

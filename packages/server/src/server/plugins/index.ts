@@ -1,5 +1,7 @@
 import type { PluginSessionsRuntime } from "./agent-tools.js";
-import type { PluginLifecycle } from "./lifecycle/index.js";
+import type { PluginHookCaller, PluginLifecycle } from "./lifecycle/index.js";
+import type { AccessService } from "../access/index.js";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
@@ -62,7 +64,15 @@ interface PluginRuntimePort {
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
   restoreWorktree?: PluginWorktreeManagerRuntime["restoreWorktree"];
   catalog: PluginRuntime["catalog"];
-  invoke(pluginId: string, method: string, input: unknown): Promise<unknown>;
+  bindAccessService?: PluginRuntime["bindAccessService"];
+  getPluginRpcPermissions?: PluginRuntime["getPluginRpcPermissions"];
+  getPluginSubscriptionPermissions?: PluginRuntime["getPluginSubscriptionPermissions"];
+  invoke(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginHookCaller,
+  ): Promise<unknown>;
   startSubscription: PluginRuntime["startSubscription"];
   getLogs(pluginId: string): PluginLogEntry[];
   clearLogs(pluginId: string): void;
@@ -203,13 +213,14 @@ export class PluginService {
     return this.runtime.hasHook?.(name) ?? false;
   }
 
-  readonly emit: PluginLifecycle["emit"] = (name, event) => {
-    this.runtime.emit?.(name, event);
+  readonly emit: PluginLifecycle["emit"] = (name, event, caller) => {
+    this.runtime.emit?.(name, event, caller);
   };
 
-  readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
+  readonly openSession: PluginSessionsRuntime["openSession"] = async (request, caller) => {
     await this.waitForRequiredPluginsReady();
-    if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
+    if (this.runtime.sessionAttachments)
+      return this.runtime.sessionAttachments.open(request, caller);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
 
@@ -248,18 +259,18 @@ export class PluginService {
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
 
-  readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
-    await this.runtime.wait?.(name, payload);
+  readonly wait: PluginLifecycle["wait"] = async (name, payload, caller) => {
+    await this.runtime.wait?.(name, payload, caller);
   };
 
   async drainEvents(): Promise<void> {
     await this.runtime.drainEvents?.();
   }
 
-  readonly before: PluginLifecycle["before"] = async (name, request) => {
+  readonly before: PluginLifecycle["before"] = async (name, request, caller) => {
     await this.waitForRequiredPluginsReady();
     if (this.runtime.before) {
-      return this.runtime.before(name, request);
+      return this.runtime.before(name, request, caller);
     }
     return request;
   };
@@ -815,12 +826,40 @@ export class PluginService {
     });
   }
 
-  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
-    return this.runtime.invoke(pluginId, method, input);
+  bindAccessService(accessService: AccessService | null): void {
+    this.runtime.bindAccessService?.(accessService);
   }
 
-  subscribePluginRpc(pluginId: string, method: string, input: unknown): PluginRuntimeSubscription {
-    return this.runtime.startSubscription(pluginId, method, input);
+  getPluginRpcPermissions(
+    pluginId: string,
+    method: string,
+  ): readonly DaemonPermission[] | undefined {
+    return this.runtime.getPluginRpcPermissions?.(pluginId, method);
+  }
+
+  getPluginSubscriptionPermissions(
+    pluginId: string,
+    method: string,
+  ): readonly DaemonPermission[] | undefined {
+    return this.runtime.getPluginSubscriptionPermissions?.(pluginId, method);
+  }
+
+  invokePluginRpc(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginHookCaller,
+  ): Promise<unknown> {
+    return this.runtime.invoke(pluginId, method, input, caller);
+  }
+
+  subscribePluginRpc(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginHookCaller,
+  ): PluginRuntimeSubscription {
+    return this.runtime.startSubscription(pluginId, method, input, caller);
   }
 
   async stopAllPlugins(): Promise<void> {

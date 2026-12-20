@@ -2,7 +2,13 @@ import type { PluginSubscriptionContract } from "@getpaseo/plugin";
 import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
-import type { PluginProcessMessage, PluginProcessRequest } from "./plugin-process-protocol.js";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import {
+  resolveContractPermissions,
+  resolveWorkerCallIdentity,
+  type PluginProcessMessage,
+  type PluginProcessRequest,
+} from "./plugin-process-protocol.js";
 
 export type PluginSubscriptionHandler = (
   input: unknown,
@@ -31,7 +37,11 @@ type SubscribeRequest = Extract<PluginProcessRequest, { type: "subscribe" }>;
 export class PluginSubscriptionHandlers {
   private readonly registered = new Map<
     string,
-    { contract: PluginSubscriptionContract; handler: PluginSubscriptionHandler }
+    {
+      contract: PluginSubscriptionContract;
+      handler: PluginSubscriptionHandler;
+      permissions: readonly DaemonPermission[];
+    }
   >();
   private readonly active = new Map<string, ActiveSubscription>();
   private readonly pendingSetups = new Set<Promise<void>>();
@@ -47,11 +57,20 @@ export class PluginSubscriptionHandlers {
   }
 
   register(contract: PluginSubscriptionContract, handler: PluginSubscriptionHandler): void {
-    this.registered.set(contract.name, { contract, handler });
+    const permissions = resolveContractPermissions(contract.name, contract.permissions);
+    this.registered.set(contract.name, { contract, handler, permissions });
   }
 
   catalog(): string[] {
     return [...this.registered.keys()].sort();
+  }
+
+  permissionCatalog(): Record<string, readonly DaemonPermission[]> {
+    const permissions: Record<string, readonly DaemonPermission[]> = {};
+    for (const [name, entry] of this.registered) {
+      permissions[name] = entry.permissions;
+    }
+    return permissions;
   }
 
   start(message: SubscribeRequest, paseo: PaseoApi): void {
@@ -92,9 +111,16 @@ export class PluginSubscriptionHandlers {
     };
     const active: ActiveSubscription = { controller };
     this.active.set(subscriptionId, active);
+    const identity = resolveWorkerCallIdentity(message);
     let result: unknown;
     try {
-      result = registered.handler(parsed.data, { paseo, push, signal });
+      result = registered.handler(parsed.data, {
+        paseo,
+        push,
+        signal,
+        account: identity.account,
+        origin: identity.origin,
+      });
     } catch (error) {
       this.active.delete(subscriptionId);
       controller.abort();

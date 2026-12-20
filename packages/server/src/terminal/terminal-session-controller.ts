@@ -18,6 +18,7 @@ import type {
   UnsubscribeTerminalsRequest,
 } from "../server/messages.js";
 import { killTerminalsForWorkspace as killWorkspaceTerminals } from "../server/workspace-archive-service.js";
+import type { PluginHookCaller } from "../server/plugins/lifecycle/index.js";
 import {
   TerminalStreamOpcode,
   decodeTerminalResizePayload,
@@ -102,6 +103,7 @@ export interface TerminalSessionControllerOptions {
   // Bytes queued on the client transport but not yet sent, or null when the
   // transport exposes no backpressure signal (e.g. the multiplexed relay socket).
   getClientBufferedAmount?: (source: object) => number | null;
+  getPluginHookCaller?: () => PluginHookCaller;
 }
 
 interface TerminalWorkspaceRef {
@@ -148,6 +150,7 @@ export class TerminalSessionController {
   private readonly listTerminalWorkspaceRefs: () => Promise<readonly TerminalWorkspaceRef[]>;
   private readonly listTerminalWorkspaceRoots: () => Promise<readonly string[]>;
   private readonly getClientBufferedAmount: (source: object) => number | null;
+  private readonly getPluginHookCaller?: () => PluginHookCaller;
 
   private readonly subscribedDirectories = new Map<string, TerminalDirectorySubscription>();
   private unsubscribeTerminalsChanged: (() => void) | null = null;
@@ -165,6 +168,7 @@ export class TerminalSessionController {
       options.listTerminalWorkspaceRoots ??
       (async () => (await this.listTerminalWorkspaceRefs()).map((workspace) => workspace.cwd));
     this.getClientBufferedAmount = options.getClientBufferedAmount ?? (() => 0);
+    this.getPluginHookCaller = options.getPluginHookCaller;
   }
 
   start(): void {
@@ -608,6 +612,10 @@ export class TerminalSessionController {
       }
 
       const session = await this.terminalManager.createTerminal({
+        origin: {
+          source: "client",
+          ...(this.getPluginHookCaller ? { caller: this.getPluginHookCaller() } : {}),
+        },
         cwd: msg.cwd,
         workspaceId,
         name: msg.name,

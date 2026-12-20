@@ -984,7 +984,23 @@ async function assemblePaseoDaemon({
     daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
     passwordStore,
     logger: logger.child({ module: "access" }),
+    onAudit: (event) =>
+      pluginRuntime.emit(
+        event.hook,
+        event.payload,
+        event.caller
+          ? {
+              accountId:
+                event.caller.accountId ?? (event.caller.transport === "hub" ? "hub" : "system"),
+              origin: {
+                ...(event.caller.sessionId ? { sessionId: event.caller.sessionId } : {}),
+                ...(event.caller.transport ? { transport: event.caller.transport } : {}),
+              },
+            }
+          : undefined,
+      ),
   });
+  pluginRuntime.bindAccessService(accessService);
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),
@@ -1131,9 +1147,13 @@ async function assemblePaseoDaemon({
       if (!hasActiveWorkspace) workspaceRuntimeStore.remove(cwd);
     }
     if (mutation.kind === "archive" && mutation.workspace) {
-      pluginRuntime.emit("workspace.archive.after", {
-        workspace: describeHookWorkspace(mutation.workspace),
-      });
+      pluginRuntime.emit(
+        "workspace.archive.after",
+        {
+          workspace: describeHookWorkspace(mutation.workspace),
+        },
+        mutation.caller,
+      );
     }
   });
   const workspaceProvisioning = createWorkspaceProvisioningService({
@@ -1270,6 +1290,7 @@ async function assemblePaseoDaemon({
         prompt,
         agentManager,
         agentStorage,
+        caller: { accountId: "system" },
         logger,
         unarchive: false,
         resumesTurn: true,
@@ -1345,7 +1366,11 @@ async function assemblePaseoDaemon({
   const ensureWorkspaceForCreateExternal = async (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { background?: boolean; callerWorkspaceId?: string },
+    context?: {
+      background?: boolean;
+      callerWorkspaceId?: string;
+      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+    },
   ): Promise<string> => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       cwd,
@@ -1388,7 +1413,11 @@ async function assemblePaseoDaemon({
   const ensureWorkspaceForCreateAndBroadcastExternal = async (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { background?: boolean; callerWorkspaceId?: string },
+    context?: {
+      background?: boolean;
+      callerWorkspaceId?: string;
+      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+    },
   ): Promise<string> => {
     const workspaceId = await ensureWorkspaceForCreateExternal(cwd, firstAgentContext, context);
     await emitWorkspaceUpdatesExternal([workspaceId]);
@@ -1444,7 +1473,11 @@ async function assemblePaseoDaemon({
     listActiveWorkspaces: listActiveWorkspacesExternal,
     getWorkspace: (workspaceIdToGet) => workspaceRegistry.get(workspaceIdToGet),
     archiveWorkspaceRecord: (workspaceIdToArchive, archivedAt) =>
-      archiveWorkspaceRecordExternal(workspaceIdToArchive, undefined, archivedAt),
+      archiveWorkspaceRecordExternal(
+        workspaceIdToArchive,
+        overrides.caller ? { caller: overrides.caller } : undefined,
+        archivedAt,
+      ),
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     markWorkspaceArchiving,
     clearWorkspaceArchiving,
@@ -1487,11 +1520,17 @@ async function assemblePaseoDaemon({
     listActiveWorkspaces: listActiveWorkspacesExternal,
     getAutoArchivedChangeRequestUrl: async (workspaceId) =>
       (await workspaceRegistry.get(workspaceId))?.autoArchivedChangeRequestUrl ?? null,
-    archiveWorkspaceRecord: archiveWorkspaceRecordExternal,
+    archiveWorkspaceRecord: (workspaceId, context, archivedAt) =>
+      archiveWorkspaceRecordExternal(
+        workspaceId,
+        { caller: { accountId: "system" }, ...context },
+        archivedAt,
+      ),
     markWorkspaceArchiving,
     clearWorkspaceArchiving,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
-    createWorkspaceArchive: createDaemonWorkspaceArchive,
+    createWorkspaceArchive: (autoOverrides) =>
+      createDaemonWorkspaceArchive({ caller: { accountId: "system" }, ...autoOverrides }),
   });
 
   const createPaseoWorktreeForTools = async (
@@ -1557,9 +1596,14 @@ async function assemblePaseoDaemon({
   const archiveWorkspaceByIdExternal = async (
     workspaceId: string,
     requestId: string,
-    options?: { actorAgentId?: string },
+    options?: {
+      actorAgentId?: string;
+      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+    },
   ) => {
-    const result = await createDaemonWorkspaceArchive().archive({
+    const result = await createDaemonWorkspaceArchive(
+      options?.caller ? { caller: options.caller } : undefined,
+    ).archive({
       scope: { kind: "workspace", workspaceId },
       ...(options?.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
       requestId,
@@ -1598,6 +1642,8 @@ async function assemblePaseoDaemon({
         { transport: "hub", hubDaemonId: options.daemonId },
         {
           principalId: options.principalId,
+          accountId: "hub",
+          accountLabel: "Paseo Hub",
           permissions: options.permissions,
           authMethod: "hub",
           hubExecutionAgents: options.agents,
@@ -1633,12 +1679,16 @@ async function assemblePaseoDaemon({
   const createScheduleLocalWorkspaceExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
   }) => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       input.cwd,
       resolveFirstAgentPromptTitle(input.firstAgentContext),
       undefined,
-      { inheritWorktreeProject: true },
+      {
+        inheritWorktreeProject: true,
+        ...(input.caller ? { caller: input.caller } : {}),
+      },
     );
     workspaceAutoName.scheduleForDirectory({
       workspaceId: workspace.workspaceId,
@@ -1651,16 +1701,23 @@ async function assemblePaseoDaemon({
   const createSchedulePaseoWorktreeExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
   }) => {
     const result = await createPaseoWorktreeForTools({
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
+      ...(input.caller ? { caller: input.caller } : {}),
     });
     await emitWorkspaceUpdatesExternal([result.workspace.workspaceId]);
     return result;
   };
-  const archiveScheduleWorkspaceExternal = async (workspaceId: string) => {
-    const result = await createDaemonWorkspaceArchive().archive({
+  const archiveScheduleWorkspaceExternal = async (
+    workspaceId: string,
+    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+  ) => {
+    const result = await createDaemonWorkspaceArchive({
+      caller: caller ?? { accountId: "schedule" },
+    }).archive({
       scope: { kind: "workspace", workspaceId },
       requestId: "schedule-run-finish",
     });

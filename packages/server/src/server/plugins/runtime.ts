@@ -24,6 +24,8 @@ import {
   type ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
 import type {
+  PluginAccount,
+  PluginCallOrigin,
   PluginHookEvents,
   PluginHookAgent,
   PluginHookWorkspace,
@@ -40,7 +42,11 @@ import {
   validateArchiveCheckResult,
   validateBeforeRequest,
   validateBeforeResult,
+  type PluginHookCaller,
 } from "./lifecycle/index.js";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
+import { resolvePresetServiceAccount, type AccessService } from "../access/index.js";
 import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +75,8 @@ import type {
 import {
   PluginProcessMessageSchema,
   TunnelProviderStatusSchema,
+  resolveContractPermissions,
+  resolveWorkerCallIdentity,
 } from "./plugin-process-protocol.js";
 import {
   BufferedPluginSubscription,
@@ -86,6 +94,17 @@ import {
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
+
+function buildPermissionMap(
+  names: readonly string[],
+  raw?: Record<string, readonly DaemonPermission[]>,
+): ReadonlyMap<string, readonly DaemonPermission[]> {
+  const map = new Map<string, readonly DaemonPermission[]>();
+  for (const name of names) {
+    map.set(name, resolveContractPermissions(name, raw?.[name]));
+  }
+  return map;
+}
 
 const worktreeCreateResultSchema = z
   .object({ type: z.literal("created"), path: z.string().min(1) })
@@ -165,7 +184,9 @@ interface LoadedPlugin {
   /** Lets a client that already holds this bundle skip downloading it again. */
   clientBundleHash: string;
   methods: ReadonlySet<string>;
+  methodPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   subscriptionMethods: ReadonlySet<string>;
+  subscriptionPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
@@ -417,6 +438,7 @@ export class PluginRuntime {
   private readonly logger: pino.Logger;
   private readonly spawnChild: () => PluginChild;
   private sessionHost: PluginPaseoSessionHost | null;
+  private accessService: AccessService | null = null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
@@ -846,16 +868,76 @@ export class PluginRuntime {
     this.logTails.delete(pluginId);
   }
 
-  async invoke(pluginId: string, method: string, input: unknown): Promise<unknown> {
+  bindAccessService(accessService: AccessService | null): void {
+    this.accessService = accessService;
+  }
+
+  getPluginRpcPermissions(
+    pluginId: string,
+    method: string,
+  ): readonly DaemonPermission[] | undefined {
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded?.methods.has(method)) return undefined;
+    return loaded.methodPermissions.get(method) ?? resolveContractPermissions(method);
+  }
+
+  getPluginSubscriptionPermissions(
+    pluginId: string,
+    method: string,
+  ): readonly DaemonPermission[] | undefined {
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded?.subscriptionMethods.has(method)) return undefined;
+    return loaded.subscriptionPermissions.get(method) ?? resolveContractPermissions(method);
+  }
+
+  private resolveCallerContext(caller?: PluginHookCaller): {
+    account: PluginAccount;
+    origin: PluginCallOrigin;
+  } {
+    const accountId = caller?.accountId ?? "system";
+    let account: PluginAccount;
+    if (this.accessService) {
+      account = this.accessService.getPluginAccount(accountId, caller?.permissions);
+    } else {
+      account =
+        resolvePresetServiceAccount(accountId, caller?.permissions) ??
+        Object.freeze({
+          id: accountId,
+          service: false,
+          label: accountId,
+          permissions: Object.freeze([...(caller?.permissions ?? OWNER_PERMISSIONS)]),
+          metadata: Object.freeze({}),
+        });
+    }
+    return resolveWorkerCallIdentity({ account, origin: caller?.origin });
+  }
+
+  async invoke(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginHookCaller,
+  ): Promise<unknown> {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
     if (!loaded.methods.has(method))
       throw new Error(`Plugin ${pluginId} does not contribute RPC ${method}`);
-    return this.request(loaded, { type: "invoke", requestId: randomUUID(), method, input });
+    return this.request(loaded, {
+      type: "invoke",
+      requestId: randomUUID(),
+      method,
+      input,
+      ...this.resolveCallerContext(caller),
+    });
   }
 
   /** Starts one subscriber's handler in the plugin process. */
-  startSubscription(pluginId: string, method: string, input: unknown): PluginRuntimeSubscription {
+  startSubscription(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller?: PluginHookCaller,
+  ): PluginRuntimeSubscription {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
     if (!loaded.subscriptionMethods.has(method))
@@ -869,6 +951,7 @@ export class PluginRuntime {
       subscriptionId,
       method,
       input,
+      ...this.resolveCallerContext(caller),
     }).then(
       () => undefined,
       (error: unknown) => {
@@ -893,7 +976,13 @@ export class PluginRuntime {
     return false;
   }
 
-  emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void {
+  emit<Name extends keyof PluginHookEvents>(
+    name: Name,
+    event: PluginHookEvents[Name],
+    caller?: PluginHookCaller,
+  ): void {
+    if (!this.hasHook(name)) return;
+    const identity = this.resolveCallerContext(caller);
     for (const loaded of this.plugins.values()) {
       if (!loaded.hooks.includes(name)) {
         continue;
@@ -903,6 +992,7 @@ export class PluginRuntime {
         requestId: randomUUID(),
         name,
         input: wireEvent(name, event),
+        ...identity,
       })
         .then(() => undefined)
         .catch((error) => {
@@ -924,14 +1014,22 @@ export class PluginRuntime {
   async wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
+    caller?: PluginHookCaller,
   ): Promise<void> {
     const plugins = [...this.plugins.values()].sort((left, right) =>
       left.id.localeCompare(right.id),
     );
+    const identity = this.resolveCallerContext(caller);
     for (const loaded of plugins) {
       if (!loaded.hooks.includes(name)) continue;
       try {
-        await this.request(loaded, { type: "hook", requestId: randomUUID(), name, input: payload });
+        await this.request(loaded, {
+          type: "hook",
+          requestId: randomUUID(),
+          name,
+          input: payload,
+          ...identity,
+        });
       } catch (error) {
         throw new Error(`Plugin ${loaded.id} ${name} failed: ${describeError(error)}`, {
           cause: error,
@@ -943,11 +1041,13 @@ export class PluginRuntime {
   async before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     input: PluginWireBeforeRequests[Name],
+    caller?: PluginHookCaller,
   ): Promise<PluginWireBeforeRequests[Name]> {
     let request = validateBeforeRequest(name, input);
     const plugins = [...this.plugins.values()].sort((left, right) => {
       return left.id.localeCompare(right.id);
     });
+    const identity = this.resolveCallerContext(caller);
     for (const loaded of plugins) {
       if (!loaded.hooks.includes(name)) {
         continue;
@@ -958,6 +1058,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name,
           input: request,
+          ...identity,
         });
         request = await validateBeforeResult(name, request, output);
         if (name === "worktree.create.before") {
@@ -984,13 +1085,15 @@ export class PluginRuntime {
    */
   async checkWorkspaceArchive(
     workspace: PluginHookWorkspace,
-    options: { signal: AbortSignal },
+    options: { signal: AbortSignal; caller?: PluginHookCaller },
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.hooks.includes("workspace.archive.before"))
       .sort((left, right) => left.id.localeCompare(right.id));
     const results = await Promise.all(
-      plugins.map((loaded) => this.checkPluginWorkspaceArchive(loaded, workspace, options.signal)),
+      plugins.map((loaded) =>
+        this.checkPluginWorkspaceArchive(loaded, workspace, options.signal, options.caller),
+      ),
     );
     return results.flat();
   }
@@ -999,6 +1102,7 @@ export class PluginRuntime {
     loaded: LoadedPlugin,
     workspace: PluginHookWorkspace,
     signal: AbortSignal,
+    caller?: PluginHookCaller,
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugin = { id: loaded.id, name: loaded.name };
     try {
@@ -1009,6 +1113,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name: "workspace.archive.before",
           input: { workspace },
+          ...this.resolveCallerContext(caller),
         },
         { signal },
       );
@@ -1165,12 +1270,13 @@ export class PluginRuntime {
       .map((loaded) => ({
         id: loaded.id,
         instanceId: loaded.instanceId,
-        open: async (input) => {
+        open: async (input, caller) => {
           const output = await this.request(loaded, {
             type: "hook",
             requestId: randomUUID(),
             name: "agent.open.before",
             input,
+            ...this.resolveCallerContext(caller),
           });
           return validateBeforeResult("agent.open.before", input, output);
         },
@@ -1324,7 +1430,9 @@ export class PluginRuntime {
         clientBundleHash: hashClientBundle(clientBundle),
         requirements: manifest.requirements,
         methods: new Set(),
+        methodPermissions: new Map(),
         subscriptionMethods: new Set(),
+        subscriptionPermissions: new Map(),
         subscriptions: new Map(),
         hooks: [],
         worktreeManager: null,
@@ -1469,7 +1577,12 @@ export class PluginRuntime {
       clientBundleHash: hashClientBundle(clientBundle),
       requirements,
       methods: new Set(ready.methods),
+      methodPermissions: buildPermissionMap(ready.methods, ready.methodPermissions),
       subscriptionMethods: new Set(ready.subscriptions ?? []),
+      subscriptionPermissions: buildPermissionMap(
+        ready.subscriptions ?? [],
+        ready.subscriptionPermissions,
+      ),
       subscriptions: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,

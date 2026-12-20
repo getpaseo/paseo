@@ -7,13 +7,14 @@ import type {
   SessionOpenAgentFacts,
   SessionOpenWireRequest,
 } from "./agent-tools.js";
+import type { PluginHookCaller } from "./lifecycle/index.js";
 
 /** A running plugin that declares `agent.open.before`. */
 export interface SessionOpenPlugin {
   id: string;
   instanceId: string;
   /** Runs this plugin's `agent.open.before` callback and returns its validated result. */
-  open(input: SessionOpenWireRequest): Promise<SessionOpenWireRequest>;
+  open(input: SessionOpenWireRequest, caller?: PluginHookCaller): Promise<SessionOpenWireRequest>;
   /** Drops the agent's tool definitions inside this plugin's process. */
   detach(agentId: string): void;
 }
@@ -40,6 +41,7 @@ interface Contribution {
 
 interface Attachment {
   base: SessionOpenWireRequest;
+  baseCaller?: PluginHookCaller;
   /** What each plugin contributed to the provider launch the session is running. */
   launched: readonly Contribution[];
   /** What each plugin contributes now, after the refreshes since that launch. */
@@ -68,7 +70,10 @@ export class SessionAttachments {
     private readonly logger: pino.Logger,
   ) {}
 
-  async open(request: SessionOpenWireRequest): Promise<PluginSessionOpenResult> {
+  async open(
+    request: SessionOpenWireRequest,
+    caller?: PluginHookCaller,
+  ): Promise<PluginSessionOpenResult> {
     return this.serialize(request.agentId, async () => {
       // Each plugin attaches its tools again below, and a plugin that left the chain keeps none. Until the launch
       // takes over, the running session's record stays, and its plugins attach again on its next refresh if the
@@ -83,7 +88,7 @@ export class SessionAttachments {
       for (const plugin of this.plugins.sessionOpenPlugins()) {
         const input: SessionOpenWireRequest = { ...current, tools: [], mcpServers: {} };
         try {
-          const output = await plugin.open(input);
+          const output = await plugin.open(input, caller);
           const tools = stampTools(plugin, output.tools);
           assertNoToolCollision(contributions, plugin.id, tools);
           contributions.push({
@@ -113,6 +118,7 @@ export class SessionAttachments {
       if (request.purpose === "interactive") {
         this.pending.set(request.agentId, {
           base,
+          baseCaller: caller,
           launched: contributions,
           contributions: [...contributions],
           stale: false,
@@ -212,12 +218,16 @@ export class SessionAttachments {
         continue;
       }
       facts ??= await options.agentFacts();
-      const contribution = await this.replay(plugin, {
-        ...previous,
-        ...facts,
-        tools: [],
-        mcpServers: {},
-      });
+      const contribution = await this.replay(
+        plugin,
+        {
+          ...previous,
+          ...facts,
+          tools: [],
+          mcpServers: {},
+        },
+        attachment.baseCaller,
+      );
       contributions.push(contribution);
       replayed.push({ contribution, plugin });
       previous = contribution.output;
@@ -245,6 +255,7 @@ export class SessionAttachments {
   private async replay(
     plugin: SessionOpenPlugin,
     input: SessionOpenWireRequest,
+    caller?: PluginHookCaller,
   ): Promise<Contribution> {
     const contribution = (output: SessionOpenWireRequest, failed: boolean): Contribution => ({
       pluginId: plugin.id,
@@ -256,7 +267,7 @@ export class SessionAttachments {
       failed,
     });
     try {
-      return contribution(await plugin.open({ ...input, reason: "refresh" }), false);
+      return contribution(await plugin.open({ ...input, reason: "refresh" }, caller), false);
     } catch (error) {
       // Recorded under the new instance with no tools, so later requests do not wait on it again. The reopen
       // reruns the callback and reports its error.

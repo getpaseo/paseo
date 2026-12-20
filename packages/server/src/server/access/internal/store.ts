@@ -68,6 +68,7 @@ export type AccountPatch = Omit<AccessAccountUpdateRequest, "type" | "requestId"
 
 export interface ResolvedAccountRecord extends AccessAccountSummary {
   permissions: DaemonPermission[];
+  metadata: Record<string, JsonValue>;
   createdAt: string;
   revokedAt: string | null;
 }
@@ -80,8 +81,11 @@ export interface ResolvedDeviceCredential {
 export type InviteRedemptionResult =
   | {
       kind: "redeemed";
+      invitationId: string;
+      createdAccount: boolean;
       account: ResolvedAccountRecord;
       credential: AccessCredentialSummary;
+      credentialCreated: boolean;
     }
   | {
       kind: "rejected";
@@ -133,6 +137,7 @@ function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
   return {
     ...toAccountSummary(row),
     permissions: resolveAccountPermissions(row),
+    metadata: parseMetadataJson(row.metadata_json),
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
   };
@@ -309,6 +314,7 @@ export class AccessStore {
   }): {
     policy: AccessPolicy;
     enrolledCredential: AccessCredentialSummary | null;
+    enrolledCredentialCreated: boolean;
   } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -334,6 +340,7 @@ export class AccessStore {
       );
 
       let enrolledCredential: AccessCredentialSummary | null = null;
+      let enrolledCredentialCreated = false;
       if (input.enrollCallerDevice) {
         const account = sql.get<AccountRow>(
           `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
@@ -342,7 +349,7 @@ export class AccessStore {
         if (!account) {
           throw new AccessError("account_revoked", "Account is revoked or missing");
         }
-        enrolledCredential = this.upsertDeviceCredentialInTx(sql, {
+        const enrolled = this.upsertDeviceCredentialInTx(sql, {
           accountId: account.id,
           alg: input.enrollCallerDevice.alg,
           publicKeyB64: input.enrollCallerDevice.publicKeyB64,
@@ -351,6 +358,8 @@ export class AccessStore {
           nowIso,
           allowReassignAccount: false,
         });
+        enrolledCredential = enrolled.credential;
+        enrolledCredentialCreated = enrolled.created;
       }
 
       return {
@@ -360,6 +369,7 @@ export class AccessStore {
           updatedAt: nowIso,
         },
         enrolledCredential,
+        enrolledCredentialCreated,
       };
     });
   }
@@ -579,6 +589,7 @@ export class AccessStore {
 
   createInvitation(input: {
     createdByAccountId: string;
+    createdByPresetService?: { label: string; permissions: readonly DaemonPermission[] };
     targetKind: AccessInvitationTargetKind;
     targetAccountId?: string;
     targetLabel?: string;
@@ -593,6 +604,16 @@ export class AccessStore {
     const tokenHash = sha256Hex(token);
 
     return this.database.write((sql) => {
+      if (input.createdByPresetService) {
+        sql.run(
+          "INSERT OR IGNORE INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at) " +
+            "VALUES (?, 1, ?, NULL, ?, '{}', ?, NULL)",
+          input.createdByAccountId,
+          input.createdByPresetService.label,
+          JSON.stringify([...new Set(input.createdByPresetService.permissions)]),
+          nowIso,
+        );
+      }
       let targetAccountId: string | null = null;
       let targetLabel: string | null = null;
       let targetPermissionsJson: string | null = null;
@@ -677,7 +698,7 @@ export class AccessStore {
   revokeInvitation(
     invitationId: string,
     authorizeExistingAccountTarget: (accountId: string) => void,
-  ): boolean {
+  ): { revoked: boolean; targetAccountId: string | null } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const row = sql.get<{
@@ -688,7 +709,7 @@ export class AccessStore {
         invitationId,
       );
       if (!row) {
-        return false;
+        return { revoked: false, targetAccountId: null };
       }
       if (row.target_kind === "existing_account") {
         if (!row.target_account_id) {
@@ -701,7 +722,7 @@ export class AccessStore {
         nowIso,
         invitationId,
       );
-      return result.changes > 0;
+      return { revoked: result.changes > 0, targetAccountId: row.target_account_id };
     });
   }
 
@@ -831,14 +852,18 @@ export class AccessStore {
     publicKeyB64: string;
     label: string;
     clientType: string;
-  }): { account: ResolvedAccountRecord; credential: AccessCredentialSummary } {
+  }): {
+    account: ResolvedAccountRecord;
+    credential: AccessCredentialSummary;
+    credentialCreated: boolean;
+  } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const ownerRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = 'owner'`);
       if (!ownerRow || ownerRow.revoked_at !== null) {
         throw new AccessError("account_revoked", "Owner account is unavailable");
       }
-      const credential = this.upsertDeviceCredentialInTx(sql, {
+      const { credential, created } = this.upsertDeviceCredentialInTx(sql, {
         accountId: "owner",
         alg: input.alg,
         publicKeyB64: input.publicKeyB64,
@@ -850,6 +875,7 @@ export class AccessStore {
       return {
         account: toResolvedAccount(ownerRow),
         credential,
+        credentialCreated: created,
       };
     });
   }
@@ -897,6 +923,7 @@ export class AccessStore {
         );
 
         let accountRow: AccountRow | undefined;
+        let createdAccount = false;
         if (invitation.target_kind === "existing_account") {
           if (!invitation.target_account_id) {
             throw new InviteRollbackError("invalid_invite", "Invitation target account is missing");
@@ -926,9 +953,10 @@ export class AccessStore {
             metadata: {},
             nowIso,
           });
+          createdAccount = true;
         }
 
-        const credential = this.upsertDeviceCredentialInTx(sql, {
+        const enrolled = this.upsertDeviceCredentialInTx(sql, {
           accountId: accountRow.id,
           alg: input.alg,
           publicKeyB64: input.publicKeyB64,
@@ -940,8 +968,11 @@ export class AccessStore {
 
         return {
           kind: "redeemed",
+          invitationId: invitation.id,
+          createdAccount,
           account: toResolvedAccount(accountRow),
-          credential,
+          credential: enrolled.credential,
+          credentialCreated: enrolled.created,
         };
       });
     } catch (error) {
@@ -980,7 +1011,7 @@ export class AccessStore {
       nowIso: string;
       allowReassignAccount: boolean;
     },
-  ): AccessCredentialSummary {
+  ): { credential: AccessCredentialSummary; created: boolean } {
     const existing = sql.get<CredentialRow>(
       "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
         "FROM device_credentials WHERE public_key_b64 = ?",
@@ -997,10 +1028,13 @@ export class AccessStore {
           existing.id,
         );
         return {
-          ...toCredentialSummary(existing),
-          label: input.label,
-          clientType: input.clientType,
-          lastUsedAt: input.nowIso,
+          credential: {
+            ...toCredentialSummary(existing),
+            label: input.label,
+            clientType: input.clientType,
+            lastUsedAt: input.nowIso,
+          },
+          created: false,
         };
       }
       if (
@@ -1032,15 +1066,18 @@ export class AccessStore {
     );
 
     return {
-      id,
-      accountId: input.accountId,
-      alg: input.alg,
-      publicKeyB64: input.publicKeyB64,
-      label: input.label,
-      clientType: input.clientType,
-      createdAt: input.nowIso,
-      lastUsedAt: input.nowIso,
-      revokedAt: null,
+      credential: {
+        id,
+        accountId: input.accountId,
+        alg: input.alg,
+        publicKeyB64: input.publicKeyB64,
+        label: input.label,
+        clientType: input.clientType,
+        createdAt: input.nowIso,
+        lastUsedAt: input.nowIso,
+        revokedAt: null,
+      },
+      created: true,
     };
   }
 }

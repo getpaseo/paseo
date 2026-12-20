@@ -18,6 +18,7 @@ import {
 } from "../database/index.js";
 import {
   AccessService,
+  type AccessAuditEvent,
   type AccessChangeEvent,
   accessSchema,
   buildDeviceAuthTranscript,
@@ -1678,7 +1679,6 @@ describe("AccessService", () => {
             "sub-1",
           );
         });
-
         const insertDuplicateExternal = () =>
           v3Db.write((sql) => {
             sql.run(
@@ -1854,5 +1854,81 @@ describe("AccessService", () => {
     expect(reactivated.account.id).toBe(created.account.id);
     expect(reactivated.account.label).toBe("Ada Back");
     expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
+  });
+
+  test("resolves plugin account metadata, preset service accounts, and emits access.*.after audit hooks", async () => {
+    const dir = await createTempDir("paseo-access-audit-");
+    try {
+      const database = openDaemonDatabase({
+        path: path.join(dir, "state.db"),
+        modules: [accessSchema],
+        logger: pino({ level: "silent" }),
+      });
+      const audits: AccessAuditEvent[] = [];
+      const passwordStore = new DaemonPasswordStore({
+        initialHash: await hashDaemonPasswordAsync("secret"),
+      });
+      const service = new AccessService({
+        database,
+        paseoHome: dir,
+        serverId: "srv_audit",
+        daemonPublicKeyB64: Buffer.from(ed25519.getPublicKey(Buffer.alloc(32, 7))).toString(
+          "base64",
+        ),
+        passwordStore,
+        logger: pino({ level: "silent" }),
+        onAudit: (event) => audits.push(event),
+      });
+
+      const created = service.upsertExternalAccount(LOCAL_OWNER, {
+        provider: "github",
+        subject: "42",
+        label: "Ada",
+        permissions: ["workspace.read"],
+        metadata: { team: "core" },
+      });
+      expect(service.getPluginAccount(created.account.id).metadata).toEqual({ team: "core" });
+
+      service.upsertExternalAccount(LOCAL_OWNER, {
+        provider: "github",
+        subject: "42",
+        label: "Ada Lovelace",
+        permissions: ["workspace.read"],
+        metadata: { team: "platform" },
+      });
+      await service.revokeAccount(LOCAL_OWNER, created.account.id);
+      service.upsertExternalAccount(LOCAL_OWNER, {
+        provider: "github",
+        subject: "42",
+        label: "Ada Back",
+        permissions: ["workspace.read"],
+        allowReactivate: true,
+      });
+
+      const pluginStatus = service.getStatus("plugin:scim", OWNER_PERMISSIONS);
+      expect(pluginStatus.currentAccount.id).toBe("plugin:scim");
+      expect(pluginStatus.currentAccount.service).toBe(true);
+      const invite = service.createInvitation(
+        { accountId: "plugin:scim", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
+        {
+          targetKind: "new_account",
+          targetLabel: "Provisioned",
+          targetPermissions: ["workspace.read"],
+          expiresInMs: 60_000,
+        },
+      );
+      expect(invite.invitation.targetLabel).toBe("Provisioned");
+      expect(audits.map((entry) => entry.hook)).toEqual([
+        "access.account.change.after",
+        "access.account.change.after",
+        "access.account.change.after",
+        "access.account.change.after",
+        "access.invitation.change.after",
+      ]);
+
+      database.close();
+    } finally {
+      await removeTempDir(dir);
+    }
   });
 });

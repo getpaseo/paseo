@@ -1,4 +1,5 @@
 import { randomBytes as nodeCryptoRandomBytes } from "node:crypto";
+import type { PluginAccount, PluginHookEvents } from "@getpaseo/plugin/server";
 import type { Logger } from "pino";
 import type {
   AccessAccountEntry,
@@ -109,7 +110,60 @@ interface AccountRevocation {
 }
 
 /** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
-export type AccessTransport = "local_ipc" | "direct" | "relay";
+export type AccessTransport = "local_ipc" | "direct" | "relay" | "hub";
+
+export type AccessAuditEvent =
+  | {
+      hook: "access.account.change.after";
+      payload: PluginHookEvents["access.account.change.after"];
+      caller?: AccessCallerIdentity;
+    }
+  | {
+      hook: "access.invitation.change.after";
+      payload: PluginHookEvents["access.invitation.change.after"];
+      caller?: AccessCallerIdentity;
+    }
+  | {
+      hook: "access.policy.change.after";
+      payload: PluginHookEvents["access.policy.change.after"];
+      caller?: AccessCallerIdentity;
+    };
+
+const PRESET_SERVICE_ACCOUNTS: Record<
+  string,
+  { label: string; permissions: readonly DaemonPermission[] }
+> = {
+  system: { label: "System", permissions: OWNER_PERMISSIONS },
+  schedule: { label: "Schedule", permissions: OWNER_PERMISSIONS },
+  hub: { label: "Paseo Hub", permissions: ["hub.execute"] },
+};
+
+export function resolvePresetServiceAccount(
+  accountId: string,
+  permissions?: readonly DaemonPermission[],
+): PluginAccount | null {
+  const builtin = PRESET_SERVICE_ACCOUNTS[accountId];
+  if (builtin) {
+    return {
+      id: accountId,
+      service: true,
+      label: builtin.label,
+      permissions: permissions ?? builtin.permissions,
+      metadata: {},
+    };
+  }
+  if (accountId.startsWith("plugin:")) {
+    const pluginId = accountId.slice("plugin:".length);
+    return {
+      id: accountId,
+      service: true,
+      label: pluginId ? `Plugin ${pluginId}` : "Plugin",
+      permissions: permissions ?? OWNER_PERMISSIONS,
+      metadata: {},
+    };
+  }
+  return null;
+}
 
 export type AccessSessionEvictTarget =
   | { kind: "account"; accountId: string }
@@ -162,6 +216,7 @@ export interface AccessServiceOptions {
   logger?: Logger;
   now?: () => Date;
   randomBytes?: (size: number) => Buffer;
+  onAudit?: (event: AccessAuditEvent) => void;
 }
 
 export class AccessService {
@@ -172,6 +227,7 @@ export class AccessService {
   private readonly passwordStore: DaemonPasswordStore | undefined;
   private readonly randomBytes: (size: number) => Buffer;
   private readonly logger: Logger | undefined;
+  private readonly onAudit: ((event: AccessAuditEvent) => void) | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
   // What the database holds. Read on every HTTP request, so it lives in memory; `applyPolicy` is
   // the only writer. Callers want `getPolicy()`, which also accounts for a daemon password.
@@ -186,8 +242,35 @@ export class AccessService {
     this.daemonPublicKeyB64 = options.daemonPublicKeyB64;
     this.passwordStore = options.passwordStore;
     this.logger = options.logger;
+    this.onAudit = options.onAudit;
     this.policy = this.store.getPolicy();
     this.recordPasswordLogin();
+  }
+
+  private emitAudit(event: AccessAuditEvent): void {
+    if (!this.onAudit) return;
+    try {
+      this.onAudit(event);
+    } catch (error) {
+      this.logger?.error({ err: error, hook: event.hook }, "Access audit listener failed");
+    }
+  }
+
+  private emitAccountAudit(
+    action: PluginHookEvents["access.account.change.after"]["action"],
+    targetAccountId: string,
+    caller?: AccessCallerIdentity,
+    credentialId?: string,
+  ): void {
+    this.emitAudit({
+      hook: "access.account.change.after",
+      payload: {
+        action,
+        targetAccountId,
+        ...(credentialId ? { credentialId } : {}),
+      },
+      caller,
+    });
   }
 
   subscribe(listener: (event: AccessChangeEvent) => void): () => void {
@@ -253,6 +336,34 @@ export class AccessService {
       return null;
     }
     return account.permissions;
+  }
+
+  getPluginAccount(
+    accountId: string,
+    permissionsOverride?: readonly DaemonPermission[],
+  ): PluginAccount {
+    const account = this.store.getAccount(accountId);
+    if (account) {
+      return {
+        id: account.id,
+        service: account.service,
+        label: account.label,
+        permissions: permissionsOverride ?? (account.revokedAt === null ? account.permissions : []),
+        metadata: account.metadata,
+      };
+    }
+    const preset = resolvePresetServiceAccount(accountId, permissionsOverride);
+    if (preset) {
+      return preset;
+    }
+    const isOwner = accountId === "owner";
+    return {
+      id: accountId,
+      service: false,
+      label: isOwner ? "Owner" : accountId,
+      permissions: permissionsOverride ?? (isOwner ? OWNER_PERMISSIONS : []),
+      metadata: {},
+    };
   }
 
   createChallenge(): AccessChallenge {
@@ -510,6 +621,27 @@ export class AccessService {
       };
     }
     this.emit({ kind: "accounts_changed" });
+    const auditCaller: AccessCallerIdentity = { accountId: redemption.account.id };
+    this.emitAudit({
+      hook: "access.invitation.change.after",
+      payload: {
+        action: "redeemed",
+        invitationId: redemption.invitationId,
+        targetAccountId: redemption.account.id,
+      },
+      caller: auditCaller,
+    });
+    if (redemption.createdAccount) {
+      this.emitAccountAudit("created", redemption.account.id, auditCaller);
+    }
+    if (redemption.credentialCreated) {
+      this.emitAccountAudit(
+        "credential_enrolled",
+        redemption.account.id,
+        auditCaller,
+        redemption.credential.id,
+      );
+    }
     return {
       kind: "admitted",
       admission: {
@@ -629,6 +761,14 @@ export class AccessService {
         clientType: provenDevice.clientType,
       });
       this.emit({ kind: "accounts_changed" });
+      if (enrolled.credentialCreated) {
+        this.emitAccountAudit(
+          "credential_enrolled",
+          "owner",
+          { accountId: "owner" },
+          enrolled.credential.id,
+        );
+      }
       return {
         kind: "admitted",
         admission: this.buildOwnerAdmission({
@@ -644,24 +784,43 @@ export class AccessService {
     };
   }
 
-  getStatus(callerAccountId: string): {
+  getStatus(
+    callerAccountId: string,
+    callerPermissions?: readonly DaemonPermission[],
+  ): {
     policy: AccessPolicy;
     currentAccount: AccessAccountSummary & { permissions: DaemonPermission[] };
   } {
     const account = this.store.getAccount(callerAccountId);
-    if (!account || account.revokedAt !== null) {
-      throw new AccessError("account_revoked", "Account is revoked or unavailable");
+    if (account) {
+      if (account.revokedAt !== null) {
+        throw new AccessError("account_revoked", "Account is revoked or unavailable");
+      }
+      return {
+        policy: this.getPolicy(),
+        currentAccount: {
+          id: account.id,
+          service: account.service,
+          label: account.label,
+          avatarRevision: account.avatarRevision,
+          permissions: account.permissions,
+        },
+      };
     }
-    return {
-      policy: this.getPolicy(),
-      currentAccount: {
-        id: account.id,
-        service: account.service,
-        label: account.label,
-        avatarRevision: account.avatarRevision,
-        permissions: account.permissions,
-      },
-    };
+    const preset = resolvePresetServiceAccount(callerAccountId, callerPermissions);
+    if (preset) {
+      return {
+        policy: this.getPolicy(),
+        currentAccount: {
+          id: preset.id,
+          service: preset.service,
+          label: preset.label,
+          avatarRevision: null,
+          permissions: [...preset.permissions],
+        },
+      };
+    }
+    throw new AccessError("account_revoked", "Account is revoked or unavailable");
   }
 
   setPolicy(
@@ -680,6 +839,11 @@ export class AccessService {
       ...change,
       ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
     });
+    this.emitAudit({
+      hook: "access.policy.change.after",
+      payload: { previousPolicy: change.previousPolicy, policy: change.policy },
+      caller,
+    });
     return change;
   }
 
@@ -696,7 +860,15 @@ export class AccessService {
     if (!password?.configured || password.managedByEnv || this.policy.mode === "protected") {
       return null;
     }
-    return this.applyPolicy(caller, { mode: "protected" });
+    const change = this.applyPolicy(caller, { mode: "protected" });
+    if (caller) {
+      this.emitAudit({
+        hook: "access.policy.change.after",
+        payload: { previousPolicy: change.previousPolicy, policy: change.policy },
+        caller,
+      });
+    }
+    return change;
   }
 
   private applyPolicy(
@@ -726,6 +898,14 @@ export class AccessService {
     };
     if (change.enrolledCredential) {
       this.emit({ kind: "accounts_changed" });
+      if (result.enrolledCredentialCreated) {
+        this.emitAccountAudit(
+          "credential_enrolled",
+          change.enrolledCredential.accountId,
+          caller,
+          change.enrolledCredential.id,
+        );
+      }
     }
     return change;
   }
@@ -757,6 +937,7 @@ export class AccessService {
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
     this.emitAccountUpdated(targetAccountId, result);
+    this.emitAccountAudit("updated", targetAccountId, caller);
     return { account, permissionsChanged: result.permissionsChanged };
   }
 
@@ -772,6 +953,7 @@ export class AccessService {
     } else {
       this.emitAccountUpdated(result.account.id, result);
     }
+    this.emitAccountAudit(result.created ? "created" : "updated", result.account.id, caller);
     return {
       account: result.account,
       created: result.created,
@@ -854,6 +1036,7 @@ export class AccessService {
         permissionsChanged: false,
       });
       this.emit({ kind: "accounts_changed" });
+      this.emitAccountAudit("updated", targetAccountId, caller);
       return { accountId: targetAccountId, avatarRevision };
     });
   }
@@ -886,6 +1069,7 @@ export class AccessService {
     // Live sockets are evicted from these events, so they go out before any file cleanup.
     this.emit({ kind: "account_revoked", accountId });
     this.emit({ kind: "accounts_changed" });
+    this.emitAccountAudit("revoked", accountId, caller);
     await this.avatars
       .serialize(accountId, () => this.avatars.remove(accountId))
       .catch((error: unknown) => {
@@ -912,6 +1096,9 @@ export class AccessService {
     if (revoked) {
       this.emit({ kind: "credential_revoked", credentialId });
       this.emit({ kind: "accounts_changed" });
+      if (credentialAccountId) {
+        this.emitAccountAudit("credential_revoked", credentialAccountId, caller, credentialId);
+      }
     }
     return { credentialId, revoked };
   }
@@ -965,8 +1152,12 @@ export class AccessService {
       this.enforcePermissionCeiling(caller.permissions, input.targetPermissions);
     }
 
+    const preset = resolvePresetServiceAccount(caller.accountId, caller.permissions);
     const created = this.store.createInvitation({
       createdByAccountId: caller.accountId,
+      ...(preset
+        ? { createdByPresetService: { label: preset.label, permissions: preset.permissions } }
+        : {}),
       targetKind: input.targetKind,
       targetAccountId: input.targetAccountId,
       targetLabel: input.targetLabel,
@@ -974,6 +1165,15 @@ export class AccessService {
       expiresInMs,
     });
     this.emit({ kind: "accounts_changed" });
+    this.emitAudit({
+      hook: "access.invitation.change.after",
+      payload: {
+        action: "created",
+        invitationId: created.invitation.id,
+        targetAccountId: created.invitation.targetAccountId,
+      },
+      caller,
+    });
     return created;
   }
 
@@ -987,13 +1187,22 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const revoked = this.store.revokeInvitation(invitationId, (accountId) => {
+    const result = this.store.revokeInvitation(invitationId, (accountId) => {
       this.requireOwnerToTouchOwner(caller, accountId);
     });
-    if (revoked) {
+    if (result.revoked) {
       this.emit({ kind: "accounts_changed" });
+      this.emitAudit({
+        hook: "access.invitation.change.after",
+        payload: {
+          action: "revoked",
+          invitationId,
+          targetAccountId: result.targetAccountId,
+        },
+        caller,
+      });
     }
-    return { invitationId, revoked };
+    return { invitationId, revoked: result.revoked };
   }
 
   /**

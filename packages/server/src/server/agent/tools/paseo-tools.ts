@@ -3429,8 +3429,12 @@ function createToolCatalog(
       const resolvedCwd = resolveScopedCwd(cwd, { required: true });
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
+      const caller = callerAgentId ? agentManager.getActiveCaller?.(callerAgentId) : undefined;
       const terminal = await terminalManager.createTerminal({
-        origin: { source: "agent" },
+        origin: {
+          source: "agent",
+          ...(caller ? { caller } : {}),
+        },
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),

@@ -49,6 +49,7 @@ export interface AccessSessionOptions {
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
   ) => Promise<number> | number;
+  onAccessDenied?: (operation: string, reason: string) => void;
 }
 
 export class AccessSession {
@@ -59,6 +60,7 @@ export class AccessSession {
   private readonly logger: Logger;
   private readonly onPolicyApplied: AccessSessionOptions["onPolicyApplied"];
   private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
+  private readonly onAccessDenied: AccessSessionOptions["onAccessDenied"];
 
   constructor(options: AccessSessionOptions) {
     this.accessService = options.accessService;
@@ -68,6 +70,7 @@ export class AccessSession {
     this.logger = options.logger;
     this.onPolicyApplied = options.onPolicyApplied;
     this.onSessionEvict = options.onSessionEvict;
+    this.onAccessDenied = options.onAccessDenied;
   }
 
   /**
@@ -104,7 +107,11 @@ export class AccessSession {
 
   // Only `AccessError` messages are written for callers; anything else is an internal failure.
   private fail(message: AccessInboundMessage, error: unknown): void {
-    if (!(error instanceof AccessError)) {
+    if (error instanceof AccessError) {
+      if (error.code === "permission_denied" || error.code === "cannot_revoke_owner") {
+        this.onAccessDenied?.(message.type, error.message);
+      }
+    } else {
       this.logger.error({ err: error, requestType: message.type }, "Access request failed");
     }
     this.emit({
@@ -125,7 +132,7 @@ export class AccessSession {
         if (!caller.accountId) {
           throw new AccessError("permission_denied", "Authenticated daemon account is required");
         }
-        const status = this.accessService.getStatus(caller.accountId);
+        const status = this.accessService.getStatus(caller.accountId, caller.permissions);
         this.emit({
           type: "access.status.get.response",
           payload: {

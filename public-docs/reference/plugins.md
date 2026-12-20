@@ -1479,25 +1479,31 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 
 ### Hook list {#hook-list}
 
-| Hook                       | Waits | Payload                                                | Handler may change                                                     |
-| -------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `workspace.create.before`  | yes   | `{ request }`                                          | Entire create request                                                  |
-| `workspace.create.after`   | no    | `{ workspace }`                                        |                                                                        |
-| `workspace.archive.before` | yes   | `{ workspace }`                                        | Nothing; return `{ warnings }` to block a non-forced archive           |
-| `workspace.archive.after`  | no    | `{ workspace }`                                        |                                                                        |
-| `worktree.create.before`   | yes   | `{ request }`                                          | Creation options and destination                                       |
-| `worktree.create.after`    | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`      | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`       | no    | `{ agent }`                                            |                                                                        |
-| `agent.open.before`        | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`        | no    | `{ agent }`                                            |                                                                        |
-| `agent.archive.after`      | no    | `{ agent, archivedAt }`                                |                                                                        |
-| `agent.turn.before`        | no    | `{ agent, turnId }`                                    |                                                                        |
-| `agent.turn.after`         | no    | `{ agent, turnId, outcome }`                           |                                                                        |
-| `agent.permission.before`  | no    | `{ agent, request }`                                   |                                                                        |
-| `agent.permission.after`   | no    | `{ agent, requestId, resolution }`                     |                                                                        |
-| `terminal.create.before`   | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`       | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
+| Hook                             | Waits | Payload                                                                       | Handler may change                                                     |
+| -------------------------------- | ----- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `workspace.create.before`        | yes   | `{ request }`                                                                 | Entire create request                                                  |
+| `workspace.create.after`         | no    | `{ workspace }`                                                               |                                                                        |
+| `workspace.archive.before`       | yes   | `{ workspace }`                                                               | Nothing; return `{ warnings }` to block a non-forced archive           |
+| `workspace.archive.after`        | no    | `{ workspace }`                                                               |                                                                        |
+| `worktree.create.before`         | yes   | `{ request }`                                                                 | Creation options and destination                                       |
+| `worktree.create.after`          | yes   | `{ worktree }`                                                                | Files in the worktree; throw to abort creation                         |
+| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                        | Saved config except `cwd`; `env`; `metadata`                           |
+| `agent.create.after`             | no    | `{ agent }`                                                                   |                                                                        |
+| `agent.open.before`              | yes   | `{ request }`                                                                 | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.close.after`              | no    | `{ agent }`                                                                   |                                                                        |
+| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                       |                                                                        |
+| `agent.turn.before`              | no    | `{ agent, turnId }`                                                           |                                                                        |
+| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                  |                                                                        |
+| `agent.permission.before`        | no    | `{ agent, request }`                                                          |                                                                        |
+| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                            |                                                                        |
+| `terminal.create.before`         | yes   | `{ request }`                                                                 | `env`, `wrap`; throw to refuse                                         |
+| `command.run.before`             | yes   | `{ request }`                                                                 | `env`, `wrap`; throw to refuse                                         |
+| `access.admit.after`             | no    | `{ outcome, reason?, authMethod?, transport, remoteAddress?, credentialId? }` |                                                                        |
+| `access.session.close.after`     | no    | `{ sessionId, reason, durationMs }`                                           |                                                                        |
+| `access.account.change.after`    | no    | `{ action, targetAccountId, credentialId? }`                                  |                                                                        |
+| `access.invitation.change.after` | no    | `{ action, invitationId, targetAccountId? }`                                  |                                                                        |
+| `access.policy.change.after`     | no    | `{ previousPolicy, policy }`                                                  |                                                                        |
+| `access.denied.after`            | no    | `{ operation, reason }`                                                       |                                                                        |
 
 ### Shared payloads
 
@@ -2277,18 +2283,20 @@ replaces that scope's prior value.
 
 ### Context and cleanup
 
-| Contract                           | Behavior                                                                                                         |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `context.paseo`                    | Existing SDK connected to this daemon                                                                            |
-| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                          |
-| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                        |
-| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                         |
-| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                  |
-| Unknown hook name                  | Registration fails                                                                                               |
-| Hook timeout                       | 30 seconds; aborts the signal. A waiting hook fails the pending operation; a notification handler logs an error. |
-| Event-handler error                | Logged against plugin; original operation continues                                                              |
-| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                    |
-| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                        |
+| Contract                           | Behavior                                                                                                                                                                                                                                                                                   |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `context.paseo`                    | Existing SDK connected to this daemon                                                                                                                                                                                                                                                      |
+| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                                                                                                                                                                                                    |
+| `context.account`                  | Initiating `PluginAccount` (`{ id, service, label, permissions, metadata }`, or preset `"owner"`, `"system"`, `"schedule"`, `"hub"`, `"plugin:<pluginId>"`). `metadata` is writable by any `access.manage` holder, so plugins treating metadata fields as authority trust access managers. |
+| `context.origin`                   | Execution `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`)                                                                                                                                                                                                         |
+| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                                                                                                                                                                                                  |
+| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                                                                                                                                                                                                   |
+| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                                                                                                                                                                                            |
+| Unknown hook name                  | Registration fails                                                                                                                                                                                                                                                                         |
+| Hook timeout                       | 30 seconds; aborts the signal. A waiting hook fails the pending operation; a notification handler logs an error.                                                                                                                                                                           |
+| Event-handler error                | Logged against plugin; original operation continues                                                                                                                                                                                                                                        |
+| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                                                                                                                                                                                              |
+| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                                                                                                                                                                                                  |
 
 ### Complete examples
 
@@ -4945,7 +4953,7 @@ function PullRequestAction({ theme }: PluginSurfaceProps) {
 }
 ```
 
-The returned API covers projects, workspaces, agents, terminals, providers, and daemon config. See the [SDK API reference](/docs/reference/sdk) for its methods. Connection lifecycle methods are intentionally absent because Paseo owns the connection.
+The returned API covers projects, workspaces, agents, terminals, providers, access control (`paseo.access` — policy, accounts including `accounts.upsertExternal`, credentials, invitations, and `sessions.list`/`sessions.evict`), and daemon config. See the [SDK API reference](/docs/reference/sdk) for its methods. Connection lifecycle methods are intentionally absent because Paseo owns the connection.
 
 To run a helper the user shouldn't see, such as a classifier or summarizer, create it as a [background agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) in an existing workspace.
 
@@ -5043,6 +5051,8 @@ export const greeting = defineRpc({
   name: "greeting.create",
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
+  // Optional: defaults strictly to ["daemon.manage"] when omitted.
+  // permissions: ["workspace.read"],
 });
 ```
 
@@ -5097,7 +5107,7 @@ export default function contribute(server: PluginServerContext) {
 
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
-Backend handlers receive the same `PaseoApi` as `{ paseo }`. Their connection belongs to the subprocess and closes when the plugin stops. It does not subscribe to timelines or catalog events until plugin code subscribes. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements. Backend code can use Node APIs and dependencies installed in the plugin directory.
+Backend handlers receive `{ paseo, account, origin }`: the subprocess `PaseoApi` alongside the calling principal's `PluginAccount` (`{ id, service, label, permissions, metadata }`) and `PluginCallOrigin`. When a contract omits `permissions`, Paseo restricts it to `["daemon.manage"]`; pass `permissions` on `defineRpc` or `defineSubscription` to grant collaborator access safely. Their connection belongs to the subprocess and closes when the plugin stops. It does not subscribe to timelines or catalog events until plugin code subscribes. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements. Backend code can use Node APIs and dependencies installed in the plugin directory.
 
 ## Stream events from the daemon {#subscriptions}
 

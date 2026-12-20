@@ -32,11 +32,13 @@ import type {
   UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
 import { foldFeatureValues, type LegacyFeatureValues } from "../option-controls.js";
+import type { PluginHookCaller } from "../../plugins/lifecycle/index.js";
 
 /** How a workspace this creation makes inherits its creator's visibility. */
 interface McpWorkspaceIntent {
   background?: boolean;
   callerWorkspaceId?: string;
+  caller?: PluginHookCaller;
 }
 
 export interface CreateAgentCommandDependencies {
@@ -56,7 +58,7 @@ export interface CreateAgentCommandDependencies {
 export type EnsureWorkspaceForCreate = (
   cwd: string,
   firstAgentContext?: FirstAgentContext,
-  context?: { background?: boolean; callerWorkspaceId?: string },
+  context?: { background?: boolean; callerWorkspaceId?: string; caller?: PluginHookCaller },
 ) => Promise<string>;
 
 export interface CreateAgentFromSessionInput {
@@ -81,6 +83,7 @@ export interface CreateAgentFromSessionInput {
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
+  caller?: PluginHookCaller;
 }
 
 export interface CreateAgentFromMcpInput {
@@ -110,6 +113,7 @@ export interface CreateAgentFromMcpInput {
   }) => void;
   onWorktreeCreated?: (createdWorktree: CreatePaseoWorktreeWorkflowResult) => void;
   callerAgentId?: string;
+  caller?: PluginHookCaller;
   callerContext?: {
     lockedCwd?: string;
     allowCustomCwd?: boolean;
@@ -173,6 +177,7 @@ interface ResolvedCreateAgent {
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   author?: UserMessageAuthor;
+  caller?: PluginHookCaller;
   runOptions?: AgentRunOptions;
   promptFailure: CreateAgentPromptFailureMode;
   promptLogger?: Logger;
@@ -291,11 +296,13 @@ async function resolveSessionCreateAgent(
       ...(sessionConfig.internal ? { persistSession: false } : {}),
       workspaceId: requireResolvedWorkspaceId(workspaceId),
       background: input.background,
+      ...(input.caller ? { caller: input.caller } : {}),
     },
     prompt: hasPromptContent ? prompt : undefined,
     ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
     source: input.source,
     ...(input.author ? { author: input.author } : {}),
+    ...(input.caller ? { caller: input.caller } : {}),
     runOptions,
     // Registration commits creation. First-turn failures belong to the created agent.
     promptFailure: "return-error",
@@ -316,6 +323,7 @@ async function resolveMcpCreateAgent(
   const workspaceIntent = {
     background: inheritWorkspaceBackground(input.background, parentAgent),
     callerWorkspaceId: parentAgent?.workspaceId,
+    ...(input.caller ? { caller: input.caller } : {}),
   };
   const { resolvedCwd, createdWorkspaceId, createdWorktree } = await resolveMcpCwd({
     dependencies,
@@ -371,11 +379,13 @@ async function resolveMcpCreateAgent(
       owner: input.owner,
       background: inheritAgentBackground(input.background, parentAgent),
       env: input.env,
+      ...(input.caller ? { caller: input.caller } : {}),
     },
     prompt: trimmedPrompt ? trimmedPrompt : undefined,
     source: input.callerAgentId
       ? { kind: "agent-message", agentId: input.callerAgentId }
       : undefined,
+    ...(input.caller ? { caller: input.caller } : {}),
     createdWorktree,
     promptFailure: input.promptFailure ?? "log",
   };
@@ -483,6 +493,7 @@ async function sendInitialPrompt(
       ...(resolved.uploadedImages ? { uploadedImages: resolved.uploadedImages } : {}),
       source: resolved.source,
       author: resolved.author,
+      caller: resolved.caller,
       runOptions: resolved.runOptions,
       logger: resolved.promptLogger ?? dependencies.logger,
     });

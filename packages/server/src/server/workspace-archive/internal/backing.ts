@@ -243,6 +243,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       | "assertWorkspaceAutomationAllowed"
       | "isCheckoutUntrusted"
       | "lifecycle"
+      | "caller"
     >,
   ) {
     this.path = resolve(descriptor.path);
@@ -274,11 +275,15 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
           teardownCwd: teardownTarget.cwd,
           projectConfigStore: this.dependencies.projectConfigStore,
           repoRootPath: this.descriptor.mainRepoRoot ?? undefined,
-          prepareCommand: commandRunHook(this.dependencies.lifecycle, {
-            workspaceId: teardownTarget.workspaceId,
-            cwd: teardownTarget.cwd,
-            purpose: "teardown",
-          }),
+          prepareCommand: commandRunHook(
+            this.dependencies.lifecycle,
+            {
+              workspaceId: teardownTarget.workspaceId,
+              cwd: teardownTarget.cwd,
+              purpose: "teardown",
+            },
+            this.dependencies.caller,
+          ),
         });
       }
     } catch (error) {
@@ -354,6 +359,7 @@ export function createBackingFromDescriptor(
     | "assertWorkspaceAutomationAllowed"
     | "isCheckoutUntrusted"
     | "lifecycle"
+    | "caller"
   >,
 ): ResolvedWorkspaceBacking {
   if (descriptor.isPaseoOwnedWorktree) {

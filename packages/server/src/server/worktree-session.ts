@@ -1,6 +1,6 @@
 import { commandRunHook } from "./command-run-hook.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
-import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { PluginHookCaller, PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 import { basename } from "node:path";
 import {
@@ -68,6 +68,7 @@ interface CreatePaseoWorktreeInBackgroundDependencies {
   onScriptsChanged: ((workspaceId: string, workspaceDirectory: string) => void) | null;
   /** Plugins' lifecycle, for `command.run.before` on setup commands. */
   lifecycle: Pick<PluginLifecycle, "before"> | null;
+  caller?: PluginHookCaller;
 }
 
 interface CreatePaseoWorktreeWorkflowDependencies extends CreatePaseoWorktreeInBackgroundDependencies {
@@ -391,7 +392,7 @@ export async function createPaseoWorktreeWorkflow(
     });
     const runSetup = (signal: AbortSignal) =>
       runWorktreeSetupInBackground(
-        dependencies,
+        { ...dependencies, ...(input.caller ? { caller: input.caller } : {}) },
         {
           requestCwd: input.cwd,
           repoRoot: createdWorktree.repoRoot,
@@ -580,11 +581,15 @@ export async function runWorktreeSetupInBackground(
               applyWorktreeSetupProgressEvent(progressAccumulator, event);
               emitSetupProgress("running", null);
             },
-            prepareCommand: commandRunHook(dependencies.lifecycle, {
-              workspaceId,
-              cwd: workspaceCwd,
-              purpose: "setup",
-            }),
+            prepareCommand: commandRunHook(
+              dependencies.lifecycle,
+              {
+                workspaceId,
+                cwd: workspaceCwd,
+                purpose: "setup",
+              },
+              dependencies.caller,
+            ),
           });
           emitSetupProgress("completed", null);
         }
@@ -596,6 +601,7 @@ export async function runWorktreeSetupInBackground(
           terminalManager: dependencies.terminalManager,
           projectConfigStore: dependencies.projectConfigStore,
           logger: dependencies.sessionLogger,
+          caller: dependencies.caller,
         });
       }
     } catch (error) {

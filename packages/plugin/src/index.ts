@@ -34,6 +34,7 @@ export {
   type SubscriptionInput,
 } from "./rpc.js";
 
+export type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 export type { PluginText, PluginMessage } from "./text.js";
 export {
   findSvgIconProblem,

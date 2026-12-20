@@ -2,6 +2,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginRpcContract, PluginSubscriptionContract, PluginWireInput } from "../rpc.js";
 import type { PluginCleanup } from "../contracts.js";
+import type { PluginAccount, PluginCallOrigin } from "./account.js";
 import type { ProviderRegistration } from "./provider.js";
 import type { UsageSourceRegistration } from "./usage.js";
 import type { PluginLifecycleRegistration } from "./lifecycle.js";
@@ -11,6 +12,8 @@ import type { WorktreeManagerRegistration } from "./worktree.js";
 
 export interface PluginHandlerContext {
   paseo: PaseoApi;
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
 }
 
 /** What a subscription handler receives beside its input. */

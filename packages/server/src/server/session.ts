@@ -703,11 +703,25 @@ export interface SessionOptions {
       listener: (report: import("@getpaseo/protocol/messages").UsageReportEntry) => void,
     ): () => void;
     catalog(): Array<{ id: string; clientBundle: string; clientBundleHash?: string }>;
-    invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown>;
+    getPluginRpcPermissions?(
+      pluginId: string,
+      method: string,
+    ): readonly DaemonPermission[] | undefined;
+    getPluginSubscriptionPermissions?(
+      pluginId: string,
+      method: string,
+    ): readonly DaemonPermission[] | undefined;
+    invokePluginRpc(
+      pluginId: string,
+      method: string,
+      input: unknown,
+      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+    ): Promise<unknown>;
     subscribePluginRpc(
       pluginId: string,
       method: string,
       input: unknown,
+      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
     ): import("./plugins/runtime-subscription.js").PluginRuntimeSubscription;
     listUsageReports(options?: {
       forceRefresh?: boolean;
@@ -1001,6 +1015,11 @@ export class Session {
   private workspaceBaseBranch: WorkspaceBaseBranchService | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
+  private readonly getAccessCallerContext: SessionOptions["getAccessCallerContext"];
+  private readonly pluginSubscriptionPermissions = new Map<
+    string,
+    { permissions: readonly DaemonPermission[]; release: () => void }
+  >();
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   // What worktree setup and teardown commands run through: the plugins' hooks, or none.
   private get commandLifecycle(): NonNullable<SessionOptions["pluginRuntime"]> | null {
@@ -1207,6 +1226,7 @@ export class Session {
     this.projectIcons = new ProjectIconReader(this.projectIconStore, {
       canAccessDaemonState,
     });
+    this.getAccessCallerContext = options.getAccessCallerContext;
     this.pluginRuntime = pluginRuntime;
     this.orchestrationSkills = orchestrationSkills;
     this.sessionLogger = logger.child({
@@ -1603,6 +1623,7 @@ export class Session {
       isPathWithinRoot: (rootPath, candidatePath) => this.isPathWithinRoot(rootPath, candidatePath),
       sessionLogger: this.sessionLogger,
       listTerminalWorkspaceRefs: () => this.listActiveWorkspaceRefs(),
+      getPluginHookCaller: () => this.getPluginHookCaller(),
       isScriptTerminal: (terminal) =>
         this.scriptRuntimeStore
           ?.listForWorkspace(terminal.workspaceId)
@@ -3139,6 +3160,11 @@ export class Session {
           "agent.session.inbound",
         );
       if (!this.authorization.allowsInbound(msg)) {
+        this.pluginRuntime?.emit(
+          "access.denied.after",
+          { operation: msg.type, reason: "insufficient_permissions" },
+          this.getPluginHookCaller(),
+        );
         const requestId = sessionRequestId(msg);
         if (requestId) {
           this.emit({
@@ -3204,8 +3230,16 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
-    // Binary plugin events skip the outbound permission check, so revocation ends the streams.
-    if (!this.authorization.allowsPermission("daemon.manage")) {
+    // Re-evaluate active plugin RPC subscriptions individually against their declared permissions.
+    for (const [subscriptionId, entry] of Array.from(this.pluginSubscriptionPermissions)) {
+      if (this.authorization.allowsRequirement(entry.permissions)) continue;
+      this.pluginSubscriptionPermissions.delete(subscriptionId);
+      entry.release();
+    }
+    if (
+      !this.authorization.allowsPermission("daemon.manage") &&
+      this.pluginSubscriptionPermissions.size === 0
+    ) {
       void this.delivery
         .releaseFamily("plugin-rpc")
         .catch((error) =>
@@ -3215,6 +3249,26 @@ export class Session {
           ),
         );
     }
+  }
+
+  public getPluginHookCaller(extra?: {
+    agentId?: string;
+  }): import("./plugins/lifecycle/index.js").PluginHookCaller {
+    const context = this.getAccessCallerContext?.();
+    const accountId =
+      context?.accountId ??
+      (this.hostSourceId.startsWith("plugin:") ? this.hostSourceId : undefined) ??
+      (context?.transport === "hub" ? "hub" : undefined) ??
+      "system";
+    return {
+      accountId,
+      permissions: this.getPermissions(),
+      origin: {
+        sessionId: this.sessionId,
+        ...(extra?.agentId ? { agentId: extra.agentId } : {}),
+        ...(context?.transport ? { transport: context.transport } : {}),
+      },
+    };
   }
 
   public getPermissions(): DaemonPermission[] {
@@ -3633,12 +3687,40 @@ export class Session {
     return undefined;
   }
 
+  private emitPluginRpcAccessDenied(
+    requestId: string,
+    requestType: SessionInboundMessage["type"],
+    operation: string,
+  ): void {
+    this.pluginRuntime?.emit(
+      "access.denied.after",
+      { operation, reason: "insufficient_permissions" },
+      this.getPluginHookCaller(),
+    );
+    this.emit({
+      type: "rpc_error",
+      payload: {
+        requestId,
+        requestType,
+        error: `Session is not authorized for ${operation}`,
+        code: "access_denied",
+      },
+    });
+  }
+
   private dispatchPluginRpcMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+      const required =
+        this.pluginRuntime.getPluginRpcPermissions?.(msg.pluginId, msg.method) ??
+        (["daemon.manage"] as const);
+      if (!this.authorization.allowsRequirement(required)) {
+        this.emitPluginRpcAccessDenied(msg.requestId, msg.type, `${msg.pluginId}.${msg.method}`);
+        return undefined;
+      }
       return this.pluginRuntime
-        .invokePluginRpc(msg.pluginId, msg.method, msg.input)
-        .then((output) => this.replyPluginRpc(msg, output));
+        .invokePluginRpc(msg.pluginId, msg.method, msg.input, this.getPluginHookCaller())
+        .then((output) => this.replyPluginRpc(msg, output, required));
     }
     if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg);
     return undefined;
@@ -3648,7 +3730,9 @@ export class Session {
   private async replyPluginRpc(
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.invoke.request" }>,
     output: unknown,
+    requiredPermissions: readonly DaemonPermission[],
   ): Promise<void> {
+    if (!this.authorization.allowsRequirement(requiredPermissions)) return;
     const response: SessionOutboundMessage = {
       type: "plugin.rpc.invoke.response",
       payload: { requestId: request.requestId, output },
@@ -3673,24 +3757,47 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.subscribe.request" }>,
   ): Promise<void> {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+    const required =
+      this.pluginRuntime.getPluginSubscriptionPermissions?.(request.pluginId, request.method) ??
+      (["daemon.manage"] as const);
+    if (!this.authorization.allowsRequirement(required)) {
+      this.emitPluginRpcAccessDenied(
+        request.requestId,
+        request.type,
+        `${request.pluginId}.${request.method}`,
+      );
+      return;
+    }
     const subscription = this.pluginRuntime.subscribePluginRpc(
       request.pluginId,
       request.method,
       request.input,
+      this.getPluginHookCaller(),
     );
-    const owner = this.delivery.begin("plugin-rpc", undefined, () => subscription.release());
+    const owner = this.delivery.begin("plugin-rpc", undefined, () => {
+      this.pluginSubscriptionPermissions.delete(owner.responseId);
+      subscription.release();
+    });
     try {
       await subscription.ready;
     } catch (error) {
       await owner.release();
       throw error;
     }
-    if (owner.signal.aborted) return;
+    if (owner.signal.aborted || !this.authorization.allowsRequirement(required)) {
+      await owner.release();
+      return;
+    }
+    this.pluginSubscriptionPermissions.set(owner.responseId, {
+      permissions: required,
+      release: () => void owner.release().catch(() => undefined),
+    });
     this.emit({
       type: "plugin.rpc.subscribe.response",
       payload: { requestId: request.requestId, subscriptionId: owner.responseId },
     });
     const close = (reason?: string) => {
+      this.pluginSubscriptionPermissions.delete(owner.responseId);
       owner.emit({
         type: "plugin.rpc.closed",
         payload: {
@@ -3702,6 +3809,7 @@ export class Session {
     };
     subscription.attach({
       event: (event) => {
+        if (!this.authorization.allowsRequirement(required)) return;
         const message: SessionOutboundMessage = {
           type: "plugin.rpc.event",
           payload: { subscriptionId: owner.responseId, event },
@@ -4578,7 +4686,9 @@ export class Session {
 
     try {
       try {
-        await closeAgentCommand({ agentManager: this.agentManager }, agentId);
+        await closeAgentCommand({ agentManager: this.agentManager }, agentId, {
+          caller: this.getPluginHookCaller({ agentId }),
+        });
       } catch (error) {
         this.sessionLogger.warn(
           { err: error, agentId },
@@ -4654,6 +4764,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
+      { caller: this.getPluginHookCaller({ agentId }) },
     );
 
     let workspaceId = archivedRecord?.workspaceId ?? null;
@@ -5254,7 +5365,7 @@ export class Session {
           workspaceId,
           archivedAt,
         );
-        await this.archiveWorkspaceRecord(workspaceId, archivedAt);
+        await this.archiveWorkspaceRecord(workspaceId, archivedAt, this.getPluginHookCaller());
         removedWorkspaceIds.push(workspaceId);
       }
 
@@ -5635,6 +5746,7 @@ export class Session {
         agentId,
         prompt,
         author: this.accessSession?.promptAuthor(),
+        caller: this.getPluginHookCaller({ agentId }),
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -6088,6 +6200,7 @@ export class Session {
             ? { kind: "agent-message", agentId: msg.callerAgentId }
             : undefined,
           author: msg.callerAgentId ? undefined : this.accessSession?.promptAuthor(),
+          caller: this.getPluginHookCaller(),
           clientMessageId,
           outputSchema,
           images,
@@ -6231,6 +6344,7 @@ export class Session {
             workspaceId: matched?.record.workspaceId,
             internal: matched?.record.internal,
             approveProjectResources: true,
+            caller: this.getPluginHookCaller(),
           },
           { purpose: "interactive" },
         );
@@ -6444,6 +6558,7 @@ export class Session {
       await this.interruptAgentIfRunning(agentId);
       snapshot = await this.agentManager.reloadAgentSession(agentId, undefined, {
         rehydrateFromDisk: true,
+        caller: this.getPluginHookCaller({ agentId }),
       });
     } else {
       const record = await this.agentStorage.get(agentId);
@@ -6463,6 +6578,7 @@ export class Session {
       snapshot = await ensureAgentLoaded(agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
+        caller: this.getPluginHookCaller({ agentId }),
         logger: this.sessionLogger,
       });
     }
@@ -6871,6 +6987,7 @@ export class Session {
         agentId,
         requestId,
         response,
+        caller: this.getPluginHookCaller({ agentId }),
         logger: this.sessionLogger,
       });
       // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09.
@@ -8081,13 +8198,16 @@ export class Session {
   private async createPaseoWorktree(
     input: CreatePaseoWorktreeInput,
   ): Promise<CreatePaseoWorktreeResult> {
-    const result = await createPaseoWorktree(input, {
-      lifecycle: this.pluginRuntime,
-      worktreeManagers: this.pluginRuntime,
-      github: this.github,
-      workspaceGitService: this.workspaceGitService,
-      workspaceProvisioning: this.workspaceProvisioning,
-    });
+    const result = await createPaseoWorktree(
+      { ...input, caller: input.caller ?? this.getPluginHookCaller() },
+      {
+        lifecycle: this.pluginRuntime,
+        worktreeManagers: this.pluginRuntime,
+        github: this.github,
+        workspaceGitService: this.workspaceGitService,
+        workspaceProvisioning: this.workspaceProvisioning,
+      },
+    );
     void Promise.all([
       this.gitMutation.notifyGitMutation(input.cwd, "create-worktree"),
       this.gitMutation.notifyGitMutation(result.worktree.worktreePath, "create-worktree"),
@@ -8117,12 +8237,17 @@ export class Session {
       }));
   }
 
-  private async archiveWorkspaceRecord(workspaceId: string, archivedAt?: string): Promise<void> {
+  private async archiveWorkspaceRecord(
+    workspaceId: string,
+    archivedAt?: string,
+    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+  ): Promise<void> {
     const archiveTimestamp = archivedAt ?? new Date().toISOString();
     const existingWorkspace = await archivePersistedWorkspaceRecord({
       workspaceId,
       archivedAt: archiveTimestamp,
       workspaceRegistry: this.workspaceRegistry,
+      ...(caller ? { context: { caller } } : {}),
     });
     if (!existingWorkspace) {
       this.workspaceObservation.forgetWorkspace(workspaceId);
@@ -9172,7 +9297,11 @@ export class Session {
     // and must not rerun hooks or compare their potentially changing output.
     if (this.pluginRuntime) {
       const { type, requestId, ...input } = request;
-      const transformed = await this.pluginRuntime.before("workspace.create.before", input);
+      const transformed = await this.pluginRuntime.before(
+        "workspace.create.before",
+        input,
+        this.getPluginHookCaller(),
+      );
       // Launch uses the caller's agent input, so naming must read the same selection.
       creationRequest = { ...transformed, type, requestId, agent: request.agent };
     }
@@ -9281,6 +9410,7 @@ export class Session {
           workspaceId,
           metadata: request.metadata,
           ...backgroundIntent,
+          caller: this.getPluginHookCaller(),
         },
       );
     });
@@ -9400,7 +9530,9 @@ export class Session {
         for (const workspaceRecord of await this.workspaceRegistry.listActive()) {
           workspacesBefore.set(workspaceRecord.workspaceId, workspaceRecord);
         }
-        const workspace = await this.workspaceProvisioning.findOrCreateWorkspaceForDirectory(cwd);
+        const workspace = await this.workspaceProvisioning.findOrCreateWorkspaceForDirectory(cwd, {
+          caller: this.getPluginHookCaller(),
+        });
         return { workspace, projectsBefore, workspacesBefore };
       });
       if (!opened) {
@@ -10004,6 +10136,7 @@ export class Session {
     return handleWorkspaceSetupRunRequestMessage(
       {
         lifecycle: this.commandLifecycle,
+        caller: this.getPluginHookCaller(),
         getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
         clearAutomationBlock: (workspaceId) =>
           this.withWorkspaceCheckout(workspaceId, async (checkoutPath) => {
@@ -10038,8 +10171,10 @@ export class Session {
   }
 
   private buildWorkspaceArchiveDependencies(): ArchiveDependencies {
+    const caller = this.getPluginHookCaller();
     return {
       lifecycle: this.commandLifecycle,
+      caller,
       paseoHome: this.paseoHome,
       paseoWorktreesBaseRoot: this.worktreesRoot,
       worktreeManagers: this.pluginRuntime,
@@ -10053,7 +10188,7 @@ export class Session {
       getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
       listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
       archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-        this.archiveWorkspaceRecord(workspaceId, archivedAt),
+        this.archiveWorkspaceRecord(workspaceId, archivedAt, caller),
       emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
       markWorkspaceArchiving: (workspaceIds, archivingAt) =>
         this.markWorkspaceArchiving(workspaceIds, archivingAt),
@@ -11552,6 +11687,7 @@ export class Session {
           attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           author,
+          caller: this.getPluginHookCaller({ agentId }),
           messageId,
           fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
@@ -12311,6 +12447,12 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
     logger: options.logger,
     onPolicyApplied: options.onAccessPolicyApplied,
     onSessionEvict: options.onAccessSessionEvict,
+    onAccessDenied: (operation, reason) =>
+      options.pluginRuntime?.emit(
+        "access.denied.after",
+        { operation, reason },
+        session.getPluginHookCaller(),
+      ),
   });
 }
 

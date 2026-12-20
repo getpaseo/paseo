@@ -15,6 +15,7 @@ import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
+import type { PluginHookCaller } from "../plugins/lifecycle/index.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -28,7 +29,11 @@ export type AgentRunController = Pick<
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
 > & {
-  reloadAgentSession(agentId: string): Promise<unknown>;
+  reloadAgentSession(
+    agentId: string,
+    overrides?: undefined,
+    options?: { caller?: PluginHookCaller },
+  ): Promise<unknown>;
 };
 
 export class AgentTurnBusyError extends Error {}
@@ -62,24 +67,30 @@ export interface StartAgentRunOptions {
   clearPendingPermissions?: boolean;
   /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
   switchReservationToken?: string;
+  caller?: PluginHookCaller;
 }
 
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
 type TimelineMetadataOptions = Pick<
   StartAgentRunOptions,
-  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId"
+  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId" | "caller"
 >;
 
 function toSubmissionOptions(
   runOptions: AgentRunOptions | undefined,
-  { uploadedImages, uploadedImagesByMessageId, authorsByMessageId }: TimelineMetadataOptions,
+  {
+    uploadedImages,
+    uploadedImagesByMessageId,
+    authorsByMessageId,
+    caller,
+  }: TimelineMetadataOptions,
 ): AgentPromptSubmissionOptions | undefined {
   const hasImages = Boolean(uploadedImages && uploadedImages.length > 0);
   const hasPerMessageImages = Boolean(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
   const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
-  if (!hasImages && !hasPerMessageImages && !hasAuthors) {
+  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller) {
     return runOptions;
   }
   return {
@@ -87,6 +98,7 @@ function toSubmissionOptions(
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
     ...(hasAuthors ? { authorsByMessageId } : {}),
+    ...(caller ? { caller } : {}),
   };
 }
 
@@ -186,7 +198,11 @@ async function startAgentRunWithPluginRecovery(
     logger.info({ agentId, err: error }, "Provider session went stale; reopening from persistence");
     // The live session belongs to a retired plugin runtime. Reload swaps in a
     // fresh session on the current runtime while preserving history and labels.
-    await agentManager.reloadAgentSession(agentId);
+    await agentManager.reloadAgentSession(
+      agentId,
+      undefined,
+      options?.caller ? { caller: options.caller } : undefined,
+    );
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
 }
@@ -294,7 +310,11 @@ async function startAgentRunInner(
           { agentId, err: error },
           "Provider session went stale; reopening from persistence",
         );
-        await agentManager.reloadAgentSession(agentId);
+        await agentManager.reloadAgentSession(
+          agentId,
+          undefined,
+          options?.caller ? { caller: options.caller } : undefined,
+        );
         const retry = await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
         await drainAgentRunIterator(retry.iterator);
       }
@@ -374,6 +394,7 @@ export interface SendPromptToAgentParams {
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
+  caller?: PluginHookCaller;
   logger: Logger;
 }
 
@@ -404,6 +425,7 @@ export interface StartCreatedAgentInitialPromptParams {
   source?: AgentPromptSource;
   /** The account that sent the initial prompt. Leave unset for agents and the daemon itself. */
   author?: UserMessageAuthor;
+  caller?: PluginHookCaller;
   runOptions?: AgentRunOptions;
   logger: Logger;
 }
@@ -569,6 +591,7 @@ export async function sendPreparedPromptToAgent(
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
+      ...(params.caller ? { caller: params.caller } : {}),
       logger: params.logger,
     });
   } catch (error) {
@@ -608,6 +631,7 @@ export async function sendPreparedPromptToAgent(
     uploadedImages: params.uploadedImages,
     uploadedImagesByMessageId: params.uploadedImagesByMessageId,
     authorsByMessageId: params.authorsByMessageId,
+    ...(params.caller ? { caller: params.caller } : {}),
   });
 }
 
@@ -638,6 +662,7 @@ export async function startCreatedAgentInitialPrompt(
       runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
       uploadedImages: params.uploadedImages,
       authorsByMessageId: delivery.authorsByMessageId,
+      ...(params.caller ? { caller: params.caller } : {}),
     },
   );
 

@@ -1,6 +1,7 @@
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import type { AgentManager } from "../../agent/agent-manager.js";
+import type { PluginHookCaller } from "../../plugins/lifecycle/index.js";
 import type { WorkspaceBacking } from "./backing.js";
 
 export interface WorkspaceArchiveCheckTarget {
@@ -8,6 +9,7 @@ export interface WorkspaceArchiveCheckTarget {
   readonly backing: WorkspaceBacking | null;
   readonly willDispose: boolean;
   readonly actorAgentId?: string;
+  readonly caller?: PluginHookCaller;
 }
 
 export interface WorkspaceArchiveCheck {

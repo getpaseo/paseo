@@ -8,7 +8,7 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeCreateRequest,
 } from "@getpaseo/plugin/server";
-import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { PluginHookCaller, PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import { createNameId } from "mnemonic-id";
 
@@ -57,6 +57,7 @@ export interface CreateWorktreeCoreInput {
   firstAgentContext?: FirstAgentContext;
   paseoHome?: string;
   worktreesRoot?: string;
+  caller?: PluginHookCaller;
 }
 
 export interface CreateWorktreeCoreDeps {
@@ -153,7 +154,7 @@ async function createWorktreeAtRepositoryRoot(
     path: defaultPath,
   });
   const transformed = deps.lifecycle
-    ? await deps.lifecycle.before("worktree.create.before", request)
+    ? await deps.lifecycle.before("worktree.create.before", request, input.caller)
     : request;
   const originalUntrustedSource = worktreeUntrustedSource(intent);
   normalizedSlug = validateWorktreeSlug(transformed.slug);

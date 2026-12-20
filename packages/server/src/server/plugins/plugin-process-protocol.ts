@@ -1,5 +1,9 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import { OWNER_PERMISSIONS, parseDaemonPermissions } from "../authorization/index.js";
 import type {
+  PluginAccount,
+  PluginCallOrigin,
   PluginHookAgent,
   PluginNotificationSendResult,
   TunnelEvent,
@@ -89,6 +93,49 @@ export interface PluginWorktreeManagerCapabilities {
 
 export interface PluginAuthenticationSourceMetadata extends Omit<AuthSource, "status"> {
   credentialBindingKey?: string;
+}
+
+const DEFAULT_SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
+  id: "system",
+  service: true,
+  label: "System",
+  permissions: Object.freeze([...OWNER_PERMISSIONS]),
+  metadata: Object.freeze({}),
+});
+const DEFAULT_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});
+const DEFAULT_CONTRACT_PERMISSIONS: readonly DaemonPermission[] = Object.freeze(["daemon.manage"]);
+
+export function freezePluginAccount(account: PluginAccount): PluginAccount {
+  return Object.freeze({
+    id: account.id,
+    service: account.service,
+    label: account.label,
+    permissions: Object.freeze([...account.permissions]),
+    metadata: Object.freeze({ ...account.metadata }),
+  });
+}
+
+export function resolveWorkerCallIdentity(caller?: {
+  account?: PluginAccount;
+  origin?: PluginCallOrigin;
+}): { account: PluginAccount; origin: PluginCallOrigin } {
+  return {
+    account: caller?.account ? freezePluginAccount(caller.account) : DEFAULT_SYSTEM_PLUGIN_ACCOUNT,
+    origin: caller?.origin ? Object.freeze({ ...caller.origin }) : DEFAULT_PLUGIN_ORIGIN,
+  };
+}
+
+export function resolveContractPermissions(
+  name: string,
+  permissions?: readonly string[],
+): readonly DaemonPermission[] {
+  if (permissions === undefined) {
+    return DEFAULT_CONTRACT_PERMISSIONS;
+  }
+  if (!Array.isArray(permissions) || permissions.length === 0) {
+    throw new Error(`Plugin contract ${name} permissions cannot be empty`);
+  }
+  return Object.freeze(parseDaemonPermissions(permissions));
 }
 
 export interface PluginTunnelProviderMetadata {
@@ -217,7 +264,14 @@ export type PluginProcessRequest =
       providerId: string;
       options: ProviderCatalogOptions;
     }
-  | { type: "hook"; requestId: string; name: string; input: unknown }
+  | {
+      type: "hook";
+      requestId: string;
+      name: string;
+      input: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
   | { type: "hook.cancel"; requestId: string }
   | { type: "worktree.create"; requestId: string; request: unknown }
   | { type: "worktree.remove"; requestId: string; request: unknown }
@@ -229,13 +283,22 @@ export type PluginProcessRequest =
   | { type: "tunnel.close"; exposureId: string }
   | { type: "usage.fetch"; requestId: string; sourceId: string; input: unknown }
   | { type: "usage.discover"; requestId: string; sourceId: string; scope: UsageScope }
-  | { type: "invoke"; requestId: string; method: string; input: unknown }
+  | {
+      type: "invoke";
+      requestId: string;
+      method: string;
+      input: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
   | {
       type: "subscribe";
       requestId: string;
       subscriptionId: string;
       method: string;
       input: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
     }
   | { type: "unsubscribe"; subscriptionId: string }
   | {
@@ -278,7 +341,9 @@ export type PluginProcessMessage =
   | {
       type: "ready";
       methods: string[];
+      methodPermissions?: Record<string, readonly DaemonPermission[]>;
       subscriptions?: string[];
+      subscriptionPermissions?: Record<string, readonly DaemonPermission[]>;
       providers: PluginProviderMetadata[];
       usageSources?: PluginUsageSourceMetadata[];
       authenticationSources?: PluginAuthenticationSourceMetadata[];
@@ -410,6 +475,34 @@ const frameFields = {
   isBinary: z.boolean(),
 };
 
+const daemonPermissionSchema = z.enum(DAEMON_PERMISSIONS);
+
+const pluginAccountMetadataSchema = z.custom<Readonly<Record<string, JsonValue>>>(
+  (value) => typeof value === "object" && value !== null && !Array.isArray(value),
+  "Plugin account metadata must be a JSON object",
+);
+
+const pluginAccountSchema: z.ZodType<PluginAccount> = z
+  .object({
+    id: z.string().min(1),
+    service: z.boolean(),
+    label: z.string(),
+    permissions: z.array(daemonPermissionSchema).readonly(),
+    metadata: pluginAccountMetadataSchema,
+  })
+  .strict();
+
+const pluginCallOriginSchema: z.ZodType<PluginCallOrigin> = z
+  .object({
+    sessionId: z.string().min(1).optional(),
+    agentId: z.string().min(1).optional(),
+    scheduleId: z.string().min(1).optional(),
+    transport: z.enum(["local_ipc", "direct", "relay", "hub"]).optional(),
+  })
+  .strict();
+
+const permissionMapSchema = z.record(z.string(), z.array(daemonPermissionSchema).min(1).readonly());
+
 export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.discriminatedUnion(
   "type",
   [
@@ -532,6 +625,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         requestId: z.string(),
         name: z.string(),
         input: z.unknown(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z.object({ type: z.literal("hook.cancel"), requestId: z.string() }).strict(),
@@ -582,6 +677,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         requestId: z.string().min(1),
         method: z.string().min(1),
         input: z.unknown(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z
@@ -591,6 +688,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         subscriptionId: z.string().min(1),
         method: z.string().min(1),
         input: z.unknown(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z.object({ type: z.literal("unsubscribe"), subscriptionId: z.string().min(1) }).strict(),
@@ -671,7 +770,9 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
       .object({
         type: z.literal("ready"),
         methods: z.array(z.string()),
+        methodPermissions: permissionMapSchema.optional(),
         subscriptions: z.array(z.string()).optional(),
+        subscriptionPermissions: permissionMapSchema.optional(),
         providers: z.array(providerMetadataSchema),
         usageSources: z.array(usageSourceMetadataSchema).optional(),
         authenticationSources: z.array(pluginAuthenticationSourceMetadataSchema).optional(),

@@ -1,4 +1,7 @@
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
+
+export const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
 
 export interface PluginRpcContract<
   InputSchema extends ZodType = ZodType,
@@ -7,6 +10,8 @@ export interface PluginRpcContract<
   name: string;
   input: InputSchema;
   output: OutputSchema;
+  /** Required daemon permissions (caller must hold at least one). Defaults to `["daemon.manage"]`. */
+  permissions?: readonly DaemonPermission[];
 }
 
 /**
@@ -22,16 +27,39 @@ interface RpcDefinition<InputSchema extends ZodType, OutputSchema extends ZodTyp
   name: string;
   input: InputSchema;
   output: OutputSchema;
+  /** Required daemon permissions (caller must hold at least one). Defaults to `["daemon.manage"]`. */
+  permissions?: DaemonPermission | readonly DaemonPermission[];
 }
 
 const RPC_NAME = /^[a-z][a-z0-9._-]*$/;
+
+function normalizeContractPermissions(
+  permissions: DaemonPermission | readonly DaemonPermission[] | undefined,
+  label: string,
+): readonly DaemonPermission[] {
+  if (permissions === undefined) return DEFAULT_PLUGIN_RPC_PERMISSIONS;
+  const list = typeof permissions === "string" ? [permissions] : [...new Set(permissions)];
+  if (list.length === 0) {
+    throw new Error(`${label} permissions cannot be empty`);
+  }
+  for (const permission of list) {
+    if (typeof permission !== "string" || permission.length === 0) {
+      throw new Error(`Invalid permission in ${label}: ${String(permission)}`);
+    }
+  }
+  return list;
+}
 
 export function defineRpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
   definition: RpcDefinition<InputSchema, OutputSchema>,
 ): PluginRpcContract<InputSchema, OutputSchema> {
   const name = definition.name.trim();
   if (!RPC_NAME.test(name)) throw new Error(`Invalid plugin RPC method: ${definition.name}`);
-  return { ...definition, name };
+  return {
+    ...definition,
+    name,
+    permissions: normalizeContractPermissions(definition.permissions, `plugin RPC ${name}`),
+  };
 }
 
 export async function callPluginRpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
@@ -50,6 +78,8 @@ export interface PluginSubscriptionContract<
   name: string;
   input: InputSchema;
   event: EventSchema;
+  /** Required daemon permissions (caller must hold at least one). Defaults to `["daemon.manage"]`. */
+  permissions?: readonly DaemonPermission[];
 }
 
 export type SubscriptionInput<Contract extends PluginSubscriptionContract> = ZodOutput<
@@ -63,6 +93,8 @@ interface SubscriptionDefinition<InputSchema extends ZodType, EventSchema extend
   name: string;
   input: InputSchema;
   event: EventSchema;
+  /** Required daemon permissions (caller must hold at least one). Defaults to `["daemon.manage"]`. */
+  permissions?: DaemonPermission | readonly DaemonPermission[];
 }
 
 export function defineSubscription<InputSchema extends ZodType, EventSchema extends ZodType>(
@@ -70,7 +102,14 @@ export function defineSubscription<InputSchema extends ZodType, EventSchema exte
 ): PluginSubscriptionContract<InputSchema, EventSchema> {
   const name = definition.name.trim();
   if (!RPC_NAME.test(name)) throw new Error(`Invalid plugin subscription: ${definition.name}`);
-  return { ...definition, name };
+  return {
+    ...definition,
+    name,
+    permissions: normalizeContractPermissions(
+      definition.permissions,
+      `plugin subscription ${name}`,
+    ),
+  };
 }
 
 /** One subscription from a client surface. Calling it or `release()` ends it. */

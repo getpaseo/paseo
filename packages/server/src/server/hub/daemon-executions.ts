@@ -60,7 +60,10 @@ interface DaemonExecutionsOptions {
   archiveWorkspace: (
     workspaceId: string,
     requestId: string,
-    options?: { actorAgentId?: string },
+    options?: {
+      actorAgentId?: string;
+      caller?: import("../plugins/lifecycle/index.js").PluginHookCaller;
+    },
   ) => Promise<unknown>;
   cleanupFailedCreate?: (input: {
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
@@ -76,6 +79,7 @@ export interface HubExecutionAgents {
 }
 
 export class DaemonExecutions implements HubExecutionAgents {
+  private static readonly CALLER = { accountId: "hub", origin: { transport: "hub" } } as const;
   private readonly daemonId: string;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
@@ -206,6 +210,7 @@ export class DaemonExecutions implements HubExecutionAgents {
         worktree: toCreateAgentWorktree(input.worktree),
         subscribe: false,
         owner,
+        caller: DaemonExecutions.CALLER,
         onWorktreeCreated: (worktree) => {
           createdWorktree = worktree;
         },
@@ -219,7 +224,9 @@ export class DaemonExecutions implements HubExecutionAgents {
       try {
         if (createdAgentId && this.agentManager.getAgent(createdAgentId)) {
           try {
-            await this.agentManager.closeAgent(createdAgentId);
+            await this.agentManager.closeAgent(createdAgentId, {
+              caller: DaemonExecutions.CALLER,
+            });
           } finally {
             await this.agentManager.deleteAgentState(createdAgentId);
           }
@@ -269,6 +276,7 @@ export class DaemonExecutions implements HubExecutionAgents {
     this.requireAuthority(authorityGeneration, "execution control");
     await this.options.archiveWorkspace(workspaceId, input.requestId, {
       actorAgentId: record.id,
+      caller: DaemonExecutions.CALLER,
     });
   }
 

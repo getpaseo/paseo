@@ -877,3 +877,64 @@ test("agent.open.before preserves omitted capabilities and rejects mutating capa
     warn.mockRestore();
   }
 });
+
+test("delivers frozen caller account and origin to before and audit hooks with system fallback", async () => {
+  const hooks = new PluginHookHandlers(() => {});
+  const seen: unknown[] = [];
+  hooks.addHook("workspace.create.before", async ({ request }, { account, origin }) => {
+    seen.push({ hook: "before", account, origin });
+    return request;
+  });
+  hooks.addHook("access.admit.after", async (event, { account, origin }) => {
+    seen.push({ hook: "after", event, account, origin });
+  });
+
+  await hooks.invoke(
+    "hook-1",
+    "workspace.create.before",
+    { source: { kind: "directory", path: "/repo" } },
+    paseo,
+    {
+      account: {
+        id: "acc_alice",
+        service: false,
+        label: "Alice",
+        permissions: ["workspace.write"],
+        metadata: { team: "infra" },
+      },
+      origin: { sessionId: "sess_1", transport: "direct" },
+    },
+  );
+  await hooks.invoke(
+    "hook-2",
+    "access.admit.after",
+    { outcome: "admitted", transport: "local_ipc" },
+    paseo,
+  );
+
+  expect(seen).toEqual([
+    {
+      hook: "before",
+      account: {
+        id: "acc_alice",
+        service: false,
+        label: "Alice",
+        permissions: ["workspace.write"],
+        metadata: { team: "infra" },
+      },
+      origin: { sessionId: "sess_1", transport: "direct" },
+    },
+    {
+      hook: "after",
+      event: { outcome: "admitted", transport: "local_ipc" },
+      account: {
+        id: "system",
+        service: true,
+        label: "System",
+        permissions: expect.any(Array),
+        metadata: {},
+      },
+      origin: {},
+    },
+  ]);
+});

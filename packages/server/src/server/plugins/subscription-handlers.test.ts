@@ -305,3 +305,50 @@ test("releaseAll during async setup waits for late setup and its async cleanup",
   expect(cleanupFinished).toBe(true);
   expect(releaseDone).toBe(true);
 });
+
+test("tracks contract permissions in permissionCatalog and forwards caller account and origin", async () => {
+  const collabLengths = defineSubscription({
+    name: "collab.lengths",
+    input: z.object({}),
+    event: z.object({ accountId: z.string(), transport: z.string().optional() }),
+    permissions: ["workspace.read"],
+  });
+  const events: unknown[] = [];
+  const handlers = new PluginSubscriptionHandlers({
+    send: (msg) => {
+      if (msg.type === "subscription.event") events.push(msg.event);
+    },
+    sendAndWait: async (msg) => {
+      if (msg.type === "subscription.event") events.push(msg.event);
+    },
+  });
+  handlers.register(lengths, () => undefined);
+  handlers.register(collabLengths, async (_input, { push, account, origin }) => {
+    await push({ accountId: account.id, transport: origin.transport });
+  });
+
+  expect(handlers.permissionCatalog()).toEqual({
+    lengths: ["daemon.manage"],
+    "collab.lengths": ["workspace.read"],
+  });
+
+  handlers.start(
+    {
+      type: "subscribe",
+      requestId: "r-perm",
+      subscriptionId: "s-perm",
+      method: "collab.lengths",
+      input: {},
+      account: {
+        id: "acc_collab",
+        service: false,
+        label: "Collab",
+        permissions: ["workspace.read"],
+        metadata: {},
+      },
+      origin: { sessionId: "sess_9", transport: "relay" },
+    },
+    {} as PaseoApi,
+  );
+  await expect.poll(() => events).toEqual([{ accountId: "acc_collab", transport: "relay" }]);
+});

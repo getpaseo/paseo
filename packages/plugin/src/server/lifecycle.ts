@@ -1,4 +1,5 @@
 import type { AgentToolDefinition } from "./agent-tools.js";
+import type { AccessPolicy } from "@getpaseo/protocol/access";
 import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
@@ -7,10 +8,13 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { PaseoApi } from "@getpaseo/client";
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
+import type { PluginAccount, PluginCallOrigin } from "./account.js";
 
 export interface PluginHookContext {
   paseo: PaseoApi;
   signal: AbortSignal;
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
 }
 
 export interface PluginHookWorkspace {
@@ -215,6 +219,37 @@ export interface PluginHookEvents {
   "agent.close.after": { agent: PluginHookAgent };
   "workspace.create.after": { workspace: PluginHookWorkspace };
   "workspace.archive.after": { workspace: PluginHookWorkspace };
+  "access.admit.after": {
+    outcome: "admitted" | "rejected";
+    reason?: string;
+    authMethod?: string;
+    transport: "local_ipc" | "direct" | "relay" | "hub";
+    remoteAddress?: string;
+    credentialId?: string | null;
+  };
+  "access.session.close.after": {
+    sessionId: string;
+    reason: "disconnect" | "revoked" | "expired" | "policy_changed";
+    durationMs: number;
+  };
+  "access.account.change.after": {
+    action: "created" | "updated" | "revoked" | "credential_enrolled" | "credential_revoked";
+    targetAccountId: string;
+    credentialId?: string;
+  };
+  "access.invitation.change.after": {
+    action: "created" | "redeemed" | "revoked";
+    invitationId: string;
+    targetAccountId?: string | null;
+  };
+  "access.policy.change.after": {
+    previousPolicy: AccessPolicy;
+    policy: AccessPolicy;
+  };
+  "access.denied.after": {
+    operation: string;
+    reason: string;
+  };
 }
 
 export interface PluginHookRequests {
@@ -320,6 +355,12 @@ export const pluginHookRegistry = {
   "agent.permission.after": { waits: false },
   "terminal.create.before": { waits: true },
   "command.run.before": { waits: true },
+  "access.admit.after": { waits: false },
+  "access.session.close.after": { waits: false },
+  "access.account.change.after": { waits: false },
+  "access.invitation.change.after": { waits: false },
+  "access.policy.change.after": { waits: false },
+  "access.denied.after": { waits: false },
 } as const satisfies Record<keyof PluginHooks, { waits: boolean }>;
 
 // COMPAT(pluginHookNames): added in v0.14, remove after 2027-04-30

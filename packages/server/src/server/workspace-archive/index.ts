@@ -250,6 +250,7 @@ export function createWorkspaceArchive(
             backing,
             willDispose,
             actorAgentId: inspectOptions?.actorAgentId,
+            caller: dependencies.caller,
           },
           { signal },
         );
@@ -303,6 +304,7 @@ export function createWorkspaceArchive(
             backing: target.backing,
             willDispose,
             actorAgentId: request.actorAgentId,
+            caller: dependencies.caller,
           },
           {
             signal,

@@ -273,4 +273,26 @@ describe("SessionAuthorization", () => {
       true,
     );
   });
+
+  test("gates plugin.catalog.get on daemon.read/daemon.manage, plugin.rpc on non-hub envelope, and checks allowsRequirement", () => {
+    const readOnly = new SessionAuthorization(["daemon.read"]);
+    expect(readOnly.allowsInbound(inboundMessage("plugin.catalog.get.request"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("plugin.catalog.get.response"))).toBe(true);
+    expect(readOnly.allowsInbound(inboundMessage("plugin.list.request"))).toBe(false);
+    expect(readOnly.allowsInbound(inboundMessage("plugin.source.install.request"))).toBe(false);
+
+    const collaborator = new SessionAuthorization(["workspace.read"]);
+    expect(collaborator.allowsInbound(inboundMessage("plugin.catalog.get.request"))).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("plugin.rpc.invoke.request"))).toBe(true);
+    expect(collaborator.allowsInbound(inboundMessage("plugin.rpc.subscribe.request"))).toBe(true);
+    expect(collaborator.allowsOutbound(outboundMessage("plugin.rpc.invoke.response"))).toBe(true);
+    expect(collaborator.allowsOutbound(outboundMessage("plugin.rpc.event"))).toBe(true);
+    expect(collaborator.allowsOutbound(outboundMessage("plugin.rpc.closed"))).toBe(true);
+    expect(collaborator.allowsRequirement(["workspace.read"])).toBe(true);
+    expect(collaborator.allowsRequirement(["daemon.manage"])).toBe(false);
+
+    const hub = new SessionAuthorization(["hub.execute"]);
+    expect(hub.allowsInbound(inboundMessage("plugin.rpc.invoke.request"))).toBe(false);
+    expect(hub.allowsInbound(inboundMessage("plugin.rpc.subscribe.request"))).toBe(false);
+  });
 });

@@ -368,6 +368,7 @@ interface SessionForTestOptions {
   agentMessages?: SessionOptions["agentMessages"];
   agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
+  getAccessCallerContext?: SessionOptions["getAccessCallerContext"];
 }
 
 function createSessionForTest(options: SessionForTestOptions = {}): Session {
@@ -492,6 +493,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
+    getAccessCallerContext: options.getAccessCallerContext,
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
@@ -743,9 +745,13 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
   expect(binaryMessages).toEqual([]);
 });
 
-test("leaves out the client bundles a catalog request already holds", async () => {
-  const messages: SessionOutboundMessage[] = [];
-  const pluginRuntime: NonNullable<SessionOptions["pluginRuntime"]> = {
+function createPluginRuntimeStub(
+  overrides: Partial<NonNullable<SessionOptions["pluginRuntime"]>>,
+): NonNullable<SessionOptions["pluginRuntime"]> {
+  const unexpected = async (): Promise<never> => {
+    throw new Error("Unexpected call");
+  };
+  return {
     before: async (_name, request) => request,
     emit: () => {},
     hasWorktreeManager: () => false,
@@ -754,30 +760,30 @@ test("leaves out the client bundles a catalog request already holds", async () =
     restoreWorktree: async () => null,
     listPlugins: async () => [],
     getLogs: () => [],
-    installDirectory: async () => {
-      throw new Error("Unexpected install");
-    },
+    installDirectory: unexpected,
     inspectDirectory: async () => ({ id: "unused" }),
-    reloadPlugin: async () => {
-      throw new Error("Unexpected reload");
-    },
-    enablePlugin: async () => {
-      throw new Error("Unexpected enable");
-    },
-    disablePlugin: async () => {
-      throw new Error("Unexpected disable");
-    },
+    reloadPlugin: unexpected,
+    enablePlugin: unexpected,
+    disablePlugin: unexpected,
     removePlugin: async () => undefined,
     subscribe: () => () => {},
+    catalog: () => [],
+    invokePluginRpc: async () => null,
+    listUsageReports: async () => [],
+    listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
+    ...overrides,
+  };
+}
+
+test("leaves out the client bundles a catalog request already holds", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const pluginRuntime = createPluginRuntimeStub({
     catalog: () => [
       { id: "cached", clientBundle: "cached bundle", clientBundleHash: "hash-cached" },
       { id: "changed", clientBundle: "new bundle", clientBundleHash: "hash-new" },
       { id: "added", clientBundle: "added bundle", clientBundleHash: "hash-added" },
     ],
-    invokePluginRpc: async () => null,
-    listUsageReports: async () => [],
-    listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
-  };
+  });
   const session = createSessionForTest({ messages, pluginRuntime });
 
   await session.handleMessage({
@@ -816,6 +822,119 @@ test("leaves out the client bundles a catalog request already holds", async () =
       },
     },
   ]);
+  await session.cleanup();
+});
+
+test("enforces per-RPC and per-subscription plugin permissions and preserves authorized streams across permission updates", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const emittedEvents: Array<{ name: string; payload: unknown; callerAccountId?: string }> = [];
+  let collabReleaseCount = 0;
+  let adminReleaseCount = 0;
+  let collabSink: { event: (event: unknown) => void; closed: (reason?: string) => void } | null =
+    null;
+
+  const pluginRuntime = createPluginRuntimeStub({
+    emit: (name: string, payload: unknown, caller?: { accountId: string }) => {
+      emittedEvents.push({ name, payload, callerAccountId: caller?.accountId });
+    },
+    getPluginRpcPermissions: (_pluginId: string, method: string) =>
+      method === "read.notes" ? (["workspace.read"] as const) : (["daemon.manage"] as const),
+    getPluginSubscriptionPermissions: (_pluginId: string, method: string) =>
+      method === "stream.notes" ? (["workspace.read"] as const) : (["daemon.manage"] as const),
+    invokePluginRpc: async (_pluginId: string, method: string, input: unknown) => ({
+      method,
+      input,
+    }),
+    subscribePluginRpc: (_pluginId: string, method: string) => ({
+      ready: Promise.resolve(),
+      attach: (sink: { event: (event: unknown) => void; closed: (reason?: string) => void }) => {
+        if (method === "stream.notes") collabSink = sink;
+      },
+      release: () => {
+        if (method === "stream.notes") collabReleaseCount += 1;
+        else adminReleaseCount += 1;
+      },
+    }),
+  });
+
+  const session = createSessionForTest({
+    messages,
+    permissions: ["workspace.read", "daemon.manage"],
+    getAccessCallerContext: () => ({ accountId: "acc_collab", transport: "direct" }),
+    pluginRuntime,
+  });
+
+  const source = {};
+  session.delivery.attach(source, true);
+
+  await session.handleMessage(
+    {
+      type: "plugin.rpc.subscribe.request",
+      requestId: "sub-collab",
+      pluginId: "notes",
+      method: "stream.notes",
+      input: {},
+    },
+    source,
+  );
+  await session.handleMessage(
+    {
+      type: "plugin.rpc.subscribe.request",
+      requestId: "sub-admin",
+      pluginId: "notes",
+      method: "stream.admin",
+      input: {},
+    },
+    source,
+  );
+
+  // Downgrade permissions: remove daemon.manage while keeping workspace.read.
+  session.setPermissions(["workspace.read"]);
+  expect(adminReleaseCount).toBe(1);
+  expect(collabReleaseCount).toBe(0);
+
+  collabSink!.event({ ok: true });
+  expect(messages.some((m) => m.type === "plugin.rpc.event")).toBe(true);
+
+  await session.handleMessage(
+    {
+      type: "plugin.rpc.invoke.request",
+      requestId: "rpc-allowed",
+      pluginId: "notes",
+      method: "read.notes",
+      input: { q: "hi" },
+    },
+    source,
+  );
+  expect(messages).toContainEqual({
+    type: "plugin.rpc.invoke.response",
+    payload: { requestId: "rpc-allowed", output: { method: "read.notes", input: { q: "hi" } } },
+  });
+
+  await session.handleMessage(
+    {
+      type: "plugin.rpc.invoke.request",
+      requestId: "rpc-denied",
+      pluginId: "notes",
+      method: "admin.reset",
+      input: {},
+    },
+    source,
+  );
+  expect(messages).toContainEqual({
+    type: "rpc_error",
+    payload: {
+      requestId: "rpc-denied",
+      requestType: "plugin.rpc.invoke.request",
+      error: "Session is not authorized for notes.admin.reset",
+      code: "access_denied",
+    },
+  });
+  expect(emittedEvents).toContainEqual({
+    name: "access.denied.after",
+    payload: { operation: "notes.admin.reset", reason: "insufficient_permissions" },
+    callerAccountId: "acc_collab",
+  });
   await session.cleanup();
 });
 
