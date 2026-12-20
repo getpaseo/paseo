@@ -7457,11 +7457,15 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/set_model" && msg.params.modelId === "legacy") {
-    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Legacy failed" } });
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Legacy failed", data: { details: "model offline" } } });
     return;
   }
   if (msg.method === "session/set_config_option") {
     const { configId, value } = msg.params ?? {};
+    if (configId === "model" && value === "denied") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Model denied" } });
+      return;
+    }
     if (configId === "model" && (value === "alias" || Object.prototype.hasOwnProperty.call(MODELS, value))) {
       currentModel = value === "alias" ? "narrow-reasoning" : value;
       currentLevel = MODELS[currentModel].defaultLevel;
@@ -7552,8 +7556,8 @@ rl.on("line", (line) => {
   });
 
   test.each([
-    ["denied", /Invalid params/i],
-    ["legacy", /Legacy failed/],
+    ["denied", /Model denied/i],
+    ["legacy", /Legacy failed: model offline/],
   ] as const)("surfaces the selected model write error for %s", async (model, error) => {
     const session = await createDefaultSession();
     await expect(session.setModel!(model)).rejects.toThrow(error);

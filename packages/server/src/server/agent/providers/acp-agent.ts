@@ -2767,13 +2767,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
+    const { connection, sessionId } = this;
     const modelOption = selection.configOption;
     if (!selection.configChoice || !modelOption) {
-      if (
-        selection.availableModel &&
-        typeof this.connection.unstable_setSessionModel === "function"
-      ) {
-        await this.connection.unstable_setSessionModel({ sessionId: this.sessionId, modelId });
+      if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
+        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }));
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -2805,7 +2803,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
       connection.setSessionConfigOption({
