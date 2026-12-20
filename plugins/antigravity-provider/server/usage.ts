@@ -102,10 +102,10 @@ function windowDurationSeconds(window: string | undefined): number | undefined {
   }
 }
 
-function windowSortKey(window: string): number {
+function windowSortKey(window: string | undefined): number {
   const duration = windowDurationSeconds(window);
   if (duration !== undefined) return duration;
-  if (window.trim().toLowerCase() === "monthly") return 30 * 86400;
+  if (window?.trim().toLowerCase() === "monthly") return 30 * 86400;
   return Number.POSITIVE_INFINITY;
 }
 
@@ -187,9 +187,12 @@ export class Usage {
           const groupLabel = formatGroupLabel(group.name);
           // agy returns longer windows (weekly) before shorter ones (5h); sort shortest-first
           // within each group to match Codex and Claude usage cards and sidebar summaries.
-          const buckets = [...group.buckets].sort(
-            (a, b) => windowSortKey(a.window) - windowSortKey(b.window),
-          );
+          const buckets = [...group.buckets].sort((a, b) => {
+            const left = windowSortKey(a.window);
+            const right = windowSortKey(b.window);
+            if (left === right) return 0;
+            return left < right ? -1 : 1;
+          });
           return buckets.flatMap((bucket) => {
             if (!bucket.disabled && bucket.remaining_fraction == null) return [];
             const used = bucket.disabled ? null : (1 - bucket.remaining_fraction!) * 100;

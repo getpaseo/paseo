@@ -291,3 +291,67 @@ it("reports per-model usage when agy omits window names", async () => {
     expect(window).not.toHaveProperty("shortLabel");
   }
 });
+
+it("orders windows shortest-first (5h, weekly, monthly, untimed) and preserves ties", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const payload = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "untimed-a", name: "Untimed A", remaining_fraction: 0.9 },
+              { id: "monthly", name: "Monthly", window: "monthly", remaining_fraction: 0.8 },
+              { id: "weekly-a", name: "Weekly A", window: "weekly", remaining_fraction: 0.7 },
+              { id: "untimed-b", name: "Untimed B", remaining_fraction: 0.6 },
+              { id: "five-hour", name: "5h", window: "5h", remaining_fraction: 0.5 },
+              {
+                id: "weekly-b",
+                name: "Weekly B",
+                window: "weekly",
+                disabled: true,
+                remaining_fraction: 1,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  await writeFile(cli, `console.log(JSON.stringify(${JSON.stringify(payload)}));`);
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage().registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  const result = await source.fetch(account!.input);
+  expect(result.status).toBe("available");
+  if (result.status !== "available") throw new Error("Expected available usage");
+  expect(result.windows.map((w) => w.id)).toEqual([
+    "five-hour",
+    "weekly-a",
+    "weekly-b",
+    "monthly",
+    "untimed-a",
+    "untimed-b",
+  ]);
+  expect(result.windows.map((w) => w.durationSeconds)).toEqual([
+    18_000,
+    604_800,
+    604_800,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(result.windows.map((w) => w.summary)).toEqual([
+    undefined,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
