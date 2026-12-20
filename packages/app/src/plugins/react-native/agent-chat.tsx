@@ -17,7 +17,13 @@ const AgentEmbed = createLazyPanel(
   <FilePanelLoading />,
 );
 
-export function AgentChat({ agentId, hostId, composer, testID }: AgentChatProps) {
+export function AgentChat({
+  agentId,
+  hostId,
+  composer,
+  renderPreviewHeader,
+  testID,
+}: AgentChatProps) {
   const installationServerId = usePluginInstallationServerId();
   const serverId = hostId ?? installationServerId;
   const hasComposer = composer !== false;
@@ -34,7 +40,13 @@ export function AgentChat({ agentId, hostId, composer, testID }: AgentChatProps)
   // The embedded chat observes the same cache the host updates on daemon pushes.
   return (
     <QueryClientProvider client={queryClient}>
-      <AgentEmbed serverId={serverId} agentId={agentId} composer={embedComposer} testID={testID} />
+      <AgentEmbed
+        serverId={serverId}
+        agentId={agentId}
+        composer={embedComposer}
+        renderPreviewHeader={renderPreviewHeader}
+        testID={testID}
+      />
     </QueryClientProvider>
   );
 }
