@@ -47,6 +47,7 @@ import {
 } from "./paseo-tool-serialization.js";
 import type { AgentSession } from "../agent-sdk-types.js";
 import { BUILTIN_TOOL_METADATA, isToolAllowedInScope } from "./tool-metadata.js";
+import type { PaseoToolDefinition } from "./types.js";
 
 const SERVER_ID = "server-local";
 const CALLER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -774,7 +775,7 @@ const WORKSPACE_BROWSER_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
 
 function assertOutputSchemaConforms(
   name: string,
-  tool: NonNullable<ReturnType<ReturnType<typeof createPaseoToolCatalog>["getTool"]>>,
+  tool: PaseoToolDefinition,
   payload: unknown,
 ): void {
   expect(tool.outputSchema, `${name} missing outputSchema`).toBeDefined();
