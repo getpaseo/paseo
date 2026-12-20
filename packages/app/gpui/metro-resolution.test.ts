@@ -92,12 +92,37 @@ function loadAppMetroConfig(webPlatform?: string) {
 
 const CASES = [
   {
+    label: "highlight engine",
+    origin: path.join(APP_DIR, "src/utils/highlight-cache.ts"),
+    specifier: "./highlight-engine",
+    gpui: path.join(APP_DIR, "src/utils/highlight-engine.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/highlight-engine.native.ts"),
+    web: path.join(APP_DIR, "src/utils/highlight-engine.web.ts"),
+  },
+  {
     label: "audio engine",
     origin: path.join(APP_DIR, "src/audio/index.ts"),
     specifier: "./audio-engine",
     gpui: path.join(APP_DIR, "src/audio/audio-engine.gpui.ts"),
     native: path.join(APP_DIR, "src/audio/audio-engine.native.ts"),
     web: path.join(APP_DIR, "src/audio/audio-engine.web.ts"),
+  },
+  {
+    label: "OS notifications",
+    origin: path.join(APP_DIR, "src/contexts/session-context.tsx"),
+    specifier: "../utils/os-notifications",
+    gpui: path.join(APP_DIR, "src/utils/os-notifications.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/os-notifications.ts"),
+    web: path.join(APP_DIR, "src/utils/os-notifications.ts"),
+  },
+  {
+    label: "notification open source",
+    origin: path.join(APP_DIR, "src/notification-open/react/index.tsx"),
+    specifier: "../source",
+    gpui: path.join(APP_DIR, "src/notification-open/source.gpui.ts"),
+    native: path.join(APP_DIR, "src/notification-open/source.native.ts"),
+    web: path.join(APP_DIR, "src/notification-open/source.web.ts"),
+    electron: path.join(APP_DIR, "src/notification-open/source.electron.ts"),
   },
   {
     label: "mermaid fence host",
@@ -235,16 +260,17 @@ const CASES = [
     native: path.join(APP_DIR, "src/git/diff-document/surface.native.tsx"),
     web: path.join(APP_DIR, "src/git/diff-document/surface.web.tsx"),
   },
-  {
-    label: "window layout",
-    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
-    specifier: "../window-layout",
-    gpui: path.join(APP_DIR, "src/window-layout/index.gpui.tsx"),
-    ios: path.join(APP_DIR, "src/window-layout/index.ios.tsx"),
-    native: path.join(APP_DIR, "src/window-layout/index.tsx"),
-    web: path.join(APP_DIR, "src/window-layout/index.tsx"),
-  },
 ];
+
+// The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
+// native or web file.
+function expectedFile(
+  item: (typeof CASES)[number],
+  target: { expected: "native" | "web" | "electron" },
+): string {
+  if (target.expected === "electron") return "electron" in item ? item.electron : item.web;
+  return item[target.expected];
+}
 
 afterEach(() => {
   delete require.cache[path.join(APP_DIR, "metro.config.cjs")];
@@ -279,7 +305,6 @@ describe("GPUI Metro platform rule", () => {
         "@/components/desktop/caption-button",
         path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
       ],
-      ["@/window-layout", path.join(APP_DIR, "src/window-layout/index.gpui.tsx")],
     ] as const) {
       const ctx = createResolutionContext(
         path.join(APP_DIR, "src/app/_layout.tsx"),
@@ -310,7 +335,12 @@ describe("GPUI Metro platform rule", () => {
       { ...standard, platform: "ios", preferNative: true, expected: "native" as const },
       { ...standard, platform: "android", preferNative: true, expected: "native" as const },
       { ...standard, platform: "web", preferNative: false, expected: "web" as const },
-      { ...electron, platform: "web", preferNative: false, expected: "web" as const },
+      {
+        ...electron,
+        platform: "web",
+        preferNative: false,
+        expected: "electron" as const,
+      },
     ];
 
     for (const target of targets) {
@@ -326,8 +356,7 @@ describe("GPUI Metro platform rule", () => {
           item.specifier,
           target.platform,
         ).filePath;
-        const expected =
-          target.platform === "ios" && "ios" in item && item.ios ? item.ios : item[target.expected];
+        const expected = expectedFile(item, target);
         expect(filePath, `${target.platform}: ${item.label}`).toBe(expected);
         expect(filePath).not.toContain(".gpui.");
       }

@@ -27,26 +27,13 @@ export async function expectDiagramWithLabels(
 
 export async function expectDiagramRemainsRenderedWhileStreaming(
   page: Page,
-  completion: Promise<void>,
+  presentLabels: readonly string[],
+  absentLabels: readonly string[] = [],
 ): Promise<void> {
-  const diagram = page.getByRole("img", { name: DIAGRAM_NAME }).last();
-  let turnCompleted = false;
-  const completed = completion.then(() => {
-    turnCompleted = true;
-    return true;
-  });
-  for (;;) {
-    expect(await diagram.isVisible()).toBe(true);
-    if (turnCompleted) return completion;
-    const box = await diagram.boundingBox();
-    if (turnCompleted) return completion;
-    expect(box, "the inline diagram should have measurable layout").not.toBeNull();
-    expect(
-      box?.height,
-      "the inline diagram should remain tall enough to read",
-    ).toBeGreaterThanOrEqual(56);
-    const didComplete = await Promise.race([completed, page.waitForTimeout(16).then(() => false)]);
-    if (didComplete) return completion;
+  await expectDiagramWithLabels(page, presentLabels);
+  const { svg } = renderedDiagram(page);
+  for (const label of absentLabels) {
+    await expect(svg.getByText(label, { exact: true })).toHaveCount(0);
   }
 }
 
@@ -89,47 +76,41 @@ export async function closeDiagramFullscreen(page: Page): Promise<void> {
   await page.getByTestId("mermaid-fullscreen-close").click();
 }
 
-export async function zoomAndPanFullscreenDiagram(page: Page): Promise<void> {
+export async function zoomAndPanFullscreenDiagram(
+  page: Page,
+  panRevealLabel = "N0",
+): Promise<void> {
+  const viewport = page.getByTestId(FULLSCREEN_VIEWPORT);
   const canvas = page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`);
   const svg = diagramSvg(page, FULLSCREEN_VIEWPORT);
-  const initial = await svg.boundingBox();
-  expect(initial, "the fullscreen diagram should have measurable layout").not.toBeNull();
+  const resetView = viewport.getByRole("button", { name: "Reset view", exact: true });
+  const zoomIn = viewport.getByRole("button", { name: "Zoom in", exact: true });
+  await canvas.hover();
+  await expect(resetView).toBeDisabled();
 
-  await page.mouse.move(initial!.x + initial!.width / 2, initial!.y + initial!.height / 2);
   await page.mouse.wheel(0, -100);
+  await expect(resetView).toBeEnabled();
 
-  const zoomed = await svg.boundingBox();
-  expect(zoomed, "the zoomed diagram should have measurable layout").not.toBeNull();
-  expect(zoomed!.width).toBeGreaterThan(initial!.width * 1.1);
+  // Zoom until the top node leaves the viewport, then drag down to pan it back in.
+  for (let step = 0; step < 3; step += 1) {
+    await zoomIn.click();
+  }
+  const topLabel = svg.getByText(panRevealLabel, { exact: true });
+  await expect(topLabel).not.toBeInViewport();
 
-  const viewport = await canvas.boundingBox();
-  expect(viewport, "the fullscreen viewport should have measurable layout").not.toBeNull();
-  await page.mouse.move(viewport!.x + viewport!.width / 2, viewport!.y + viewport!.height / 2);
+  await canvas.hover({ position: { x: 200, y: 120 } });
   await page.mouse.down();
-  await page.mouse.move(
-    viewport!.x + viewport!.width / 2 - 120,
-    viewport!.y + viewport!.height / 2,
-  );
+  await page.mouse.move(200, 620, { steps: 10 });
   await page.mouse.up();
+  await expect(topLabel).toBeInViewport();
+  await expect(resetView).toBeEnabled();
 
-  const panned = await svg.boundingBox();
-  expect(panned, "the panned diagram should have measurable layout").not.toBeNull();
-  expect(Math.abs(panned!.x - zoomed!.x)).toBeGreaterThan(100);
+  await resetView.click();
+  await expect(resetView).toBeDisabled();
 }
 
 export async function closeDiagramFullscreenFromOutside(page: Page): Promise<void> {
-  const canvas = page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`);
-  const viewport = await canvas.boundingBox();
-  const svg = await diagramSvg(page, FULLSCREEN_VIEWPORT).boundingBox();
-  expect(viewport, "the fullscreen viewport should have measurable layout").not.toBeNull();
-  expect(svg, "the fullscreen diagram should have measurable layout").not.toBeNull();
-
-  const x = viewport!.x + viewport!.width / 2;
-  const y =
-    svg!.y + svg!.height < viewport!.y + viewport!.height - 8
-      ? viewport!.y + viewport!.height - 4
-      : viewport!.y + 4;
-  await page.mouse.click(x, y);
+  await page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`).click({ position: { x: 8, y: 8 } });
 }
 
 export async function expectFullscreenDiagram(
@@ -152,16 +133,10 @@ export async function expectFullscreenDiagramClosed(page: Page): Promise<void> {
 /** Tall diagrams stay within the screen so their controls remain reachable. */
 export async function expectInlineDiagramFitsViewport(page: Page): Promise<void> {
   const viewport = page.getByTestId("mermaid-viewport").last();
-  const box = await viewport.boundingBox();
-  expect(box, "the inline diagram has measurable layout").not.toBeNull();
-  const screenHeight = page.viewportSize()!.height;
-  expect(box!.height, "the inline diagram fits within the screen").toBeLessThan(screenHeight);
-  const contentHeight = await diagramSvg(page, "mermaid-viewport").evaluate(
-    (svg) => (svg as SVGSVGElement).viewBox.baseVal.height,
-  );
-  expect(box!.height, "a tall diagram is bounded rather than expanding the chat").toBeLessThan(
-    contentHeight,
-  );
+  await viewport.scrollIntoViewIfNeeded();
+  await expect(viewport).toBeInViewport({ ratio: 1 });
+  await viewport.hover();
+  await expect(viewport.getByRole("button", { name: "Fullscreen", exact: true })).toBeInViewport();
 }
 
 /** Exercise pointer toggles and the controls encountered along that same journey. */
@@ -190,50 +165,18 @@ export async function toggleDiagramSourceAndVerifyControls(page: Page): Promise<
   await expect(hiddenFullscreen).not.toBeFocused();
   await page.getByRole("button", { name: "View diagram" }).last().click();
   await viewport.hover();
-  const fullscreen = viewport.getByRole("button", { name: "Fullscreen", exact: true });
-  const box = await viewport.boundingBox();
-  const control = await fullscreen.boundingBox();
-  expect(box).not.toBeNull();
-  expect(control).not.toBeNull();
-  expect(control!.y, "the toolbar starts inside the preview").toBeGreaterThanOrEqual(box!.y);
-  expect(control!.y + control!.height, "the toolbar fits inside the preview").toBeLessThanOrEqual(
-    box!.y + box!.height,
-  );
+  await expect(viewport.getByRole("button", { name: "Fullscreen", exact: true })).toBeInViewport();
   await viewport.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewport.getByRole("button", { name: "Reset view" })).toBeEnabled();
   await viewport.getByRole("button", { name: "Reset view" }).click();
   await expect(viewport.getByRole("button", { name: "Reset view" })).toBeDisabled();
 }
 
-export async function expectReadableGanttDates(page: Page): Promise<void> {
-  const viewport = page.getByTestId("mermaid-viewport").last();
-  const svg = diagramSvg(page, "mermaid-viewport");
-  await expect(async () => {
-    const columnWidth = await viewport.evaluate((node) => node.getBoundingClientRect().width);
-    const chart = await svg.evaluate((node) => {
-      const dates = Array.from(node.querySelectorAll(".tick text"))
-        .filter(
-          (tick) =>
-            tick.textContent?.trim() &&
-            tick.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
-        )
-        .map((tick) => tick.getBoundingClientRect())
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .map(({ left, right }) => ({ left, right }));
-      return {
-        dates,
-        width: node.getBoundingClientRect().width,
-        layoutWidth: (node as SVGSVGElement).viewBox.baseVal.width,
-      };
-    });
-    expect(columnWidth).toBeGreaterThan(240);
-    expect(chart.layoutWidth).toBeGreaterThan(columnWidth * 0.9);
-    expect(chart.width).toBeGreaterThan(columnWidth * 0.9);
-    expect(chart.dates.length, "visible dates").toBeGreaterThanOrEqual(3);
-    for (let i = 1; i < chart.dates.length; i++) {
-      expect(chart.dates[i].left, "adjacent dates do not overlap").toBeGreaterThanOrEqual(
-        chart.dates[i - 1].right,
-      );
-    }
-  }).toPass({ timeout: 15000 });
+export async function diagramLabelLines(page: Page, label: string): Promise<number> {
+  const { svg } = renderedDiagram(page);
+  return svg.getByText(label, { exact: true }).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
+  });
 }

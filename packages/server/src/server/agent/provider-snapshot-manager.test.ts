@@ -31,6 +31,7 @@ import {
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { getClaudeModels } from "./providers/claude/models.js";
+import { catalogConnection } from "./test-utils/catalog-connection.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -3882,31 +3883,11 @@ test("plugin runtime replacement invalidates only changed registrations and comm
       id,
       label: id,
       getCatalogCacheKey: async () => "host",
-      async connect() {
-        let listener: ((event: ProviderEvent) => void) | undefined;
-        return {
-          version: 1,
-          capabilities: [],
-          async send(input) {
-            if (input.type !== "catalog") return;
-            calls.push(model);
-            listener?.({
-              type: "catalog",
-              requestId: input.requestId,
-              catalog: { models: [{ id: model, label: model }], modes: [] },
-            });
-          },
-          onEvent(next) {
-            listener = next;
-            return () => {
-              listener = undefined;
-            };
-          },
-          async close() {
-            closed.push(model);
-          },
-        };
-      },
+      connect: catalogConnection({
+        model,
+        onCatalog: () => calls.push(model),
+        onClose: () => closed.push(model),
+      }),
     };
   }
   const first = registration("first-plugin", "first");

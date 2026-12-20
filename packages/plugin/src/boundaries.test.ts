@@ -61,7 +61,12 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (runtime !== "server" && serverModule.test(module)) violations.push(label);
         pending.push(local);
       } else if (runtime === "shared") {
-        if (specifier !== "zod" && specifier !== "@getpaseo/protocol/agent-types")
+        if (
+          specifier !== "zod" &&
+          specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/daemon-permissions" &&
+          specifier !== "@getpaseo/protocol/session-scope"
+        )
           violations.push(label);
       } else if (runtime === "server") {
         if (uiDependency.test(specifier) || /^@getpaseo\/plugin\/client(\/|$)/.test(specifier))
@@ -115,6 +120,81 @@ describe("plugin SDK import boundaries", () => {
       "terminateProcess",
     ]);
   });
+
+  it("does not export DEFAULT_PLUGIN_RPC_PERMISSIONS from the public root", async () => {
+    const root = await import("./index.js");
+    expect("DEFAULT_PLUGIN_RPC_PERMISSIONS" in root).toBe(false);
+  });
+
+  it("typechecks caller-scoped ctx.paseo, server.paseo, permissions, and access audit hooks", () => {
+    expect(
+      typeErrors(`
+      import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+      import type {
+        PluginAccount,
+        PluginCallOrigin,
+        PluginServerContext,
+      } from "@getpaseo/plugin/server";
+      import { z } from "zod";
+      const ping = defineRpc({
+        name: "ping",
+        permissions: ["workspace.write"],
+        input: z.object({}),
+        output: z.object({ accountId: z.string(), service: z.boolean() }),
+      });
+      const events = defineSubscription({
+        name: "events",
+        permissions: "workspace.read",
+        input: z.object({}),
+        event: z.object({ sessionId: z.string().optional() }),
+      });
+      export default function contribute(server: PluginServerContext) {
+        void server.paseo.access.accounts.list();
+        server.handle(ping, (_input, ctx) => {
+          const account: PluginAccount = ctx.account;
+          const origin: PluginCallOrigin = ctx.origin;
+          void origin;
+          void ctx.paseo.agents.list();
+          return { accountId: account.id, service: account.service };
+        });
+        server.handle(events, (_input, ctx) => {
+          void ctx.push({ sessionId: ctx.origin.sessionId });
+        });
+        server.addHook("access.admit.after", async (event, ctx) => {
+          if (event.outcome === "rejected") {
+            const method: string = event.authMethod;
+            void method;
+          }
+          void ctx.account.id;
+          void ctx.origin.transport;
+        });
+        server.addHook("access.session.close.after", async (event) => {
+          void event.sessionId;
+          void event.reason;
+        });
+        server.addHook("access.account.change.after", async (event) => {
+          void event.action;
+        });
+        server.addHook("access.invitation.change.after", async (event) => {
+          void event.action;
+          void event.invitationId;
+          void event.targetAccountId;
+        });
+        server.addHook("access.policy.change.after", async (event) => {
+          void event.previousMode;
+          void event.mode;
+          void event.relayRequiresAuth;
+        });
+        server.addHook("access.denied.after", async (event) => {
+          void event.operation;
+          void event.requirement;
+          void event.reason;
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
 
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(
@@ -2138,6 +2218,81 @@ describe("authentication SDK boundary (Phase 1B)", () => {
           id: "login-only-provider",
           label: "Login-only provider",
           authentication: { sourceId: "login-only" },
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("provider instance SDK boundary", () => {
+  it("lets an author declare settings and resolve an instance", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type {
+        ProviderConfigField,
+        ProviderInstanceContext,
+        ProviderInstanceHooks,
+        ResolvedProviderInstance,
+      } from "@getpaseo/plugin/server/provider";
+
+      const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
+      type Settings = z.infer<typeof settings>;
+
+      const fields: ProviderConfigField[] = [
+        { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
+        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
+        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
+        { type: "toggle", key: "share", label: "Share", default: false },
+        // @ts-expect-error options belong to select fields
+        { type: "text", key: "bad", label: "Bad", options: [] },
+      ];
+
+      const hooks: ProviderInstanceHooks<Settings> = {
+        instanceSettings: { fields, schema: settings },
+        resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
+          const dir: string | undefined = ctx.instanceDir;
+          const key: string | undefined = ctx.secrets.apiKey;
+          // @ts-expect-error a secret may be missing
+          const unchecked: string = ctx.secrets.apiKey;
+          void unchecked;
+          // @ts-expect-error contexts are read-only
+          ctx.id = "other";
+          return {
+            env: { TOOL_HOME: dir ?? "", TOOL_KEY: key ?? "" },
+            unsetEnv: ["TOOL_TOKEN"],
+            args: ["--home", dir ?? ""],
+            credentialBindingKey: dir,
+          };
+        },
+        async prepareInstance() {},
+        async cleanupInstance(_ctx, resolved: ResolvedProviderInstance) {
+          void resolved.env;
+        },
+        signInCommand: (ctx) => (ctx.instanceDir ? ["tool", "login"] : undefined),
+      };
+
+      export default function contribute(server: PluginServerContext) {
+        server.registerProvider({
+          id: "tool",
+          label: "Tool",
+          command: ["tool"],
+          instance: hooks,
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        // @ts-expect-error instances add arguments to the provider's command, so it needs one
+        server.registerProvider({
+          id: "no-command",
+          label: "No command",
+          instance: hooks,
           async connect() {
             throw new Error("unused");
           },
