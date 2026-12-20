@@ -116,6 +116,32 @@ function replyToCommands(
   });
 }
 
+test("negotiates live WebRTC using RPC commands and accepts voice frames on stdout", async () => {
+  const child = createOmpChild();
+  const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+  const events: unknown[] = [];
+  session.onEvent((event) => events.push(event));
+  const commands: unknown[] = [];
+  replyToCommands(child, (command) => {
+    commands.push(command);
+    return command.type === "live_connect" ? { sdpAnswer: "answer", voice: "alloy" } : {};
+  });
+  await expect(session.liveConnect!("offer")).resolves.toBe("answer");
+  const frames = [
+    { type: "live_phase", phase: "listening" },
+    { type: "live_transcript", role: "user", text: "Hi", turn: 1, final: true },
+    { type: "live_end" },
+  ];
+  for (const frame of frames) child.stdout.write(JSON.stringify(frame) + "\n");
+  await session.liveStop!();
+  expect(commands).toMatchObject([
+    { type: "live_connect", sdpOffer: "offer" },
+    { type: "live_stop" },
+  ]);
+  expect(events).toEqual(frames);
+  await session.close();
+});
+
 function capturePendingCommand(child: OmpChild, type: string): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
     onOmpCommand(child, (command) => {

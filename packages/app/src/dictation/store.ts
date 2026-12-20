@@ -82,6 +82,8 @@ export interface DictationStore extends Pick<
 > {
   /** Resolves with why the microphone could not be opened, or null. */
   start(input: StartDictationInput): Promise<AudioCaptureStartFailure | null>;
+  /** A direct call opens its own audio source. Reserve the mic until hang-up, or return null if busy. */
+  reserveMicrophoneForCall(): (() => void) | null;
   confirm(targetKey: string, options: { autoSend: boolean }): Promise<void>;
   /** Drops the target's recording, whatever state it is in. */
   cancel(targetKey: string): Promise<void>;
@@ -139,6 +141,7 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
   const sessions = new Map<string, DictationSession>();
   const composers = new Map<string, AttachedComposer[]>();
   const noticeListeners = new Set<(notice: DictationNotice) => void>();
+  let callReservation: (() => void) | null = null;
   const microphone = createDictationMicrophone({
     createAudioSource: deps.createAudioSource,
     outputMute: deps.outputMute,
@@ -210,12 +213,21 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
     getInitialState: state.getInitialState,
     subscribe: state.subscribe,
 
+    reserveMicrophoneForCall() {
+      if (callReservation || microphone.getHolderKey() !== null) return null;
+      const release = () => {
+        if (callReservation === release) callReservation = null;
+      };
+      callReservation = release;
+      return release;
+    },
+
     async start({ target, serverId, muteOutput }) {
       const targetKey = target.key;
       if (sessions.has(targetKey)) {
         return null;
       }
-      if (microphone.getHolderKey() !== null) {
+      if (callReservation || microphone.getHolderKey() !== null) {
         notify({ kind: "microphone_busy" });
         return null;
       }

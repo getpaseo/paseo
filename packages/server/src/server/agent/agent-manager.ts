@@ -77,6 +77,8 @@ import {
   type AgentSteerOptions,
   type AgentRunResult,
   type AgentSession,
+  type HarnessVoiceInput,
+  type HarnessVoiceCall,
   type AgentSessionConfig,
   type SteerResult,
   type AgentStreamEvent,
@@ -3198,6 +3200,9 @@ export class AgentManager {
       this.runLifecycleMutation(resolvedAgentId, async () => {
         const record = await this.requireRegistry().get(resolvedAgentId);
         if (!record) throw new AgentNotFoundError(resolvedAgentId);
+        if (purpose === "interactive" && record.archivedAt) {
+          throw new Error(`Agent is archived: ${resolvedAgentId}`);
+        }
         return this.loadStoredRecordUnlocked(record, {
           purpose,
           caller: options?.caller,
@@ -6117,6 +6122,20 @@ export class AgentManager {
       }
       throw error;
     }
+  }
+
+  async startHarnessVoice(
+    agentId: string,
+    input: HarnessVoiceInput,
+    signal: AbortSignal,
+  ): Promise<HarnessVoiceCall> {
+    return this.runLifecycleMutation(agentId, async () => {
+      signal.throwIfAborted();
+      const { session } = await this.ensureInteractiveSessionUnlocked(agentId);
+      signal.throwIfAborted();
+      if (!session.startHarnessVoice) throw new Error("This agent does not support live voice");
+      return session.startHarnessVoice(input);
+    });
   }
 
   async ensureInteractiveSession(agentId: string): Promise<ManagedAgent> {

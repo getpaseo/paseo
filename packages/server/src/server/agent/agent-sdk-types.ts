@@ -40,7 +40,11 @@ import {
   type ToolCallIconName,
   type ToolCallTimelineItem,
 } from "@getpaseo/protocol/agent-types";
-import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type {
+  ProviderInstallationInspection,
+  HarnessVoiceEvent,
+  HarnessVoiceTransport,
+} from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -573,7 +577,19 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+export interface HarnessVoiceInput {
+  transport: HarnessVoiceTransport;
+  emit(event: HarnessVoiceEvent): void;
+}
+
+/** A call is owned before negotiation completes, so a disconnect can cancel it. */
+export interface HarnessVoiceCall {
+  answer: Promise<HarnessVoiceTransport>;
+  stop(): Promise<void>;
+}
+
 export interface AgentSession {
+  startHarnessVoice?(input: HarnessVoiceInput): HarnessVoiceCall;
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;

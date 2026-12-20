@@ -2883,6 +2883,10 @@ export const es: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "Llamar directamente al agente",
+    connecting: "Conectando…",
+    live: "Voz en directo",
+    hangUp: "Finalizar llamada",
     actions: {
       mute: "Silenciar voz en tiempo real",
       unmute: "Activar voz en tiempo real",

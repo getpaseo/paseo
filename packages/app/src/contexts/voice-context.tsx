@@ -11,6 +11,8 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
+import { dictationStore } from "@/dictation";
+import { i18n } from "@/i18n/i18next";
 import { pluginAudioOutput } from "@/plugins/audio-output";
 import {
   createVoiceRuntime,
@@ -18,10 +20,11 @@ import {
   type VoiceRuntimeSnapshot,
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
+import { createVoicePeer } from "@/voice/voice-peer";
 import { loadThinkingCue } from "@/voice/thinking-cue";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
-  startVoice: (serverId: string, agentId: string) => Promise<void>;
+  startVoice: VoiceRuntime["startVoice"];
   stopVoice: () => Promise<void>;
   isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
   toggleMute: () => void;
@@ -30,6 +33,7 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   phase: "disabled",
   isVoiceMode: false,
+  isHarnessVoice: false,
   isVoiceSwitching: false,
   isMuted: false,
   activeServerId: null,
@@ -37,6 +41,7 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
 };
 
 const EMPTY_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
+  caption: "",
   volume: 0,
   isSpeaking: false,
   segmentDuration: 0,
@@ -136,6 +141,12 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
 
     runtime = createVoiceRuntime({
       engine,
+      createVoicePeer,
+      reserveMicrophoneForCall: () => {
+        const release = dictationStore.reserveMicrophoneForCall();
+        if (!release) throw new Error(i18n.t("message.dictation.microphoneBusy"));
+        return release;
+      },
       getServerInfo: (serverId) =>
         useSessionStore.getState().getSession(serverId)?.serverInfo ?? null,
       activateKeepAwake: async (tag) => {
