@@ -17,11 +17,6 @@ function windowStep(viewportHeight: number): number {
   return Math.max(1, Math.round(viewportHeight / 2));
 }
 
-function stepStart(offset: number, viewportHeight: number): number {
-  const step = windowStep(viewportHeight);
-  return Math.floor(offset / step) * step;
-}
-
 /** Keeps the mounted part of a diff following its scroll view. */
 export function useRowWindow(input: {
   /** The rows of each file at a viewport width. At width 0, rows do not wrap. */
@@ -42,10 +37,9 @@ export function useRowWindow(input: {
   const windowHeight = useWindowDimensions().height;
   const [viewportHeight, setViewportHeight] = useState(windowHeight || FALLBACK_VIEWPORT_HEIGHT);
   const scrollRef = useRef<ScrollView>(null);
-  // The exact offset stays out of state, so scrolling within a window step renders nothing.
-  const offsetRef = useRef(scrollStateRef?.current.verticalOffset ?? 0);
+  // The model keeps the exact offset, so scrolling within a window step renders nothing.
   const [windowOffset, setWindowOffset] = useState(() =>
-    stepStart(offsetRef.current, viewportHeight),
+    model.windowStart(windowStep(viewportHeight)),
   );
 
   const [measureRevision, setMeasureRevision] = useState(0);
@@ -57,13 +51,12 @@ export function useRowWindow(input: {
 
   const recordScroll = useCallback(
     (offset: number) => {
-      offsetRef.current = offset;
       const position = model.scrolled(offset);
       if (scrollStateRef) {
         scrollStateRef.current.verticalOffset = offset;
         scrollStateRef.current.verticalPosition = position;
       }
-      setWindowOffset(stepStart(offset, viewportHeight));
+      setWindowOffset(model.windowStart(windowStep(viewportHeight)));
     },
     [model, scrollStateRef, viewportHeight],
   );
@@ -92,14 +85,17 @@ export function useRowWindow(input: {
     [recordScroll],
   );
   // The width is kept while rows do not wrap, so turning wrapping on can estimate from it.
-  const onLayout = useCallback((event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    if (height > 0) {
-      setViewportHeight(height);
-      setWindowOffset(stepStart(offsetRef.current, height));
-    }
-    if (width > 0) setViewportWidth(steppedWidth(width));
-  }, []);
+  const onLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (height > 0) {
+        setViewportHeight(height);
+        setWindowOffset(model.windowStart(windowStep(height)));
+      }
+      if (width > 0) setViewportWidth(steppedWidth(width));
+    },
+    [model],
+  );
   const onContentSizeChange = useCallback(
     (_width: number, height: number) => {
       const offset = height > 0 ? model.restore() : null;

@@ -173,7 +173,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
 }
 
 /**
- * What the source menu acts on: the line last pressed, or every line after Select All. GPUI
+ * What the source menu acts on: the line it was opened on, or every line after Select All. GPUI
  * reports no text selection to JavaScript, so those are the two things it can copy.
  */
 function useSourceMenu(bodies: FileBodySource[]) {
@@ -182,6 +182,8 @@ function useSourceMenu(bodies: FileBodySource[]) {
   // Select All holds for the source it was chosen on, and lapses when the files or what is
   // collapsed change.
   const [selectedSource, setSelectedSource] = useState<FileBodySource[] | null>(null);
+  // Forgotten rather than only ignored, so a replaced diff is not kept in memory.
+  if (selectedSource !== null && selectedSource !== bodies) setSelectedSource(null);
   const allSelected = selectedSource === bodies;
   const hasSource = bodies.some((body) => body.lines.length > 0);
   const onPressDocument = useCallback((event: PointerEvent) => {
@@ -502,8 +504,11 @@ const LineRow = memo(function LineRow({
     () => ({ ...styles.selection, backgroundColor: palette.selection }),
     [palette.selection],
   );
+  // Only a secondary press opens the menu; a line recorded by any other would outlive it.
   const handlePointerDown = useCallback(
-    () => onPressLine(line.content),
+    (event: PointerEvent) => {
+      if (event.nativeEvent.button === 2) onPressLine(line.content);
+    },
     [line.content, onPressLine],
   );
   const handleLayout = useCallback(

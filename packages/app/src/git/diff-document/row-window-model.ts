@@ -113,6 +113,11 @@ export class RowWindowModel {
     return this.offset;
   }
 
+  /** Where the window of mounted rows starts when it moves in steps of `step`. */
+  windowStart(step: number): number {
+    return Math.floor(this.offset / step) * step;
+  }
+
   /** Records a scroll and returns the position to save with it. */
   scrolled(offset: number): ScrollPosition | undefined {
     this.offset = offset;

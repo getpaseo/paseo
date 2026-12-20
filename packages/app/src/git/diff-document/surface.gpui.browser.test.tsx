@@ -402,16 +402,23 @@ describe("GPUI DiffSurface source context menu", () => {
     await expect.poll(() => Clipboard.getStringAsync()).toBe(expected);
   });
 
-  it("forgets the pressed line when the menu closes", async () => {
+  // macOS Ctrl+click opens the menu without reporting a press.
+  it.each([
+    { earlier: "right" as const, name: "a menu opened on another line" },
+    { earlier: "left" as const, name: "a click on another line" },
+  ])("acts on no line when the menu opens without a press after $name", async ({ earlier }) => {
     render({ files: [addedFile(0, [FIRST_LINE, LAST_LINE])] });
     await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
-    await rightClick(lineElement(FIRST_LINE)!);
-    await userEvent.keyboard("{Escape}");
-    await expect
-      .poll(() => document.querySelector('[data-testid="diff-source-context-menu"]'))
-      .toBe(null);
+    if (earlier === "right") {
+      await rightClick(lineElement(FIRST_LINE)!);
+      await userEvent.keyboard("{Escape}");
+      await expect
+        .poll(() => document.querySelector('[data-testid="diff-source-context-menu"]'))
+        .toBeNull();
+    } else {
+      await userEvent.click(lineElement(FIRST_LINE)!);
+    }
 
-    // macOS Ctrl+click opens the menu without reporting a press.
     lineElement(LAST_LINE)!.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }),
     );
@@ -419,6 +426,20 @@ describe("GPUI DiffSurface source context menu", () => {
 
     expect(byTestId("diff-source-copy-line").getAttribute("aria-disabled")).toBe("true");
     expect(byTestId("diff-source-copy-selection").getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("drops Select All when the diff is replaced", async () => {
+    render({ files: [addedFile(0, [FIRST_LINE])] });
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+    await rightClick(lineElement(FIRST_LINE)!);
+    await chooseMenuItem("diff-source-select-all");
+
+    render({ files: [addedFile(0, [LAST_LINE])] });
+    await expect.poll(() => lineElement(LAST_LINE)).toBeDefined();
+    await rightClick(lineElement(LAST_LINE)!);
+    await chooseMenuItem("diff-source-copy-selection");
+
+    await expect.poll(() => Clipboard.getStringAsync()).toBe(LAST_LINE);
   });
 
   it("disables Copy Line when the press is not on a line", async () => {
