@@ -1,6 +1,9 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type { SessionScope } from "@getpaseo/protocol/session-scope";
+
+export type { SessionScope };
 
 /** How a session authenticated or failed to authenticate at the daemon boundary. */
 export type PluginAccessAuthMethod =
@@ -94,6 +97,7 @@ export type PluginAccessAuthResult =
       readonly type: "authenticated";
       readonly identity: PluginAccessIdentity;
       readonly permissions?: readonly DaemonPermission[];
+      readonly scope?: SessionScope;
       readonly expiresAt?: string;
       readonly sessionMetadata?: Readonly<Record<string, JsonValue>>;
     }
@@ -133,6 +137,7 @@ export interface PluginAccessAdmitRequest {
   readonly credentialId: string | null;
   readonly resumed: boolean;
   readonly permissions: readonly DaemonPermission[];
+  readonly scope?: SessionScope;
   readonly expiresAt?: string;
   readonly sessionMetadata?: Readonly<Record<string, JsonValue>>;
 }
@@ -142,6 +147,7 @@ export type PluginAccessAdmitDecision =
   | {
       readonly type: "allow";
       readonly permissions?: readonly DaemonPermission[];
+      readonly scope?: SessionScope;
       readonly expiresAt?: string;
       readonly sessionMetadata?: Readonly<Record<string, JsonValue>>;
     }

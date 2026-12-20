@@ -48,9 +48,9 @@ import {
 } from "@getpaseo/protocol/messages";
 import {
   authenticateAndResolve,
-  finalizeAdmissionWithRefresh,
   intersectOptionalCeilings,
   mergeAdmissionLimits,
+  runAccessAdmission,
   sanitizeAccessHeaders,
 } from "./plugins/access-policy.js";
 import type {
@@ -246,7 +246,9 @@ import { DirectorySyncService } from "./directory-sync/index.js";
 import {
   intersectPermissions,
   OWNER_PERMISSIONS,
+  toWireSessionScope,
   type DaemonPermission,
+  type SessionScope,
 } from "./authorization/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
@@ -298,6 +300,7 @@ export interface SessionAdmission {
   credentialId?: string | null;
   permissions: readonly DaemonPermission[];
   permissionCeiling?: readonly DaemonPermission[];
+  scope?: SessionScope;
   authMethod?: SessionAuthMethod;
   hubExecutionAgents?: HubExecutionAgents;
   provenDevice?: ProvenDeviceIdentity;
@@ -669,6 +672,10 @@ interface SessionConnectionBase {
   permissionCeiling?: readonly DaemonPermission[];
   /** Plugin-imposed ceiling retained monotonically across reconnect resumes. */
   pluginPermissionCeiling?: readonly DaemonPermission[];
+  /** Plugin-imposed scope retained monotonically across reconnect resumes. */
+  pluginSessionScope?: SessionScope;
+  /** Active in-memory session scope enforced by `SessionAuthorization`. */
+  sessionScope?: SessionScope;
   expiresAt?: number;
   expiryTimer?: ReturnType<typeof setTimeout> | null;
   sessionMetadata?: Record<string, JsonValue>;
@@ -706,6 +713,7 @@ type PluginSocketRegistration =
       parentSessionId?: string;
       transport?: AccessTransport;
       permissionCeiling?: readonly DaemonPermission[];
+      scope?: SessionScope;
     };
 
 interface PluginSessionConnection extends SessionConnectionBase {
@@ -726,6 +734,7 @@ interface SocketSessionOptions {
   getAuditOrigin?: SessionOptions["getAuditOrigin"];
   getPluginRpcCaller?: SessionOptions["getPluginRpcCaller"];
   onAccessSessionEvict?: SessionOptions["onAccessSessionEvict"];
+  onAccessSessionSetScope?: SessionOptions["onAccessSessionSetScope"];
   onAccessPolicyApplied?: SessionOptions["onAccessPolicyApplied"];
   beforeAccessPolicyChange?: SessionOptions["beforeAccessPolicyChange"];
   beforeAccessInvitationCreate?: SessionOptions["beforeAccessInvitationCreate"];
@@ -1710,6 +1719,7 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
   ): Promise<{ closed: Promise<void> }> {
     const livePermissions = this.resolveScopedPermissions(caller);
+    const liveScope = this.resolveScopedScope(caller);
     return this.attachRegisteredPluginSocket(
       ws,
       {
@@ -1718,6 +1728,7 @@ export class VoiceAssistantWebSocketServer {
         parentSessionId: caller.parentSessionId,
         transport: caller.transport,
         permissionCeiling: caller.permissionCeiling,
+        scope: liveScope,
       },
       {
         principalId: caller.principalId,
@@ -1727,6 +1738,7 @@ export class VoiceAssistantWebSocketServer {
         provenDevice: caller.provenDevice,
         authMethod: caller.authMethod,
         permissions: livePermissions,
+        scope: liveScope,
       },
     );
   }
@@ -2293,6 +2305,8 @@ export class VoiceAssistantWebSocketServer {
         return this.pluginRpcCallerOf(connection);
       },
       onAccessSessionEvict: (caller, target) => this.evictAccessSessions(caller, target),
+      onAccessSessionSetScope: (caller, sessionId, scope) =>
+        this.setAccessSessionScope(caller, sessionId, scope),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
@@ -2409,6 +2423,7 @@ export class VoiceAssistantWebSocketServer {
       getAuditOrigin: options.getAuditOrigin,
       getPluginRpcCaller: options.getPluginRpcCaller,
       onAccessSessionEvict: options.onAccessSessionEvict,
+      onAccessSessionSetScope: options.onAccessSessionSetScope,
       onAccessPolicyApplied: options.onAccessPolicyApplied,
       beforeAccessPolicyChange: options.beforeAccessPolicyChange,
       beforeAccessInvitationCreate: options.beforeAccessInvitationCreate,
@@ -2910,6 +2925,9 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setPermissions(
       intersectPermissions(admission.permissions, connection.permissionCeiling),
     );
+    connection.pluginSessionScope = isCallerScopedPlugin ? undefined : admission.scope;
+    connection.sessionScope = isCallerScopedPlugin ? pluginRegistration.scope : admission.scope;
+    connection.session.setScope(connection.sessionScope);
     this.scheduleSessionExpiry(connection);
   }
 
@@ -3057,57 +3075,40 @@ export class VoiceAssistantWebSocketServer {
     resumed: boolean,
     sessionId?: string,
   ): Promise<SessionAdmission | null> {
-    if (!this.pluginRuntime?.checkAccessAdmitBefore) {
-      return admitted;
-    }
     const authMethod = admitted.authMethod ?? "unprotected";
-    const combined = await this.pluginRuntime.checkAccessAdmitBefore(
-      {
-        authMethod,
-        transport: this.classifyAccessTransport(pending.identity),
-        ...(sessionId !== undefined ? { sessionId } : {}),
-        credentialId: admitted.credentialId ?? null,
-        resumed,
-        permissions: admitted.permissions,
-        ...(admitted.expiresAt !== undefined
-          ? { expiresAt: new Date(admitted.expiresAt).toISOString() }
-          : {}),
-        ...(admitted.sessionMetadata !== undefined
-          ? { sessionMetadata: admitted.sessionMetadata }
-          : {}),
-      },
-      {
-        account: resolvePluginActorAccount(this.accessService, admitted.accountId),
-        origin: {
-          ...(sessionId !== undefined ? { sessionId } : {}),
-          transport: pending.identity.transport === "relay" ? "relay" : "direct",
-          ...(admitted.sessionMetadata !== undefined
-            ? { sessionMetadata: admitted.sessionMetadata }
-            : {}),
-        },
-      },
-    );
-    if (this.pendingConnections.get(ws) !== pending) return null;
     const accessService = this.accessService;
-    const finalized = finalizeAdmissionWithRefresh({
-      combined,
-      basePermissionCeiling: admitted.permissionCeiling,
-      accountId: admitted.accountId,
-      credentialId: admitted.credentialId,
+    const finalized = await runAccessAdmission({
       authMethod,
+      transport: this.classifyAccessTransport(pending.identity),
+      originTransport: pending.identity.transport === "relay" ? "relay" : "direct",
+      sessionId,
+      credentialId: admitted.credentialId ?? null,
+      resumed,
+      accountId: admitted.accountId,
+      permissions: admitted.permissions,
+      permissionCeiling: admitted.permissionCeiling,
+      scope: admitted.scope,
+      expiresAt: admitted.expiresAt,
+      sessionMetadata: admitted.sessionMetadata,
+      checkAccessAdmitBefore: this.pluginRuntime?.checkAccessAdmitBefore
+        ? (request, context) => this.pluginRuntime!.checkAccessAdmitBefore!(request, context)
+        : undefined,
+      resolveActorAccount: (id) => resolvePluginActorAccount(accessService, id),
       refresh: accessService ? (params) => accessService.refreshAdmission(params) : undefined,
+      isCancelled: () => this.pendingConnections.get(ws) !== pending,
     });
+    if (!finalized) return null;
     if (finalized.kind === "rejected") {
       await this.rejectPendingHello(ws, message, finalized);
       return null;
     }
-    if (this.pendingConnections.get(ws) !== pending) return null;
     return {
       ...admitted,
       permissions: finalized.permissions,
       ...(finalized.permissionCeiling !== undefined
         ? { permissionCeiling: finalized.permissionCeiling }
         : {}),
+      ...(finalized.scope !== undefined ? { scope: finalized.scope } : {}),
       ...(finalized.accountLabel !== undefined ? { accountLabel: finalized.accountLabel } : {}),
       ...(finalized.expiresAt !== undefined ? { expiresAt: finalized.expiresAt } : {}),
       ...(finalized.sessionMetadata !== undefined
@@ -3475,11 +3476,13 @@ export class VoiceAssistantWebSocketServer {
     const merged = mergeAdmissionLimits(
       {
         permissionCeiling: existing.pluginPermissionCeiling,
+        scope: existing.pluginSessionScope,
         expiresAt: existing.expiresAt,
         sessionMetadata: existing.sessionMetadata,
       },
       {
         permissionCeiling: admission.permissionCeiling,
+        scope: admission.scope,
         expiresAt: admission.expiresAt,
         sessionMetadata: admission.sessionMetadata,
       },
@@ -3489,11 +3492,21 @@ export class VoiceAssistantWebSocketServer {
       message.sessionPermissions,
       existing.pluginPermissionCeiling,
     );
+    existing.pluginSessionScope = merged.scope;
+    existing.sessionScope = merged.scope;
     existing.expiresAt = merged.expiresAt;
     existing.sessionMetadata = merged.sessionMetadata;
     existing.session.setPermissions(
       intersectPermissions(admission.permissions, existing.permissionCeiling),
     );
+    existing.session.setScope(existing.sessionScope);
+    const parentId = existing.session.getSessionId();
+    for (const candidate of this.snapshotSessionConnections()) {
+      if (isScopedPluginConnectionOf(candidate, parentId)) {
+        candidate.sessionScope = existing.sessionScope;
+        candidate.session.setScope(existing.sessionScope);
+      }
+    }
     this.scheduleSessionExpiry(existing);
     existing.authMethod = admission.authMethod ?? existing.authMethod;
     // The credential and the proven device key are part of the session key, so a resume always
@@ -4214,6 +4227,7 @@ export class VoiceAssistantWebSocketServer {
         provenDevice: connection.provenDevice,
         authMethod: connection.authMethod,
         permissionCeiling: connection.permissionCeiling,
+        scope: connection.sessionScope,
         parentSessionId: connection.session.getSessionId(),
         transport,
       },
@@ -4384,6 +4398,29 @@ export class VoiceAssistantWebSocketServer {
       auditReason: "evicted",
       broadcastServerInfo: true,
     });
+  }
+
+  private async setAccessSessionScope(
+    caller: AccessCallerContext,
+    sessionId: string,
+    scope: SessionScope | null,
+  ): Promise<{ sessionId: string; updated: boolean; scope: SessionScope | null }> {
+    const matched = this.snapshotSessionConnections().filter(
+      (connection) =>
+        connection.session.getSessionId() === sessionId ||
+        isScopedPluginConnectionOf(connection, sessionId),
+    );
+    this.accessService?.authorizeSessionEvict(
+      caller,
+      matched.map((connection) => connection.accountId ?? connection.principalId),
+    );
+    const normalized = toWireSessionScope(scope ?? undefined);
+    for (const connection of matched) {
+      connection.pluginSessionScope = normalized ?? undefined;
+      connection.sessionScope = normalized ?? undefined;
+    }
+    await Promise.all(matched.map((connection) => connection.session.applyScope(normalized)));
+    return { sessionId, updated: matched.length > 0, scope: normalized };
   }
 
   private async evictSessionsMatching(options: {
@@ -5001,6 +5038,17 @@ export class VoiceAssistantWebSocketServer {
       permissionCeiling: caller.permissionCeiling,
       fallbackPermissions: caller.permissions,
     }).permissions;
+  }
+
+  private resolveScopedScope(caller: PluginScopedSessionIdentity): SessionScope | undefined {
+    if (caller.parentSessionId) {
+      for (const connection of this.snapshotSessionConnections()) {
+        if (connection.session.getSessionId() === caller.parentSessionId) {
+          return connection.sessionScope;
+        }
+      }
+    }
+    return caller.scope;
   }
 
   private isAnyPluginSocket(ws: WebSocketLike): boolean {

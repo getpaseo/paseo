@@ -96,6 +96,8 @@ export interface TerminalSessionControllerOptions {
   sessionLogger: pino.Logger;
   isScriptTerminal?: (terminal: TerminalSession) => boolean;
   subscribeTerminalMetadata?: (listener: () => void) => () => void;
+  isTerminalAllowed?: (terminal: { workspaceId?: string; cwd?: string }) => boolean;
+  isDirectoryAllowed?: (input: { workspaceId?: string; cwd?: string }) => boolean;
   listTerminalWorkspaceRefs?: () => Promise<readonly TerminalWorkspaceRef[]>;
   listTerminalWorkspaceRoots?: () => Promise<readonly string[]>;
   // Drives the snapshot catch-up fallback: a keeping-up client reports ~0 and
@@ -367,6 +369,12 @@ export class TerminalSessionController {
         await subscription?.refresh?.catch(() => undefined);
       },
       `terminal-directory:${terminalSubscriptionKey(msg.cwd, msg.workspaceId)}`,
+      this.options.isDirectoryAllowed && (msg.cwd !== undefined || msg.workspaceId !== undefined)
+        ? {
+            allow: () =>
+              this.options.isDirectoryAllowed!({ cwd: msg.cwd, workspaceId: msg.workspaceId }),
+          }
+        : undefined,
     );
     subscription = {
       cwd: msg.cwd,
@@ -401,7 +409,7 @@ export class TerminalSessionController {
       try {
         do {
           subscription.pending = false;
-          const terminals =
+          const rawTerminals =
             subscription.cwd === undefined
               ? (await this.getAllTerminalSessions()).filter(
                   (terminal) =>
@@ -409,6 +417,9 @@ export class TerminalSessionController {
                     terminal.workspaceId === subscription.workspaceId,
                 )
               : await this.getTerminalsForWorkspaceRoot(subscription.cwd, subscription.workspaceId);
+          const terminals = this.options.isTerminalAllowed
+            ? rawTerminals.filter((terminal) => this.options.isTerminalAllowed!(terminal))
+            : rawTerminals;
           if (subscription.owner.signal.aborted) return;
           subscription.owner.emit({
             type: "terminals_changed",
@@ -453,6 +464,9 @@ export class TerminalSessionController {
         terminals = await this.getTerminalsForWorkspaceRoot(msg.cwd);
       } else {
         terminals = await this.getAllTerminalSessions();
+      }
+      if (this.options.isTerminalAllowed) {
+        terminals = terminals.filter((terminal) => this.options.isTerminalAllowed!(terminal));
       }
       this.emit({
         type: "list_terminals_response",
@@ -760,6 +774,9 @@ export class TerminalSessionController {
         await stream.snapshotTask;
       },
       `terminal-output:${msg.terminalId}`,
+      this.options.isTerminalAllowed
+        ? { allow: () => this.options.isTerminalAllowed!(session) }
+        : undefined,
     );
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09 once client floor >= v0.8.0.
     if (!ownership.isModern(owner.source) && msg.restore?.size) {

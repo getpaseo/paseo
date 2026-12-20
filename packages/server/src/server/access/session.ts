@@ -57,6 +57,21 @@ export interface AccessSessionOptions {
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
   ) => Promise<number> | number;
+  onSessionSetScope?: (
+    caller: AccessCallerContext,
+    sessionId: string,
+    scope: import("@getpaseo/protocol/session-scope").SessionScope | null,
+  ) =>
+    | Promise<{
+        sessionId: string;
+        updated: boolean;
+        scope: import("@getpaseo/protocol/session-scope").SessionScope | null;
+      }>
+    | {
+        sessionId: string;
+        updated: boolean;
+        scope: import("@getpaseo/protocol/session-scope").SessionScope | null;
+      };
   onAccessDenied?: (event: {
     operation: string;
     requirement: AccessDenialRequirement;
@@ -74,6 +89,7 @@ export class AccessSession {
   private readonly beforePolicyChange: AccessSessionOptions["beforePolicyChange"];
   private readonly beforeInvitationCreate: AccessSessionOptions["beforeInvitationCreate"];
   private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
+  private readonly onSessionSetScope: AccessSessionOptions["onSessionSetScope"];
   private readonly onAccessDenied: AccessSessionOptions["onAccessDenied"];
 
   constructor(options: AccessSessionOptions) {
@@ -86,6 +102,7 @@ export class AccessSession {
     this.beforePolicyChange = options.beforePolicyChange;
     this.beforeInvitationCreate = options.beforeInvitationCreate;
     this.onSessionEvict = options.onSessionEvict;
+    this.onSessionSetScope = options.onSessionSetScope;
     this.onAccessDenied = options.onAccessDenied;
   }
 
@@ -271,6 +288,9 @@ export class AccessSession {
       case "access.session.evict.request":
         await this.evictSessions(message, caller);
         return;
+      case "access.session.set_scope.request":
+        await this.setSessionScope(message, caller);
+        return;
       default:
         return assertNever(message);
     }
@@ -342,6 +362,37 @@ export class AccessSession {
       payload: {
         requestId: message.requestId,
         evicted,
+      },
+    });
+  }
+
+  private async setSessionScope(
+    message: AccessRequest<"access.session.set_scope.request">,
+    caller: AccessCallerContext,
+  ): Promise<void> {
+    if (!this.onSessionSetScope) {
+      throw new Error("Session scope handler is not configured");
+    }
+    const result = await this.onSessionSetScope(caller, message.sessionId, message.scope);
+    this.emit({
+      type: "access.session.set_scope.response",
+      payload: {
+        requestId: message.requestId,
+        sessionId: result.sessionId,
+        updated: result.updated,
+        scope: result.scope
+          ? {
+              ...(result.scope.projectIds !== undefined
+                ? { projectIds: [...result.scope.projectIds] }
+                : {}),
+              ...(result.scope.workspaceIds !== undefined
+                ? { workspaceIds: [...result.scope.workspaceIds] }
+                : {}),
+              ...(result.scope.pathPrefixes !== undefined
+                ? { pathPrefixes: [...result.scope.pathPrefixes] }
+                : {}),
+            }
+          : null,
       },
     });
   }

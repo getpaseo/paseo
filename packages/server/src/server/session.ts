@@ -376,7 +376,19 @@ import {
   type WorkspaceArchiveUndoInput,
 } from "./workspace-archive-operations.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
-import { SessionAuthorization, type DaemonPermission } from "./authorization/index.js";
+import {
+  normalizeScopePath,
+  SessionAuthorization,
+  type DaemonPermission,
+  type ProjectScopeTarget,
+  type SessionScope,
+  type WorkspaceScopeTarget,
+} from "./authorization/index.js";
+import {
+  checkInboundScope,
+  filterOutboundScope,
+  type SessionScopeResolver,
+} from "./session/session-scope-guard.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
@@ -607,6 +619,7 @@ export interface SessionOptions {
     caller: AccessCallerContext,
     target: import("./access/index.js").AccessSessionEvictTarget,
   ) => Promise<number> | number;
+  onAccessSessionSetScope?: AccessSessionOptions["onSessionSetScope"];
   onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   beforeAccessPolicyChange?: AccessSessionOptions["beforePolicyChange"];
   beforeAccessInvitationCreate?: AccessSessionOptions["beforeInvitationCreate"];
@@ -620,6 +633,7 @@ export interface SessionOptions {
   clientId: string;
   pluginId?: string;
   permissions: readonly DaemonPermission[];
+  scope?: SessionScope;
   appVersion?: string | null;
   clientCapabilities?: Record<string, unknown> | null;
   onMessage: (msg: SessionOutboundMessage) => void;
@@ -954,6 +968,11 @@ export class Session {
   readonly delivery = new SessionDelivery(
     (source, message) => {
       if (!this.authorization.allowsOutbound(message)) return;
+      if (
+        this.authorization.hasScope() &&
+        filterOutboundScope(message, this.scopeResolver) === null
+      )
+        return;
       if (this.onMessageToSource) return this.onMessageToSource(source, message);
       this.onMessage(message);
     },
@@ -978,6 +997,9 @@ export class Session {
   private readonly clientId: string;
   private readonly pluginId: string | undefined;
   private readonly authorization: SessionAuthorization;
+  private readonly scopeProjects = new Map<string, ProjectScopeTarget>();
+  private readonly scopeWorkspaces = new Map<string, WorkspaceScopeTarget>();
+  private readonly scopeResolver: SessionScopeResolver;
   private readonly accessService: SessionOptions["accessService"];
   private readonly getAccessCallerContext: SessionOptions["getAccessCallerContext"];
   private readonly getAuditOrigin: SessionOptions["getAuditOrigin"];
@@ -1180,7 +1202,8 @@ export class Session {
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
     this.clientId = clientId;
     this.pluginId = options.pluginId;
-    this.authorization = new SessionAuthorization(permissions);
+    this.authorization = new SessionAuthorization(permissions, options.scope);
+    this.scopeResolver = this.createScopeResolver();
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
     this.getAuditOrigin = options.getAuditOrigin;
@@ -1251,6 +1274,7 @@ export class Session {
         emitBinary: (frame, source) => this.emitBinaryReply(frame, source),
         hasBinaryChannel: () => this.onBinaryMessage !== null,
         retainWorkspaceDemand: (key, cwd) => this.workspaceObservation.retainCwdDemand(key, cwd),
+        isFilePathAllowed: (cwd, relPath) => this.isFilePathInScope(cwd, relPath),
       },
       downloadTokenStore,
       paseoHome,
@@ -1341,6 +1365,7 @@ export class Session {
     });
     this.diffSession = new DiffSession(checkoutDiffManager.streams, this.sessionLogger, {
       retainWorkspaceDemand: (key, cwd) => this.workspaceObservation.retainCwdDemand(key, cwd),
+      isPathAllowed: (cwd) => this.isFilePathInScope(cwd),
     });
     this.checkoutSession = new CheckoutSession({
       host: {
@@ -1352,6 +1377,7 @@ export class Session {
         noteWorkspaceDemand: (cwd, demandOptions) =>
           this.workspaceObservation.noteCwdDemand(cwd, demandOptions),
         retainWorkspaceDemand: (key, cwd) => this.workspaceObservation.retainCwdDemand(key, cwd),
+        isPathAllowed: (cwd) => this.isFilePathInScope(cwd),
         renameCurrentBranch: async (cwd, branch) =>
           (await resolveManagedWorkspaceScopeAsync(cwd, this.paseoHome))
             ? this.renameCurrentBranch(cwd, branch, {
@@ -1631,6 +1657,8 @@ export class Session {
       supportsChunkedReplay: (source) =>
         this.supportsForSource(CLIENT_CAPS.terminalChunkedReplay, source),
       isPathWithinRoot: (rootPath, candidatePath) => this.isPathWithinRoot(rootPath, candidatePath),
+      isTerminalAllowed: (terminal) => this.isTerminalInScope(terminal),
+      isDirectoryAllowed: (input) => this.isTerminalDirectoryInScope(input),
       sessionLogger: this.sessionLogger,
       listTerminalWorkspaceRefs: () => this.listActiveWorkspaceRefs(),
       isScriptTerminal: (terminal) =>
@@ -1931,11 +1959,19 @@ export class Session {
   }
 
   private subscribeAgentTimelines(agentIds: string[]): OwnedSubscription {
-    const owner = this.delivery.begin("timelines", undefined, (id) => {
-      this.timelineSubscriptions.delete(id);
-      this.refreshObservationProducers();
-      this.workspaceObservation.scheduleReconcile();
-    });
+    const owner = this.delivery.begin(
+      "timelines",
+      undefined,
+      (id) => {
+        this.timelineSubscriptions.delete(id);
+        this.refreshObservationProducers();
+        this.workspaceObservation.scheduleReconcile();
+      },
+      "timelines",
+      {
+        allow: () => agentIds.every((id) => this.isAgentIdInScopeSync(id)),
+      },
+    );
     this.timelineSubscriptions.set(owner.id, { owner, agentIds: new Set(agentIds) });
     this.refreshObservationProducers();
     this.workspaceObservation.scheduleReconcile({ immediate: true });
@@ -3189,6 +3225,30 @@ export class Session {
         }
         return;
       }
+      if (this.authorization.hasScope()) {
+        await this.refreshScopeIndex();
+        const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
+        if (!scopeCheck.allowed) {
+          this.emitAccessDenied({
+            operation: msg.type,
+            requirement: { kind: "authenticated_account" },
+            reason: scopeCheck.reason,
+          });
+          const requestId = sessionRequestId(msg);
+          if (requestId) {
+            this.emit({
+              type: "rpc_error",
+              payload: {
+                requestId,
+                requestType: msg.type,
+                error: scopeCheck.reason,
+                code: "access_denied",
+              },
+            });
+          }
+          return;
+        }
+      }
       try {
         if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
         else await this.dispatchInboundMessage(msg, source);
@@ -3274,6 +3334,159 @@ export class Session {
       .catch((error) =>
         this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
       );
+  }
+
+  public setScope(scope: SessionScope | null | undefined): void {
+    this.authorization.replaceScope(scope);
+    this.projectIcons.clear();
+    if (!this.authorization.hasScope()) return;
+    void this.applyScope(scope).catch((error) =>
+      this.sessionLogger.error({ err: error }, "Failed to apply session scope"),
+    );
+  }
+
+  public async applyScope(scope: SessionScope | null | undefined): Promise<void> {
+    this.authorization.replaceScope(scope);
+    this.projectIcons.clear();
+    if (this.authorization.hasScope()) {
+      await this.refreshScopeIndex();
+    }
+    await this.delivery.releaseAllDisallowed(({ family, responseId, emitTerminal }) => {
+      if (family === "plugin-rpc") {
+        emitTerminal({
+          type: "plugin.rpc.closed",
+          payload: {
+            subscriptionId: responseId,
+            error: "Session is no longer authorized for this plugin subscription",
+          },
+        });
+      }
+    });
+  }
+
+  public getScope(): SessionScope | undefined {
+    return this.authorization.getScope();
+  }
+
+  private createScopeResolver(): SessionScopeResolver {
+    const bestMatchByPath = <T>(
+      items: Iterable<T>,
+      getPath: (item: T) => string | null | undefined,
+      candidatePath: string,
+    ): T | undefined => {
+      const normalizedCandidate = normalizeScopePath(candidatePath);
+      let best: T | undefined;
+      let bestLen = -1;
+      for (const item of items) {
+        const raw = getPath(item);
+        if (!raw) continue;
+        const normalizedRoot = normalizeScopePath(raw);
+        if (
+          isPathInsideRoot(normalizedRoot, normalizedCandidate) &&
+          normalizedRoot.length > bestLen
+        ) {
+          best = item;
+          bestLen = normalizedRoot.length;
+        }
+      }
+      return best;
+    };
+    return {
+      authorization: this.authorization,
+      getProject: (projectId) => this.scopeProjects.get(projectId),
+      getProjectForPath: (candidatePath) =>
+        bestMatchByPath(this.scopeProjects.values(), (project) => project.path, candidatePath),
+      getWorkspace: (workspaceId) => {
+        const cached = this.scopeWorkspaces.get(workspaceId);
+        if (cached) return cached;
+        const live = this.workspaceRegistry.peekSync?.(workspaceId);
+        if (!live) return undefined;
+        return { id: live.workspaceId, projectId: live.projectId, cwd: live.cwd };
+      },
+      getWorkspaceForPath: (candidatePath) =>
+        bestMatchByPath(this.scopeWorkspaces.values(), (workspace) => workspace.cwd, candidatePath),
+      getAgentSync: (agentId) => {
+        const live = this.agentManager.getAgent(agentId);
+        return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
+      },
+      getAgent: async (agentId) => {
+        const live = this.agentManager.getAgent(agentId);
+        if (live) return { workspaceId: live.workspaceId, cwd: live.cwd };
+        const stored = await this.agentStorage.get(agentId);
+        return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
+      },
+      getTerminal: (terminalId) => {
+        const terminal = this.terminalManager?.getTerminal(terminalId);
+        return terminal ? { workspaceId: terminal.workspaceId, cwd: terminal.cwd } : undefined;
+      },
+      listWorkspaceIdsForProject: (projectId) => {
+        const ids: string[] = [];
+        for (const ws of this.scopeWorkspaces.values()) {
+          if (ws.projectId === projectId) ids.push(ws.id);
+        }
+        return ids;
+      },
+    };
+  }
+
+  private async refreshScopeIndex(): Promise<void> {
+    const [projects, workspaces] = await Promise.all([
+      this.projectRegistry.list(),
+      this.workspaceRegistry.listAll(),
+    ]);
+    this.scopeProjects.clear();
+    for (const project of projects) {
+      this.scopeProjects.set(project.projectId, { id: project.projectId, path: project.rootPath });
+    }
+    this.scopeWorkspaces.clear();
+    for (const ws of workspaces) {
+      this.scopeWorkspaces.set(ws.workspaceId, {
+        id: ws.workspaceId,
+        projectId: ws.projectId,
+        cwd: ws.cwd,
+      });
+    }
+  }
+
+  private isFilePathInScope(cwd: string, relativePath?: string): boolean {
+    if (!this.authorization.hasScope()) return true;
+    const candidate = relativePath ? resolve(cwd, relativePath) : cwd;
+    if (!this.authorization.allowsPath(candidate)) return false;
+    if (!this.authorization.hasProjectOrWorkspaceConstraint()) return true;
+    const workspace = this.scopeResolver.getWorkspaceForPath(candidate);
+    if (workspace) return this.authorization.allowsWorkspace(workspace);
+    const project = this.scopeResolver.getProjectForPath(candidate);
+    return project !== undefined && this.authorization.allowsProject(project);
+  }
+
+  private isAgentIdInScopeSync(agentId: string): boolean {
+    if (!this.authorization.hasScope()) return true;
+    const agent = this.scopeResolver.getAgentSync(agentId);
+    if (!agent) return false;
+    const projectId =
+      (agent.workspaceId ? this.scopeResolver.getWorkspace(agent.workspaceId)?.projectId : null) ??
+      (agent.cwd ? this.scopeResolver.getWorkspaceForPath(agent.cwd)?.projectId : null);
+    return this.authorization.allowsAgent({ ...agent, projectId });
+  }
+
+  private isTerminalInScope(terminal: { workspaceId?: string; cwd?: string }): boolean {
+    if (!this.authorization.hasScope()) return true;
+    const projectId =
+      (terminal.workspaceId
+        ? this.scopeResolver.getWorkspace(terminal.workspaceId)?.projectId
+        : null) ??
+      (terminal.cwd ? this.scopeResolver.getWorkspaceForPath(terminal.cwd)?.projectId : null);
+    return this.authorization.allowsTerminal({ ...terminal, projectId });
+  }
+
+  private isTerminalDirectoryInScope(input: { workspaceId?: string; cwd?: string }): boolean {
+    if (!this.authorization.hasScope()) return true;
+    if (input.workspaceId !== undefined) {
+      const ws = this.scopeResolver.getWorkspace(input.workspaceId);
+      if (!ws || !this.authorization.allowsWorkspace(ws)) return false;
+    }
+    if (input.cwd !== undefined && !this.isFilePathInScope(input.cwd)) return false;
+    return true;
   }
 
   private projectCaller(rpcCaller: PluginRpcCaller, originAgentId?: string): DaemonCaller {
@@ -3366,6 +3579,8 @@ export class Session {
 
   public publishToSource(source: object, message: SessionOutboundMessage): void {
     if (!this.authorization.allowsOutbound(message)) return;
+    if (this.authorization.hasScope() && filterOutboundScope(message, this.scopeResolver) === null)
+      return;
     this.emitSubscribedEvent(message, source);
   }
 
@@ -3438,7 +3653,19 @@ export class Session {
       { ...request, type: "workspace_setup_status_request" },
     );
     let stop: (() => void) | undefined;
-    const owner = this.delivery.begin("workspace-setup", undefined, () => stop?.());
+    const owner = this.delivery.begin(
+      "workspace-setup",
+      undefined,
+      () => stop?.(),
+      "workspace-setup",
+      {
+        allow: () => {
+          if (!this.authorization.hasScope()) return true;
+          const ws = this.scopeResolver.getWorkspace(request.workspaceId);
+          return ws !== undefined && this.authorization.allowsWorkspace(ws);
+        },
+      },
+    );
     stop = this.workspaceSetupObservation.subscribe((workspaceId, snapshot) => {
       if (workspaceId === request.workspaceId)
         owner.emit({ type: "workspace_setup_progress", payload: { workspaceId, ...snapshot } });
@@ -12191,6 +12418,8 @@ export class Session {
     const event = sessionEventCategory(message);
     if (!event) return false;
     if (!this.authorization.allowsOutbound(message)) return true;
+    if (this.authorization.hasScope() && filterOutboundScope(message, this.scopeResolver) === null)
+      return true;
 
     let isProjectlessAgent = resolvedAgentProjectless ?? false;
     const agentId = resolvedAgentProjectless === undefined ? subscribedAgentId(message) : null;
@@ -12232,6 +12461,8 @@ export class Session {
 
   private emit(msg: SessionOutboundMessage): void {
     if (!this.authorization.allowsOutbound(msg)) return;
+    if (this.authorization.hasScope() && filterOutboundScope(msg, this.scopeResolver) === null)
+      return;
     if (msg.type === "workspace_setup_progress") {
       const { workspaceId, subscriptionId: _subscriptionId, ...snapshot } = msg.payload;
       this.workspaceSetupObservation.publish(workspaceId, snapshot);
@@ -12267,6 +12498,9 @@ export class Session {
     message: SessionOutboundMessage,
     source?: object,
   ): SessionOutboundMessage {
+    if (this.authorization.hasScope()) {
+      message = filterOutboundScope(message, this.scopeResolver) ?? message;
+    }
     const supportsWaiting = source
       ? this.supportsForSource(CLIENT_CAPS.workspaceWaitingStatus, source)
       : this.supports(CLIENT_CAPS.workspaceWaitingStatus);
@@ -12344,6 +12578,8 @@ export class Session {
   }
 
   private emitForSource(msg: SessionOutboundMessage, source?: object): void {
+    if (this.authorization.hasScope() && filterOutboundScope(msg, this.scopeResolver) === null)
+      return;
     if (source && this.onMessageToSource) {
       msg = this.messageForClient(this.delivery.authorizeReply(msg, source), source);
       this.onMessageToSource(source, msg);
@@ -12589,6 +12825,7 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
     beforePolicyChange: options.beforeAccessPolicyChange,
     beforeInvitationCreate: options.beforeAccessInvitationCreate,
     onSessionEvict: options.onAccessSessionEvict,
+    onSessionSetScope: options.onAccessSessionSetScope,
     onAccessDenied: (event) =>
       session.emitAccessDenied({
         operation: event.operation,

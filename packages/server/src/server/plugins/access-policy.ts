@@ -6,8 +6,10 @@ import {
 } from "@getpaseo/protocol/daemon-permissions";
 import {
   HelloRejectedOpenUrlActionSchema,
+  SessionScopeSchema,
   parseHelloRejectedAction,
   type HelloRejectedAction,
+  type SessionScope,
 } from "@getpaseo/protocol/access";
 import type {
   PluginAccessAdmitDecision,
@@ -18,11 +20,14 @@ import type {
   PluginAccessIdentity,
   PluginAccessPolicyDecision,
   PluginAccessRefusalAction,
+  PluginAccessTransport,
+  PluginAccount,
   PluginAgentPermissionDecision,
+  PluginCallOrigin,
   PluginHookChecks,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { intersectPermissions } from "../authorization/index.js";
+import { intersectPermissions, intersectSessionScopes } from "../authorization/index.js";
 
 /** Error thrown when a blocking plugin policy gate denies an operation. */
 export class AccessPolicyError extends Error {
@@ -65,6 +70,7 @@ const authenticatorResultSchema = z.discriminatedUnion("type", [
       type: z.literal("authenticated"),
       identity: identitySchema,
       permissions: z.array(DaemonPermissionSchema).optional(),
+      scope: SessionScopeSchema.optional(),
       expiresAt: z.string().min(1).max(64).optional(),
       sessionMetadata: metadataSchema.optional(),
     })
@@ -78,6 +84,7 @@ const admitDecisionSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("allow"),
       permissions: z.array(DaemonPermissionSchema).optional(),
+      scope: SessionScopeSchema.optional(),
       expiresAt: z.string().min(1).max(64).optional(),
       sessionMetadata: metadataSchema.optional(),
     })
@@ -158,6 +165,7 @@ export interface CombinedAdmissionResult {
   readonly kind: "allow";
   readonly permissions: readonly DaemonPermission[];
   readonly permissionCeiling?: readonly DaemonPermission[];
+  readonly scope?: SessionScope;
   readonly expiresAt?: number;
   readonly sessionMetadata?: Record<string, JsonValue>;
 }
@@ -200,6 +208,7 @@ export const decisionHookParsers = {
 
 export interface AdmissionLimits {
   readonly permissionCeiling?: readonly DaemonPermission[];
+  readonly scope?: SessionScope;
   readonly expiresAt?: number;
   readonly sessionMetadata?: Readonly<Record<string, JsonValue>>;
 }
@@ -210,6 +219,7 @@ export function mergeAdmissionLimits(
   next: AdmissionLimits,
 ): {
   permissionCeiling?: readonly DaemonPermission[];
+  scope?: SessionScope;
   expiresAt?: number;
   sessionMetadata?: Record<string, JsonValue>;
 } {
@@ -217,6 +227,7 @@ export function mergeAdmissionLimits(
     current.permissionCeiling,
     next.permissionCeiling,
   );
+  const scope = intersectSessionScopes(current.scope, next.scope);
   let expiresAt = current.expiresAt;
   if (next.expiresAt !== undefined) {
     expiresAt = expiresAt === undefined ? next.expiresAt : Math.min(expiresAt, next.expiresAt);
@@ -227,6 +238,7 @@ export function mergeAdmissionLimits(
       : undefined;
   return {
     ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+    ...(scope !== undefined ? { scope } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
   };
@@ -235,9 +247,11 @@ export function mergeAdmissionLimits(
 /** Converts an `access.admit.before` request into initial combiner state. */
 export function toAdmissionState(request: PluginAccessAdmitRequest): CombinedAdmissionResult {
   const expiresAt = parseExpiryMs(request.expiresAt);
+  const scope = intersectSessionScopes(request.scope, undefined);
   return {
     kind: "allow",
     permissions: request.permissions,
+    ...(scope !== undefined ? { scope } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(request.sessionMetadata !== undefined
       ? { sessionMetadata: { ...request.sessionMetadata } }
@@ -253,6 +267,7 @@ export function applyAdmissionStateToRequest(
   return {
     ...base,
     permissions: state.permissions,
+    ...(state.scope !== undefined ? { scope: state.scope } : {}),
     ...(state.expiresAt !== undefined
       ? { expiresAt: new Date(state.expiresAt).toISOString() }
       : {}),
@@ -260,31 +275,22 @@ export function applyAdmissionStateToRequest(
   };
 }
 
-/**
- * Combines the authenticator's ceiling with the admission hook result and refreshes live account
- * grants/revocation/expiry in one shared path across HTTP and WebSocket transports.
- */
-export function finalizeAdmissionWithRefresh(input: {
-  combined: CombinedAdmissionResult | CombinedAdmissionDenied;
-  basePermissionCeiling?: readonly DaemonPermission[];
+export type AdmissionRefreshFn = (params: {
   accountId?: string;
   credentialId?: string | null;
-  authMethod: PluginAccessAuthMethod;
-  refresh?: (params: {
-    accountId?: string;
-    credentialId?: string | null;
-    permissionCeiling?: readonly DaemonPermission[];
-    expiresAt?: number;
-    authMethod: Exclude<PluginAccessAuthMethod, "invite">;
-  }) =>
-    | { kind: "admitted"; accountLabel?: string; permissions?: readonly DaemonPermission[] }
-    | { kind: "rejected"; reason: string; message: string; authMethod: PluginAccessAuthMethod };
-  nowMs?: number;
-}):
+  permissionCeiling?: readonly DaemonPermission[];
+  expiresAt?: number;
+  authMethod: Exclude<PluginAccessAuthMethod, "invite">;
+}) =>
+  | { kind: "admitted"; accountLabel?: string; permissions?: readonly DaemonPermission[] }
+  | { kind: "rejected"; reason: string; message: string; authMethod: PluginAccessAuthMethod };
+
+export type FinalizedAdmission =
   | {
       kind: "admitted";
       permissions: readonly DaemonPermission[];
       permissionCeiling?: readonly DaemonPermission[];
+      scope?: SessionScope;
       accountLabel?: string;
       expiresAt?: number;
       sessionMetadata?: Record<string, JsonValue>;
@@ -295,7 +301,43 @@ export function finalizeAdmissionWithRefresh(input: {
       message?: string;
       authMethod: PluginAccessAuthMethod;
       action?: HelloRejectedAction;
-    } {
+    };
+
+function buildAdmittedResult(input: {
+  permissions: readonly DaemonPermission[];
+  permissionCeiling?: readonly DaemonPermission[];
+  scope?: SessionScope;
+  accountLabel?: string;
+  expiresAt?: number;
+  sessionMetadata?: Record<string, JsonValue>;
+}): FinalizedAdmission {
+  return {
+    kind: "admitted",
+    permissions: input.permissions,
+    ...(input.permissionCeiling !== undefined
+      ? { permissionCeiling: input.permissionCeiling }
+      : {}),
+    ...(input.scope !== undefined ? { scope: input.scope } : {}),
+    ...(input.accountLabel !== undefined ? { accountLabel: input.accountLabel } : {}),
+    ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+    ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
+  };
+}
+
+/**
+ * Combines the authenticator's ceiling and scope with the admission hook result and refreshes live
+ * account grants/revocation/expiry in one shared path across HTTP and WebSocket transports.
+ */
+export function finalizeAdmissionWithRefresh(input: {
+  combined: CombinedAdmissionResult | CombinedAdmissionDenied;
+  basePermissionCeiling?: readonly DaemonPermission[];
+  baseScope?: SessionScope;
+  accountId?: string;
+  credentialId?: string | null;
+  authMethod: PluginAccessAuthMethod;
+  refresh?: AdmissionRefreshFn;
+  nowMs?: number;
+}): FinalizedAdmission {
   if (input.combined.kind === "deny") {
     return {
       kind: "rejected",
@@ -309,6 +351,7 @@ export function finalizeAdmissionWithRefresh(input: {
     input.basePermissionCeiling,
     input.combined.permissionCeiling,
   );
+  const scope = intersectSessionScopes(input.baseScope, input.combined.scope);
   if (input.refresh && input.authMethod !== "invite") {
     const refreshed = input.refresh({
       accountId: input.accountId,
@@ -325,16 +368,14 @@ export function finalizeAdmissionWithRefresh(input: {
         authMethod: refreshed.authMethod,
       };
     }
-    return {
-      kind: "admitted",
+    return buildAdmittedResult({
       permissions: refreshed.permissions ?? input.combined.permissions,
-      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
-      ...(refreshed.accountLabel !== undefined ? { accountLabel: refreshed.accountLabel } : {}),
-      ...(input.combined.expiresAt !== undefined ? { expiresAt: input.combined.expiresAt } : {}),
-      ...(input.combined.sessionMetadata !== undefined
-        ? { sessionMetadata: input.combined.sessionMetadata }
-        : {}),
-    };
+      permissionCeiling,
+      scope,
+      accountLabel: refreshed.accountLabel,
+      expiresAt: input.combined.expiresAt,
+      sessionMetadata: input.combined.sessionMetadata,
+    });
   }
   if (
     input.combined.expiresAt !== undefined &&
@@ -347,26 +388,104 @@ export function finalizeAdmissionWithRefresh(input: {
       authMethod: input.authMethod,
     };
   }
-  return {
-    kind: "admitted",
+  return buildAdmittedResult({
     permissions: input.combined.permissions,
-    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
-    ...(input.combined.expiresAt !== undefined ? { expiresAt: input.combined.expiresAt } : {}),
-    ...(input.combined.sessionMetadata !== undefined
-      ? { sessionMetadata: input.combined.sessionMetadata }
-      : {}),
-  };
+    permissionCeiling,
+    scope,
+    expiresAt: input.combined.expiresAt,
+    sessionMetadata: input.combined.sessionMetadata,
+  });
+}
+
+/**
+ * Single transport-agnostic admission entrypoint shared by HTTP and WebSocket callers.
+ * Builds the `access.admit.before` request and hook origin from the authenticated identity and
+ * carries ceilings, scope, expiry, and metadata monotonically through live account refresh.
+ */
+export async function runAccessAdmission(input: {
+  authMethod: PluginAccessAuthMethod;
+  transport: PluginAccessTransport | "local_ipc" | "hub" | "plugin";
+  originTransport: NonNullable<PluginCallOrigin["transport"]>;
+  sessionId?: string;
+  credentialId?: string | null;
+  resumed: boolean;
+  accountId?: string;
+  permissions: readonly DaemonPermission[];
+  permissionCeiling?: readonly DaemonPermission[];
+  scope?: SessionScope;
+  expiresAt?: number;
+  sessionMetadata?: Readonly<Record<string, JsonValue>>;
+  checkAccessAdmitBefore?: (
+    request: PluginAccessAdmitRequest,
+    context: { account: PluginAccount; origin: PluginCallOrigin },
+  ) => Promise<CombinedAdmissionResult | CombinedAdmissionDenied>;
+  resolveActorAccount: (accountId?: string) => PluginAccount;
+  refresh?: AdmissionRefreshFn;
+  isCancelled?: () => boolean;
+  nowMs?: number;
+}): Promise<FinalizedAdmission | null> {
+  if (!input.checkAccessAdmitBefore) {
+    return {
+      kind: "admitted",
+      permissions: input.permissions,
+      ...(input.permissionCeiling !== undefined
+        ? { permissionCeiling: input.permissionCeiling }
+        : {}),
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+      ...(input.sessionMetadata !== undefined
+        ? { sessionMetadata: { ...input.sessionMetadata } }
+        : {}),
+    };
+  }
+  const combined = await input.checkAccessAdmitBefore(
+    {
+      authMethod: input.authMethod,
+      transport: input.transport,
+      ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+      credentialId: input.credentialId ?? null,
+      resumed: input.resumed,
+      permissions: input.permissions,
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.expiresAt !== undefined
+        ? { expiresAt: new Date(input.expiresAt).toISOString() }
+        : {}),
+      ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
+    },
+    {
+      account: input.resolveActorAccount(input.accountId),
+      origin: {
+        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        transport: input.originTransport,
+        ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
+      },
+    },
+  );
+  if (input.isCancelled?.()) return null;
+  const finalized = finalizeAdmissionWithRefresh({
+    combined,
+    basePermissionCeiling: input.permissionCeiling,
+    baseScope: input.scope,
+    accountId: input.accountId,
+    credentialId: input.credentialId,
+    authMethod: input.authMethod,
+    refresh: input.refresh,
+    nowMs: input.nowMs,
+  });
+  if (input.isCancelled?.()) return null;
+  return finalized;
 }
 
 /**
  * Single server-side combiner for `access.admit.before`:
- * first deny rejects; permissions narrow monotonically; earliest `expiresAt` wins;
+ * first deny rejects; permissions and scope narrow monotonically; earliest `expiresAt` wins;
  * `sessionMetadata` shallow-merges without mutating stored account metadata.
  */
 export function combineAdmissionDecisions(
   base: {
     permissions: readonly DaemonPermission[];
     permissionCeiling?: readonly DaemonPermission[];
+    scope?: SessionScope;
     expiresAt?: number;
     sessionMetadata?: Readonly<Record<string, JsonValue>>;
   },
@@ -391,6 +510,7 @@ export function combineAdmissionDecisions(
     }
     limits = mergeAdmissionLimits(limits, {
       ...(decision.permissions !== undefined ? { permissionCeiling: decision.permissions } : {}),
+      ...(decision.scope !== undefined ? { scope: decision.scope } : {}),
       ...(decision.expiresAt !== undefined ? { expiresAt: parseExpiryMs(decision.expiresAt) } : {}),
       ...(decision.sessionMetadata !== undefined
         ? { sessionMetadata: decision.sessionMetadata }
@@ -455,6 +575,7 @@ export interface PluginAuthAdmission {
   readonly credentialId?: string | null;
   readonly permissions: readonly DaemonPermission[];
   readonly permissionCeiling?: readonly DaemonPermission[];
+  readonly scope?: SessionScope;
   readonly authMethod?: Exclude<PluginAccessAuthMethod, "invite">;
   readonly expiresAt?: number;
   readonly sessionMetadata?: Record<string, JsonValue>;
@@ -532,12 +653,14 @@ export async function authenticateAndResolve(input: {
     resolved.admission.permissionCeiling,
     result.permissions,
   );
+  const scope = intersectSessionScopes(resolved.admission.scope, result.scope);
   return {
     kind: "admitted",
     admission: {
       ...resolved.admission,
       permissions: intersectPermissions(resolved.admission.permissions, result.permissions),
       ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+      ...(scope !== undefined ? { scope } : {}),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       ...(result.sessionMetadata !== undefined
         ? { sessionMetadata: { ...result.sessionMetadata } }

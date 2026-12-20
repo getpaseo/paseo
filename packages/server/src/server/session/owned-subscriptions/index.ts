@@ -177,22 +177,49 @@ export class SessionDelivery {
   ): Promise<void> {
     await this.releaseMatching((owner) => {
       if (owner.family !== family || owner.allow === undefined || owner.allow()) return false;
-      if (owner.active && owner.source.active && onRevoke) {
-        onRevoke({
-          responseId: owner.responseId,
-          emitTerminal: (message) => {
-            if (!owner.active || !owner.source.active) return;
-            // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
-            const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
-            try {
-              this.sendOwned(terminalOwner, message);
-            } finally {
-              terminalOwner.active = false;
-            }
-          },
-        });
-      }
+      this.notifyRevoked(owner, onRevoke);
       return true;
+    });
+  }
+
+  /** Releases every active subscription whose `allow()` predicate now returns false. */
+  async releaseAllDisallowed(
+    onRevoke?: (owner: {
+      family: string;
+      responseId: string;
+      emitTerminal: (message: SessionOutboundMessage) => void;
+    }) => void,
+  ): Promise<void> {
+    await this.releaseMatching((owner) => {
+      if (owner.allow === undefined || owner.allow()) return false;
+      this.notifyRevoked(
+        owner,
+        onRevoke ? (info) => onRevoke({ family: owner.family, ...info }) : undefined,
+      );
+      return true;
+    });
+  }
+
+  private notifyRevoked(
+    owner: SubscriptionOwner,
+    onRevoke?: (owner: {
+      responseId: string;
+      emitTerminal: (message: SessionOutboundMessage) => void;
+    }) => void,
+  ): void {
+    if (!owner.active || !owner.source.active || !onRevoke) return;
+    onRevoke({
+      responseId: owner.responseId,
+      emitTerminal: (message) => {
+        if (!owner.active || !owner.source.active) return;
+        // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
+        const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
+        try {
+          this.sendOwned(terminalOwner, message);
+        } finally {
+          terminalOwner.active = false;
+        }
+      },
     });
   }
 
