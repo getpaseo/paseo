@@ -828,7 +828,7 @@ test.each([
   60_000,
 );
 
-test("publishes the thinking level returned by a live ACP mode switch", async () => {
+test("publishes the thinking level returned by live ACP mode and model switches", async () => {
   await withRestartedThinkingChat(
     { loadModel: "second-model", savedMode: "plan" },
     async (client, agentId) => {
@@ -843,10 +843,15 @@ test("publishes the thinking level returned by a live ACP mode switch", async ()
 
       await client.setAgentThinkingOption(agentId, "low");
       await client.setAgentModel(agentId, "startup-model");
-      await client.setAgentModel(agentId, "second-model");
       expect((await client.fetchAgent(agentId))?.agent).toMatchObject({
         thinkingOptionId: "low",
-        runtimeInfo: { model: "second-model", thinkingOptionId: "low" },
+        runtimeInfo: { model: "startup-model", thinkingOptionId: "low" },
+      });
+
+      await client.setAgentModel(agentId, "second-model");
+      expect((await client.fetchAgent(agentId))?.agent).toMatchObject({
+        thinkingOptionId: "high",
+        runtimeInfo: { model: "second-model", thinkingOptionId: "high" },
       });
     },
   );
