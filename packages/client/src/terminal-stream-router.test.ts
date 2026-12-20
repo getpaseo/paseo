@@ -205,25 +205,8 @@ test("suppression survives releasing one of two listeners sharing a slot", () =>
   });
   expect(b).toEqual([]);
 
-  const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayBegin,
-    slot: 1,
-    payload: new TextEncoder().encode(JSON.stringify(sane)),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayData,
-    slot: 1,
-    payload: new TextEncoder().encode("restored screen"),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayEnd,
-    slot: 1,
-    payload: new Uint8Array(),
-  });
-  expect(b.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual([
-    "begin",
-    "data",
-    "end",
-  ]);
+  // Recovery through the shared helpers: event names AND the begin
+  // metadata (dimensions) are asserted, exactly like the other cases.
+  sendReplay(router, 1, JSON.stringify(SANE_REPLAY));
+  expectRecoveredReplay(b);
 });
