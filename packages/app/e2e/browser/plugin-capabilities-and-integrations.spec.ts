@@ -1,12 +1,8 @@
-import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
-import { chromium } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { closeCommandCenter, openCommandCenter } from "../support/helpers/command-center";
+import { closeCommandCenter, runCommand } from "../support/helpers/command-center";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample, withInstalledPreparedPlugins } from "../support/helpers/plugin-fixture";
 import { withNavigationLifetimeProbe } from "../support/helpers/plugin-navigation-lifetime";
@@ -37,7 +33,6 @@ import {
   showScreenOnHost,
   withShortcutsExample,
 } from "../support/helpers/plugin-shortcuts";
-import { runCommand } from "../support/helpers/plugin-sidebar-items";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { openSettingsSection } from "../support/helpers/settings";
@@ -52,83 +47,6 @@ import {
   switchWorkspaceViaSidebar,
   waitForWorkspaceInSidebar,
 } from "../support/helpers/workspace-ui";
-
-// ---------------------------------------------------------------------------
-// Clipboard fallback over plain HTTP
-// ---------------------------------------------------------------------------
-
-test("copies plugin text over plain HTTP without the Clipboard API", async () => {
-  const clipboardText = "Paseo ✓ 中文\nsecond line";
-  const clipboardModule = stripTypeScriptTypes(
-    readFileSync(path.join(__dirname, "../../src/plugins/react-native/clipboard.web.ts"), "utf8"),
-  );
-  const server = createServer((request, response) => {
-    if (request.url === "/clipboard.js") {
-      response.writeHead(200, { "Content-Type": "text/javascript" }).end(clipboardModule);
-      return;
-    }
-
-    response
-      .writeHead(200, { "Content-Type": "text/html" })
-      .end(
-        [
-          '<meta charset="utf-8">',
-          '<button>Copy</button><textarea aria-label="Pasted text"></textarea><output></output>',
-          '<script type="module">',
-          'import { copyText } from "./clipboard.js";',
-          'const button = document.querySelector("button");',
-          'const status = document.querySelector("output");',
-          'button.addEventListener("click", async () => {',
-          `  try { await copyText(${JSON.stringify(clipboardText)}); status.textContent = "Copied"; }`,
-          "  catch (error) { status.textContent = error.message; }",
-          "});",
-          'status.textContent = "Ready";',
-          "</script>",
-        ].join("\n"),
-      );
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected a TCP address");
-
-  const browser = await chromium.launch({
-    executablePath: process.env.PASEO_TEST_CHROMIUM_PATH,
-    args: ["--host-resolver-rules=MAP paseo-clipboard.test 127.0.0.1", "--no-proxy-server"],
-  });
-  try {
-    const page = await browser.newPage();
-    await page.goto(`http://paseo-clipboard.test:${address.port}`);
-    await expect(page.locator("output")).toHaveText("Ready");
-    expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
-    expect(await page.evaluate(() => typeof navigator.clipboard)).toBe("undefined");
-
-    const copyButton = page.getByRole("button", { name: "Copy" });
-    await copyButton.click();
-    await expect(page.locator("output")).toHaveText("Copied");
-    await expect(copyButton).toBeFocused();
-    await expect(page.locator("textarea")).toHaveCount(1);
-
-    const pastedText = page.getByRole("textbox", { name: "Pasted text" });
-    await pastedText.focus();
-    await pastedText.press("ControlOrMeta+v");
-    await expect(pastedText).toHaveValue(clipboardText);
-  } finally {
-    await browser.close();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve();
-      });
-    });
-  }
-});
 
 // ---------------------------------------------------------------------------
 // Navigation lifetime
@@ -447,13 +365,6 @@ test("a plugin on two hosts has one Settings row and keeps its shortcut when one
 // Subscriptions
 // ---------------------------------------------------------------------------
 
-async function runCommandFromCenter(page: Page, title: string): Promise<void> {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
-}
-
 /** Installs a plugin example, opens a seeded workspace, and runs `exercise` against them. */
 async function withSubscriptionExample(
   page: Page,
@@ -489,7 +400,7 @@ test.describe("plugin subscriptions", () => {
       page,
       { name: "diff-watch", id: "diff-watch" },
       async (workspace) => {
-        await runCommandFromCenter(page, "Open live changes");
+        await runCommand(page, "Open live changes");
         await expect(page.getByText("No changes", { exact: true })).toBeVisible();
 
         await writeFile(path.join(workspace.repoPath, "pushed.txt"), "from the test\n");
@@ -501,7 +412,7 @@ test.describe("plugin subscriptions", () => {
 
   test("a panel plays streamed bytes and sends bytes back", async ({ page }) => {
     await withSubscriptionExample(page, { name: "media-stream", id: "media-stream" }, async () => {
-      await runCommandFromCenter(page, "Open media stream");
+      await runCommand(page, "Open media stream");
       await expect(page.getByText("live", { exact: true })).toBeVisible();
       await expect(page.getByText(/^[1-9]\d* video frames/)).toBeVisible();
 

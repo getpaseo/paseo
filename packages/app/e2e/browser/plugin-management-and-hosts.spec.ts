@@ -11,7 +11,7 @@ import {
   startNpmRegistry,
 } from "../../../../scripts/test-support/npm-registry.mjs";
 import overviewCorpus from "../../../protocol/tests/fixtures/plugin-overview.json";
-import { expect, test as base, type Page } from "../support/fixtures";
+import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
@@ -146,7 +146,7 @@ interface PluginEnvironment {
   directory: string;
 }
 
-const test = base.extend<
+const managementTest = test.extend<
   { pluginEnvironment: PluginEnvironment },
   { npmRegistry: Awaited<ReturnType<typeof startNpmRegistry>> }
 >({
@@ -701,409 +701,419 @@ async function playPluginAudio(page: Page, button: string, result: string) {
 // Plugin management tests
 // ---------------------------------------------------------------------------
 
-test("installs, reloads, recovers, disables, and removes a trusted local plugin", async ({
-  page,
-  pluginEnvironment,
-}) => {
-  test.setTimeout(120_000);
-  const directory = await mkdtemp(path.join(pluginEnvironment.directory, "local-"));
-  const disabledDirectory = await createDirectoryPlugin(
-    pluginEnvironment.directory,
-    "disabled-preview-plugin-with-a-long-name",
-    "Keeps optional previews off until this plugin is enabled",
-    "Preview plugin",
-  );
-  const failedDirectory = await createDirectoryPlugin(
-    pluginEnvironment.directory,
-    "failed-preview-plugin",
-    "Demonstrates a plugin that needs attention",
-    "Failed preview plugin",
-  );
-  const { client } = pluginEnvironment;
-  await writeFile(
-    path.join(directory, "paseo-plugin.json"),
-    JSON.stringify({
-      id: "e2e-plugin",
-      description: "Exercises the complete local plugin lifecycle",
-      requirements: pluginRequirements,
-    }),
-  );
-  await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v1"));
-  await client.patchDaemonConfig({ pluginsEnabled: true });
-  await client.installPluginSource({ source: disabledDirectory });
-  await client.disablePlugin("disabled-preview-plugin-with-a-long-name");
-  await installFailedPlugin(client, failedDirectory);
-
-  await test.step("toggles plugins on/off, installs local source, searches, and views logs", async () => {
-    const catalog = observePluginCatalog(page);
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, ["failed-preview-plugin"]);
-    await openPluginSettings(page);
-    await catalog.waitForInitialFetch();
-    await expectPluginFailed(page, "failed-preview-plugin");
-
-    await client.patchDaemonConfig({ pluginsEnabled: false });
-    await expectPluginsOff(page);
-    await turnOnPluginsFromAlert(page);
-    await turnOffPluginsFromMenu(page);
-    await turnOnPluginsFromMenu(page);
-
-    await openSourceInstall(page);
-    await expectPluginSourceDocsOpen(page);
-    await submitSourceInstall(page, directory);
-    await expectSourceInstalled(page, "e2e-plugin");
-    await approveClientPluginsInUi(page, ["e2e-plugin"]);
-    await expectPluginOn(page, "e2e-plugin");
-    await expectPluginHealthy(page, "e2e-plugin");
-    await expect(page.getByText("Exercises the complete local plugin lifecycle")).toBeVisible();
-    await expect(
-      page.getByText("Keeps optional previews off until this plugin is enabled"),
-    ).toBeVisible();
-    await expect(page.getByText("Demonstrates a plugin that needs attention")).toBeVisible();
-    await expectPluginOff(page, "disabled-preview-plugin-with-a-long-name");
-    await expectPluginFailed(page, "failed-preview-plugin");
-
-    await searchInstalled(page, "needs attention");
-    await expect(pluginRow(page, "failed-preview-plugin")).toBeVisible();
-    await expect(pluginRow(page, "e2e-plugin")).toHaveCount(0);
-    await clearSearch(page);
-    await expect(pluginRow(page, "e2e-plugin")).toBeVisible();
-
-    await openPluginPage(page, "e2e-plugin");
-    await openPluginPageActions(page, "e2e-plugin");
-    await page.keyboard.press("Escape");
-    await openPluginLogs(page, "e2e-plugin");
-    await closePluginLogs(page);
-    await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 0");
-  });
-
-  await test.step("reloads code updates, isolates render errors, and recovers from syntax errors", async () => {
-    await openPluginPageFromSettings(page, "e2e-plugin");
-    await reloadPluginFromPage(page, "e2e-plugin");
-    await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 1");
-
-    await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v2"));
-    await openPluginPageFromSettings(page, "e2e-plugin");
-    await reloadPluginFromPage(page, "e2e-plugin");
-    await openContributionFromSettings(page, "Plugin v2", "Plugin v2 cleanup 2");
-    await expect(page.getByRole("button", { name: "Plugin v1", exact: true })).not.toBeVisible();
-
-    await writeFile(
-      path.join(directory, "index.client.tsx"),
-      pluginSource("Broken surface", "render exploded"),
-    );
-    await openPluginPageFromSettings(page, "e2e-plugin");
-    await reloadPluginFromPage(page, "e2e-plugin");
-    await openContributionFromSettings(page, "Broken surface", "Plugin failed: render exploded");
-    await openContribution(page, "Healthy surface", "Healthy contribution");
-    await openContribution(page, "Broken surface", "Plugin failed: render exploded");
-
-    await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Recovered surface"));
-    await reloadActiveContribution(page, client, "Recovered surface cleanup 4");
-    await expect(
-      page.getByRole("button", { name: "Broken surface", exact: true }),
-    ).not.toBeVisible();
-
-    await writeFile(path.join(directory, "index.client.tsx"), "export default broken syntax !!!");
-    await openPluginPageFromSettings(page, "e2e-plugin");
-    await selectPluginPageAction(page, "e2e-plugin", "Reload");
-    await expectToast(page, "Request failed");
-    await backToPlugins(page, "e2e-plugin");
-    await expectPluginFailed(page, "e2e-plugin");
-    await leavePluginSettings(page);
-    await expectContributionRemoved(page, "Recovered surface");
-
-    await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v3"));
-    await openPluginPageFromSettings(page, "e2e-plugin");
-    await reloadPluginFromPage(page, "e2e-plugin");
-    await backToPlugins(page, "e2e-plugin");
-    await expectPluginHealthy(page, "e2e-plugin");
-    await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 5");
-  });
-
-  await test.step("disables, re-enables, removes, and reinstalls the plugin", async () => {
-    await openPluginSettings(page);
-    await turnPluginOff(page, "e2e-plugin");
-    await leavePluginSettings(page);
-    await expectContributionRemoved(page, "Plugin v3");
-
-    await openPluginSettings(page);
-    await turnPluginOn(page, "e2e-plugin");
-    await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 6");
-
-    await openPluginPageFromSettings(page, "e2e-plugin");
-    await removePluginFromPage(page, "e2e-plugin");
-    await expectPluginsRoute(page);
-    await expectPluginRemoved(page, "e2e-plugin");
-
-    await installFromSource(page, directory, "e2e-plugin");
-    await approveClientPluginsInUi(page, ["e2e-plugin"]);
-    await expectPluginOn(page, "e2e-plugin");
-    await gotoAppShell(page);
-    await openContribution(page, "Plugin v3", "Plugin v3 cleanup 7");
-  });
-});
-
-test("installs a Git source after a failed source remains editable, then updates it", async ({
-  page,
-  pluginEnvironment,
-}) => {
-  test.setTimeout(120_000);
-  const root = pluginEnvironment.directory;
-  const repository = await createGitPluginRepository(root);
-  const longDirectory = await createDirectoryPlugin(
-    pluginEnvironment.directory,
-    "compact-plugin-with-a-realistically-long-name",
-    "Shows how a realistically long plugin description wraps on a compact screen",
-    "Compact long plugin",
-  );
-  const disabledDirectory = await createDirectoryPlugin(
-    pluginEnvironment.directory,
-    "compact-disabled-plugin",
-    "Remains installed and ready to enable later",
-    "Compact disabled plugin",
-  );
-  const missingSource = path.join(root, "missing-plugin");
-  const { client } = pluginEnvironment;
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await client.installPluginSource({ source: longDirectory });
-  await client.installPluginSource({ source: disabledDirectory });
-  await client.disablePlugin("compact-disabled-plugin");
-  await gotoAppShell(page);
-  await openCompactPluginSettings(page);
-  await client.patchDaemonConfig({ pluginsEnabled: false });
-  await expectPluginsOff(page);
-
-  await test.step("failed source keeps input editable and retrying with Git repository installs", async () => {
-    await openSourceInstall(page);
-    await expectSourceInstallTurnsPluginsOn(page);
-    await submitSourceInstall(page, missingSource);
-    await expectSourceInstallFailed(
-      page,
-      missingSource,
-      `Plugin directory does not exist: ${missingSource}`,
-    );
-
-    await submitSourceInstall(page, pathToFileURL(repository).href);
-    await expectSourceInstalled(page, "git-e2e-plugin");
-    await approveClientPluginsInUi(page, [
-      "compact-plugin-with-a-realistically-long-name",
-      "git-e2e-plugin",
-    ]);
-    await expectPluginsOn(page);
-    await expectPluginOn(page, "git-e2e-plugin");
-    await expect(
-      page.getByText("Shows how a realistically long plugin description wraps on a compact screen"),
-    ).toBeVisible();
-    await expectPluginOff(page, "compact-disabled-plugin");
-  });
-
-  await test.step("updates the Git plugin and surfaces failed updates with Retry", async () => {
-    await publishGitPluginChange(repository, "Git plugin v2");
-    await page.reload();
-    await expectUpdateAvailable(page, "git-e2e-plugin");
-    await updatePlugin(page, "git-e2e-plugin");
-    await expectPluginOn(page, "git-e2e-plugin");
-
-    await openPluginPage(page, "git-e2e-plugin");
-    await openPluginPageActions(page, "git-e2e-plugin");
-    await expect(page.getByRole("menuitem", { name: "Uninstall", exact: true })).toBeInViewport({
-      ratio: 1,
-    });
-    await page.keyboard.press("Escape");
-
-    await publishGitPluginChange(repository, "Git plugin v3");
-    await page.reload();
-    const update = page.getByRole("button", { name: "Update", exact: true });
-    await expect(update).toBeVisible();
-    // Remove the advertised commit from the fixture. A file:// remote can still serve an
-    // amended-away commit by SHA while its object remains in the repository.
-    execFileSync("git", ["commit", "--amend", "-m", "Git plugin v3, amended"], {
-      cwd: repository,
-      stdio: "ignore",
-    });
-    execFileSync("git", ["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"], {
-      cwd: repository,
-      stdio: "ignore",
-    });
-    await update.click();
-    await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
-    await expect(page.getByText(/Git command failed/)).toBeVisible();
-  });
-});
-
-for (const sourceSupport of [undefined, false]) {
-  test(`keeps installed plugins manageable without source capability (${sourceSupport})`, async ({
-    page,
-    pluginEnvironment,
-  }) => {
-    const directory = await createDirectoryPlugin(
+managementTest(
+  "installs, reloads, recovers, disables, and removes a trusted local plugin",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const directory = await mkdtemp(path.join(pluginEnvironment.directory, "local-"));
+    const disabledDirectory = await createDirectoryPlugin(
       pluginEnvironment.directory,
-      "legacy-source-plugin",
-      undefined,
-      "Legacy plugin",
+      "disabled-preview-plugin-with-a-long-name",
+      "Keeps optional previews off until this plugin is enabled",
+      "Preview plugin",
+    );
+    const failedDirectory = await createDirectoryPlugin(
+      pluginEnvironment.directory,
+      "failed-preview-plugin",
+      "Demonstrates a plugin that needs attention",
+      "Failed preview plugin",
     );
     const { client } = pluginEnvironment;
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({
+        id: "e2e-plugin",
+        description: "Exercises the complete local plugin lifecycle",
+        requirements: pluginRequirements,
+      }),
+    );
+    await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v1"));
     await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installPluginSource({ source: directory });
-    await advertisePluginCapabilities(page, {
-      pluginSourceInstallation: sourceSupport,
-      pluginGitManagement: true,
-    });
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, ["legacy-source-plugin"]);
-    await openPluginSettings(page);
+    await client.installPluginSource({ source: disabledDirectory });
+    await client.disablePlugin("disabled-preview-plugin-with-a-long-name");
+    await installFailedPlugin(client, failedDirectory);
 
-    await expect(
-      pluginRow(page, "legacy-source-plugin").getByText(directory, { exact: true }),
-    ).toBeVisible();
-    await expectGalleryMenuWithoutSourceInstall(page);
-    await openPluginPage(page, "legacy-source-plugin");
-    await reloadPluginFromPage(page, "legacy-source-plugin");
-  });
+    await test.step("toggles plugins on/off, installs local source, searches, and views logs", async () => {
+      const catalog = observePluginCatalog(page);
+      await gotoAppShell(page);
+      await approveClientPluginsInUi(page, ["failed-preview-plugin"]);
+      await openPluginSettings(page);
+      await catalog.waitForInitialFetch();
+      await expectPluginFailed(page, "failed-preview-plugin");
+
+      await client.patchDaemonConfig({ pluginsEnabled: false });
+      await expectPluginsOff(page);
+      await turnOnPluginsFromAlert(page);
+      await turnOffPluginsFromMenu(page);
+      await turnOnPluginsFromMenu(page);
+
+      await openSourceInstall(page);
+      await expectPluginSourceDocsOpen(page);
+      await submitSourceInstall(page, directory);
+      await expectSourceInstalled(page, "e2e-plugin");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
+      await expectPluginOn(page, "e2e-plugin");
+      await expectPluginHealthy(page, "e2e-plugin");
+      await expect(page.getByText("Exercises the complete local plugin lifecycle")).toBeVisible();
+      await expect(
+        page.getByText("Keeps optional previews off until this plugin is enabled"),
+      ).toBeVisible();
+      await expect(page.getByText("Demonstrates a plugin that needs attention")).toBeVisible();
+      await expectPluginOff(page, "disabled-preview-plugin-with-a-long-name");
+      await expectPluginFailed(page, "failed-preview-plugin");
+
+      await searchInstalled(page, "needs attention");
+      await expect(pluginRow(page, "failed-preview-plugin")).toBeVisible();
+      await expect(pluginRow(page, "e2e-plugin")).toHaveCount(0);
+      await clearSearch(page);
+      await expect(pluginRow(page, "e2e-plugin")).toBeVisible();
+
+      await openPluginPage(page, "e2e-plugin");
+      await openPluginPageActions(page, "e2e-plugin");
+      await page.keyboard.press("Escape");
+      await openPluginLogs(page, "e2e-plugin");
+      await closePluginLogs(page);
+      await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 0");
+    });
+
+    await test.step("reloads code updates, isolates render errors, and recovers from syntax errors", async () => {
+      await openPluginPageFromSettings(page, "e2e-plugin");
+      await reloadPluginFromPage(page, "e2e-plugin");
+      await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 1");
+
+      await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v2"));
+      await openPluginPageFromSettings(page, "e2e-plugin");
+      await reloadPluginFromPage(page, "e2e-plugin");
+      await openContributionFromSettings(page, "Plugin v2", "Plugin v2 cleanup 2");
+      await expect(page.getByRole("button", { name: "Plugin v1", exact: true })).not.toBeVisible();
+
+      await writeFile(
+        path.join(directory, "index.client.tsx"),
+        pluginSource("Broken surface", "render exploded"),
+      );
+      await openPluginPageFromSettings(page, "e2e-plugin");
+      await reloadPluginFromPage(page, "e2e-plugin");
+      await openContributionFromSettings(page, "Broken surface", "Plugin failed: render exploded");
+      await openContribution(page, "Healthy surface", "Healthy contribution");
+      await openContribution(page, "Broken surface", "Plugin failed: render exploded");
+
+      await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Recovered surface"));
+      await reloadActiveContribution(page, client, "Recovered surface cleanup 4");
+      await expect(
+        page.getByRole("button", { name: "Broken surface", exact: true }),
+      ).not.toBeVisible();
+
+      await writeFile(path.join(directory, "index.client.tsx"), "export default broken syntax !!!");
+      await openPluginPageFromSettings(page, "e2e-plugin");
+      await selectPluginPageAction(page, "e2e-plugin", "Reload");
+      await expectToast(page, "Request failed");
+      await backToPlugins(page, "e2e-plugin");
+      await expectPluginFailed(page, "e2e-plugin");
+      await leavePluginSettings(page);
+      await expectContributionRemoved(page, "Recovered surface");
+
+      await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v3"));
+      await openPluginPageFromSettings(page, "e2e-plugin");
+      await reloadPluginFromPage(page, "e2e-plugin");
+      await backToPlugins(page, "e2e-plugin");
+      await expectPluginHealthy(page, "e2e-plugin");
+      await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 5");
+    });
+
+    await test.step("disables, re-enables, removes, and reinstalls the plugin", async () => {
+      await openPluginSettings(page);
+      await turnPluginOff(page, "e2e-plugin");
+      await leavePluginSettings(page);
+      await expectContributionRemoved(page, "Plugin v3");
+
+      await openPluginSettings(page);
+      await turnPluginOn(page, "e2e-plugin");
+      await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 6");
+
+      await openPluginPageFromSettings(page, "e2e-plugin");
+      await removePluginFromPage(page, "e2e-plugin");
+      await expectPluginsRoute(page);
+      await expectPluginRemoved(page, "e2e-plugin");
+
+      await installFromSource(page, directory, "e2e-plugin");
+      await approveClientPluginsInUi(page, ["e2e-plugin"]);
+      await expectPluginOn(page, "e2e-plugin");
+      await gotoAppShell(page);
+      await openContribution(page, "Plugin v3", "Plugin v3 cleanup 7");
+    });
+  },
+);
+
+managementTest(
+  "installs a Git source after a failed source remains editable, then updates it",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const root = pluginEnvironment.directory;
+    const repository = await createGitPluginRepository(root);
+    const longDirectory = await createDirectoryPlugin(
+      pluginEnvironment.directory,
+      "compact-plugin-with-a-realistically-long-name",
+      "Shows how a realistically long plugin description wraps on a compact screen",
+      "Compact long plugin",
+    );
+    const disabledDirectory = await createDirectoryPlugin(
+      pluginEnvironment.directory,
+      "compact-disabled-plugin",
+      "Remains installed and ready to enable later",
+      "Compact disabled plugin",
+    );
+    const missingSource = path.join(root, "missing-plugin");
+    const { client } = pluginEnvironment;
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await client.installPluginSource({ source: longDirectory });
+    await client.installPluginSource({ source: disabledDirectory });
+    await client.disablePlugin("compact-disabled-plugin");
+    await gotoAppShell(page);
+    await openCompactPluginSettings(page);
+    await client.patchDaemonConfig({ pluginsEnabled: false });
+    await expectPluginsOff(page);
+
+    await test.step("failed source keeps input editable and retrying with Git repository installs", async () => {
+      await openSourceInstall(page);
+      await expectSourceInstallTurnsPluginsOn(page);
+      await submitSourceInstall(page, missingSource);
+      await expectSourceInstallFailed(
+        page,
+        missingSource,
+        `Plugin directory does not exist: ${missingSource}`,
+      );
+
+      await submitSourceInstall(page, pathToFileURL(repository).href);
+      await expectSourceInstalled(page, "git-e2e-plugin");
+      await approveClientPluginsInUi(page, [
+        "compact-plugin-with-a-realistically-long-name",
+        "git-e2e-plugin",
+      ]);
+      await expectPluginsOn(page);
+      await expectPluginOn(page, "git-e2e-plugin");
+      await expect(
+        page.getByText(
+          "Shows how a realistically long plugin description wraps on a compact screen",
+        ),
+      ).toBeVisible();
+      await expectPluginOff(page, "compact-disabled-plugin");
+    });
+
+    await test.step("updates the Git plugin and surfaces failed updates with Retry", async () => {
+      await publishGitPluginChange(repository, "Git plugin v2");
+      await page.reload();
+      await expectUpdateAvailable(page, "git-e2e-plugin");
+      await updatePlugin(page, "git-e2e-plugin");
+      await expectPluginOn(page, "git-e2e-plugin");
+
+      await openPluginPage(page, "git-e2e-plugin");
+      await openPluginPageActions(page, "git-e2e-plugin");
+      await expect(page.getByRole("menuitem", { name: "Uninstall", exact: true })).toBeInViewport({
+        ratio: 1,
+      });
+      await page.keyboard.press("Escape");
+
+      await publishGitPluginChange(repository, "Git plugin v3");
+      await page.reload();
+      const update = page.getByRole("button", { name: "Update", exact: true });
+      await expect(update).toBeVisible();
+      // Remove the advertised commit from the fixture. A file:// remote can still serve an
+      // amended-away commit by SHA while its object remains in the repository.
+      execFileSync("git", ["commit", "--amend", "-m", "Git plugin v3, amended"], {
+        cwd: repository,
+        stdio: "ignore",
+      });
+      execFileSync("git", ["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"], {
+        cwd: repository,
+        stdio: "ignore",
+      });
+      await update.click();
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+      await expect(page.getByText(/Git command failed/)).toBeVisible();
+    });
+  },
+);
+
+for (const sourceSupport of [undefined, false]) {
+  managementTest(
+    `keeps installed plugins manageable without source capability (${sourceSupport})`,
+    async ({ page, pluginEnvironment }) => {
+      const directory = await createDirectoryPlugin(
+        pluginEnvironment.directory,
+        "legacy-source-plugin",
+        undefined,
+        "Legacy plugin",
+      );
+      const { client } = pluginEnvironment;
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await client.installPluginSource({ source: directory });
+      await advertisePluginCapabilities(page, {
+        pluginSourceInstallation: sourceSupport,
+        pluginGitManagement: true,
+      });
+      await gotoAppShell(page);
+      await approveClientPluginsInUi(page, ["legacy-source-plugin"]);
+      await openPluginSettings(page);
+
+      await expect(
+        pluginRow(page, "legacy-source-plugin").getByText(directory, { exact: true }),
+      ).toBeVisible();
+      await expectGalleryMenuWithoutSourceInstall(page);
+      await openPluginPage(page, "legacy-source-plugin");
+      await reloadPluginFromPage(page, "legacy-source-plugin");
+    },
+  );
 }
 
 for (const viewport of [
   { width: 1280, height: 900 },
   { width: 390, height: 844 },
 ]) {
-  test(`installs an npm source and manages it at ${viewport.width}px`, async ({
-    page,
-    pluginEnvironment,
-  }) => {
-    const { client } = pluginEnvironment;
-    await page.setViewportSize(viewport);
-    await advertisePluginCapabilities(page, { pluginGitManagement: false });
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await gotoAppShell(page);
-    await openNpmPluginSettings(page, viewport.width);
-    await selectInstalledTab(page);
+  managementTest(
+    `installs an npm source and manages it at ${viewport.width}px`,
+    async ({ page, pluginEnvironment }) => {
+      const { client } = pluginEnvironment;
+      await page.setViewportSize(viewport);
+      await advertisePluginCapabilities(page, { pluginGitManagement: false });
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await gotoAppShell(page);
+      await openNpmPluginSettings(page, viewport.width);
+      await selectInstalledTab(page);
 
-    await openSourceInstall(page);
-    await submitSourceInstall(page, "npm:missing-plugin");
-    await expectSourceInstallFailed(page, "npm:missing-plugin", "404");
-    await submitSourceInstall(page, "npm:@paseo-fixture/review@^2.0.0");
-    await expectSourceInstalled(page, "npm-review");
-    await expectPluginOn(page, "npm-review");
-    await expectSourceHierarchy(
-      page,
-      "npm-review",
-      "Installed from the npm fixture registry",
-      "npm:@paseo-fixture/review · 2.0.0",
-    );
+      await openSourceInstall(page);
+      await submitSourceInstall(page, "npm:missing-plugin");
+      await expectSourceInstallFailed(page, "npm:missing-plugin", "404");
+      await submitSourceInstall(page, "npm:@paseo-fixture/review@^2.0.0");
+      await expectSourceInstalled(page, "npm-review");
+      await expectPluginOn(page, "npm-review");
+      await expectSourceHierarchy(
+        page,
+        "npm-review",
+        "Installed from the npm fixture registry",
+        "npm:@paseo-fixture/review · 2.0.0",
+      );
 
-    await openPluginPage(page, "npm-review");
-    await reloadPluginFromPage(page, "npm-review");
-    await removePluginFromPage(page, "npm-review");
-    await expectPluginsRoute(page);
-    await expectPluginRemoved(page, "npm-review");
-  });
+      await openPluginPage(page, "npm-review");
+      await reloadPluginFromPage(page, "npm-review");
+      await removePluginFromPage(page, "npm-review");
+      await expectPluginsRoute(page);
+      await expectPluginRemoved(page, "npm-review");
+    },
+  );
 }
 
-test("renders installed-plugin descriptions as plain text", async ({ page, pluginEnvironment }) => {
-  const description = overviewCorpus.map(({ markdown }) => markdown).join("\n\n");
-  const directory = await createDirectoryPlugin(
-    pluginEnvironment.directory,
-    "plain-text-plugin",
-    description,
-    "Plain text plugin",
-  );
-  await pluginEnvironment.client.installPluginSource({ source: directory });
-  await gotoAppShell(page);
-  await openPluginSettings(page);
-  const text = page.getByText(description, { exact: true });
-  await expect(text).toBeVisible();
-  // This field must remain a text node, with no Markdown links, images, or HTML children.
-  expect(await text.evaluate((element) => element.childElementCount)).toBe(0);
-});
+managementTest(
+  "renders installed-plugin descriptions as plain text",
+  async ({ page, pluginEnvironment }) => {
+    const description = overviewCorpus.map(({ markdown }) => markdown).join("\n\n");
+    const directory = await createDirectoryPlugin(
+      pluginEnvironment.directory,
+      "plain-text-plugin",
+      description,
+      "Plain text plugin",
+    );
+    await pluginEnvironment.client.installPluginSource({ source: directory });
+    await gotoAppShell(page);
+    await openPluginSettings(page);
+    const text = page.getByText(description, { exact: true });
+    await expect(text).toBeVisible();
+    // This field must remain a text node, with no Markdown links, images, or HTML children.
+    expect(await text.evaluate((element) => element.childElementCount)).toBe(0);
+  },
+);
 
 // The >60s RPC deadline contract is covered with fake timers in
 // packages/client/src/daemon-client.test.ts; this E2E test verifies the UI pending/settlement flow
 // against a real blocked daemon lifecycle queue without idling 66 wall-clock seconds.
-test("keeps Reload pending while the plugin queue is busy", async ({ page, pluginEnvironment }) => {
-  test.setTimeout(120_000);
-  const { client, directory } = pluginEnvironment;
-  const pluginDirectory = await createDirectoryPlugin(
-    directory,
-    "e2e-plugin",
-    "Exercises the complete local plugin lifecycle",
-    "Plugin v1",
-  );
+managementTest(
+  "keeps Reload pending while the plugin queue is busy",
+  async ({ page, pluginEnvironment }) => {
+    managementTest.setTimeout(120_000);
+    const { client, directory } = pluginEnvironment;
+    const pluginDirectory = await createDirectoryPlugin(
+      directory,
+      "e2e-plugin",
+      "Exercises the complete local plugin lifecycle",
+      "Plugin v1",
+    );
 
-  // Observe before the app loads: its daemon socket comes up with the page.
-  const reload = observePluginReload(page);
-  await gotoAppShell(page);
-  await client.patchDaemonConfig({ pluginsEnabled: true });
-  await client.installPluginSource({ source: pluginDirectory });
-  await approveClientPluginsInUi(page, ["e2e-plugin"]);
-  await openPluginSettings(page);
-  await expectPluginOn(page, "e2e-plugin");
-  await openPluginPage(page, "e2e-plugin");
-
-  const queue = await holdPluginLifecycleQueue(client, directory);
-  try {
-    await selectPluginPageAction(page, "e2e-plugin", "Reload");
-    await reload.waitForRequest();
-    // Pending: the plugin's controls stay disabled with no premature error toast.
-    await expectPluginActionPending(page, "e2e-plugin");
-    await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
-
-    await queue.release();
-    await approveClientPluginsInUi(page, ["gated-build-plugin"]);
-    // The daemon's answer only arrives once the plugin really started again.
-    await reload.waitForResponse();
-    expect(reload.requestCount()).toBe(1);
-    await expectToast(page, "Reloaded e2e-plugin");
+    // Observe before the app loads: its daemon socket comes up with the page.
+    const reload = observePluginReload(page);
+    await gotoAppShell(page);
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: pluginDirectory });
+    await approveClientPluginsInUi(page, ["e2e-plugin"]);
+    await openPluginSettings(page);
     await expectPluginOn(page, "e2e-plugin");
-  } finally {
-    await queue.settle();
-  }
-});
+    await openPluginPage(page, "e2e-plugin");
 
-test("toggles Required from the plugin actions menu, shows badges, and degrades cleanly on older hosts", async ({
-  page,
-  pluginEnvironment,
-}) => {
-  const { client, directory } = pluginEnvironment;
-  const pluginDirectory = await createDirectoryPlugin(
-    directory,
-    "required-e2e",
-    "Required plugin toggle test",
-    "Required v1",
-  );
+    const queue = await holdPluginLifecycleQueue(client, directory);
+    try {
+      await selectPluginPageAction(page, "e2e-plugin", "Reload");
+      await reload.waitForRequest();
+      // Pending: the plugin's controls stay disabled with no premature error toast.
+      await expectPluginActionPending(page, "e2e-plugin");
+      await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
 
-  await gotoAppShell(page);
-  await client.patchDaemonConfig({ pluginsEnabled: true });
-  await client.installPluginSource({ source: pluginDirectory });
-  await approveClientPluginsInUi(page, ["required-e2e"]);
-  await openPluginSettings(page);
-  await expectPluginOn(page, "required-e2e");
-  await expectNoPluginRequiredBadge(page, "required-e2e");
+      await queue.release();
+      await approveClientPluginsInUi(page, ["gated-build-plugin"]);
+      // The daemon's answer only arrives once the plugin really started again.
+      await reload.waitForResponse();
+      expect(reload.requestCount()).toBe(1);
+      await expectToast(page, "Reloaded e2e-plugin");
+      await expectPluginOn(page, "e2e-plugin");
+    } finally {
+      await queue.settle();
+    }
+  },
+);
 
-  await openPluginPage(page, "required-e2e");
-  await togglePluginRequiredFromPage(page, "required-e2e", false);
-  await expectToast(page, "Marked required-e2e as required");
-  await expect(page.getByText("required", { exact: true }).filter({ visible: true })).toBeVisible();
+managementTest(
+  "toggles Required from the plugin actions menu, shows badges, and degrades cleanly on older hosts",
+  async ({ page, pluginEnvironment }) => {
+    const { client, directory } = pluginEnvironment;
+    const pluginDirectory = await createDirectoryPlugin(
+      directory,
+      "required-e2e",
+      "Required plugin toggle test",
+      "Required v1",
+    );
 
-  await backToPlugins(page, "required-e2e");
-  await expectPluginRequiredBadge(page, "required-e2e");
+    await gotoAppShell(page);
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installPluginSource({ source: pluginDirectory });
+    await approveClientPluginsInUi(page, ["required-e2e"]);
+    await openPluginSettings(page);
+    await expectPluginOn(page, "required-e2e");
+    await expectNoPluginRequiredBadge(page, "required-e2e");
 
-  await openPluginPage(page, "required-e2e");
-  await togglePluginRequiredFromPage(page, "required-e2e", true);
-  await expectToast(page, "required-e2e is no longer required");
-  await backToPlugins(page, "required-e2e");
-  await expectNoPluginRequiredBadge(page, "required-e2e");
+    await openPluginPage(page, "required-e2e");
+    await togglePluginRequiredFromPage(page, "required-e2e", false);
+    await expectToast(page, "Marked required-e2e as required");
+    await expect(
+      page.getByText("required", { exact: true }).filter({ visible: true }),
+    ).toBeVisible();
 
-  // Older daemon without pluginRequired hides the menu item cleanly.
-  await advertisePluginCapabilities(page, { pluginRequired: false });
-  await gotoAppShell(page);
-  await openPluginSettings(page);
-  await openPluginPage(page, "required-e2e");
-  await openPluginPageActions(page, "required-e2e");
-  await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
-  await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
-});
+    await backToPlugins(page, "required-e2e");
+    await expectPluginRequiredBadge(page, "required-e2e");
+
+    await openPluginPage(page, "required-e2e");
+    await togglePluginRequiredFromPage(page, "required-e2e", true);
+    await expectToast(page, "required-e2e is no longer required");
+    await backToPlugins(page, "required-e2e");
+    await expectNoPluginRequiredBadge(page, "required-e2e");
+
+    // Older daemon without pluginRequired hides the menu item cleanly.
+    await advertisePluginCapabilities(page, { pluginRequired: false });
+    await gotoAppShell(page);
+    await openPluginSettings(page);
+    await openPluginPage(page, "required-e2e");
+    await openPluginPageActions(page, "required-e2e");
+    await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Plugin settings tests
