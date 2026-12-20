@@ -41,6 +41,29 @@ describe("workspace label projection", () => {
     expect(labels).toEqual([{ name: "Urgent", color: "red" }]);
   });
 
+  test("publishes a live rename and removal after the catalog has been read", () => {
+    const replica = new HostWorkspaceLabelReplica();
+    const generation = "generation";
+    const original = { name: "Urgent", color: "red" } as const;
+    const renamed = { ...original, name: "Today" };
+    replica.applyList({
+      requestId: "initial",
+      labels: [original],
+      sync: { generation, mode: "snapshot", headSeq: 1, removals: [] },
+    });
+    expect(replica.readLabels()).toEqual([original]);
+    replica.applyUpdate({
+      type: "workspace.label.update",
+      payload: { generation, seq: 2, kind: "upsert", previousName: original.name, label: renamed },
+    });
+    expect(replica.readLabels()).toEqual([renamed]);
+    replica.applyUpdate({
+      type: "workspace.label.update",
+      payload: { generation, seq: 3, kind: "remove", name: renamed.name },
+    });
+    expect(replica.readLabels()).toEqual([]);
+  });
+
   test("publishes host status changes while suppressing identical replica publications", () => {
     const state = useWorkspaceLabels.getState();
     try {
@@ -50,7 +73,9 @@ describe("workspace label projection", () => {
         labels: [],
         error: null,
       } as const;
+      state.setHost({ ...host, error: "Refresh failed" });
       state.setHost(host);
+      expect(useWorkspaceLabels.getState().hosts[host.serverId]?.error).toBeNull();
       const online = useWorkspaceLabels.getState();
       state.setHost({ ...host });
       expect(useWorkspaceLabels.getState()).toBe(online);
