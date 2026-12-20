@@ -8,6 +8,7 @@ import {
   createIdleAgent,
   createMockIdleAgent,
   openWorkspaceWithAgents,
+  selectWorkspaceAgentTab,
 } from "../support/helpers/archive-tab";
 import { openCommandCenter } from "../support/helpers/command-center";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
@@ -30,7 +31,7 @@ import {
   terminalSurfaceLocator,
 } from "../support/helpers/launcher";
 import { renameModalInput } from "../support/helpers/rename";
-import { seedWorkspace } from "../support/helpers/seed-client";
+import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { clickSettingsBackToWorkspace, openCompactSettings } from "../support/helpers/settings";
 import { revealSidebarProjectWorkspaces } from "../support/helpers/sidebar";
@@ -478,18 +479,35 @@ async function useSingleDeckSlot(page: Page): Promise<void> {
   });
 }
 
-async function seedSwitchableWorkspace(input: { title: string; note: string }) {
-  const workspace = await seedWorkspace({ repoPrefix: "deck-slot-", title: input.title });
-  await writeFile(path.join(workspace.repoPath, "notes.txt"), `${input.note}\n`);
+async function seedNotedAgent(workspace: SeededWorkspace, title: string, note: string) {
+  await writeFile(path.join(workspace.repoPath, "notes.txt"), `${note}\n`);
   const agent = await createMockIdleAgent(workspace.client, {
     cwd: workspace.repoPath,
     workspaceId: workspace.workspaceId,
-    title: `${input.title} agent`,
+    title: `${title} agent`,
   });
-  return { ...workspace, title: input.title, note: input.note, agent };
+  return { ...workspace, title, note, agent };
 }
 
-type SwitchableWorkspace = Awaited<ReturnType<typeof seedSwitchableWorkspace>>;
+type SwitchableWorkspace = Awaited<ReturnType<typeof seedNotedAgent>>;
+type SeedSwitchableWorkspace = (input: {
+  title: string;
+  note: string;
+}) => Promise<SwitchableWorkspace>;
+
+const switchingTest = test.extend<{ seedSwitchableWorkspace: SeedSwitchableWorkspace }>({
+  // A cleanup is registered as soon as its workspace exists, so failed setup leaves none behind.
+  // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructuring for fixture dependency discovery.
+  seedSwitchableWorkspace: async ({}, provide) => {
+    const cleanups: SeededWorkspace["cleanup"][] = [];
+    await provide(async ({ title, note }) => {
+      const workspace = await seedWorkspace({ repoPrefix: "deck-slot-", title });
+      cleanups.push(workspace.cleanup);
+      return seedNotedAgent(workspace, title, note);
+    });
+    await Promise.all(cleanups.map((cleanup) => cleanup()));
+  },
+});
 
 function deckEntry(page: Page, workspace: SwitchableWorkspace): Locator {
   return workspaceDeckEntryLocator(page, getServerId(), workspace.workspaceId);
@@ -513,16 +531,17 @@ async function expectWorkspaceScreen(page: Page, workspace: SwitchableWorkspace)
 }
 
 async function showAgentTab(page: Page, workspace: SwitchableWorkspace): Promise<void> {
-  await page.getByTestId(`workspace-tab-agent_${workspace.agent.id}`).click();
+  await selectWorkspaceAgentTab(page, workspace.agent.id);
   await expect(visibleComposerLocator(page)).toBeVisible();
 }
 
 test.describe("Switching with one rebound deck slot", () => {
-  test("switching A, B, A carries nothing from one workspace into the other", async ({ page }) => {
-    const first = await seedSwitchableWorkspace({ title: "Slot A", note: "alpha" });
-    const second = await seedSwitchableWorkspace({ title: "Slot B", note: "bravo" });
+  switchingTest(
+    "switching A, B, A carries nothing from one workspace into the other",
+    async ({ page, seedSwitchableWorkspace }) => {
+      const first = await seedSwitchableWorkspace({ title: "Slot A", note: "alpha" });
+      const second = await seedSwitchableWorkspace({ title: "Slot B", note: "bravo" });
 
-    try {
       await useSingleDeckSlot(page);
       await gotoAppShell(page);
       await openWorkspaceWithAgents(page, [first.agent, second.agent]);
@@ -572,25 +591,21 @@ test.describe("Switching with one rebound deck slot", () => {
         await expectSameRenderedNode(screen, screenShell(page));
         await expect(menu).toBeHidden();
       });
-    } finally {
-      await second.cleanup();
-      await first.cleanup();
-    }
-  });
+    },
+  );
 
-  test("a compact layout takes the next workspace in place, leaving nothing open", async ({
-    page,
-  }) => {
-    const first = await seedSwitchableWorkspace({ title: "Compact A", note: "alpha" });
-    const second = await seedSwitchableWorkspace({ title: "Compact B", note: "bravo" });
-    const openByNotification = (workspace: SwitchableWorkspace) =>
-      clickAgentNotification(page, {
-        serverId: getServerId(),
-        workspaceId: workspace.workspaceId,
-        agentId: workspace.agent.id,
-      });
+  switchingTest(
+    "a compact layout takes the next workspace in place, leaving nothing open",
+    async ({ page, seedSwitchableWorkspace }) => {
+      const first = await seedSwitchableWorkspace({ title: "Compact A", note: "alpha" });
+      const second = await seedSwitchableWorkspace({ title: "Compact B", note: "bravo" });
+      const openByNotification = (workspace: SwitchableWorkspace) =>
+        clickAgentNotification(page, {
+          serverId: getServerId(),
+          workspaceId: workspace.workspaceId,
+          agentId: workspace.agent.id,
+        });
 
-    try {
       await useSingleDeckSlot(page);
       await gotoAppShell(page);
       await openWorkspaceWithAgents(page, [first.agent, second.agent]);
@@ -616,11 +631,8 @@ test.describe("Switching with one rebound deck slot", () => {
       });
 
       await expectSameRenderedNode(screen, screenShell(page));
-    } finally {
-      await second.cleanup();
-      await first.cleanup();
-    }
-  });
+    },
+  );
 });
 
 test.describe("Workspace panes", () => {

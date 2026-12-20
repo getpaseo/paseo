@@ -78,12 +78,14 @@ function query(testId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
 }
 
-afterEach(() => {
+function unmount() {
   act(() => root?.unmount());
   container?.remove();
   root = null;
   container = null;
-});
+}
+
+afterEach(unmount);
 
 const READY: WorkspaceRouteState = { kind: "ready" };
 const LOADING: WorkspaceRouteState = { kind: "loading", hostName: "Laptop", waitingFor: "cache" };
@@ -149,14 +151,18 @@ describe("WorkspaceGate", () => {
     await expect.poll(() => second.laidOutCount).toBeGreaterThan(0);
   });
 
-  it("leaves nothing of a covered workspace behind when rebound", () => {
-    render(gateState(LOADING));
-    render(gateState(READY), { workspace: workspaceRef("srv-gate", "ws-next") });
+  it("leaves nothing of a covered workspace behind when rebound", async () => {
+    const next = workspaceRef("srv-gate", "ws-next");
+    render(gateState(READY), { workspace: next });
+    const mountedForNext = container?.innerHTML;
+    unmount();
 
-    expect(query("workspace-loading")).toBeNull();
-    expect(document.querySelectorAll('[data-testid="workspace-switch-layout-probe"]')).toHaveLength(
-      1,
-    );
+    render(gateState(LOADING));
+    const destination = switchDestinationProbe(1);
+    render(gateState(READY), { workspace: next, switchDestination: destination });
+
+    expect(container?.innerHTML).toBe(mountedForNext);
+    await expect.poll(() => destination.laidOutCount).toBeGreaterThan(0);
   });
 
   it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {

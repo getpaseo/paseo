@@ -60,13 +60,7 @@ function SwitchLaidOutProbe({
     }
   }, [destination, isRouteFocused]);
   return (
-    <View
-      style={styles.probe}
-      pointerEvents="none"
-      collapsable={false}
-      onLayout={handleLayout}
-      testID="workspace-switch-layout-probe"
-    />
+    <View style={styles.probe} pointerEvents="none" collapsable={false} onLayout={handleLayout} />
   );
 }
 

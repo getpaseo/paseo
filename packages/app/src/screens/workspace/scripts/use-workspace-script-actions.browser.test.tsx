@@ -1,4 +1,4 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
+import { createConnectedHostClient } from "@/test/connected-host";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { workspaceRef } from "@/workspace/ref";
 import {
@@ -37,19 +38,20 @@ function tunnelHost(providerId: string) {
   const answered = new Promise<void>((resolve) => {
     answer = resolve;
   });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:1/${providerId}`,
-    clientId: providerId,
-    reconnect: { enabled: false },
-  });
-  const host = { client, answer, asked: false };
-  Object.assign(client, {
-    listTunnelProviders: async () => {
-      host.asked = true;
-      await answered;
-      return { requestId: "list", providers: [provider] };
-    },
-  });
+  const host = {
+    asked: false,
+    answer,
+    client: createConnectedHostClient({
+      serverId: providerId,
+      answers: {
+        listTunnelProviders: async () => {
+          host.asked = true;
+          await answered;
+          return { requestId: "list", providers: [provider] };
+        },
+      },
+    }),
+  };
   return host;
 }
 
