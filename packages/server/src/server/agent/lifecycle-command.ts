@@ -7,7 +7,7 @@ import {
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
-import type { PluginHookCaller } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
@@ -17,9 +17,9 @@ export interface LifecycleAgentManager {
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
   archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string; caller?: PluginHookCaller },
+    options?: { actorAgentId?: string; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }>;
-  closeAgent(agentId: string, options?: { caller?: PluginHookCaller }): Promise<void>;
+  closeAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -108,7 +108,7 @@ export interface ArchiveAgentResult {
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  options?: { actorAgentId?: string; caller?: PluginHookCaller },
+  options?: { actorAgentId?: string; caller?: DaemonCaller },
 ): Promise<ArchiveAgentResult> {
   const { archivedAt } =
     options?.actorAgentId || options?.caller
@@ -121,7 +121,7 @@ export async function archiveAgentCommand(
 export async function closeAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   agentId: string,
-  options?: { caller?: PluginHookCaller },
+  options?: { caller?: DaemonCaller },
 ): Promise<void> {
   await dependencies.agentManager.closeAgent(agentId, options);
 }

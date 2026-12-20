@@ -1,3 +1,4 @@
+import { DEFAULT_PLUGIN_RPC_PERMISSIONS } from "@getpaseo/plugin";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -715,13 +716,13 @@ export interface SessionOptions {
       pluginId: string,
       method: string,
       input: unknown,
-      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+      caller?: import("./authorization/index.js").DaemonCaller,
     ): Promise<unknown>;
     subscribePluginRpc(
       pluginId: string,
       method: string,
       input: unknown,
-      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+      caller?: import("./authorization/index.js").DaemonCaller,
     ): import("./plugins/runtime-subscription.js").PluginRuntimeSubscription;
     listUsageReports(options?: {
       forceRefresh?: boolean;
@@ -1016,10 +1017,6 @@ export class Session {
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly getAccessCallerContext: SessionOptions["getAccessCallerContext"];
-  private readonly pluginSubscriptionPermissions = new Map<
-    string,
-    { permissions: readonly DaemonPermission[]; release: () => void }
-  >();
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   // What worktree setup and teardown commands run through: the plugins' hooks, or none.
   private get commandLifecycle(): NonNullable<SessionOptions["pluginRuntime"]> | null {
@@ -1623,7 +1620,7 @@ export class Session {
       isPathWithinRoot: (rootPath, candidatePath) => this.isPathWithinRoot(rootPath, candidatePath),
       sessionLogger: this.sessionLogger,
       listTerminalWorkspaceRefs: () => this.listActiveWorkspaceRefs(),
-      getPluginHookCaller: () => this.getPluginHookCaller(),
+      getDaemonCaller: () => this.getPluginHookCaller(),
       isScriptTerminal: (terminal) =>
         this.scriptRuntimeStore
           ?.listForWorkspace(terminal.workspaceId)
@@ -3230,30 +3227,18 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
-    // Re-evaluate active plugin RPC subscriptions individually against their declared permissions.
-    for (const [subscriptionId, entry] of Array.from(this.pluginSubscriptionPermissions)) {
-      if (this.authorization.allowsRequirement(entry.permissions)) continue;
-      this.pluginSubscriptionPermissions.delete(subscriptionId);
-      entry.release();
-    }
-    if (
-      !this.authorization.allowsPermission("daemon.manage") &&
-      this.pluginSubscriptionPermissions.size === 0
-    ) {
-      void this.delivery
-        .releaseFamily("plugin-rpc")
-        .catch((error) =>
-          this.sessionLogger.error(
-            { err: error },
-            "Failed to release revoked plugin subscriptions",
-          ),
-        );
-    }
+    void this.delivery
+      .releaseFamily("plugin-rpc", (owner) =>
+        owner.allow ? !owner.allow() : !this.authorization.allowsPermission("daemon.manage"),
+      )
+      .catch((error) =>
+        this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
+      );
   }
 
   public getPluginHookCaller(extra?: {
     agentId?: string;
-  }): import("./plugins/lifecycle/index.js").PluginHookCaller {
+  }): import("./authorization/index.js").DaemonCaller {
     const context = this.getAccessCallerContext?.();
     const accountId =
       context?.accountId ??
@@ -3713,7 +3698,7 @@ export class Session {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
       const required =
         this.pluginRuntime.getPluginRpcPermissions?.(msg.pluginId, msg.method) ??
-        (["daemon.manage"] as const);
+        DEFAULT_PLUGIN_RPC_PERMISSIONS;
       if (!this.authorization.allowsRequirement(required)) {
         this.emitPluginRpcAccessDenied(msg.requestId, msg.type, `${msg.pluginId}.${msg.method}`);
         return undefined;
@@ -3759,7 +3744,7 @@ export class Session {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
     const required =
       this.pluginRuntime.getPluginSubscriptionPermissions?.(request.pluginId, request.method) ??
-      (["daemon.manage"] as const);
+      DEFAULT_PLUGIN_RPC_PERMISSIONS;
     if (!this.authorization.allowsRequirement(required)) {
       this.emitPluginRpcAccessDenied(
         request.requestId,
@@ -3774,10 +3759,13 @@ export class Session {
       request.input,
       this.getPluginHookCaller(),
     );
-    const owner = this.delivery.begin("plugin-rpc", undefined, () => {
-      this.pluginSubscriptionPermissions.delete(owner.responseId);
-      subscription.release();
-    });
+    const owner = this.delivery.begin(
+      "plugin-rpc",
+      undefined,
+      () => subscription.release(),
+      "plugin-rpc",
+      () => this.authorization.allowsRequirement(required),
+    );
     try {
       await subscription.ready;
     } catch (error) {
@@ -3788,16 +3776,11 @@ export class Session {
       await owner.release();
       return;
     }
-    this.pluginSubscriptionPermissions.set(owner.responseId, {
-      permissions: required,
-      release: () => void owner.release().catch(() => undefined),
-    });
     this.emit({
       type: "plugin.rpc.subscribe.response",
       payload: { requestId: request.requestId, subscriptionId: owner.responseId },
     });
     const close = (reason?: string) => {
-      this.pluginSubscriptionPermissions.delete(owner.responseId);
       owner.emit({
         type: "plugin.rpc.closed",
         payload: {
@@ -8240,7 +8223,7 @@ export class Session {
   private async archiveWorkspaceRecord(
     workspaceId: string,
     archivedAt?: string,
-    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+    caller?: import("./authorization/index.js").DaemonCaller,
   ): Promise<void> {
     const archiveTimestamp = archivedAt ?? new Date().toISOString();
     const existingWorkspace = await archivePersistedWorkspaceRecord({

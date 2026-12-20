@@ -22,6 +22,21 @@ export function parseDaemonPermissions(values: readonly string[]): DaemonPermiss
 
 export const OWNER_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS;
 
+export type DaemonCallerTransport = "local_ipc" | "direct" | "relay" | "hub";
+
+export interface DaemonCallOrigin {
+  sessionId?: string;
+  agentId?: string;
+  scheduleId?: string;
+  transport?: DaemonCallerTransport;
+}
+
+export interface DaemonCaller {
+  accountId: string;
+  permissions?: readonly DaemonPermission[];
+  origin?: DaemonCallOrigin;
+}
+
 export class PermissionCeilingError extends Error {
   readonly missingPermissions: readonly DaemonPermission[];
 

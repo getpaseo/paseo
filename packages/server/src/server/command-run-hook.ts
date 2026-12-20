@@ -1,11 +1,12 @@
 import type { PrepareWorktreeLifecycleCommand } from "../utils/worktree.js";
-import type { PluginHookCaller, PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 
 /** Runs plugins' `command.run.before` hooks for each setup or teardown command. */
 export function commandRunHook(
   lifecycle: Pick<PluginLifecycle, "before"> | null,
   scope: { workspaceId: string | null; cwd: string; purpose: "setup" | "teardown" },
-  caller?: PluginHookCaller,
+  caller?: DaemonCaller,
 ): PrepareWorktreeLifecycleCommand | undefined {
   if (!lifecycle) return undefined;
   return async ({ command, env }) => {

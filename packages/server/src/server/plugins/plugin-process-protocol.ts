@@ -1,4 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { DEFAULT_PLUGIN_RPC_PERMISSIONS } from "@getpaseo/plugin";
 import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { OWNER_PERMISSIONS, parseDaemonPermissions } from "../authorization/index.js";
 import type {
@@ -103,7 +104,6 @@ const DEFAULT_SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
   metadata: Object.freeze({}),
 });
 const DEFAULT_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});
-const DEFAULT_CONTRACT_PERMISSIONS: readonly DaemonPermission[] = Object.freeze(["daemon.manage"]);
 
 export function freezePluginAccount(account: PluginAccount): PluginAccount {
   return Object.freeze({
@@ -130,7 +130,7 @@ export function resolveContractPermissions(
   permissions?: readonly string[],
 ): readonly DaemonPermission[] {
   if (permissions === undefined) {
-    return DEFAULT_CONTRACT_PERMISSIONS;
+    return DEFAULT_PLUGIN_RPC_PERMISSIONS;
   }
   if (!Array.isArray(permissions) || permissions.length === 0) {
     throw new Error(`Plugin contract ${name} permissions cannot be empty`);

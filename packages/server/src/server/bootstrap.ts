@@ -992,6 +992,7 @@ async function assemblePaseoDaemon({
           ? {
               accountId:
                 event.caller.accountId ?? (event.caller.transport === "hub" ? "hub" : "system"),
+              ...(event.caller.permissions ? { permissions: event.caller.permissions } : {}),
               origin: {
                 ...(event.caller.sessionId ? { sessionId: event.caller.sessionId } : {}),
                 ...(event.caller.transport ? { transport: event.caller.transport } : {}),
@@ -1369,7 +1370,7 @@ async function assemblePaseoDaemon({
     context?: {
       background?: boolean;
       callerWorkspaceId?: string;
-      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+      caller?: import("./authorization/index.js").DaemonCaller;
     },
   ): Promise<string> => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
@@ -1416,7 +1417,7 @@ async function assemblePaseoDaemon({
     context?: {
       background?: boolean;
       callerWorkspaceId?: string;
-      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+      caller?: import("./authorization/index.js").DaemonCaller;
     },
   ): Promise<string> => {
     const workspaceId = await ensureWorkspaceForCreateExternal(cwd, firstAgentContext, context);
@@ -1598,7 +1599,7 @@ async function assemblePaseoDaemon({
     requestId: string,
     options?: {
       actorAgentId?: string;
-      caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+      caller?: import("./authorization/index.js").DaemonCaller;
     },
   ) => {
     const result = await createDaemonWorkspaceArchive(
@@ -1679,7 +1680,7 @@ async function assemblePaseoDaemon({
   const createScheduleLocalWorkspaceExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
-    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+    caller?: import("./authorization/index.js").DaemonCaller;
   }) => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       input.cwd,
@@ -1701,7 +1702,7 @@ async function assemblePaseoDaemon({
   const createSchedulePaseoWorktreeExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
-    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller;
+    caller?: import("./authorization/index.js").DaemonCaller;
   }) => {
     const result = await createPaseoWorktreeForTools({
       cwd: input.cwd,
@@ -1713,7 +1714,7 @@ async function assemblePaseoDaemon({
   };
   const archiveScheduleWorkspaceExternal = async (
     workspaceId: string,
-    caller?: import("./plugins/lifecycle/index.js").PluginHookCaller,
+    caller?: import("./authorization/index.js").DaemonCaller,
   ) => {
     const result = await createDaemonWorkspaceArchive({
       caller: caller ?? { accountId: "schedule" },

@@ -194,6 +194,7 @@ import {
   type AccessSessionEvictTarget,
   type AccessTransport,
   type ProvenDeviceIdentity,
+  type SessionCloseAuditReason,
 } from "./access/index.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
 import {
@@ -3764,7 +3765,7 @@ export class VoiceAssistantWebSocketServer {
     options: {
       closeReason: string;
       logReason: string;
-      closeAuditReason?: "disconnect" | "revoked" | "expired" | "policy_changed";
+      closeAuditReason?: SessionCloseAuditReason;
     },
   ): Promise<number> {
     this.networkTunnel.revokePrincipal(accountId);
@@ -3812,7 +3813,7 @@ export class VoiceAssistantWebSocketServer {
     shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
     closeReason: string;
     logReason: string;
-    closeAuditReason?: "disconnect" | "revoked" | "expired" | "policy_changed";
+    closeAuditReason?: SessionCloseAuditReason;
     broadcastServerInfo?: boolean;
   }): Promise<number> {
     const evictedConnections = this.snapshotSessionConnections().filter(options.shouldEvict);
@@ -3825,7 +3826,7 @@ export class VoiceAssistantWebSocketServer {
       shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
       closeReason: string;
       logReason: string;
-      closeAuditReason?: "disconnect" | "revoked" | "expired" | "policy_changed";
+      closeAuditReason?: SessionCloseAuditReason;
       broadcastServerInfo?: boolean;
     },
   ): Promise<number> {
@@ -4078,7 +4079,7 @@ export class VoiceAssistantWebSocketServer {
   private async cleanupConnection(
     connection: SessionConnection,
     logMessage: string,
-    auditReason: "disconnect" | "revoked" | "expired" | "policy_changed" = "disconnect",
+    auditReason: SessionCloseAuditReason = "disconnect",
   ): Promise<void> {
     this.incrementRuntimeCounter("sessionCleanup");
     if (connection.lifecycle === "reconnectable" && connection.externalDisconnectCleanupTimeout) {

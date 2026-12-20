@@ -1,6 +1,7 @@
 import { commandRunHook } from "./command-run-hook.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
-import type { PluginHookCaller, PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 import { basename } from "node:path";
 import {
@@ -68,7 +69,7 @@ interface CreatePaseoWorktreeInBackgroundDependencies {
   onScriptsChanged: ((workspaceId: string, workspaceDirectory: string) => void) | null;
   /** Plugins' lifecycle, for `command.run.before` on setup commands. */
   lifecycle: Pick<PluginLifecycle, "before"> | null;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 interface CreatePaseoWorktreeWorkflowDependencies extends CreatePaseoWorktreeInBackgroundDependencies {

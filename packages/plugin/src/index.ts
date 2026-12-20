@@ -24,6 +24,7 @@ export {
   type PluginAttachmentSearchPayload,
 } from "./attachments.js";
 export {
+  DEFAULT_PLUGIN_RPC_PERMISSIONS,
   defineRpc,
   defineSubscription,
   type PluginRpcContract,

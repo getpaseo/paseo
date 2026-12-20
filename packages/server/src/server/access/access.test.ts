@@ -1918,12 +1918,59 @@ describe("AccessService", () => {
         },
       );
       expect(invite.invitation.targetLabel).toBe("Provisioned");
-      expect(audits.map((entry) => entry.hook)).toEqual([
-        "access.account.change.after",
-        "access.account.change.after",
-        "access.account.change.after",
-        "access.account.change.after",
-        "access.invitation.change.after",
+      // Restricted session caller preserves its session permission ceiling on audit events
+      service.updateAccount(
+        {
+          accountId: created.account.id,
+          permissions: ["workspace.read"],
+          transport: "direct",
+        },
+        { label: "Ada Self-Edit" },
+      );
+
+      expect(audits).toEqual([
+        {
+          hook: "access.account.change.after",
+          payload: { action: "created", targetAccountId: created.account.id },
+          caller: LOCAL_OWNER,
+        },
+        {
+          hook: "access.account.change.after",
+          payload: { action: "updated", targetAccountId: created.account.id },
+          caller: LOCAL_OWNER,
+        },
+        {
+          hook: "access.account.change.after",
+          payload: { action: "revoked", targetAccountId: created.account.id },
+          caller: LOCAL_OWNER,
+        },
+        {
+          hook: "access.account.change.after",
+          payload: { action: "updated", targetAccountId: created.account.id },
+          caller: LOCAL_OWNER,
+        },
+        {
+          hook: "access.invitation.change.after",
+          payload: {
+            action: "created",
+            invitationId: invite.invitation.id,
+            targetAccountId: null,
+          },
+          caller: {
+            accountId: "plugin:scim",
+            permissions: OWNER_PERMISSIONS,
+            transport: "local_ipc",
+          },
+        },
+        {
+          hook: "access.account.change.after",
+          payload: { action: "updated", targetAccountId: created.account.id },
+          caller: {
+            accountId: created.account.id,
+            permissions: ["workspace.read"],
+            transport: "direct",
+          },
+        },
       ]);
 
       database.close();

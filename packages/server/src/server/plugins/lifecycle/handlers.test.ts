@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import type { PluginAccount, PluginCallOrigin } from "@getpaseo/plugin/server";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { describeHookWorkspace, validateBeforeResult, PluginHookHandlers } from "./index.js";
@@ -880,12 +881,25 @@ test("agent.open.before preserves omitted capabilities and rejects mutating capa
 
 test("delivers frozen caller account and origin to before and audit hooks with system fallback", async () => {
   const hooks = new PluginHookHandlers(() => {});
-  const seen: unknown[] = [];
+  const seen: Array<{
+    hook: string;
+    account: PluginAccount;
+    origin: PluginCallOrigin;
+    event?: unknown;
+  }> = [];
   hooks.addHook("workspace.create.before", async ({ request }, { account, origin }) => {
+    expect(Object.isFrozen(account)).toBe(true);
+    expect(Object.isFrozen(account.permissions)).toBe(true);
+    expect(Object.isFrozen(account.metadata)).toBe(true);
+    expect(Object.isFrozen(origin)).toBe(true);
     seen.push({ hook: "before", account, origin });
     return request;
   });
   hooks.addHook("access.admit.after", async (event, { account, origin }) => {
+    expect(Object.isFrozen(account)).toBe(true);
+    expect(Object.isFrozen(account.permissions)).toBe(true);
+    expect(Object.isFrozen(account.metadata)).toBe(true);
+    expect(Object.isFrozen(origin)).toBe(true);
     seen.push({ hook: "after", event, account, origin });
   });
 

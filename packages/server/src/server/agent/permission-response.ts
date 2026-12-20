@@ -2,14 +2,14 @@ import type { Logger } from "pino";
 
 import type { AgentPermissionResponse, AgentPermissionResult } from "./agent-sdk-types.js";
 import { startAgentRun, type AgentRunController } from "./agent-prompt.js";
-import type { PluginHookCaller } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export interface PermissionResponseAgentManager extends AgentRunController {
   respondToPermission(
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
-    options?: { caller?: PluginHookCaller },
+    options?: { caller?: DaemonCaller },
   ): Promise<AgentPermissionResult | void>;
 }
 
@@ -18,7 +18,7 @@ export interface RespondToAgentPermissionParams {
   agentId: string;
   requestId: string;
   response: AgentPermissionResponse;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
   logger: Logger;
 }
 

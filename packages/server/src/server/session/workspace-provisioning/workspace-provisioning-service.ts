@@ -1,6 +1,7 @@
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { PluginHookCaller, PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../authorization/index.js";
+import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -37,7 +38,7 @@ export interface ResolveOrCreateWorkspaceIdInput {
   initialTitle: string | null;
   background?: boolean;
   callerWorkspaceId?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface ImportWorkspaceInput {
@@ -59,7 +60,7 @@ interface CreateDirectoryWorkspaceContext {
   background?: boolean;
   callerWorkspaceId?: string;
   inheritWorktreeProject?: boolean;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface CreateManagedDirectoryWorkspaceInput {
@@ -69,7 +70,7 @@ export interface CreateManagedDirectoryWorkspaceInput {
   expectsInitialAgent?: boolean;
   background?: boolean;
   callerWorkspaceId?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export { resolveManagedWorkspaceDirectory };
@@ -90,7 +91,7 @@ export interface CreateWorktreeWorkspaceInput {
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
   callerWorkspaceId?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceProvisioningService {
@@ -103,7 +104,7 @@ export interface WorkspaceProvisioningService {
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(
     cwd: string,
-    options?: { caller?: PluginHookCaller },
+    options?: { caller?: DaemonCaller },
   ): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
   createWorkspaceForDirectory(
@@ -563,10 +564,7 @@ export function createWorkspaceProvisioningService(deps: {
     return workspace;
   }
 
-  function emitWorkspaceCreated(
-    workspace: PersistedWorkspaceRecord,
-    caller?: PluginHookCaller,
-  ): void {
+  function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord, caller?: DaemonCaller): void {
     deps.lifecycle?.emit(
       "workspace.create.after",
       {
@@ -657,7 +655,7 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function findOrCreateWorkspaceForDirectory(
     cwd: string,
-    options?: { caller?: PluginHookCaller },
+    options?: { caller?: DaemonCaller },
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);

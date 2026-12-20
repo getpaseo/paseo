@@ -186,15 +186,12 @@ export default function contribute(server) {
     );
 
     const capturedAgentLaunches: Array<{ env: Record<string, string> | undefined }> = [];
-    const baseClients = createTestAgentClients();
-    const baseClaude = baseClients.claude!;
-    const originalCreateSession = baseClaude.createSession.bind(baseClaude);
-    baseClaude.createSession = async (config, launchContext, createOptions) => {
-      capturedAgentLaunches.push({ env: launchContext.env });
-      return originalCreateSession(config, launchContext, createOptions);
-    };
     const daemon = await createTestPaseoDaemon({
-      agentClients: baseClients,
+      agentClients: createTestAgentClients({
+        beforeCreateSession: async (_config, launchContext) => {
+          capturedAgentLaunches.push({ env: launchContext?.env });
+        },
+      }),
     });
     daemons.push(daemon);
 
@@ -307,8 +304,10 @@ export default function contribute(server) {
     const createdWs = await aliceClient.createWorkspace({
       source: { kind: "directory", path: workspaceDir },
     });
-    expect(createdWs.workspace).toBeTruthy();
-    const workspaceId = createdWs.workspace!.id;
+    if (!createdWs.workspace) {
+      throw new Error("Expected Alice's createWorkspace call to return a workspace");
+    }
+    const workspaceId = createdWs.workspace.id;
 
     await aliceClient.createAgent({
       provider: "claude",
@@ -358,69 +357,88 @@ export default function contribute(server) {
     })) as { revoked: boolean };
     expect(revoked).toEqual({ revoked: true });
 
-    // 5. Verify recorded hooks & audit events
+    // 5. Verify recorded hooks & audit events with exact targets, actors, and IDs
     const expectedRecords = () =>
       ownerClient.invokePluginRpc("access-e2e", "get.records", {}) as Promise<{
         hooks: Array<{ hook: string; account: { id: string; metadata: Record<string, unknown> } }>;
-        audits: Array<{ hook: string; payload: Record<string, unknown>; accountId: string }>;
+        audits: Array<{
+          hook: string;
+          payload: Record<string, unknown>;
+          accountId: string;
+          origin: { sessionId?: string; transport?: string };
+        }>;
       }>;
-    await expect
-      .poll(
-        async () => {
-          const { hooks, audits } = await expectedRecords();
-          return hasAllAccessE2ERecords({
-            hooks,
-            audits,
-            aliceAccountId,
-            sessionId: whoami.origin.sessionId,
-          });
+    const expectedHooks = [
+      expect.objectContaining({
+        hook: "agent.open.before",
+        account: expect.objectContaining({ id: aliceAccountId, metadata: { team: "platform" } }),
+      }),
+      expect.objectContaining({
+        hook: "terminal.create.before",
+        account: expect.objectContaining({ id: aliceAccountId, metadata: { team: "platform" } }),
+      }),
+    ];
+    const expectedAudits = [
+      expect.objectContaining({
+        hook: "access.admit.after",
+        accountId: aliceAccountId,
+        origin: { sessionId: whoami.origin.sessionId, transport: "direct" },
+        payload: expect.objectContaining({ outcome: "admitted", transport: "direct" }),
+      }),
+      expect.objectContaining({
+        hook: "access.admit.after",
+        accountId: "system",
+        payload: expect.objectContaining({ outcome: "rejected", reason: "invalid_invite" }),
+      }),
+      expect.objectContaining({
+        hook: "access.denied.after",
+        accountId: aliceAccountId,
+        payload: { operation: "access-e2e.admin.only", reason: "insufficient_permissions" },
+      }),
+      expect.objectContaining({
+        hook: "access.account.change.after",
+        accountId: "plugin:access-e2e",
+        payload: { action: "created", targetAccountId: aliceAccountId },
+      }),
+      expect.objectContaining({
+        hook: "access.account.change.after",
+        accountId: "plugin:access-e2e",
+        payload: { action: "updated", targetAccountId: aliceAccountId },
+      }),
+      expect.objectContaining({
+        hook: "access.account.change.after",
+        accountId: "plugin:access-e2e",
+        payload: { action: "revoked", targetAccountId: aliceAccountId },
+      }),
+      expect.objectContaining({
+        hook: "access.invitation.change.after",
+        accountId: aliceAccountId,
+        payload: {
+          action: "redeemed",
+          invitationId: invite.invitation.id,
+          targetAccountId: aliceAccountId,
         },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+      }),
+      expect.objectContaining({
+        hook: "access.policy.change.after",
+        accountId: "owner",
+        payload: expect.objectContaining({
+          previousPolicy: expect.objectContaining({ mode: "open" }),
+          policy: expect.objectContaining({ mode: "protected" }),
+        }),
+      }),
+      expect.objectContaining({
+        hook: "access.session.close.after",
+        accountId: aliceAccountId,
+        payload: expect.objectContaining({
+          sessionId: whoami.origin.sessionId,
+          reason: "revoked",
+        }),
+      }),
+    ];
+    await expect.poll(expectedRecords, { timeout: 10_000 }).toEqual({
+      hooks: expect.arrayContaining(expectedHooks),
+      audits: expect.arrayContaining(expectedAudits),
+    });
   }, 60_000);
 });
-
-function hasAllAccessE2ERecords(input: {
-  hooks: Array<{ hook: string; account: { id: string; metadata: Record<string, unknown> } }>;
-  audits: Array<{ hook: string; payload: Record<string, unknown>; accountId: string }>;
-  aliceAccountId: string;
-  sessionId: string | undefined;
-}): boolean {
-  const { hooks, audits, aliceAccountId, sessionId } = input;
-  return [
-    hooks.some(
-      (h) =>
-        h.hook === "agent.open.before" &&
-        h.account.id === aliceAccountId &&
-        h.account.metadata.team === "platform",
-    ),
-    hooks.some(
-      (h) =>
-        h.hook === "terminal.create.before" &&
-        h.account.id === aliceAccountId &&
-        h.account.metadata.team === "platform",
-    ),
-    audits.some((a) => a.hook === "access.admit.after" && a.payload.outcome === "admitted"),
-    audits.some((a) => a.hook === "access.admit.after" && a.payload.outcome === "rejected"),
-    audits.some(
-      (a) => a.hook === "access.denied.after" && a.payload.operation === "access-e2e.admin.only",
-    ),
-    audits.some(
-      (a) =>
-        a.hook === "access.account.change.after" &&
-        a.payload.targetAccountId === aliceAccountId &&
-        a.payload.action === "revoked",
-    ),
-    audits.some(
-      (a) => a.hook === "access.invitation.change.after" && a.payload.action === "redeemed",
-    ),
-    audits.some((a) => a.hook === "access.policy.change.after"),
-    audits.some(
-      (a) =>
-        a.hook === "access.session.close.after" &&
-        a.payload.sessionId === sessionId &&
-        a.payload.reason === "revoked",
-    ),
-  ].every(Boolean);
-}

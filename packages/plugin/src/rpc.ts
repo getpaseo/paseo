@@ -1,7 +1,9 @@
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 
-export const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
+export const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = Object.freeze([
+  "daemon.manage",
+]);
 
 export interface PluginRpcContract<
   InputSchema extends ZodType = ZodType,

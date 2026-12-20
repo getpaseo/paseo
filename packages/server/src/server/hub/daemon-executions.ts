@@ -62,7 +62,7 @@ interface DaemonExecutionsOptions {
     requestId: string,
     options?: {
       actorAgentId?: string;
-      caller?: import("../plugins/lifecycle/index.js").PluginHookCaller;
+      caller?: import("../authorization/index.js").DaemonCaller;
     },
   ) => Promise<unknown>;
   cleanupFailedCreate?: (input: {

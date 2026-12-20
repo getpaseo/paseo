@@ -32,13 +32,13 @@ import type {
   UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
 import { foldFeatureValues, type LegacyFeatureValues } from "../option-controls.js";
-import type { PluginHookCaller } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 
 /** How a workspace this creation makes inherits its creator's visibility. */
 interface McpWorkspaceIntent {
   background?: boolean;
   callerWorkspaceId?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface CreateAgentCommandDependencies {
@@ -58,7 +58,7 @@ export interface CreateAgentCommandDependencies {
 export type EnsureWorkspaceForCreate = (
   cwd: string,
   firstAgentContext?: FirstAgentContext,
-  context?: { background?: boolean; callerWorkspaceId?: string; caller?: PluginHookCaller },
+  context?: { background?: boolean; callerWorkspaceId?: string; caller?: DaemonCaller },
 ) => Promise<string>;
 
 export interface CreateAgentFromSessionInput {
@@ -83,7 +83,7 @@ export interface CreateAgentFromSessionInput {
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface CreateAgentFromMcpInput {
@@ -113,7 +113,7 @@ export interface CreateAgentFromMcpInput {
   }) => void;
   onWorktreeCreated?: (createdWorktree: CreatePaseoWorktreeWorkflowResult) => void;
   callerAgentId?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
   callerContext?: {
     lockedCwd?: string;
     allowCustomCwd?: boolean;
@@ -177,7 +177,7 @@ interface ResolvedCreateAgent {
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   author?: UserMessageAuthor;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
   runOptions?: AgentRunOptions;
   promptFailure: CreateAgentPromptFailureMode;
   promptLogger?: Logger;

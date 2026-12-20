@@ -35,6 +35,7 @@ interface SubscriptionOwner extends RetainedOwner {
   family: string;
   legacySlot: string;
   responseId: string;
+  readonly allow?: () => boolean;
 }
 
 export interface OwnedOperation {
@@ -163,11 +164,14 @@ export class SessionDelivery {
     return source ? source.subscriptions.size + source.operations.size : 0;
   }
 
-  async releaseFamily(family: string): Promise<void> {
+  async releaseFamily(
+    family: string,
+    shouldRelease: (owner: { id: string; allow?: () => boolean }) => boolean = () => true,
+  ): Promise<void> {
     await Promise.all(
       [...this.sources.values()].flatMap((source) =>
         [...source.subscriptions.values()]
-          .filter((owner) => owner.family === family)
+          .filter((owner) => owner.family === family && shouldRelease(owner))
           .map((owner) => this.releaseOwner(owner)),
       ),
     );
@@ -282,6 +286,7 @@ export class SessionDelivery {
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot = family,
+    allow?: () => boolean,
   ): OwnedSubscription {
     const request = this.currentRequest;
     if (!request?.active || !request.source.active)
@@ -306,6 +311,7 @@ export class SessionDelivery {
       source,
       family,
       legacySlot,
+      ...(allow ? { allow } : {}),
       active: true,
       cancellation: new AbortController(),
       stop: () => stop(id),

@@ -28,9 +28,9 @@ import type {
   UpdateScheduleNewAgentConfig,
 } from "@getpaseo/protocol/schedule/types";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
-import type { PluginHookCaller } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
-function scheduleCaller(scheduleId: string): PluginHookCaller {
+function scheduleCaller(scheduleId: string): DaemonCaller {
   return { accountId: "schedule", origin: { scheduleId } };
 }
 
@@ -290,7 +290,7 @@ type ScheduleAgentManager = Pick<
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
   firstAgentContext: FirstAgentContext;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface ScheduleServiceOptions {
@@ -305,7 +305,7 @@ export interface ScheduleServiceOptions {
   createPaseoWorktreeWorkspace: (
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
-  archiveWorkspace: (workspaceId: string, caller?: PluginHookCaller) => Promise<void>;
+  archiveWorkspace: (workspaceId: string, caller?: DaemonCaller) => Promise<void>;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
 }
@@ -330,10 +330,7 @@ export class ScheduleService {
   private readonly createPaseoWorktreeWorkspace: (
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
-  private readonly archiveWorkspace: (
-    workspaceId: string,
-    caller?: PluginHookCaller,
-  ) => Promise<void>;
+  private readonly archiveWorkspace: (workspaceId: string, caller?: DaemonCaller) => Promise<void>;
   private readonly now: () => Date;
   private readonly runner: (
     schedule: StoredSchedule,
@@ -1198,7 +1195,7 @@ export class ScheduleService {
   private async createScheduleRunWorkspace(
     config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
     prompt: string,
-    caller: PluginHookCaller,
+    caller: DaemonCaller,
   ): Promise<PersistedWorkspaceRecord> {
     const firstAgentContext = { prompt };
     switch (config.isolation ?? "local") {

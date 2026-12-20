@@ -7,7 +7,8 @@ import { readWorktreeHeadReference } from "../utils/worktree.js";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
-import type { PluginHookCaller, PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import type { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
@@ -66,7 +67,7 @@ export interface ArchiveDependencies {
   sessionLogger?: Logger;
   /** Plugins' lifecycle, for `command.run.before` on teardown commands. */
   lifecycle: Pick<PluginLifecycle, "before"> | null;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface KillTerminalsForWorkspaceDependencies {

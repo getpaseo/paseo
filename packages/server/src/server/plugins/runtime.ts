@@ -42,11 +42,9 @@ import {
   validateArchiveCheckResult,
   validateBeforeRequest,
   validateBeforeResult,
-  type PluginHookCaller,
 } from "./lifecycle/index.js";
-import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import { OWNER_PERMISSIONS } from "../authorization/index.js";
-import { resolvePresetServiceAccount, type AccessService } from "../access/index.js";
+import type { DaemonCaller, DaemonPermission } from "../authorization/index.js";
+import { resolveUnstoredPluginAccount, type AccessService } from "../access/index.js";
 import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -876,39 +874,24 @@ export class PluginRuntime {
     pluginId: string,
     method: string,
   ): readonly DaemonPermission[] | undefined {
-    const loaded = this.plugins.get(pluginId);
-    if (!loaded?.methods.has(method)) return undefined;
-    return loaded.methodPermissions.get(method) ?? resolveContractPermissions(method);
+    return this.plugins.get(pluginId)?.methodPermissions.get(method);
   }
 
   getPluginSubscriptionPermissions(
     pluginId: string,
     method: string,
   ): readonly DaemonPermission[] | undefined {
-    const loaded = this.plugins.get(pluginId);
-    if (!loaded?.subscriptionMethods.has(method)) return undefined;
-    return loaded.subscriptionPermissions.get(method) ?? resolveContractPermissions(method);
+    return this.plugins.get(pluginId)?.subscriptionPermissions.get(method);
   }
 
-  private resolveCallerContext(caller?: PluginHookCaller): {
+  private resolveCallerContext(caller?: DaemonCaller): {
     account: PluginAccount;
     origin: PluginCallOrigin;
   } {
     const accountId = caller?.accountId ?? "system";
-    let account: PluginAccount;
-    if (this.accessService) {
-      account = this.accessService.getPluginAccount(accountId, caller?.permissions);
-    } else {
-      account =
-        resolvePresetServiceAccount(accountId, caller?.permissions) ??
-        Object.freeze({
-          id: accountId,
-          service: false,
-          label: accountId,
-          permissions: Object.freeze([...(caller?.permissions ?? OWNER_PERMISSIONS)]),
-          metadata: Object.freeze({}),
-        });
-    }
+    const account = this.accessService
+      ? this.accessService.getPluginAccount(accountId, caller?.permissions)
+      : resolveUnstoredPluginAccount(accountId, caller?.permissions);
     return resolveWorkerCallIdentity({ account, origin: caller?.origin });
   }
 
@@ -916,7 +899,7 @@ export class PluginRuntime {
     pluginId: string,
     method: string,
     input: unknown,
-    caller?: PluginHookCaller,
+    caller?: DaemonCaller,
   ): Promise<unknown> {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
@@ -936,7 +919,7 @@ export class PluginRuntime {
     pluginId: string,
     method: string,
     input: unknown,
-    caller?: PluginHookCaller,
+    caller?: DaemonCaller,
   ): PluginRuntimeSubscription {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
@@ -979,7 +962,7 @@ export class PluginRuntime {
   emit<Name extends keyof PluginHookEvents>(
     name: Name,
     event: PluginHookEvents[Name],
-    caller?: PluginHookCaller,
+    caller?: DaemonCaller,
   ): void {
     if (!this.hasHook(name)) return;
     const identity = this.resolveCallerContext(caller);
@@ -1014,7 +997,7 @@ export class PluginRuntime {
   async wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
-    caller?: PluginHookCaller,
+    caller?: DaemonCaller,
   ): Promise<void> {
     const plugins = [...this.plugins.values()].sort((left, right) =>
       left.id.localeCompare(right.id),
@@ -1041,7 +1024,7 @@ export class PluginRuntime {
   async before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     input: PluginWireBeforeRequests[Name],
-    caller?: PluginHookCaller,
+    caller?: DaemonCaller,
   ): Promise<PluginWireBeforeRequests[Name]> {
     let request = validateBeforeRequest(name, input);
     const plugins = [...this.plugins.values()].sort((left, right) => {
@@ -1085,7 +1068,7 @@ export class PluginRuntime {
    */
   async checkWorkspaceArchive(
     workspace: PluginHookWorkspace,
-    options: { signal: AbortSignal; caller?: PluginHookCaller },
+    options: { signal: AbortSignal; caller?: DaemonCaller },
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.hooks.includes("workspace.archive.before"))
@@ -1102,7 +1085,7 @@ export class PluginRuntime {
     loaded: LoadedPlugin,
     workspace: PluginHookWorkspace,
     signal: AbortSignal,
-    caller?: PluginHookCaller,
+    caller?: DaemonCaller,
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugin = { id: loaded.id, name: loaded.name };
     try {

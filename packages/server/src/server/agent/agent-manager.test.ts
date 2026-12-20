@@ -21675,3 +21675,111 @@ test("activity reads drop a closed parent while a later batch is pending", async
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
   }
 });
+
+test("keeps the running turn's initiating caller when two sessions race to answer a permission request and clears caller state on close", async () => {
+  const responderGate = deferred<void>();
+  class HeldPermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      return { turnId: "turn-race-1" };
+    }
+    override async respondToPermission(requestId: string, response: AgentPermissionResponse) {
+      await responderGate.promise;
+      this.pushEvent({
+        type: "permission_resolved",
+        provider: "codex",
+        requestId,
+        resolution: response,
+      });
+    }
+  }
+  class HeldPermissionClient extends TestAgentClient {
+    sessions: HeldPermissionSession[] = [];
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new HeldPermissionSession(config);
+      this.sessions.push(session);
+      return session;
+    }
+  }
+  const client = new HeldPermissionClient();
+  const emitted: Array<{ name: string; callerAccountId?: string }> = [];
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    pluginLifecycle: {
+      before: async (_name, request) => request,
+      emit: (name, _event, caller) => {
+        emitted.push({ name, callerAccountId: caller?.accountId });
+      },
+    },
+  });
+  const aliceCaller = {
+    accountId: "acc_alice",
+    origin: { sessionId: "sess_alice", transport: "direct" as const },
+  };
+  const bobCaller = {
+    accountId: "acc_bob",
+    origin: { sessionId: "sess_bob", transport: "direct" as const },
+  };
+  const charlieCaller = {
+    accountId: "acc_charlie",
+    origin: { sessionId: "sess_charlie", transport: "direct" as const },
+  };
+
+  const agent = await manager.createAgent({ provider: "codex", cwd: process.cwd() }, undefined, {
+    workspaceId: undefined,
+    caller: aliceCaller,
+  });
+  try {
+    const turnStream = manager.streamAgent(agent.id, "run task", { caller: aliceCaller });
+    const drainTurn = (async () => {
+      for await (const _event of turnStream) {
+        // Consume until turn_completed
+      }
+    })();
+    const session = client.sessions[0]!;
+    await expect.poll(() => Boolean(manager.getAgent(agent.id)?.activeForegroundTurnId)).toBe(true);
+    session.pushEvent({
+      type: "permission_requested",
+      provider: "codex",
+      request: { id: "perm-race-1", kind: "tool", title: "Run tool" },
+    });
+
+    const firstReply = manager.respondToPermission(
+      agent.id,
+      "perm-race-1",
+      { behavior: "allow" },
+      { caller: bobCaller },
+    );
+    await expect(
+      manager.respondToPermission(
+        agent.id,
+        "perm-race-1",
+        { behavior: "deny" },
+        { caller: charlieCaller },
+      ),
+    ).rejects.toThrow("A response to this permission request is already being submitted");
+
+    expect(manager.getActiveCaller(agent.id)?.accountId).toBe("acc_alice");
+    responderGate.resolve();
+    await firstReply;
+    expect(manager.getActiveCaller(agent.id)?.accountId).toBe("acc_alice");
+
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: "turn-race-1",
+    });
+    await drainTurn;
+    expect(emitted).toEqual(
+      expect.arrayContaining([
+        { name: "agent.permission.after", callerAccountId: "acc_bob" },
+        { name: "agent.turn.after", callerAccountId: "acc_alice" },
+      ]),
+    );
+  } finally {
+    responderGate.resolve();
+    await manager.closeAgent(agent.id, { caller: aliceCaller });
+    expect(manager.getActiveCaller(agent.id)).toBeUndefined();
+  }
+});

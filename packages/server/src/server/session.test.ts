@@ -893,8 +893,58 @@ test("enforces per-RPC and per-subscription plugin permissions and preserves aut
   expect(adminReleaseCount).toBe(1);
   expect(collabReleaseCount).toBe(0);
 
-  collabSink!.event({ ok: true });
+  if (!collabSink) {
+    throw new Error("Expected plugin subscription sink to attach for stream.notes");
+  }
+  collabSink.event({ ok: true });
   expect(messages.some((m) => m.type === "plugin.rpc.event")).toBe(true);
+
+  // Unrelated permission change while a workspace.read subscription is awaiting ready keeps it alive,
+  // whereas removing workspace.read cancels it immediately.
+  let resolvePendingReady!: () => void;
+  let pendingReleased = 0;
+  const pendingReady = new Promise<void>((resolve) => {
+    resolvePendingReady = resolve;
+  });
+  const pendingRuntime = createPluginRuntimeStub({
+    getPluginSubscriptionPermissions: () => ["workspace.read"] as const,
+    subscribePluginRpc: () => ({
+      ready: pendingReady,
+      attach: () => {},
+      release: () => {
+        pendingReleased += 1;
+      },
+    }),
+  });
+  const pendingSession = createSessionForTest({
+    messages,
+    permissions: ["workspace.read"],
+    pluginRuntime: pendingRuntime,
+  });
+  const pendingSource = {};
+  pendingSession.delivery.attach(pendingSource, true);
+  const pendingSubscribePromise = pendingSession.handleMessage(
+    {
+      type: "plugin.rpc.subscribe.request",
+      requestId: "sub-pending",
+      pluginId: "notes",
+      method: "stream.pending",
+      input: {},
+    },
+    pendingSource,
+  );
+  // Grant unrelated permission without daemon.manage while ready is still pending.
+  pendingSession.setPermissions(["workspace.read", "agent.read"]);
+  expect(pendingReleased).toBe(0);
+  resolvePendingReady();
+  await pendingSubscribePromise;
+  expect(messages).toContainEqual({
+    type: "plugin.rpc.subscribe.response",
+    payload: { requestId: "sub-pending", subscriptionId: expect.any(String) },
+  });
+  pendingSession.setPermissions(["agent.read"]);
+  expect(pendingReleased).toBe(1);
+  await pendingSession.cleanup();
 
   await session.handleMessage(
     {

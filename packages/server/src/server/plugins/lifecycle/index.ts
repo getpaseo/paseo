@@ -24,7 +24,7 @@ import type {
   PluginHookContext,
   PluginLifecycleRegistration,
 } from "@getpaseo/plugin/server";
-import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type { DaemonCaller } from "../../authorization/index.js";
 import { resolveWorkerCallIdentity } from "../plugin-process-protocol.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
@@ -40,11 +40,7 @@ export type PluginWireBeforeRequests = Omit<PluginHookRequests, "agent.open.befo
   "agent.open.before": SessionOpenWireRequest;
 };
 
-export interface PluginHookCaller {
-  accountId: string;
-  permissions?: readonly DaemonPermission[];
-  origin?: PluginCallOrigin;
-}
+export type PluginHookCaller = DaemonCaller;
 
 /** Session opens run through the plugin runtime's session attachments, which record each plugin's contribution. */
 export type PluginLifecycleBeforeName = Exclude<

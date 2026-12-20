@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { PluginHookCaller } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
 import {
@@ -322,7 +322,7 @@ export async function runWorktreeAutoTerminals(options: {
   terminalManager: TerminalManager | null;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
   logger?: Logger;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }): Promise<void> {
   if (!options.terminalManager) return;
   const terminalManager = options.terminalManager;

@@ -18,7 +18,7 @@ import {
   type PersistedWorkspaceKind,
 } from "./workspace-registry-model.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
-import type { PluginHookCaller } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
 
 const UntrustedWorkspaceSourceSchema = z.object({
   kind: z.literal("change_request"),
@@ -128,7 +128,7 @@ export interface WorkspaceMutation {
   workspaceId: string;
   workspace: PersistedWorkspaceRecord | null;
   expectsInitialAgent?: boolean;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceMutationContext {
@@ -140,7 +140,7 @@ export interface WorkspaceMutationContext {
 export interface WorkspaceArchiveContext {
   autoArchivedChangeRequestUrl?: string;
   head?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 export interface ProjectMutation {

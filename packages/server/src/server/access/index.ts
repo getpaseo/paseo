@@ -111,22 +111,26 @@ interface AccountRevocation {
 
 /** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
 export type AccessTransport = "local_ipc" | "direct" | "relay" | "hub";
+export type SessionCloseAuditReason = PluginHookEvents["access.session.close.after"]["reason"];
+export type AccessAuditCaller = AccessCallerIdentity & {
+  permissions?: readonly DaemonPermission[];
+};
 
 export type AccessAuditEvent =
   | {
       hook: "access.account.change.after";
       payload: PluginHookEvents["access.account.change.after"];
-      caller?: AccessCallerIdentity;
+      caller?: AccessAuditCaller;
     }
   | {
       hook: "access.invitation.change.after";
       payload: PluginHookEvents["access.invitation.change.after"];
-      caller?: AccessCallerIdentity;
+      caller?: AccessAuditCaller;
     }
   | {
       hook: "access.policy.change.after";
       payload: PluginHookEvents["access.policy.change.after"];
-      caller?: AccessCallerIdentity;
+      caller?: AccessAuditCaller;
     };
 
 const PRESET_SERVICE_ACCOUNTS: Record<
@@ -163,6 +167,25 @@ export function resolvePresetServiceAccount(
     };
   }
   return null;
+}
+
+/** Single fallback resolver for preset service accounts, built-in owner, and unstored IDs. */
+export function resolveUnstoredPluginAccount(
+  accountId: string,
+  permissionsOverride?: readonly DaemonPermission[],
+): PluginAccount {
+  const preset = resolvePresetServiceAccount(accountId, permissionsOverride);
+  if (preset) {
+    return preset;
+  }
+  const isOwner = accountId === "owner";
+  return {
+    id: accountId,
+    service: false,
+    label: isOwner ? "Owner" : accountId,
+    permissions: permissionsOverride ?? (isOwner ? OWNER_PERMISSIONS : []),
+    metadata: {},
+  };
 }
 
 export type AccessSessionEvictTarget =
@@ -259,7 +282,7 @@ export class AccessService {
   private emitAccountAudit(
     action: PluginHookEvents["access.account.change.after"]["action"],
     targetAccountId: string,
-    caller?: AccessCallerIdentity,
+    caller?: AccessAuditCaller,
     credentialId?: string,
   ): void {
     this.emitAudit({
@@ -352,18 +375,7 @@ export class AccessService {
         metadata: account.metadata,
       };
     }
-    const preset = resolvePresetServiceAccount(accountId, permissionsOverride);
-    if (preset) {
-      return preset;
-    }
-    const isOwner = accountId === "owner";
-    return {
-      id: accountId,
-      service: false,
-      label: isOwner ? "Owner" : accountId,
-      permissions: permissionsOverride ?? (isOwner ? OWNER_PERMISSIONS : []),
-      metadata: {},
-    };
+    return resolveUnstoredPluginAccount(accountId, permissionsOverride);
   }
 
   createChallenge(): AccessChallenge {
@@ -621,7 +633,10 @@ export class AccessService {
       };
     }
     this.emit({ kind: "accounts_changed" });
-    const auditCaller: AccessCallerIdentity = { accountId: redemption.account.id };
+    const auditCaller: AccessAuditCaller = {
+      accountId: redemption.account.id,
+      permissions: redemption.account.permissions,
+    };
     this.emitAudit({
       hook: "access.invitation.change.after",
       payload: {
@@ -765,7 +780,7 @@ export class AccessService {
         this.emitAccountAudit(
           "credential_enrolled",
           "owner",
-          { accountId: "owner" },
+          { accountId: "owner", permissions: OWNER_PERMISSIONS },
           enrolled.credential.id,
         );
       }

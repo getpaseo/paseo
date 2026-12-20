@@ -15,7 +15,7 @@ import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
-import type { PluginHookCaller } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -32,7 +32,7 @@ export type AgentRunController = Pick<
   reloadAgentSession(
     agentId: string,
     overrides?: undefined,
-    options?: { caller?: PluginHookCaller },
+    options?: { caller?: DaemonCaller },
   ): Promise<unknown>;
 };
 
@@ -67,23 +67,19 @@ export interface StartAgentRunOptions {
   clearPendingPermissions?: boolean;
   /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
   switchReservationToken?: string;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
 }
 
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
 type TimelineMetadataOptions = Pick<
   StartAgentRunOptions,
-  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId" | "caller"
+  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId"
 >;
 
 function toSubmissionOptions(
   runOptions: AgentRunOptions | undefined,
-  {
-    uploadedImages,
-    uploadedImagesByMessageId,
-    authorsByMessageId,
-    caller,
-  }: TimelineMetadataOptions,
+  { uploadedImages, uploadedImagesByMessageId, authorsByMessageId }: TimelineMetadataOptions,
+  caller?: DaemonCaller,
 ): AgentPromptSubmissionOptions | undefined {
   const hasImages = Boolean(uploadedImages && uploadedImages.length > 0);
   const hasPerMessageImages = Boolean(
@@ -126,7 +122,7 @@ async function steerOrReplaceActiveRun(
   if (options?.activeTurnBehavior !== "steer") {
     return null;
   }
-  const submissionOptions = toSubmissionOptions(options.runOptions, options);
+  const submissionOptions = toSubmissionOptions(options.runOptions, options, options.caller);
   const steerOptions =
     submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
       ? {
@@ -163,7 +159,11 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
-  const submissionOptions = toSubmissionOptions(options?.runOptions, options ?? {});
+  const submissionOptions = toSubmissionOptions(
+    options?.runOptions,
+    options ?? {},
+    options?.caller,
+  );
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
     ? await agentManager.replaceAgentRun(agentId, prompt, submissionOptions, promptStart)
@@ -240,7 +240,7 @@ export async function startAgentRun(
     await agentManager.tryRunOutOfBand(
       agentId,
       prompt,
-      toSubmissionOptions(options?.runOptions, options ?? {}),
+      toSubmissionOptions(options?.runOptions, options ?? {}, options?.caller),
       admitCommand,
     )
   ) {
@@ -394,7 +394,7 @@ export interface SendPromptToAgentParams {
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
   logger: Logger;
 }
 
@@ -425,7 +425,7 @@ export interface StartCreatedAgentInitialPromptParams {
   source?: AgentPromptSource;
   /** The account that sent the initial prompt. Leave unset for agents and the daemon itself. */
   author?: UserMessageAuthor;
-  caller?: PluginHookCaller;
+  caller?: DaemonCaller;
   runOptions?: AgentRunOptions;
   logger: Logger;
 }
