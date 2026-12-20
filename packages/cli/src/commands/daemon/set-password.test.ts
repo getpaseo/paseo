@@ -197,8 +197,10 @@ describe("daemon set-password command", () => {
       {} as Command,
     );
     const hash = readPersistedConfig(home).daemon?.auth?.password;
+    expect(hash).toBeTruthy();
     expect(await isBearerTokenValidAsync({ password: hash, token: "new-secret" })).toBe(true);
-  });
+    // Four cost-12 bcrypt operations overrun the 5 s default on a loaded machine.
+  }, 30_000);
 
   test("refuses a mismatched confirmation", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-mismatch-"));
