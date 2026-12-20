@@ -241,23 +241,39 @@ describe.each([
   });
 });
 
-describe.each(SURFACES)("dragging the $name", ({ node, handle }) => {
-  it("keeps the resize cursor on the page until release", async () => {
+/** The cursor the surface under a point shows, and whether that point is clear of the handle. */
+function surfaceAt(x: number, y: number, handle: string) {
+  const surface = document.elementFromPoint(x, y);
+  if (!surface) throw new Error(`Nothing is at ${x},${y}`);
+  const strip = find(handle).getBoundingClientRect();
+  return {
+    cursor: getComputedStyle(surface).cursor,
+    offHandle: x < strip.left || x > strip.right,
+  };
+}
+
+// Each drags far enough past a width limit that the handle stops and the pointer carries on.
+describe.each(SURFACES)("dragging the $name", ({ name, node, handle }) => {
+  const pastTheLimit = name === "Explorer sidebar" ? 1190 : 10;
+
+  it("shows the resize cursor wherever the pointer goes, until release", async () => {
     await mount(node);
     const grip = find(handle).getBoundingClientRect();
     const x = grip.x + grip.width / 2;
     const y = grip.y + grip.height / 2;
+    const atRest = surfaceAt(pastTheLimit, y, handle).cursor;
+    expect(atRest).not.toBe("col-resize");
 
     await mouse("mouseMoved", x, y, 0);
     await mouse("mousePressed", x, y);
-    await expect.poll(() => document.body.style.cursor).toBe("col-resize");
-    // Far enough that the pointer has left the strip behind.
-    await mouse("mouseMoved", x - 10, y);
-    await mouse("mouseMoved", x - 60, y);
-    expect(document.body.style.cursor).toBe("col-resize");
-    await mouse("mouseReleased", x - 60, y);
+    await mouse("mouseMoved", x + Math.sign(pastTheLimit - x) * 10, y);
+    await mouse("mouseMoved", pastTheLimit, y);
+    await expect
+      .poll(() => surfaceAt(pastTheLimit, y, handle))
+      .toEqual({ cursor: "col-resize", offHandle: true });
+    await mouse("mouseReleased", pastTheLimit, y);
 
-    await expect.poll(() => document.body.style.cursor).toBe("");
+    await expect.poll(() => surfaceAt(pastTheLimit, y, handle).cursor).toBe(atRest);
   });
 });
 
