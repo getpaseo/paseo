@@ -246,6 +246,23 @@ async function connectDirectDaemonClient(
   return client;
 }
 
+/** A client together with the socket it connected on, for a test that has to drop that socket. */
+async function connectDirectDaemonClientWithSocket(
+  port: number,
+  clientId: string,
+  options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+): Promise<{ client: DaemonClient; socket: WebSocket }> {
+  const sockets: WebSocket[] = [];
+  const client = await connectDirectDaemonClient(port, clientId, options, (opened) => {
+    sockets.push(opened);
+  });
+  const [socket] = sockets;
+  if (!socket) {
+    throw new Error(`${clientId} connected without opening a socket`);
+  }
+  return { client, socket };
+}
+
 type DirectTunnelHandle = TunnelClientHandle & {
   /** Resolves with the close code when the daemon or the client ends the tunnel. */
   closed: Promise<number>;
@@ -564,14 +581,10 @@ describe("WebSocketServer network tunnel E2E", () => {
         deviceKeyStore: createMemoryDeviceKeyStore(),
         reconnect: { enabled: false },
       });
-      let openerSocket: WebSocket | undefined;
-      const opener = await connectDirectDaemonClient(
+      const { client: opener, socket: openerSocket } = await connectDirectDaemonClientWithSocket(
         daemon.port,
         "tunnel-open-mode-opener",
         { reconnect: { enabled: false } },
-        (socket) => {
-          openerSocket = socket;
-        },
       );
       const openerSessionId = await currentSessionId(opener);
       const { ticket } = await opener.createNetworkTunnelTicket();
@@ -579,7 +592,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       const tunnel = await openDirectTunnel(daemon.port, ticket);
 
       await expireDisconnectedSession({
-        socket: openerSocket!,
+        socket: openerSocket,
         observer: admin,
         sessionId: openerSessionId,
       });
@@ -605,14 +618,14 @@ describe("WebSocketServer network tunnel E2E", () => {
         targetKind: "existing_account",
         targetAccountId: "owner",
       });
-      const pairedDevice = await connectDirectDaemonClient(daemon.port, "tunnel-paired-device", {
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        deviceLabel: "Paired device",
-        invite: invitation.token,
-        serverId: daemon.daemon.getServerId(),
-        reconnect: { enabled: false },
-      });
-      const pairedSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { client: pairedDevice, socket: pairedSocket } =
+        await connectDirectDaemonClientWithSocket(daemon.port, "tunnel-paired-device", {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Paired device",
+          invite: invitation.token,
+          serverId: daemon.daemon.getServerId(),
+          reconnect: { enabled: false },
+        });
       const { ticket } = await pairedDevice.createNetworkTunnelTicket();
 
       const httpTarget = await startLocalHttpTarget();
@@ -646,12 +659,15 @@ describe("WebSocketServer network tunnel E2E", () => {
     "revoking the credential a device enrolled when protection came on closes the tunnel it opened before",
     async () => {
       daemon = await createTestPaseoDaemon();
-      const device = await connectDirectDaemonClient(daemon.port, "tunnel-enrolling-device", {
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        deviceLabel: "Enrolling device",
-        reconnect: { enabled: false },
-      });
-      const deviceSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { client: device, socket: deviceSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-enrolling-device",
+        {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Enrolling device",
+          reconnect: { enabled: false },
+        },
+      );
       const deviceSessionId = await currentSessionId(device);
       // Opened under the open policy, so the tunnel is admitted without a credential.
       const { ticket } = await device.createNetworkTunnelTicket();

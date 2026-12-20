@@ -2512,13 +2512,9 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
-    // A bearer header admits a socket before its `hello` is read, for clients that send the
-    // password only there. A `hello` with the password and a device key is admitted on those
-    // instead, so the device is enrolled and its session stands on that credential.
     if (
-      pending.admission?.authMethod === "header_bearer" &&
-      message.auth?.kind === "password" &&
-      message.device
+      pending.admission &&
+      this.accessService?.helloSupersedesUpgrade(pending.admission, message)
     ) {
       pending.admission = null;
     }

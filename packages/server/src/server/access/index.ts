@@ -319,6 +319,23 @@ export class AccessService {
     return { ok: true };
   }
 
+  /**
+   * Whether a `hello` is authenticated on its own proof although the upgrade already admitted its
+   * socket. A bearer header is read before the `hello`, for clients that send the password only
+   * there. A `hello` with the password and a device key is admitted on those instead, so the device
+   * is enrolled and its session stands on that credential.
+   */
+  helloSupersedesUpgrade(
+    upgrade: { authMethod?: AccessAuthMethod },
+    hello: WSHelloMessage,
+  ): boolean {
+    return (
+      upgrade.authMethod === "header_bearer" &&
+      hello.auth?.kind === "password" &&
+      hello.device !== undefined
+    );
+  }
+
   async admitWsUpgrade(input: {
     localIpc: boolean;
     bearerToken: string | null;

@@ -1221,6 +1221,29 @@ describe("AccessService", () => {
     });
   });
 
+  test("a hello with the password and a device key outranks a bearer upgrade, and only that", async () => {
+    const { service } = await createHarness({ password: "secret-pass" });
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientId: "cid-browser",
+      clientType: "browser" as const,
+    };
+    const auth = { kind: "password" as const, password: "secret-pass" };
+    const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
+    const bearer = { authMethod: "header_bearer" as const };
+
+    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth, device })).toBe(true);
+    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth })).toBe(false);
+    expect(service.helloSupersedesUpgrade(bearer, { ...hello, device })).toBe(false);
+    expect(
+      service.helloSupersedesUpgrade(
+        { authMethod: "local_credential" },
+        { ...hello, auth, device },
+      ),
+    ).toBe(false);
+  });
+
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
     const harness = await createHarness({ password: "secret-pass", passwordFromEnv: true });
 
