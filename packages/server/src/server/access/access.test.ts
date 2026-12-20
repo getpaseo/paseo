@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
@@ -10,7 +10,12 @@ import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
-import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import {
+  DatabaseSchemaTooNewError,
+  openDaemonDatabase,
+  type DaemonDatabase,
+  type WriteSql,
+} from "../database/index.js";
 import {
   AccessService,
   type AccessChangeEvent,
@@ -240,7 +245,7 @@ describe("AccessService", () => {
 
     expect(service.getStatus("owner").currentAccount).toMatchObject({
       id: "owner",
-      kind: "owner",
+      service: false,
       label: "Owner",
       avatarRevision: null,
       permissions: OWNER_PERMISSIONS,
@@ -660,13 +665,13 @@ describe("AccessService", () => {
     expect(redacted.accounts).toHaveLength(2);
     expect(redacted.accounts[0]).toEqual({
       id: "owner",
-      kind: "owner",
+      service: false,
       label: "Owner",
       avatarRevision: null,
     });
     expect(redacted.accounts[1]).toEqual({
       id: aliceId,
-      kind: "user",
+      service: false,
       label: "Alice",
       avatarRevision: null,
       credentials: [expect.objectContaining({ accountId: aliceId, label: "Alice" })],
@@ -1167,6 +1172,162 @@ describe("AccessService", () => {
       label: "Alice Dev",
     });
     expect(managed.account.credentials).toHaveLength(1);
+  });
+
+  test("upgrades a version 1 database in place, keeping accounts, devices and invitations", async () => {
+    const dir = await createTempDir("paseo-access-migration-", { cleanup: "manual" });
+    cleanups.push(() => removeTempDir(dir));
+    const file = path.join(dir, "paseo.db");
+    const logger = pino({ level: "silent" });
+    const versionOne = { name: "access", migrations: accessSchema.migrations.slice(0, 1) };
+    const createdAt = "2026-12-18T10:00:00.000Z";
+    const keys = {
+      owner: makeDeviceKeyPair(),
+      acc_user: makeDeviceKeyPair(),
+      acc_svc: makeDeviceKeyPair(),
+    };
+    const inviteToken = "paseo_inv_from_version_one";
+
+    const before = openDaemonDatabase({ path: file, modules: [versionOne], logger });
+    before.write((sql) => {
+      const insertAccount =
+        "INSERT INTO accounts (id, kind, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)";
+      const permissions = JSON.stringify(["workspace.read"]);
+      sql.run("UPDATE accounts SET label = 'Mo' WHERE id = 'owner'");
+      sql.run(insertAccount, "acc_user", "user", "Alex", "custom:1", permissions, createdAt, null);
+      sql.run(insertAccount, "acc_svc", "service", "CI", null, permissions, createdAt, null);
+      sql.run(insertAccount, "acc_gone", "user", "Sam", null, permissions, createdAt, createdAt);
+      for (const [accountId, key] of Object.entries(keys)) {
+        sql.run(
+          "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES (?, ?, 'ed25519', ?, 'device', 'cli', ?, ?, NULL)",
+          `cred_${accountId}`,
+          accountId,
+          key.publicKeyB64,
+          createdAt,
+          createdAt,
+        );
+      }
+      sql.run(
+        "INSERT INTO pairing_invitations (id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at) VALUES ('inv_1', ?, 'existing_account', 'acc_svc', 'CI', NULL, '2999-01-01T00:00:00.000Z', 'owner', ?, NULL)",
+        createHash("sha256").update(inviteToken).digest("hex"),
+        createdAt,
+      );
+    });
+    before.close();
+
+    const database = openDaemonDatabase({ path: file, modules: [accessSchema], logger });
+    cleanups.push(() => database.close());
+    const service = new AccessService({
+      database,
+      paseoHome: dir,
+      serverId: "srv",
+      daemonPublicKeyB64: makeDeviceKeyPair().publicKeyB64,
+    });
+
+    const { accounts, invitations } = service.listAccounts({
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+    });
+    const migrated = (input: {
+      id: string;
+      service: boolean;
+      label: string;
+      avatarRevision?: string;
+      permissions?: readonly DaemonPermission[];
+    }) => ({
+      avatarRevision: null,
+      permissions: ["workspace.read"],
+      ...input,
+      metadata: {},
+      createdAt: expect.any(String),
+      credentials: [expect.objectContaining({ id: `cred_${input.id}` })],
+    });
+    expect(accounts).toEqual([
+      migrated({ id: "owner", service: false, label: "Mo", permissions: OWNER_PERMISSIONS }),
+      migrated({ id: "acc_user", service: false, label: "Alex", avatarRevision: "custom:1" }),
+      migrated({ id: "acc_svc", service: true, label: "CI" }),
+    ]);
+    expect(service.getAccountPermissions("acc_gone")).toBeNull();
+    expect(invitations?.map((invitation) => invitation.targetAccountId)).toEqual(["acc_svc"]);
+
+    const redeemed = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-ci",
+        clientType: "cli",
+        capabilities: { device_auth: true },
+        invite: inviteToken,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+        label: "CI runner",
+        clientType: "cli",
+      },
+    });
+    expect(redeemed).toMatchObject({ kind: "admitted", admission: { accountId: "acc_svc" } });
+
+    // Credentials and invitations still hold their foreign keys on the accounts they named.
+    expect(database.read((sql) => sql.all("PRAGMA foreign_key_check"))).toEqual([]);
+    const deleteAlex = (sql: WriteSql) => sql.run("DELETE FROM accounts WHERE id = 'acc_user'");
+    expect(() => database.write(deleteAlex)).toThrow(/FOREIGN KEY/);
+    database.close();
+    expect(() => openDaemonDatabase({ path: file, modules: [versionOne], logger })).toThrow(
+      DatabaseSchemaTooNewError,
+    );
+  });
+
+  test("patches account metadata key by key, and only for an account manager", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    const listedAlice = () =>
+      service.listAccounts(ownerCaller).accounts.find((entry) => entry.id === alice.accountId);
+    expect(listedAlice()).toMatchObject({ service: false, metadata: {} });
+
+    service.updateAccount(ownerCaller, {
+      accountId: alice.accountId,
+      metadata: { unixUser: "alice", groups: ["eng"], temporary: true },
+    });
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
+    const patched = service.updateAccount(ownerCaller, {
+      accountId: alice.accountId,
+      metadata: { groups: ["ops"], temporary: null },
+    });
+
+    expect(patched.account.metadata).toEqual({ unixUser: "alice", groups: ["ops"] });
+    expect(listedAlice()?.metadata).toEqual({ unixUser: "alice", groups: ["ops"] });
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: alice.accountId,
+        labelChanged: false,
+        permissionsChanged: false,
+      },
+      { kind: "accounts_changed" },
+    ]);
+
+    expect(() => service.updateAccount(alice.caller, { metadata: { unixUser: "root" } })).toThrow(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+
+    const renamed = service.updateAccount(alice.caller, { label: "Alice M." });
+    expect(renamed.account).not.toHaveProperty("metadata");
+    expect(listedAlice()?.metadata).toEqual({ unixUser: "alice", groups: ["ops"] });
+
+    const directory = service.listAccounts(alice.caller).accounts;
+    expect(directory).toEqual([
+      { id: "owner", service: false, label: "Owner", avatarRevision: null },
+      {
+        id: alice.accountId,
+        service: false,
+        label: "Alice M.",
+        avatarRevision: null,
+        credentials: [expect.objectContaining({ id: alice.credentialId })],
+      },
+    ]);
   });
 
   test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {

@@ -7524,7 +7524,13 @@ export class DaemonClientCore {
   }
 
   async updateAccessAccount(
-    input: { accountId?: string; label?: string; permissions?: DaemonPermission[] },
+    input: {
+      accountId?: string;
+      label?: string;
+      permissions?: DaemonPermission[];
+      /** Top-level keys replace; null removes the key. */
+      metadata?: Record<string, JsonValue>;
+    },
     requestId?: string,
   ): Promise<AccessAccountUpdateResult> {
     this.requireDaemonAccounts();
@@ -7535,6 +7541,7 @@ export class DaemonClientCore {
         ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
         ...(input.label !== undefined ? { label: input.label } : {}),
         ...(input.permissions !== undefined ? { permissions: input.permissions } : {}),
+        ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
       },
     });
   }

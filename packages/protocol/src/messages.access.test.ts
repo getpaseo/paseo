@@ -266,10 +266,11 @@ describe("daemon accounts & device auth protocol schemas", () => {
 
     const accountEntry = {
       id: "acc_alex",
-      kind: "user",
+      service: false,
       label: "Alex",
       avatarRevision: null,
       permissions: ["workspace.read", "workspace.write"],
+      metadata: { unixUser: "alex", groups: ["eng"] },
       createdAt: "2026-12-18T00:00:00.000Z",
       credentials: [
         {
@@ -308,7 +309,7 @@ describe("daemon accounts & device auth protocol schemas", () => {
           },
           currentAccount: {
             id: "owner",
-            kind: "owner",
+            service: false,
             label: "Owner",
             avatarRevision: null,
             permissions: ["access.manage", "daemon.manage"],
@@ -341,7 +342,7 @@ describe("daemon accounts & device auth protocol schemas", () => {
         type: "access.accounts.changed",
         payload: {
           subscriptionId: "sub_1",
-          accounts: [{ id: "acc_alex", kind: "user", label: "Alex", avatarRevision: null }],
+          accounts: [{ id: "acc_alex", service: true, label: "Alex", avatarRevision: null }],
         },
       },
       {

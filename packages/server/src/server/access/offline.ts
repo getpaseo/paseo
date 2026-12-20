@@ -24,7 +24,7 @@ export interface OfflineRevokeTarget {
  * recognise them with {@link isAccessError}.
  */
 export interface OfflineAccess {
-  getStatus(): { policy: AccessPolicy; account: { id: string; label: string } };
+  getStatus(): { policy: AccessPolicy; account: { id: string; service: boolean; label: string } };
   setPolicy(input: { mode?: AccessPolicy["mode"]; relayRequiresAuth?: boolean }): {
     policy: AccessPolicy;
   };

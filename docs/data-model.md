@@ -242,7 +242,9 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 
 The `access` module stores who may connect. `access_policy` holds the one policy row (open or
 protected, and whether relay connections require authentication). `accounts` holds the owner and
-invited accounts with their permissions and avatar revision. `device_credentials` holds each
+invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
+Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.
+`device_credentials` holds each
 account's device public keys, never a secret, and `pairing_invitations` holds the SHA-256 hash of
 each single-use invitation token with its target and expiry. Revoking sets `revoked_at` and keeps
 the row. Avatar images live in `accounts/avatars/` because the database stores only their

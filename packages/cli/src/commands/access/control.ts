@@ -27,7 +27,7 @@ export interface AccessSnapshot {
 
 export interface AccessStatus {
   policy: AccessPolicy;
-  account: { id: string; label: string };
+  account: { id: string; service: boolean; label: string };
 }
 
 export interface AccessPolicyChange {

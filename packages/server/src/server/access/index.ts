@@ -14,6 +14,7 @@ import type {
   KnownHelloRejectedReason,
   WSHelloMessage,
 } from "@getpaseo/protocol/messages";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
@@ -618,7 +619,7 @@ export class AccessService {
       policy: this.policy,
       currentAccount: {
         id: account.id,
-        kind: account.kind,
+        service: account.service,
         label: account.label,
         avatarRevision: account.avatarRevision,
         permissions: account.permissions,
@@ -681,6 +682,8 @@ export class AccessService {
       accountId?: string;
       label?: string;
       permissions?: readonly DaemonPermission[];
+      /** Top-level keys replace; null removes the key. */
+      metadata?: Record<string, JsonValue>;
     },
   ): { account: AccessAccountEntry; permissionsChanged: boolean } {
     const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
@@ -693,11 +696,16 @@ export class AccessService {
       }
       this.enforcePermissionCeiling(caller.permissions, input.permissions);
     }
+    // Plugins read metadata to decide how an account is treated, so editing your own takes it too.
+    if (input.metadata !== undefined) {
+      this.requireManagePermission(caller);
+    }
 
     const result = this.store.updateAccount({
       targetAccountId,
       label: input.label,
       permissions: input.permissions,
+      metadata: input.metadata,
     });
     const account = caller.permissions.includes("access.manage")
       ? result.account

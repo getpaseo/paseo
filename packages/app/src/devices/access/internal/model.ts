@@ -24,7 +24,7 @@ export interface AccessSnapshot {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
   currentAccount: {
     id: string;
-    kind: AccessAccountEntry["kind"];
+    service: boolean;
     label: string;
     avatarRevision: string | null;
     permissions: readonly DaemonPermission[];
@@ -100,6 +100,7 @@ export type DevicesScreenModel =
       relayRequiresAuth: boolean;
       /** Set while relay needs authentication or this account has enrolled devices, so they stay revocable. */
       yourAccount: AccountView | null;
+      /** The other people with access. Service accounts are software, not teammates. */
       sharedAccounts: AccountView[];
       pendingInvitations: InvitationView[];
       protectionImpact: ProtectionImpact;
@@ -129,7 +130,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   }
   const { policy, currentAccount, accounts } = context.access;
   const sharedAccounts = accounts
-    .filter((entry) => entry.id !== currentAccount.id)
+    .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
   const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
   if (policy.mode === "open") {
@@ -165,8 +166,8 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
 }
 
-function roleOfEntry(entry: Pick<AccessAccountEntry, "kind" | "permissions">): AccountRole {
-  return entry.kind === "owner" || entry.permissions?.includes("access.manage")
+function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): AccountRole {
+  return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
     ? "owner"
     : "collaborator";
 }
@@ -289,10 +290,11 @@ function roleOfInvitation(
 
 function buildOtherConnections(context: Context): DaemonSessionSummary[] {
   if (context.clients.status !== "ready") return [];
+  // A service account has no card here, so its live sessions belong in this list.
   const enrolled = new Set(
-    context.access.accounts.flatMap((entry) =>
-      (entry.credentials ?? []).map((credential) => credential.id),
-    ),
+    context.access.accounts
+      .filter((entry) => !entry.service)
+      .flatMap((entry) => (entry.credentials ?? []).map((credential) => credential.id)),
   );
   return partitionSessions(context.clients.sessions).clients.filter(
     (session) => session.credentialId == null || !enrolled.has(session.credentialId),

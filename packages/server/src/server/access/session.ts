@@ -156,6 +156,7 @@ export class AccessSession {
           accountId: message.accountId,
           label: message.label,
           permissions: message.permissions,
+          metadata: message.metadata,
         });
         this.emit({
           type: "access.account.update.response",
