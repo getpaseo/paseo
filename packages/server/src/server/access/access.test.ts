@@ -1561,45 +1561,48 @@ describe("AccessService", () => {
       };
       const v2Db = openDaemonDatabase({ path: dbPath, modules: [v2Schema], logger });
       const legacyPubKey = Buffer.from(ed25519.keygen().publicKey).toString("base64");
-      v2Db.write((sql) => {
-        sql.run(
-          "INSERT INTO accounts (id, service, label, permissions_json, avatar_revision, metadata_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          "acc_legacy",
-          0,
-          "Legacy User",
-          JSON.stringify(["workspace.read"]),
-          null,
-          JSON.stringify({ team: "core" }),
-          "2026-01-01T00:00:00.000Z",
-          null,
-        );
-        sql.run(
-          "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          "cred_legacy",
-          "acc_legacy",
-          "ed25519",
-          legacyPubKey,
-          "Legacy Laptop",
-          "cli",
-          "2026-01-01T00:00:00.000Z",
-          "2026-01-01T00:00:00.000Z",
-          null,
-        );
-        sql.run(
-          "INSERT INTO pairing_invitations (id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          "inv_legacy",
-          "hash_legacy_123",
-          "existing_account",
-          "acc_legacy",
-          "Legacy User",
-          null,
-          "2099-01-01T00:00:00.000Z",
-          "owner",
-          "2026-01-01T00:00:00.000Z",
-          null,
-        );
-      });
-      v2Db.close();
+      try {
+        v2Db.write((sql) => {
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, avatar_revision, metadata_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "acc_legacy",
+            0,
+            "Legacy User",
+            JSON.stringify(["workspace.read"]),
+            null,
+            JSON.stringify({ team: "core" }),
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+          sql.run(
+            "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "cred_legacy",
+            "acc_legacy",
+            "ed25519",
+            legacyPubKey,
+            "Legacy Laptop",
+            "cli",
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+          sql.run(
+            "INSERT INTO pairing_invitations (id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "inv_legacy",
+            "hash_legacy_123",
+            "existing_account",
+            "acc_legacy",
+            "Legacy User",
+            null,
+            "2099-01-01T00:00:00.000Z",
+            "owner",
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+        });
+      } finally {
+        v2Db.close();
+      }
 
       const v3Schema = {
         name: accessSchema.name,

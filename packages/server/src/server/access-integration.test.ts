@@ -55,6 +55,23 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
+function createSessionRpc(options: {
+  prefix: string;
+  send: (message: Record<string, unknown>) => void;
+  awaitReply: (predicate: (env: SessionMessageFrame) => boolean) => Promise<SessionMessageFrame>;
+}): RawWsSession["rpc"] {
+  let reqCounter = 0;
+  return async (message) => {
+    reqCounter += 1;
+    const requestId = `${options.prefix}_${reqCounter}`;
+    const replyPromise = options.awaitReply(
+      (env) => env.payload.requestId === requestId && env.type !== "access.accounts.changed",
+    );
+    options.send({ ...message, requestId });
+    return replyPromise;
+  };
+}
+
 function asSessionEnvelope(frame: Record<string, unknown>): SessionMessageFrame | null {
   if (frame.type !== "session") return null;
   const msg = asObject(frame.message);
@@ -159,24 +176,22 @@ async function openRawWsSession(options: {
   });
   const serverInfoSession = asSessionEnvelope(serverInfoEnvelope)!;
 
-  let reqCounter = 0;
+  const rpc = createSessionRpc({
+    prefix: "req",
+    send: (message) => ws.send(JSON.stringify({ type: "session", message })),
+    awaitReply: async (predicate) => {
+      const frame = await nextFrame("rpc", (msg) => {
+        const env = asSessionEnvelope(msg);
+        return env !== null && predicate(env);
+      });
+      return asSessionEnvelope(frame)!;
+    },
+  });
+
   return {
     ws,
     serverInfo: serverInfoSession.payload as ServerInfoStatusPayload,
-    rpc: async (message) => {
-      reqCounter += 1;
-      const requestId = `req_${reqCounter}`;
-      ws.send(JSON.stringify({ type: "session", message: { ...message, requestId } }));
-      const envelope = await nextFrame(`rpc:${String(message.type)}`, (msg) => {
-        const env = asSessionEnvelope(msg);
-        return (
-          env !== null &&
-          env.payload.requestId === requestId &&
-          env.type !== "access.accounts.changed"
-        );
-      });
-      return asSessionEnvelope(envelope)!;
-    },
+    rpc,
     nextEvent: async (predicate, timeoutMs) => {
       const frame = await nextFrame(
         "event",
@@ -242,7 +257,7 @@ async function expectHelloRejected(options: {
 }
 
 /** The accounts, and the devices on them, that this session is allowed to see. */
-async function directoryOf(session: RawWsSession): Promise<AccessAccountEntry[]> {
+async function directoryOf(session: Pick<RawWsSession, "rpc">): Promise<AccessAccountEntry[]> {
   const list = await session.rpc({ type: "access.accounts.list.request" });
   return list.payload.accounts as AccessAccountEntry[];
 }
@@ -262,7 +277,7 @@ function credentialIdOf(accounts: AccessAccountEntry[], accountId: string, label
   return credential.id;
 }
 
-async function expectRevokeDenied(session: RawWsSession, credentialId: string) {
+async function expectRevokeDenied(session: Pick<RawWsSession, "rpc">, credentialId: string) {
   const denied = await session.rpc({ type: "access.credential.revoke.request", credentialId });
   expect(denied.type).toBe("rpc_error");
   expect(denied.payload.code).toBe("permission_denied");
@@ -1647,32 +1662,32 @@ describe("daemon accounts & admission integration", () => {
       );
       await serverInfoFrame;
 
-      let routedReqCounter = 0;
-      const rpcRouted = async (message: Record<string, unknown>) => {
-        routedReqCounter += 1;
-        const requestId = `routed_${clientId}_${routedReqCounter}`;
-        const replyPromise = linkSession.nextEvent((msg) => {
-          if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
-            return false;
-          }
-          const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
-          return inner !== null && inner.payload.requestId === requestId;
-        });
-        linkSession.ws.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "hosts.route.frame.request",
-              routeId,
-              binary: false,
-              data: JSON.stringify({ type: "session", message: { ...message, requestId } }),
-            },
-          }),
-        );
-        const frame = await replyPromise;
-        return asSessionEnvelope(JSON.parse(String(frame.payload.data)))!;
-      };
-      return { routeId, rpcRouted };
+      const rpc = createSessionRpc({
+        prefix: `routed_${clientId}`,
+        send: (message) =>
+          linkSession.ws.send(
+            JSON.stringify({
+              type: "session",
+              message: {
+                type: "hosts.route.frame.request",
+                routeId,
+                binary: false,
+                data: JSON.stringify({ type: "session", message }),
+              },
+            }),
+          ),
+        awaitReply: async (predicate) => {
+          const frame = await linkSession.nextEvent((msg) => {
+            if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
+              return false;
+            }
+            const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
+            return inner !== null && predicate(inner);
+          });
+          return asSessionEnvelope(JSON.parse(String(frame.payload.data)))!;
+        },
+      });
+      return { routeId, rpc };
     };
 
     const daemon = await bootDaemon();
@@ -1696,19 +1711,11 @@ describe("daemon accounts & admission integration", () => {
       ["workspace.read"],
     );
     const ownerCredId = credentialIdOf(await directoryOf(owner), "owner", "Owner Laptop");
-    const restrictedAccounts = await restrictedOwnerRoute.rpcRouted({
-      type: "access.accounts.list.request",
-    });
-    const restrictedOwnerEntry = (restrictedAccounts.payload.accounts as AccessAccountEntry[]).find(
-      (entry) => entry.id === "owner",
-    );
+    const restrictedAccounts = await directoryOf(restrictedOwnerRoute);
+    const restrictedOwnerEntry = restrictedAccounts.find((entry) => entry.id === "owner");
+    expect(restrictedOwnerEntry).toBeDefined();
     expect(restrictedOwnerEntry?.credentials).toBeUndefined();
-    const revokeDenied = await restrictedOwnerRoute.rpcRouted({
-      type: "access.credential.revoke.request",
-      credentialId: ownerCredId,
-    });
-    expect(revokeDenied.type).toBe("rpc_error");
-    expect(revokeDenied.payload.code).toBe("permission_denied");
+    await expectRevokeDenied(restrictedOwnerRoute, ownerCredId);
 
     const extRes = await owner.rpc({
       type: "access.account.upsert_external.request",

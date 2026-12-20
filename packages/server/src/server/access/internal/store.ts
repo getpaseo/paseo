@@ -445,7 +445,6 @@ export class AccessStore {
         label: nextLabel,
         service: existing.service,
         permissions: nextPermissions,
-        permissionsEdited: patch.permissions !== undefined,
         metadataPatch: patch.metadata,
         reactivate: false,
       });
@@ -459,7 +458,6 @@ export class AccessStore {
       label: string;
       service: number;
       permissions: DaemonPermission[];
-      permissionsEdited: boolean;
       metadataPatch: Record<string, JsonValue> | undefined;
       reactivate: boolean;
     },
@@ -468,7 +466,7 @@ export class AccessStore {
     const previousPermissions = resolveAccountPermissions(existing);
     const permissionsChanged =
       (wasRevoked && next.reactivate) ||
-      (next.permissionsEdited && !haveSamePermissions(previousPermissions, next.permissions));
+      !haveSamePermissions(previousPermissions, next.permissions);
     const labelChanged = existing.label !== next.label;
     const nextMetadata = applyRecordPatch<JsonValue>(
       parseMetadataJson(existing.metadata_json),
@@ -747,7 +745,6 @@ export class AccessStore {
           label,
           service: input.service === undefined ? existing.service : Number(input.service),
           permissions,
-          permissionsEdited: true,
           metadataPatch: input.metadata,
           reactivate: wasRevoked,
         });
