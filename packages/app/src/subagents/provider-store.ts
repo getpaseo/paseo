@@ -326,18 +326,14 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
     set((state) => {
       const pendingArchivedIds = new Set(state.pendingArchivedIds);
       const prefix = parentPrefix(serverId, parentAgentId);
-      let descriptors = state.descriptors;
+      const bucket = new Map(state.descriptors.get(prefix));
       for (const { subagentId, archivedAt } of archived) {
         const key = providerSubagentKey(serverId, parentAgentId, subagentId);
         pendingArchivedIds.delete(key);
-        const existing = getProviderSubagentDescriptor(descriptors, key);
-        if (existing) {
-          descriptors = updateProviderDescriptor(descriptors, prefix, key, {
-            ...existing,
-            archivedAt,
-          });
-        }
+        const existing = bucket.get(key);
+        if (existing) bucket.set(key, { ...existing, archivedAt });
       }
+      const descriptors = replaceProviderDescriptorBucket(state.descriptors, prefix, bucket);
       const archiveFenceByParent = bumpArchiveFence(
         state.archiveFenceByParent,
         serverId,

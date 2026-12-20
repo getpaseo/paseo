@@ -1,17 +1,25 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   createSubagentsForParentSelector,
   selectProviderSubagentsForParent,
   selectSubagentsForParent,
 } from "./select";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
-import { useProviderSubagentStore } from "./provider-store";
+import { getProviderSubagentDescriptor } from "./provider-index";
+import { providerSubagentKey, useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 
 const SERVER_ID = "server-1";
 const AGENT_TIMESTAMP = new Date("2026-03-08T10:00:00.000Z");
 const EMPTY_PENDING_ARCHIVE_IDS = new Set<string>();
+
+function readDescriptor(id: string) {
+  return getProviderSubagentDescriptor(
+    useProviderSubagentStore.getState().descriptors,
+    providerSubagentKey(SERVER_ID, "parent-a", id),
+  );
+}
 
 const AGENT_DEFAULTS: Agent = {
   serverId: SERVER_ID,
@@ -148,7 +156,7 @@ describe("selectSubagentsForParent", () => {
     ).toBe("Codex worker · 4.2k tokens");
   });
 
-  it("reuses provider parent membership across descriptor updates", () => {
+  it("selects updated children without scanning the global descriptor map", () => {
     const store = useProviderSubagentStore.getState();
     const subagent = {
       id: "provider-child",
@@ -171,9 +179,15 @@ describe("selectSubagentsForParent", () => {
       kind: "upsert",
       subagent: { ...subagent, status: "completed" },
     });
-    const enumerate = vi.spyOn(useProviderSubagentStore.getState().descriptors, "keys");
-    expect(select().map(({ status }) => status)).toEqual(["completed"]);
-    expect(enumerate).not.toHaveBeenCalled();
+    const snapshot = useProviderSubagentStore.getState();
+    const descriptors = new Map(snapshot.descriptors);
+    Object.defineProperty(descriptors, Symbol.iterator, {
+      value() {
+        throw new Error("Selection scanned all parents");
+      },
+    });
+    const updated = selectProviderSubagentsForParent({ ...snapshot, descriptors }, params, true);
+    expect(updated.map(({ status }) => status)).toEqual(["completed"]);
 
     const previous = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
@@ -219,7 +233,7 @@ describe("selectSubagentsForParent", () => {
         true,
       ),
     ).toEqual([]);
-    expect(useProviderSubagentStore.getState().descriptors.size).toBe(1);
+    expect(readDescriptor("provider-child")?.id).toBe("provider-child");
   });
 
   it("filters out archivedAt and pendingArchivedIds rows while keeping descriptors for open tabs, and restores on running resume", () => {
@@ -259,7 +273,9 @@ describe("selectSubagentsForParent", () => {
         (row) => row.id,
       ),
     ).toEqual(["visible-finished"]);
-    expect(useProviderSubagentStore.getState().descriptors.size).toBe(3);
+    for (const id of ["confirmed-archived", "pending-archived", "visible-finished"]) {
+      expect(readDescriptor(id)?.id).toBe(id);
+    }
 
     // Resuming an archived subagent as running makes it reappear in the track.
     store.applyUpdate(SERVER_ID, {

@@ -1022,6 +1022,31 @@ describe("optimistic provider subagent archival and descriptor hydration", () =>
     };
   }
 
+  test("confirms a batch without changing earlier snapshots", () => {
+    const store = useProviderSubagentStore.getState();
+    const ids = ["child-a", "child-b"];
+    store.replaceList(
+      SERVER_ID,
+      PARENT_ID,
+      ids.map((id) => descriptor(id)),
+    );
+    store.markPendingArchive(SERVER_ID, PARENT_ID, ids);
+    const before = useProviderSubagentStore.getState();
+    const archivedAt = "2026-12-16T10:01:00.000Z";
+    store.confirmArchived(
+      SERVER_ID,
+      PARENT_ID,
+      ids.map((subagentId) => ({ subagentId, archivedAt })),
+    );
+    const after = useProviderSubagentStore.getState();
+    for (const id of ids) {
+      const key = providerSubagentKey(SERVER_ID, PARENT_ID, id);
+      expect(getProviderSubagentDescriptor(before.descriptors, key)?.archivedAt).toBeUndefined();
+      expect(getProviderSubagentDescriptor(after.descriptors, key)?.archivedAt).toBe(archivedAt);
+      expect(after.pendingArchivedIds.has(key)).toBe(false);
+    }
+  });
+
   test("marks finished children pending archive synchronously, fences stale list/upsert responses, and clears on confirm or resume", async () => {
     const store = useProviderSubagentStore.getState();
     const childA = descriptor("child-a");
