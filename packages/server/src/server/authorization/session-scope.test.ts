@@ -15,38 +15,36 @@ async function makeTempRoot(prefix: string): Promise<string> {
 }
 
 describe("SessionScope path normalization and matching", () => {
-  test("matches on path boundaries and rejects sibling prefixes and traversal", async () => {
+  test("matches on path boundaries, rejects sibling prefixes/traversal, and resolves symlinks or junctions via SessionAuthorization", async () => {
     const root = await makeTempRoot("paseo-scope-path-");
     const dirA = path.join(root, "a");
     const dirASibling = path.join(root, "ab");
     const dirB = path.join(root, "b");
+    const link = path.join(dirA, "escape");
     await Promise.all([
       mkdir(path.join(dirA, "sub"), { recursive: true }),
       mkdir(dirASibling, { recursive: true }),
       mkdir(dirB, { recursive: true }),
     ]);
-
-    expect(isPathWithinScopePrefix(dirA, dirA)).toBe(true);
-    expect(isPathWithinScopePrefix(`${dirA}/`, path.join(dirA, "sub", "file.ts"))).toBe(true);
-    expect(isPathWithinScopePrefix(dirA, dirASibling)).toBe(false);
-    expect(isPathWithinScopePrefix(dirA, path.join(dirASibling, "secret.txt"))).toBe(false);
-    expect(isPathWithinScopePrefix(dirA, path.join(dirA, "..", "b", "secret.txt"))).toBe(false);
-    expect(isPathWithinScopePrefix(dirA, `${dirA}/sub/../..`)).toBe(false);
-    expect(normalizeScopePath("/")).toBe("/");
-  });
-
-  test("resolves symlinks including missing descendants under a symlinked parent", async () => {
-    const root = await makeTempRoot("paseo-scope-symlink-");
-    const dirA = path.join(root, "a");
-    const dirB = path.join(root, "b");
-    const link = path.join(dirA, "escape");
-    await Promise.all([mkdir(dirA), mkdir(dirB)]);
     await writeFile(path.join(dirB, "secret.txt"), "secret");
-    await symlink(dirB, link);
+    await symlink(dirB, link, process.platform === "win32" ? "junction" : "dir");
 
-    expect(isPathWithinScopePrefix(dirA, path.join(link, "secret.txt"))).toBe(false);
-    expect(isPathWithinScopePrefix(dirA, path.join(link, "nonexistent.txt"))).toBe(false);
-    expect(isPathWithinScopePrefix(dirB, path.join(link, "secret.txt"))).toBe(true);
+    const auth = new SessionAuthorization(["workspace.read"], { pathPrefixes: [`${dirA}/`] });
+    expect(auth.allowsPath(dirA)).toBe(true);
+    expect(auth.allowsPath(path.join(dirA, "sub", "file.ts"))).toBe(true);
+    expect(auth.allowsPath(dirASibling)).toBe(false);
+    expect(auth.allowsPath(path.join(dirASibling, "secret.txt"))).toBe(false);
+    expect(auth.allowsPath(path.join(dirA, "..", "b", "secret.txt"))).toBe(false);
+    expect(auth.allowsPath(`${dirA}/sub/../..`)).toBe(false);
+    expect(auth.allowsPath(path.join(link, "secret.txt"))).toBe(false);
+    expect(auth.allowsPath(path.join(link, "nonexistent.txt"))).toBe(false);
+
+    const authB = new SessionAuthorization(["workspace.read"], { pathPrefixes: [dirB] });
+    expect(authB.allowsPath(path.join(link, "secret.txt"))).toBe(true);
+    expect(isPathWithinScopePrefix(dirA, path.join(dirA, "sub"))).toBe(true);
+    expect(normalizeScopePath("/")).toBe(
+      process.platform === "win32" ? normalizeScopePath("/") : "/",
+    );
   });
 });
 

@@ -36,15 +36,22 @@ export interface ScopedLocationTarget {
   readonly cwd?: string | null;
 }
 
+export interface WireSessionScope {
+  projectIds?: string[];
+  workspaceIds?: string[];
+  pathPrefixes?: string[];
+}
+
 /**
  * Canonicalizes a scope prefix or candidate path for boundary-aware containment checks.
  *
  * Resolves `~`, relative segments (`..`, `.`), trailing separators (except root), and symlinks
- * through the deepest existing ancestor so missing targets under a symlinked parent cannot escape.
+ * or Windows junctions through the deepest existing ancestor so missing targets under a linked
+ * parent cannot escape.
  */
 export function normalizeScopePath(raw: string): string {
   const expanded = expandTilde(raw);
-  if (looksLikeDefiniteWindowsPath(expanded)) {
+  if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(expanded)) {
     return normalizePathForComparison(expanded, true);
   }
   const absolute = nodePath.isAbsolute(expanded) ? expanded : nodePath.resolve(expanded);
@@ -68,7 +75,7 @@ function deduplicatePrefixes(prefixes: readonly string[]): string[] {
   return kept;
 }
 
-function cloneScope(scope: SessionScope): SessionScope {
+function cloneScope(scope: SessionScope): WireSessionScope {
   return {
     ...(scope.projectIds !== undefined ? { projectIds: [...new Set(scope.projectIds)] } : {}),
     ...(scope.workspaceIds !== undefined ? { workspaceIds: [...new Set(scope.workspaceIds)] } : {}),
@@ -144,7 +151,7 @@ export function intersectSessionScopes(
 }
 
 /** Returns a plain wire-safe copy of a `SessionScope`, or null when unrestricted. */
-export function toWireSessionScope(scope: SessionScope | undefined): SessionScope | null {
+export function toWireSessionScope(scope: SessionScope | undefined): WireSessionScope | null {
   return scope === undefined ? null : cloneScope(scope);
 }
 

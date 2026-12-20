@@ -409,7 +409,7 @@ export class TerminalSessionController {
       try {
         do {
           subscription.pending = false;
-          const rawTerminals =
+          const terminals =
             subscription.cwd === undefined
               ? (await this.getAllTerminalSessions()).filter(
                   (terminal) =>
@@ -417,9 +417,6 @@ export class TerminalSessionController {
                     terminal.workspaceId === subscription.workspaceId,
                 )
               : await this.getTerminalsForWorkspaceRoot(subscription.cwd, subscription.workspaceId);
-          const terminals = this.options.isTerminalAllowed
-            ? rawTerminals.filter((terminal) => this.options.isTerminalAllowed!(terminal))
-            : rawTerminals;
           if (subscription.owner.signal.aborted) return;
           subscription.owner.emit({
             type: "terminals_changed",
@@ -464,9 +461,6 @@ export class TerminalSessionController {
         terminals = await this.getTerminalsForWorkspaceRoot(msg.cwd);
       } else {
         terminals = await this.getAllTerminalSessions();
-      }
-      if (this.options.isTerminalAllowed) {
-        terminals = terminals.filter((terminal) => this.options.isTerminalAllowed!(terminal));
       }
       this.emit({
         type: "list_terminals_response",

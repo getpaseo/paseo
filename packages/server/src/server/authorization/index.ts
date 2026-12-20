@@ -19,6 +19,7 @@ import {
   type ProjectScopeTarget,
   type ScopedLocationTarget,
   type SessionScope,
+  type WireSessionScope,
   type WorkspaceScopeTarget,
 } from "./session-scope.js";
 
@@ -33,6 +34,7 @@ export {
   type ProjectScopeTarget,
   type ScopedLocationTarget,
   type SessionScope,
+  type WireSessionScope,
   type WorkspaceScopeTarget,
 };
 export { intersectSessionScopes } from "./session-scope.js";

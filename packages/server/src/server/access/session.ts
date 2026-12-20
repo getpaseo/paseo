@@ -4,8 +4,10 @@ import type {
   AccessCredentialSummary,
   AccessInvitationRequest,
   AccessPolicy,
+  AccessSessionSetScopeResponse,
   SessionInboundMessage,
   SessionOutboundMessage,
+  SessionScope,
 } from "@getpaseo/protocol/messages";
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
 import {
@@ -60,18 +62,10 @@ export interface AccessSessionOptions {
   onSessionSetScope?: (
     caller: AccessCallerContext,
     sessionId: string,
-    scope: import("@getpaseo/protocol/session-scope").SessionScope | null,
+    scope: SessionScope | null,
   ) =>
-    | Promise<{
-        sessionId: string;
-        updated: boolean;
-        scope: import("@getpaseo/protocol/session-scope").SessionScope | null;
-      }>
-    | {
-        sessionId: string;
-        updated: boolean;
-        scope: import("@getpaseo/protocol/session-scope").SessionScope | null;
-      };
+    | Promise<Omit<AccessSessionSetScopeResponse["payload"], "requestId">>
+    | Omit<AccessSessionSetScopeResponse["payload"], "requestId">;
   onAccessDenied?: (event: {
     operation: string;
     requirement: AccessDenialRequirement;
@@ -378,21 +372,7 @@ export class AccessSession {
       type: "access.session.set_scope.response",
       payload: {
         requestId: message.requestId,
-        sessionId: result.sessionId,
-        updated: result.updated,
-        scope: result.scope
-          ? {
-              ...(result.scope.projectIds !== undefined
-                ? { projectIds: [...result.scope.projectIds] }
-                : {}),
-              ...(result.scope.workspaceIds !== undefined
-                ? { workspaceIds: [...result.scope.workspaceIds] }
-                : {}),
-              ...(result.scope.pathPrefixes !== undefined
-                ? { pathPrefixes: [...result.scope.pathPrefixes] }
-                : {}),
-            }
-          : null,
+        ...result,
       },
     });
   }

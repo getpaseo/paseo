@@ -249,6 +249,7 @@ import {
   toWireSessionScope,
   type DaemonPermission,
   type SessionScope,
+  type WireSessionScope,
 } from "./authorization/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
@@ -4404,7 +4405,7 @@ export class VoiceAssistantWebSocketServer {
     caller: AccessCallerContext,
     sessionId: string,
     scope: SessionScope | null,
-  ): Promise<{ sessionId: string; updated: boolean; scope: SessionScope | null }> {
+  ): Promise<{ sessionId: string; updated: boolean; scope: WireSessionScope | null }> {
     const matched = this.snapshotSessionConnections().filter(
       (connection) =>
         connection.session.getSessionId() === sessionId ||
