@@ -325,7 +325,11 @@ it("shows both initial tab labels and reflects a panel title change without a la
   await expect.element(button("b-2.ts")).toBeVisible();
 
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_B.key];
-  const identity = { workspace: WORKSPACE_B, tabId: collectAllTabs(layout.root)[0].tabId };
+  const tab = collectAllTabs(layout.root).find(
+    ({ target }) => target.kind === "file" && target.path === "b-1.ts",
+  );
+  if (!tab) throw new Error("Missing b-1.ts tab");
+  const identity = { workspace: WORKSPACE_B, tabId: tab.tabId };
   try {
     // Only the presentation resolver subscribes to this change.
     await act(async () => {
