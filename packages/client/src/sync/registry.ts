@@ -509,7 +509,7 @@ export class SyncedStoreRegistry {
       requestSeq,
     );
     if (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq)) {
-      this.probeCatchUp(entry);
+      this.triggerCatchUp(entry, "refresh");
     }
   }
 
@@ -559,7 +559,7 @@ export class SyncedStoreRegistry {
     // the single applyFrame call; an obsolete frame is still consumed without a hold.
     const result = this.applyFrame(entry, frame, entry.catchUpInFlight === null);
     if (result === "obsolete" || result === "applied") return;
-    if (this.admitToHold(entry, frame) === "held") void this.catchUp(entry);
+    if (this.admitToHold(entry, frame) === "held") this.triggerCatchUp(entry, "queued-frame");
   }
 
   /**
@@ -577,22 +577,20 @@ export class SyncedStoreRegistry {
     return "held";
   }
 
-  private probeCatchUp(entry: Entry): void {
-    if (entry.catchUpInFlight) {
-      entry.catchUpInFlight.refresh = true;
-      return;
-    }
-    void this.catchUp(entry);
-  }
-
   /**
-   * Epoch recheck trigger, kept separate from the overlay `refresh` flag: set on the
-   * flight when one runs, otherwise starts a flight of its own. Only `loadOlder` on
-   * its epoch-mismatch branch sets it; a committed overlay never does.
+   * The single join-or-start decision for catch-up. Joining sets only the
+   * flag for `reason`: `refresh` (a newer response or a committed overlay)
+   * asks the flight for another pass once outstanding work is judged;
+   * `epoch-recheck` (only `loadOlder` on its epoch-mismatch branch) asks
+   * for one more pass from the current cursor; `queued-frame` sets no
+   * flag, because the held frame the flight is already draining, or its
+   * next pass, reaches it. With no flight running, starts one.
    */
-  private probeEpochRecheck(entry: Entry): void {
-    if (entry.catchUpInFlight) {
-      entry.catchUpInFlight.resetEpoch = true;
+  private triggerCatchUp(entry: Entry, reason: "refresh" | "epoch-recheck" | "queued-frame"): void {
+    const flight = entry.catchUpInFlight;
+    if (flight) {
+      if (reason === "refresh") flight.refresh = true;
+      else if (reason === "epoch-recheck") flight.resetEpoch = true;
       return;
     }
     void this.catchUp(entry);
@@ -601,11 +599,11 @@ export class SyncedStoreRegistry {
   /**
    * Runs the entry's single catch-up flight. `catchUpInFlight` is owned by
    * this method alone: a trigger that finds a flight set joins it (via
-   * `refresh`) instead of issuing a competing read whose older response
-   * could commit over a newer cursor.
+   * `triggerCatchUp`) instead of issuing a competing read whose older
+   * response could commit over a newer cursor. Callers enter only through
+   * `triggerCatchUp`, which guarantees no flight is set when it starts one.
    */
   private async catchUp(entry: Entry): Promise<void> {
-    if (entry.catchUpInFlight) return;
     const flight = { refresh: false, resetEpoch: false };
     entry.catchUpInFlight = flight;
     const generation = entry.generation;
@@ -736,7 +734,7 @@ export class SyncedStoreRegistry {
       if (!current || meta.epoch !== current.cursor.epoch || payload.snapshot === undefined) {
         // The history was replaced while the page was in flight; catch up instead.
         this.setSnapshot(entry, { loadingOlder: false });
-        if (current) this.probeEpochRecheck(entry);
+        if (current) this.triggerCatchUp(entry, "epoch-recheck");
         return;
       }
       this.commit(
@@ -916,7 +914,7 @@ export class SyncedStoreRegistry {
     // If a subscription is ready and no catch-up is running, send one cursor check so the overlay
     // settles even when the host coalesced or immediately dispatched the change.
     if (entry.sub && entry.view) {
-      this.probeCatchUp(entry);
+      this.triggerCatchUp(entry, "refresh");
     }
   }
 

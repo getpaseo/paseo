@@ -961,7 +961,16 @@ describe("pending hold bound", () => {
     const ids = () => store.getSnapshot().data?.items.map((item) => item.id) ?? [];
     (await fake.request(1)).resolve(itemsSnapshotResponse("e1", 1, [{ id: "seed" }]));
     await expect.poll(ids).toEqual(["seed"]);
-    return { fake, store, registry, ids };
+    /** Records every snapshot published from the call on, so a stale publish is seen even if a later recovery overwrites it. */
+    const recordSnapshots = (): string[][] => {
+      const observed: string[][] = [];
+      const recorder = store.subscribe(() => {
+        observed.push(ids());
+      });
+      cleanups.push(recorder);
+      return observed;
+    };
+    return { fake, store, registry, ids, recordSnapshots };
   }
 
   type PendingStoreContext = Awaited<ReturnType<typeof startPendingStore>>;
@@ -1016,18 +1025,12 @@ describe("pending hold bound", () => {
   }
 
   test("fails instead of holding live frames without bound while catch-up is in flight", async () => {
-    const { fake, store, ids } = await startPendingStore();
+    const { fake, store, ids, recordSnapshots } = await startPendingStore();
 
     const { firstCatchUp } = await floodToError(fake, store);
     expect(ids()).toEqual(["seed"]);
 
-    // Record every published snapshot before releasing the held response, so a
-    // stale publish would be seen here even if the retry later overwrote it.
-    const observed: string[][] = [];
-    const unsubscribe = store.subscribe(() => {
-      observed.push(ids());
-    });
-    cleanups.push(unsubscribe);
+    const observed = recordSnapshots();
 
     // Releasing the held request must not resurrect the flood (generation guard in catchUp):
     // its distinct [old-row] snapshot is dropped before it can ever publish.
@@ -1036,8 +1039,6 @@ describe("pending hold bound", () => {
     expect(observed.flat()).not.toContain("old-row");
     // The backoff retry resubscribes and re-syncs from the cursor snapshot, without flood ids.
     await recoverFromFlood(fake, store, ids);
-    expect(ids()).toEqual(["base"]);
-    expect(store.getSnapshot().status).toBe("ready");
     expect(observed.flat()).not.toContain("old-row");
   });
 
@@ -1165,12 +1166,8 @@ describe("pending hold bound", () => {
   });
 
   test("drops a stale late catch-up response after backoff resubscribes to a new snapshot", async () => {
-    const { fake, store, ids } = await startPendingStore();
-    const observed: string[][] = [];
-    const unsubscribe = store.subscribe(() => {
-      observed.push(ids());
-    });
-    cleanups.push(unsubscribe);
+    const { fake, store, ids, recordSnapshots } = await startPendingStore();
+    const observed = recordSnapshots();
 
     // Flood the hold past the frame budget; the first frame's catch-up stays held.
     const { firstCatchUp: staleCatchUp } = await floodToError(fake, store);
@@ -1190,12 +1187,8 @@ describe("pending hold bound", () => {
   });
 
   test("keeps holding while a follow-up page is stale (hasNewer) instead of going live", async () => {
-    const { fake, store, ids } = await startPendingStore();
-    const observed: string[][] = [];
-    const unsubscribe = store.subscribe(() => {
-      observed.push(ids());
-    });
-    cleanups.push(unsubscribe);
+    const { fake, store, ids, recordSnapshots } = await startPendingStore();
+    const observed = recordSnapshots();
 
     // Out-of-sync frame opens the hold; the catch-up request stays held.
     fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "held-0" }));
