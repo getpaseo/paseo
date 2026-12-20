@@ -892,7 +892,9 @@ function createToolCatalog(
         targetServerId: destination,
         boundToParent: !detached,
         initiallyActive: hasInitialPrompt,
-        awaitingInitialRun: hasInitialPrompt,
+        // Remote createAgent starts initialPrompt before returning, so an initial settled outcome
+        // from host.wait() already reflects the completed initial turn.
+        awaitingInitialRun: false,
       });
     }
     return {

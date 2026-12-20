@@ -1,4 +1,5 @@
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../agent-sdk-types.js";
+import { lastAssistantMessageText } from "../assistant-message.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -707,6 +708,35 @@ function shouldForwardRemoteUpsert(
   );
 }
 
+async function readRemoteLastMessage(
+  client: DaemonClient,
+  agentId: string,
+  turnId?: string,
+): Promise<{ snapshot?: AgentSnapshotPayload; lastMessage: string | null; deleted?: boolean }> {
+  try {
+    const timeline = await client.fetchAgentTimeline(agentId, {
+      direction: "tail",
+      limit: 20,
+    });
+    const lastMessage =
+      (turnId ? lastAssistantMessageText(timeline.entries, turnId) : null) ??
+      lastAssistantMessageText(timeline.entries);
+    return {
+      snapshot: timeline.agent ?? undefined,
+      lastMessage,
+    };
+  } catch (error) {
+    if (error instanceof DaemonConnectionError) throw error;
+    // If the remote agent was deleted between fetchAgent and fetchAgentTimeline, report deletion
+    // cleanly instead of failing the observation session.
+    const recheck = await client.fetchAgent(agentId);
+    if (!recheck?.agent) {
+      return { lastMessage: null, deleted: true };
+    }
+    throw error;
+  }
+}
+
 function remoteObservation(client: DaemonClient): HostObservation {
   return {
     async observe(agentId, handler, signal, onError) {
@@ -736,6 +766,23 @@ function remoteObservation(client: DaemonClient): HostObservation {
         signal,
       });
       let lastAgentSnapshot: AgentSnapshotPayload | null = null;
+      const bootstrap = async () => {
+        const snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
+        lastAgentSnapshot = snapshot;
+        // Initial idle/closed/error snapshots can reflect stale state while a queued prompt is
+        // still awaiting dispatch; host.wait() (waitForFinish with no timeout) owns the
+        // authoritative initial outcome. Forward active, archived, or deleted state immediately.
+        if (
+          snapshot === null ||
+          snapshot.archivedAt ||
+          snapshot.status === "running" ||
+          snapshot.status === "initializing" ||
+          remoteSnapshotWaitingOn(snapshot) > 0 ||
+          snapshot.pendingPermissions.length > 0
+        ) {
+          handler(snapshot, undefined, null);
+        }
+      };
       const refresh = async (event?: AgentStreamEvent) => {
         let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
         let lastMessage: string | null = null;
@@ -743,23 +790,17 @@ function remoteObservation(client: DaemonClient): HostObservation {
           snapshot &&
           !snapshot.archivedAt &&
           (snapshot.status === "idle" ||
-            snapshot.status === "closed" ||
             snapshot.status === "error" ||
             snapshot.pendingPermissions.length > 0)
         ) {
-          // A new turn may start between the snapshot and the current-response read.
-          // Bound that wait and refresh state instead of attributing the old event to it.
-          const current = await client.waitForFinish(agentId, 100);
-          if (current.status === "timeout") {
-            // Queued delivery can leave a closed/error snapshot visible before the new turn.
-            // A timed-out wait has not established an outcome for that queued work.
-            if (event?.type === "permission_resolved") handler(snapshot, event);
-            return;
+          const turnId = event ? getAgentStreamEventTurnId(event) : undefined;
+          const tail = await readRemoteLastMessage(client, agentId, turnId);
+          if (tail.deleted) {
+            snapshot = null;
+          } else {
+            if (tail.snapshot) snapshot = tail.snapshot;
+            lastMessage = tail.lastMessage;
           }
-          if (!current.final && current.error && current.error !== `Agent not found: ${agentId}`)
-            throw new Error(current.error);
-          snapshot = current.final;
-          lastMessage = current.lastMessage;
         }
         lastAgentSnapshot = snapshot;
         handler(snapshot, event, lastMessage);
@@ -806,13 +847,12 @@ function remoteObservation(client: DaemonClient): HostObservation {
             handler(null, event);
             return;
           }
-          if (event.type === "turn_started") {
+          if (event.type === "turn_started" || event.type === "permission_resolved") {
             updates = updates.then(() => handler(null, event)).catch(onError);
             return;
           }
           if (
             event.type === "permission_requested" ||
-            event.type === "permission_resolved" ||
             event.type === "turn_completed" ||
             event.type === "turn_canceled" ||
             event.type === "turn_failed"
@@ -832,7 +872,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
           Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]),
           disconnected,
         ]);
-        if (!disconnectError) await Promise.race([refresh(), disconnected]);
+        if (!disconnectError) await Promise.race([bootstrap(), disconnected]);
         if (disconnectError) throw disconnectError;
         ready = true;
         return release;

@@ -326,6 +326,91 @@ test("snapshots reportedToCaller on turn completion and resets on subsequent too
   }
 });
 
+test("remote reportTracker resets on Turn 2 after Turn 1 settles via initial wait", async () => {
+  const host = new Host();
+  const controller = new AbortController();
+  const tracker = createReportTracker({ remote: true });
+  const observation = await openSubscriptionObservation({
+    resolver: { use: async (_server, action) => action(host) },
+    record: makeRecord({ targetServerId: "srv_remote" }),
+    signal: controller.signal,
+    reportTracker: tracker,
+  });
+  try {
+    // Turn 1 reports directly and settles via host.wait() (e.g. after reconnect).
+    tracker.markReported();
+    host.baseline.resolve({
+      status: "idle",
+      final: buildStoredAgentPayload(
+        {
+          id: "child",
+          cwd: "/tmp",
+          provider: "codex",
+          labels: {},
+          lastStatus: "idle",
+          createdAt: "2026-01-01",
+          updatedAt: "2026-01-01",
+        },
+        ["codex"],
+        (_provider, own) => own ?? {},
+      ),
+      lastMessage: "Turn 1 reply",
+      error: null,
+    });
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      reportedToCaller: true,
+    });
+
+    // Turn 2 starts and finishes without reporting: must NOT inherit Turn 1's reported flag.
+    host.handler!(null, { type: "turn_started", provider: "codex" });
+    expect((await observation.next()).kind).toBe("activity");
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      reportedToCaller: false,
+    });
+  } finally {
+    await observation.close();
+  }
+});
+
+test("remote reportTracker preserves Turn 2 report when late turn_started arrives after markReported", async () => {
+  const host = new Host();
+  const controller = new AbortController();
+  const tracker = createReportTracker({ remote: true });
+  const observation = await openSubscriptionObservation({
+    resolver: { use: async (_server, action) => action(host) },
+    record: makeRecord({ targetServerId: "srv_remote" }),
+    signal: controller.signal,
+    reportTracker: tracker,
+  });
+  try {
+    // Turn 1 completes cleanly (sets turnEnded = true).
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      reportedToCaller: false,
+    });
+
+    // Turn 2 sends a report over the send route BEFORE Turn 2's turn_started arrives on the observation stream.
+    tracker.markReported();
+    host.handler!(null, { type: "turn_started", provider: "codex" });
+    expect((await observation.next()).kind).toBe("activity");
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      reportedToCaller: true,
+    });
+  } finally {
+    await observation.close();
+  }
+});
+
 async function settles(promise: Promise<unknown>): Promise<boolean> {
   let done = false;
   void promise.then(() => (done = true));

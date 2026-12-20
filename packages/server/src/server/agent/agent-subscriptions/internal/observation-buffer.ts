@@ -87,8 +87,9 @@ export function createObservationBuffer(
   }
 
   return {
-    pushInitial(event: SubscriptionObservationEvent) {
+    pushInitial(event: SubscriptionObservationEvent): boolean {
       initialPending = false;
+      let pushed = false;
       if (event.kind === "permission") {
         const pendingPermissions = event.snapshot.pendingPermissions.filter(
           (request) => !resolvedBeforeInitial.has(request.id),
@@ -99,13 +100,17 @@ export function createObservationBuffer(
             snapshot: { ...event.snapshot, pendingPermissions },
             lastMessage: event.lastMessage,
           });
+          pushed = true;
         }
       } else if (event.kind === "activity") {
         enqueueEvent(event);
+        pushed = true;
       } else if (!liveOutcomeSeen) {
         enqueueEvent(event);
+        pushed = true;
       }
       resolvedBeforeInitial.clear();
+      return pushed;
     },
 
     push(event: SubscriptionObservationEvent) {

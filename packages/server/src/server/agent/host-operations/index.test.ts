@@ -1472,15 +1472,43 @@ test.each([
   },
 );
 
-function remoteObservationHarness(holdTimelineSubscription = false) {
+function remoteObservationHarness(
+  options:
+    | boolean
+    | {
+        holdTimelineSubscription?: boolean;
+        initialAgent?: ReturnType<typeof makeCompatAgentRecord> & {
+          waitingOn?: number;
+          localWaitingOn?: number;
+        };
+        timedOutWaitForFinish?: boolean;
+        timelineEntries?: Array<{
+          provider: string;
+          item: Record<string, unknown>;
+          timestamp: string;
+          seqStart: number;
+          seqEnd: number;
+          sourceSeqRanges: Array<{ startSeq: number; endSeq: number }>;
+          collapsed: string[];
+          turnId?: string;
+        }>;
+      } = false,
+) {
+  const opts = typeof options === "boolean" ? { holdTimelineSubscription: options } : options;
+  const holdTimelineSubscription = opts.holdTimelineSubscription ?? false;
   let directoryReads = 0;
   const unexpectedLocal = () => {
     throw new Error("Unexpected local observation");
   };
   let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
   let dropRoute: () => void = () => {};
+  let sendToClient: (message: object) => void = () => {};
   const timelineRequested = Promise.withResolvers<void>();
-  const agent = makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
+  let currentAgent: ReturnType<typeof makeCompatAgentRecord> & {
+    waitingOn?: number;
+    localWaitingOn?: number;
+  } = opts.initialAgent ?? makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
+  const receivedRequests: Array<Record<string, unknown>> = [];
 
   const toolHosts = createToolHosts(
     {
@@ -1513,6 +1541,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
         const reply = (message: object) => {
           if (!closed) void frame(JSON.stringify({ type: "session", message }));
         };
+        sendToClient = reply;
         dropRoute = () => {
           if (closed) return;
           closed = true;
@@ -1532,6 +1561,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
             }
             const msg = envelope.message;
             if (!msg) return;
+            receivedRequests.push(msg);
             if (msg.type === "agent.timeline.set_subscription.request") {
               timelineRequested.resolve();
               if (!holdTimelineSubscription) {
@@ -1549,15 +1579,60 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
             } else if (msg.type === "fetch_agent_request") {
               reply({
                 type: "fetch_agent_response",
-                payload: { requestId: msg.requestId, agent, project: null, error: null },
+                payload: {
+                  requestId: msg.requestId,
+                  agent: currentAgent,
+                  project: null,
+                  error: null,
+                },
+              });
+            } else if (msg.type === "fetch_agent_timeline_request") {
+              const entries = opts.timelineEntries ?? [];
+              reply({
+                type: "fetch_agent_timeline_response",
+                payload: {
+                  requestId: msg.requestId,
+                  agentId: msg.agentId,
+                  agent: currentAgent,
+                  direction: msg.direction ?? "tail",
+                  projection: "projected",
+                  epoch: "epoch-1",
+                  reset: false,
+                  staleCursor: false,
+                  gap: false,
+                  window: {
+                    minSeq: 0,
+                    maxSeq: entries.length,
+                    nextSeq: entries.length + 1,
+                  },
+                  startCursor: entries.length > 0 ? { epoch: "epoch-1", seq: 1 } : null,
+                  endCursor: entries.length > 0 ? { epoch: "epoch-1", seq: entries.length } : null,
+                  hasOlder: false,
+                  hasNewer: false,
+                  entries,
+                  error: null,
+                },
               });
             } else if (msg.type === "wait_for_finish_request") {
+              if (opts.timedOutWaitForFinish && typeof msg.timeoutMs === "number") {
+                reply({
+                  type: "wait_for_finish_response",
+                  payload: {
+                    requestId: msg.requestId,
+                    status: "timeout",
+                    final: currentAgent,
+                    error: null,
+                    lastMessage: null,
+                  },
+                });
+                return;
+              }
               reply({
                 type: "wait_for_finish_response",
                 payload: {
                   requestId: msg.requestId,
                   status: "idle",
-                  final: agent,
+                  final: currentAgent,
                   error: null,
                   lastMessage: "Initial idle",
                 },
@@ -1586,6 +1661,11 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
     }),
     directoryReads: () => directoryReads,
     timelineRequested: timelineRequested.promise,
+    receivedRequests,
+    setAgent: (next: typeof currentAgent) => {
+      currentAgent = next;
+    },
+    push: (message: object) => sendToClient(message),
     setHostStatus: (next: typeof hostStatus) => {
       hostStatus = next;
     },
@@ -1683,4 +1763,191 @@ test("remote observation does not report an error when aborted cleanly", async (
 
   expect(h.directoryReads()).toBe(readsBeforeAbort);
   expect(errors).toEqual([]);
+});
+
+test("remote observation delivers turn_completed even when wait_for_finish times out under load or queued follow-up", async () => {
+  const h = remoteObservationHarness({
+    timedOutWaitForFinish: true,
+    timelineEntries: [
+      {
+        provider: "claude",
+        item: { type: "assistant_message", text: "Turn 1 reply" },
+        timestamp: "2026-05-01T00:00:01.000Z",
+        seqStart: 1,
+        seqEnd: 1,
+        sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
+        collapsed: [],
+        turnId: "turn-1",
+      },
+    ],
+  });
+  const lifetime = new AbortController();
+  const observed: Array<{
+    status: string | undefined;
+    eventType: string | undefined;
+    lastMessage: string | null | undefined;
+  }> = [];
+  const turnCompletedSeen = Promise.withResolvers<void>();
+
+  const errors: unknown[] = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        (snapshot, event, lastMessage) => {
+          observed.push({ status: snapshot?.status, eventType: event?.type, lastMessage });
+          if (event?.type === "turn_completed") turnCompletedSeen.resolve();
+        },
+        lifetime.signal,
+        (error) => {
+          errors.push(error);
+        },
+      );
+
+      try {
+        h.push({
+          type: "agent_stream",
+          payload: {
+            subscriptionId: "sub_timeline_1",
+            agentId: "ag_remote_1",
+            event: { type: "turn_completed", provider: "claude", turnId: "turn-1" },
+            timestamp: "2026-05-01T00:00:01.000Z",
+          },
+        });
+
+        await Promise.race([
+          turnCompletedSeen.promise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("turn_completed was silently dropped")), 500),
+          ),
+        ]);
+      } finally {
+        await release();
+      }
+    },
+    lifetime.signal,
+  );
+
+  expect(errors).toEqual([]);
+  expect(observed).toContainEqual({
+    status: "idle",
+    eventType: "turn_completed",
+    lastMessage: "Turn 1 reply",
+  });
+  expect(
+    h.receivedRequests.filter(
+      (req) => req.type === "wait_for_finish_request" && typeof req.timeoutMs === "number",
+    ),
+  ).toEqual([]);
+});
+
+test("remote observation delivers idle waitingOn clearing even when wait_for_finish times out", async () => {
+  const waitingAgent = {
+    ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+    waitingOn: 1,
+    localWaitingOn: 1,
+  };
+  const settledAgent = {
+    ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+    waitingOn: 0,
+    localWaitingOn: 0,
+  };
+  const h = remoteObservationHarness({
+    initialAgent: waitingAgent,
+    timedOutWaitForFinish: true,
+    timelineEntries: [
+      {
+        provider: "claude",
+        item: { type: "assistant_message", text: "Settled reply" },
+        timestamp: "2026-05-01T00:00:02.000Z",
+        seqStart: 1,
+        seqEnd: 1,
+        sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
+        collapsed: [],
+      },
+    ],
+  });
+  const lifetime = new AbortController();
+  const settledSeen = Promise.withResolvers<string | null | undefined>();
+  const errors: unknown[] = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        (snapshot, event, lastMessage) => {
+          if (!event && snapshot && (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0) === 0) {
+            settledSeen.resolve(lastMessage);
+          }
+        },
+        lifetime.signal,
+        (error) => {
+          errors.push(error);
+        },
+      );
+
+      try {
+        h.setAgent(settledAgent);
+        h.push({
+          type: "agent_update",
+          payload: { kind: "upsert", agent: settledAgent },
+        });
+
+        const lastMessage = await Promise.race([
+          settledSeen.promise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("waitingOn clearing was silently dropped")), 500),
+          ),
+        ]);
+        expect(lastMessage).toBe("Settled reply");
+      } finally {
+        await release();
+      }
+    },
+    lifetime.signal,
+  );
+
+  expect(errors).toEqual([]);
+});
+
+test("remote observation does not emit stale closed snapshot at bootstrap", async () => {
+  const closedAgent = {
+    ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Closed Remote Worker" }),
+    status: "closed" as const,
+  };
+  const h = remoteObservationHarness({
+    initialAgent: closedAgent,
+  });
+  const lifetime = new AbortController();
+  const observed: unknown[] = [];
+  const errors: unknown[] = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        (snapshot, event) => {
+          observed.push({ status: snapshot?.status, eventType: event?.type });
+        },
+        lifetime.signal,
+        (error) => {
+          errors.push(error);
+        },
+      );
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(errors).toEqual([]);
+  expect(observed).toEqual([]);
+  expect(
+    h.receivedRequests.filter(
+      (req) => req.type === "wait_for_finish_request" && typeof req.timeoutMs === "number",
+    ),
+  ).toEqual([]);
 });

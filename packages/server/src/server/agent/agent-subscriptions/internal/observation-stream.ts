@@ -250,17 +250,22 @@ export async function openSubscriptionObservation(input: {
                 });
                 return undefined;
               }
-              buffer.pushInitial({
+              const reportedToCaller =
+                reportTracker && result.status === "idle" && result.final?.status === "idle"
+                  ? reportTracker.isReported()
+                  : undefined;
+              const pushed = buffer.pushInitial({
                 kind: "outcome",
                 status: result.status === "error" ? "error" : "idle",
                 final: result.final,
                 lastMessage: result.lastMessage,
                 error: result.error ?? result.final?.lastError ?? null,
                 fromInitial: true,
-                ...(reportTracker && result.status === "idle" && result.final?.status === "idle"
-                  ? { reportedToCaller: reportTracker.isReported() }
-                  : {}),
+                ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
               });
+              if (pushed && reportedToCaller) {
+                reportTracker?.onActivity({ type: "turn_completed" });
+              }
               return undefined;
             })
             .catch((error) => {

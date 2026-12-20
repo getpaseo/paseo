@@ -56,6 +56,7 @@ export function createReportTracker(options: { remote: boolean }): ReportTracker
     markReported() {
       reported = true;
       workedAfterReport = false;
+      turnEnded = false;
       awaitingSendTool = options.remote && activeSendCalls.size === 0;
     },
     onActivity(event) {
