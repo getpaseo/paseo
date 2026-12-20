@@ -173,35 +173,40 @@ test.describe("Subagent origin pane", () => {
       });
       const { left, right } = await openParentInRightPane(page, pair.parent.id, pair.workspaceId);
 
+      const parentTab = right.getByTestId(`workspace-tab-agent_${pair.parent.id}`);
+      const childTab = right.getByTestId(`workspace-tab-agent_${pair.child.id}`);
+
       await test.step("opening from the track keeps the subagent with its right-pane parent when left has focus", async () => {
         await openSubagentsTrack(page);
         await page.getByTestId(`subagents-track-row-${pair.child.id}`).click();
 
-        await expect(right.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toBeVisible();
+        await expect(childTab).toBeVisible();
         await expect(left.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toHaveCount(0);
       });
 
-      await test.step("reopening an already-tabbed subagent reveals its left tab without a duplicate", async () => {
-        await page.keyboard.press("Meta+Alt+Shift+ArrowLeft");
-        await expect(left.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toBeVisible();
-        await right.getByTestId(`workspace-tab-agent_${pair.parent.id}`).click();
-        await openSubagentsTrack(page);
-        await page.getByTestId(`subagents-track-row-${pair.child.id}`).click();
-
-        await expect(left.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toBeVisible();
-        await expect(right.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toHaveCount(0);
-        await expect(page.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toHaveCount(1);
-      });
-
-      await test.step("the subagent's parent pill returns to its parent", async () => {
+      await test.step("the subagent's parent pill moves selection back to its parent in the same pane", async () => {
+        await expect(childTab).toHaveAttribute("aria-selected", "true");
+        await expect(parentTab).toHaveAttribute("aria-selected", "false");
         const pill = page.getByTestId("composer-parent-agent-pill");
         await expect(pill).toHaveAccessibleName("Back to Right parent");
         await pill.click();
 
-        await expect(page.getByTestId(`workspace-tab-agent_${pair.parent.id}`)).toHaveAttribute(
-          "aria-selected",
-          "true",
-        );
+        await expect(parentTab).toHaveAttribute("aria-selected", "true");
+        await expect(childTab).toHaveAttribute("aria-selected", "false");
+      });
+
+      await test.step("reopening an already-tabbed subagent reveals its left tab without a duplicate", async () => {
+        await childTab.click();
+        await expect(childTab).toHaveAttribute("aria-selected", "true");
+        await page.keyboard.press("Meta+Alt+Shift+ArrowLeft");
+        await expect(left.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toBeVisible();
+        await parentTab.click();
+        await openSubagentsTrack(page);
+        await page.getByTestId(`subagents-track-row-${pair.child.id}`).click();
+
+        await expect(left.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toBeVisible();
+        await expect(childTab).toHaveCount(0);
+        await expect(page.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toHaveCount(1);
       });
     } finally {
       await workspace.cleanup();
