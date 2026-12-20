@@ -17,6 +17,7 @@ async function expectReachableByTab(page: Page, target: Locator): Promise<void> 
   await expect(target).toBeVisible();
   await target.focus();
   await page.keyboard.press("Shift+Tab");
+  await expect(target).not.toBeFocused();
   await page.keyboard.press("Tab");
   await expect(target).toBeFocused();
 }

@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
-import { seedWorkspace } from "../support/helpers/seed-client";
+import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
@@ -64,8 +64,7 @@ async function selectCompactSpeed(section: Locator, label: string): Promise<void
   await expect(pill).toHaveAttribute("aria-selected", "true");
 }
 
-async function seedCodexAgent(page: Page) {
-  const workspace = await seedWorkspace({ repoPrefix: "codex-speed-" });
+async function openCodexAgent(page: Page, workspace: SeededWorkspace) {
   const agent = await workspace.client.createAgent({
     provider: "codex",
     cwd: workspace.repoPath,
@@ -76,7 +75,7 @@ async function seedCodexAgent(page: Page) {
     initialPrompt: "Get ready to work on this project.",
   });
   await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
-  return { workspace, agent };
+  return agent;
 }
 
 async function switchAgentModel(agentId: string, modelId: string): Promise<void> {
@@ -95,8 +94,9 @@ async function switchAgentModel(agentId: string, modelId: string): Promise<void>
 test("Codex catalog drives speed choices on desktop", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize(VIEWPORTS.desktop);
-  const { workspace, agent } = await seedCodexAgent(page);
+  const workspace = await seedWorkspace({ repoPrefix: "codex-speed-" });
   try {
+    const agent = await openCodexAgent(page, workspace);
     await expect(speedTrigger(page, "Normal")).toHaveText("", { timeout: 30_000 });
 
     await selectDesktopSpeed(page, "Fast");
@@ -116,8 +116,9 @@ test("Codex catalog drives speed choices on desktop", async ({ page }) => {
 test("Codex catalog drives speed choices on compact", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize(VIEWPORTS.compact);
-  const { workspace } = await seedCodexAgent(page);
+  const workspace = await seedWorkspace({ repoPrefix: "codex-speed-" });
   try {
+    await openCodexAgent(page, workspace);
     await page.getByRole("button", { name: /^Select model \(/ }).click({ timeout: 30_000 });
     const section = page.getByTestId("agent-feature-service_tier-section");
     await expect(section.getByRole("button")).toHaveText(ALL_SPEEDS, { timeout: 30_000 });

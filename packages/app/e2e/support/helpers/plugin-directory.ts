@@ -133,6 +133,11 @@ async function createListedPlugin(root: string) {
   };
 }
 
+/** Only the detail document's README says this, so seeing it means the overview rendered. */
+function relatedOverview(name: unknown) {
+  return `What ${name} does once it is installed.`;
+}
+
 function createRelatedFixtures(date: string) {
   const specs = [
     [
@@ -323,7 +328,7 @@ async function startRegistry(listing: Record<string, unknown>) {
   for (const item of related) {
     documents[`/plugins/${item.id}.json`] = {
       ...item,
-      readme: `# ${item.name}\n\n${item.description}`,
+      readme: `# ${item.name}\n\n${relatedOverview(item.name)}`,
     };
   }
   const servedDetails = new Set<string>();
@@ -459,6 +464,7 @@ export async function openRelatedPlugin(
   await waitForDetailServed("acme/pr-radar");
   await relatedCard.click();
   await expect(pluginPageName(page)).toHaveText("PR Radar");
+  await expect(page.getByText(relatedOverview("PR Radar"), { exact: true })).toBeVisible();
 }
 
 export async function goBackToListing(page: Page) {
@@ -480,6 +486,7 @@ export async function openListingInNarrowWindow(page: Page) {
     .getByText("Commit Diff", { exact: true })
     .click();
   await expect(pluginPageName(page)).toHaveText("Commit Diff");
+  await expect(page.getByText(relatedOverview("Commit Diff"), { exact: true })).toBeVisible();
   await expect(page.getByTestId("plugin-page-tab-details").filter({ visible: true })).toBeVisible();
 }
 

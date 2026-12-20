@@ -8,6 +8,7 @@ import {
   drillIntoProvider,
   expectComposerMode,
   expectComposerModel,
+  openCompactModelPage,
   openModelPicker,
   selectModelRow,
 } from "../support/helpers/agent-profiles";
@@ -153,11 +154,7 @@ async function stageDirectProviderDesktop(page: Page): Promise<void> {
 }
 
 async function stageDirectProviderCompact(page: Page): Promise<void> {
-  await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
-  await expect(page.getByTestId("agent-controls-model")).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId("agent-controls-model").click();
-  const modelPage = page.getByTestId("mobile-model-page");
-  await expect(modelPage).toBeVisible({ timeout: 30_000 });
+  const modelPage = await openCompactModelPage(page);
   // The accordion opens on the live provider, so the Direct provider section starts collapsed.
   await modelPage.getByTestId(`model-provider-${DIRECT_PROVIDER.id}`).click();
   await modelPage.getByTestId(`model-row-${DIRECT_PROVIDER.id}-${DIRECT_PROVIDER.modelId}`).click();

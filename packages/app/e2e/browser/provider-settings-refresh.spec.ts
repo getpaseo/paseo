@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
+import { openCompactModelPage, openModelPicker } from "../support/helpers/agent-profiles";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -22,12 +23,7 @@ async function openMockAgentAtMobileBreakpoint(page: Page) {
 }
 
 async function openProviderSettingsFromModelSelector(page: Page) {
-  await page.getByRole("button", { name: /Select model/ }).click();
-  const configuration = page.getByTestId("agent-controls-model-sheet");
-  await expect(configuration).toBeVisible({ timeout: 10_000 });
-  await page.getByTestId("agent-controls-model").click();
-  await expect(page.getByTestId("mobile-model-page")).toBeVisible({ timeout: 10_000 });
-
+  await openCompactModelPage(page);
   await page.getByRole("button", { name: /Open .* settings/ }).click();
   await expect(page.getByTestId("provider-settings-sheet")).toBeVisible({ timeout: 10_000 });
 }
@@ -195,12 +191,8 @@ test.describe("provider settings overlay stack", () => {
 });
 
 const TIMEOUT_PICKERS = [
-  { name: "desktop", width: 1200, openProviders: async (_page: Page) => {} },
-  {
-    name: "compact",
-    width: 390,
-    openProviders: (page: Page) => page.getByTestId("agent-controls-model").click(),
-  },
+  { name: "desktop", width: 1200, openModelList: openModelPicker },
+  { name: "compact", width: 390, openModelList: openCompactModelPage },
 ];
 
 test.use({
@@ -236,8 +228,7 @@ test.describe("model discovery timeout", () => {
       await clickNewChat(page);
       await expectComposerVisible(page);
       await page.setViewportSize({ width: picker.width, height: 900 });
-      await page.getByRole("button", { name: /Select model/ }).click();
-      await picker.openProviders(page);
+      await picker.openModelList(page);
       await page.getByTestId("model-provider-picker-timeout").click();
 
       await expect(page.getByText(/Timed out refreshing Pi timeout/)).toBeVisible();
