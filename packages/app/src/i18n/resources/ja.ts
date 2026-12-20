@@ -2057,6 +2057,7 @@ export const ja: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "現在の設定で利用できるモデルを選択してください。",
     title: "プロバイダーを選択",
     selectModel: "モデルを選択",
     selectedModel: "モデルを選択（{{model}}）",

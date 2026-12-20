@@ -2103,6 +2103,7 @@ export const fr: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "Choisissez un modèle disponible pour la configuration actuelle.",
     title: "Sélectionner le fournisseur",
     selectModel: "Sélectionner le modèle",
     selectedModel: "Sélectionner le modèle ({{model}})",

@@ -2083,6 +2083,7 @@ export const ru: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "Выберите модель, доступную при текущих настройках.",
     title: "Выберите провайдера",
     selectModel: "Выберите модель",
     selectedModel: "Выберите модель ({{model}})",

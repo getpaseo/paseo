@@ -2064,6 +2064,7 @@ export const en = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "Choose a model available for the current configuration.",
     title: "Select provider",
     selectModel: "Select model",
     selectedModel: "Select model ({{model}})",

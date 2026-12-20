@@ -105,6 +105,7 @@ function createPluginComposer(input: {
     },
     setProvider: (provider) => model.setProvider(provider),
     setModel: (modelId) => model.setModel(modelId),
+    registerModelAvailability: model.registerModelAvailability,
     setMode: (modeId) => model.setMode(modeId),
     setThinking: (thinkingOptionId) => model.setThinking(thinkingOptionId),
     setOptions: (patch) => model.setOptions(ownCopy(patch)),

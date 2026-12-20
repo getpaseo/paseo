@@ -54,12 +54,29 @@ export function PluginComposerItems({
   );
 }
 
+/** The draft owns these effects even when compact mode unmounts its visible composer items. */
+export function PluginComposerModelAvailability({ serverId }: { serverId: string | null }) {
+  const plugins = useServerPlugins(serverId);
+  return plugins
+    .filter((plugin) => plugin.composerItems.some((item) => item.ModelAvailability))
+    .map((plugin) => (
+      <ThemedPluginComposerItems
+        key={plugin.id}
+        plugin={plugin}
+        availabilityOnly
+        uniProps={pluginThemeMapping}
+      />
+    ));
+}
+
 function PluginComposerItemsHost({
   plugin,
   theme,
+  availabilityOnly = false,
 }: {
   plugin: InstalledPlugin;
   theme: PluginHostProps["theme"];
+  availabilityOnly?: boolean;
 }) {
   const model = useComposerModel();
   const { environment, props } = usePluginItemHost(plugin, theme);
@@ -72,11 +89,20 @@ function PluginComposerItemsHost({
     () => (model && state ? toPluginComposer({ plugin, model, state }) : null),
     [model, plugin, state],
   );
+  const items = useMemo(
+    () =>
+      availabilityOnly
+        ? plugin.composerItems.flatMap(({ id, ModelAvailability }) =>
+            ModelAvailability ? [{ id, Component: ModelAvailability }] : [],
+          )
+        : plugin.composerItems,
+    [availabilityOnly, plugin.composerItems],
+  );
   if (!composer) return null;
   return (
     <PluginEnvironmentProvider environment={environment}>
       <PluginComposerProvider composer={composer}>
-        <PluginItemList plugin={plugin} items={plugin.composerItems} props={props} />
+        <PluginItemList plugin={plugin} items={items} props={props} />
       </PluginComposerProvider>
     </PluginEnvironmentProvider>
   );

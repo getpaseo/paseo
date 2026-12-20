@@ -20,6 +20,7 @@ async function whenUnlocked(agent: ComposerAgent, command: () => Promise<void>):
 export function composerModelFromHalves(input: {
   agent: ComposerAgent;
   input: ComposerInput;
+  registerModelAvailability?: ComposerModel["registerModelAvailability"];
 }): ComposerModel {
   const { agent, input: composerInput } = input;
   let last: ComposerState | null = null;
@@ -41,6 +42,7 @@ export function composerModelFromHalves(input: {
       return last;
     },
     subscribe: composerInput.textSource.subscribe,
+    registerModelAvailability: input.registerModelAvailability,
     setPrompt(text) {
       assertUnlocked(composerInput.isLocked);
       composerInput.setText(text);

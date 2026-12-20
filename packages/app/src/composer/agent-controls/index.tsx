@@ -100,12 +100,17 @@ import {
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
 import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
 import { useComposerSheetBridge } from "@/composer/agent-controls/sheet-bridge";
+import { useDraftModelAvailability } from "@/composer/draft/model-availability";
 import { draftComposerAgent } from "@/composer/draft/composer-agent";
 import { agentComposer } from "@/composer/agent-composer";
 import { composerModelFromHalves } from "@/composer/halves-model";
 import { ComposerModelProvider } from "@/composer/model";
 import { ComposerAgentProvider, useComposerInput } from "@/composer/session";
-import { PluginComposerItems, usePluginComposerItemCount } from "@/plugins/composer-items";
+import {
+  PluginComposerItems,
+  PluginComposerModelAvailability,
+  usePluginComposerItemCount,
+} from "@/plugins/composer-items";
 import {
   PluginToolbarSlot,
   usePluginToolbarWidth,
@@ -1774,11 +1779,39 @@ export function DraftAgentControls({
     }),
     [onApplyAgentProfile],
   );
-  const agentProfiles = useAgentProfilePicker({
+  const profilePicker = useAgentProfilePicker({
     serverId: modelSelectorServerId,
     availableProviders: profileProviders,
     target: profileTarget,
   });
+  const {
+    register,
+    allows,
+    providers: availableProviders,
+  } = useDraftModelAvailability({
+    serverId,
+    draftId,
+    providers: modelSelectorProviders,
+  });
+  const agentProfiles = useMemo(
+    () =>
+      profilePicker && {
+        ...profilePicker,
+        rows: profilePicker.rows.filter(
+          (profile) => !profile.modelId || allows(profile.provider, profile.modelId),
+        ),
+      },
+    [allows, profilePicker],
+  );
+  const { t } = useTranslation();
+  const toast = useToast();
+  const unavailableModel =
+    selectedProvider && effectiveModelId && !allows(selectedProvider, effectiveModelId)
+      ? effectiveModelId
+      : null;
+  useEffect(() => {
+    if (unavailableModel) toast.error(t("modelSelector.selectedModelUnavailable"));
+  }, [t, toast, unavailableModel]);
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(
     modelSelectorServerId,
     agentProfiles !== null,
@@ -1846,9 +1879,13 @@ export function DraftAgentControls({
   const composerModel = useMemo(
     () =>
       composerInput
-        ? composerModelFromHalves({ agent: composerAgent, input: composerInput })
+        ? composerModelFromHalves({
+            agent: composerAgent,
+            input: composerInput,
+            registerModelAvailability: register,
+          })
         : null,
-    [composerAgent, composerInput],
+    [composerAgent, composerInput, register],
   );
 
   const commandCenterControls = useMemo<AgentControlCommandCenterSource>(
@@ -1859,7 +1896,7 @@ export function DraftAgentControls({
       providerDefinitions,
       profiles: agentProfiles,
       models: {
-        providers: modelSelectorProviders,
+        providers: availableProviders,
         selectedProvider,
         selectedModelId: effectiveModelId,
         select: (provider, modelId) => {
@@ -1880,7 +1917,7 @@ export function DraftAgentControls({
       selectedProvider,
       providerDefinitions,
       agentProfiles,
-      modelSelectorProviders,
+      availableProviders,
       effectiveModelId,
       onSelectProviderAndModel,
       thinkingOptions,
@@ -1894,6 +1931,7 @@ export function DraftAgentControls({
   return (
     <ComposerAgentProvider value={composerAgent}>
       <ComposerModelProvider value={composerModel}>
+        <PluginComposerModelAvailability serverId={modelSelectorServerId} />
         <AgentControlCommandCenterRegistration
           sourceId={`draft:${serverId}:${draftId}`}
           enabled={!disabled}
@@ -1904,7 +1942,7 @@ export function DraftAgentControls({
             {profileEditor.element}
             <ControlledAgentControls
               provider={selectedProvider ?? ""}
-              modelSelectorProviders={modelSelectorProviders}
+              modelSelectorProviders={availableProviders}
               modelOptions={modelOptions}
               selectedModelId={selectedModel}
               onSelectModel={onSelectModel}

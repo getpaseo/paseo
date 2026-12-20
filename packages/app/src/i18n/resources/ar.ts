@@ -2067,6 +2067,7 @@ export const ar: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "اختر نموذجًا متاحًا للإعدادات الحالية.",
     title: "حدد المزود",
     selectModel: "حدد النموذج",
     selectedModel: "اختر الموديل ({{model}})",

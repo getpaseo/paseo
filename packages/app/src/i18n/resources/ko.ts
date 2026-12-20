@@ -2061,6 +2061,7 @@ export const ko: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "현재 설정에서 사용할 수 있는 모델을 선택하세요.",
     title: "프로바이더 선택",
     selectModel: "모델 선택",
     selectedModel: "모델 선택 ({{model}})",

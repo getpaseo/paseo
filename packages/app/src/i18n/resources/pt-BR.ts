@@ -2070,6 +2070,7 @@ export const ptBR: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "Escolha um modelo disponível para a configuração atual.",
     title: "Selecionar provedor",
     selectModel: "Selecionar modelo",
     selectedModel: "Selecionar modelo ({{model}})",

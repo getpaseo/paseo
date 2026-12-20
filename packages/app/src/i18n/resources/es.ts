@@ -2086,6 +2086,7 @@ export const es: TranslationResources = {
     },
   },
   modelSelector: {
+    selectedModelUnavailable: "Elige un modelo disponible para la configuración actual.",
     title: "Seleccionar proveedor",
     selectModel: "Seleccionar modelo",
     selectedModel: "Seleccionar modelo ({{model}})",
