@@ -370,8 +370,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const adaApi = createPaseoApi(adaClient);
 
     // Before upgrade, workspace.write is denied
-    const missingAgentId = "00000000-0000-4000-8000-000000000000";
-    await expect(adaClient.archiveAgent(missingAgentId)).rejects.toMatchObject({
+    await expect(adaClient.createNetworkTunnelTicket()).rejects.toMatchObject({
       code: "access_denied",
     });
 
@@ -386,19 +385,21 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(upgraded.id).toBe(ada.id);
     expect(upgraded.label).toBe("Ada Lovelace");
 
-    const archiveOutcome = async () => {
-      try {
-        await adaClient.archiveAgent(missingAgentId);
-        return "archived";
-      } catch (err) {
-        return err instanceof DaemonRpcError ? `${err.code}:${err.message}` : "other";
-      }
-    };
     await expect
-      .poll(archiveOutcome, { timeout: 10_000 })
-      .toMatch(
-        /^handler_error:Request failed: Unknown agent '00000000-0000-4000-8000-000000000000'/,
-      );
+      .poll(
+        async () => {
+          try {
+            return (await adaClient.createNetworkTunnelTicket()).ticket;
+          } catch (err) {
+            if (err instanceof DaemonRpcError && err.code === "access_denied") {
+              return null;
+            }
+            throw err;
+          }
+        },
+        { timeout: 10_000 },
+      )
+      .toEqual(expect.any(String));
 
     // Create a delegated manager who CANNOT evict owner sessions, but CAN evict Ada
     const manager = await ownerApi.access.accounts.upsertExternal({

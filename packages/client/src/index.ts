@@ -72,6 +72,7 @@ import type {
 import {
   DaemonClient,
   type AccessAccountsSnapshot,
+  type AccessSessionEvictTarget,
   type CreateAgentRequestOptions,
 } from "./daemon-client.js";
 export {
@@ -85,6 +86,7 @@ export {
   serializeDeviceKeypairJson,
   signDeviceAuthChallenge,
   type AccessAccountsSnapshot,
+  type AccessSessionEvictTarget,
   type DeviceKeypair,
   type DeviceKeyStore,
 } from "./daemon-client.js";
@@ -795,7 +797,7 @@ export interface PaseoAccessActions {
   };
   sessions: {
     list(options?: { includeInternal?: boolean }): Promise<DaemonSessionSummary[]>;
-    evict(target: { sessionId: string } | { accountId: string }): Promise<{ evicted: number }>;
+    evict(target: AccessSessionEvictTarget): Promise<{ evicted: number }>;
   };
 }
 

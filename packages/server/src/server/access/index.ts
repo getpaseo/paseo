@@ -756,13 +756,7 @@ export class AccessService {
     const account = this.managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
-    this.emit({
-      kind: "account_updated",
-      accountId: targetAccountId,
-      labelChanged: result.labelChanged,
-      permissionsChanged: result.permissionsChanged,
-    });
-    this.emit({ kind: "accounts_changed" });
+    this.emitAccountUpdated(targetAccountId, result);
     return { account, permissionsChanged: result.permissionsChanged };
   }
 
@@ -772,23 +766,30 @@ export class AccessService {
   ): { account: AccessAccountEntry; created: boolean; permissionsChanged: boolean } {
     this.requireManagePermission(caller);
     this.enforcePermissionCeiling(caller.permissions, input.permissions);
-    const result = this.store.upsertExternalAccount(input, (accountId) => {
-      this.requireOwnerToTouchOwner(caller, accountId);
-    });
-    if (!result.created) {
-      this.emit({
-        kind: "account_updated",
-        accountId: result.account.id,
-        labelChanged: result.labelChanged,
-        permissionsChanged: result.permissionsChanged,
-      });
+    const result = this.store.upsertExternalAccount(input);
+    if (result.created) {
+      this.emit({ kind: "accounts_changed" });
+    } else {
+      this.emitAccountUpdated(result.account.id, result);
     }
-    this.emit({ kind: "accounts_changed" });
     return {
       account: result.account,
       created: result.created,
       permissionsChanged: result.permissionsChanged,
     };
+  }
+
+  private emitAccountUpdated(
+    accountId: string,
+    changes: { labelChanged: boolean; permissionsChanged: boolean },
+  ): void {
+    this.emit({
+      kind: "account_updated",
+      accountId,
+      labelChanged: changes.labelChanged,
+      permissionsChanged: changes.permissionsChanged,
+    });
+    this.emit({ kind: "accounts_changed" });
   }
 
   parseSessionEvictTarget(raw: {

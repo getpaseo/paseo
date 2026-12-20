@@ -577,8 +577,29 @@ export function createServerPaseoApi(input: {
         return () => observeBound((client) => client.observeHosts());
       }
       if (key === "observeAccessAccounts") {
-        return (listener?: Parameters<DaemonClient["observeAccessAccounts"]>[0]) =>
-          observeBound((client) => client.observeAccessAccounts(listener));
+        return (listener?: Parameters<DaemonClient["observeAccessAccounts"]>[0]) => {
+          const subscription = observeBound((client) => client.observeAccessAccounts());
+          if (listener) {
+            subscription.subscribe({
+              snapshot: (snap) =>
+                listener({
+                  accounts: snap.accounts,
+                  ...(snap.invitations !== undefined ? { invitations: snap.invitations } : {}),
+                }),
+              update: (message) => {
+                if (message.type === "access.accounts.changed") {
+                  listener({
+                    accounts: message.payload.accounts,
+                    ...(message.payload.invitations !== undefined
+                      ? { invitations: message.payload.invitations }
+                      : {}),
+                  });
+                }
+              },
+            });
+          }
+          return subscription;
+        };
       }
       if (key === "observeAgentBackgroundWork") {
         return (options?: Parameters<DaemonClient["observeAgentBackgroundWork"]>[0]) =>

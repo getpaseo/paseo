@@ -707,10 +707,7 @@ export class AccessStore {
     });
   }
 
-  upsertExternalAccount(
-    input: AccessAccountUpsertExternalInput,
-    authorizeExistingAccount?: (accountId: string) => void,
-  ): {
+  upsertExternalAccount(input: AccessAccountUpsertExternalInput): {
     account: AccessAccountEntry;
     created: boolean;
     reactivated: boolean;
@@ -742,7 +739,6 @@ export class AccessStore {
             "Built-in owner account cannot be linked as an external account",
           );
         }
-        authorizeExistingAccount?.(existing.id);
         const wasRevoked = existing.revoked_at !== null;
         if (wasRevoked && input.allowReactivate !== true) {
           throw new AccessError("account_revoked", "Account is revoked");
@@ -762,25 +758,16 @@ export class AccessStore {
         };
       }
 
-      const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
-      const serviceFlag = input.service === true ? 1 : 0;
       const metadata = applyRecordPatch<JsonValue>({}, input.metadata ?? {});
-      sql.run(
-        "INSERT INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, external_provider, external_subject, created_at, revoked_at) " +
-          "VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL)",
-        newAccountId,
-        serviceFlag,
+      const inserted = this.insertAccountInTx(sql, {
+        service: input.service === true,
         label,
-        JSON.stringify(permissions),
-        JSON.stringify(metadata),
-        provider,
-        subject,
+        permissions,
+        metadata,
+        externalProvider: provider,
+        externalSubject: subject,
         nowIso,
-      );
-      const inserted = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
-      if (!inserted) {
-        throw new Error("Failed to read inserted external account");
-      }
+      });
       return {
         account: toManagerEntry(inserted, { permissions, metadata, credentials: [] }),
         created: true,
@@ -789,6 +776,38 @@ export class AccessStore {
         permissionsChanged: false,
       };
     });
+  }
+
+  private insertAccountInTx(
+    sql: WriteSql,
+    input: {
+      service: boolean;
+      label: string;
+      permissions: readonly DaemonPermission[];
+      metadata: Record<string, JsonValue>;
+      externalProvider?: string;
+      externalSubject?: string;
+      nowIso: string;
+    },
+  ): AccountRow {
+    const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
+    sql.run(
+      "INSERT INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, external_provider, external_subject, created_at, revoked_at) " +
+        "VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL)",
+      newAccountId,
+      input.service ? 1 : 0,
+      input.label,
+      JSON.stringify(input.permissions),
+      JSON.stringify(input.metadata),
+      input.externalProvider ?? null,
+      input.externalSubject ?? null,
+      input.nowIso,
+    );
+    const inserted = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
+    if (!inserted) {
+      throw new Error("Failed to read inserted account");
+    }
+    return inserted;
   }
 
   resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
@@ -900,24 +919,19 @@ export class AccessStore {
           }
           requireIssuerMayGrant(issuer, resolveAccountPermissions(accountRow));
         } else {
-          const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
           const label = invitation.target_label?.trim() || "Collaborator";
           const permissions = parsePermissionsJson(invitation.target_permissions_json);
           if (permissions.length === 0) {
             throw new InviteRollbackError("invalid_invite", "Invitation has no valid permissions");
           }
           requireIssuerMayGrant(issuer, permissions);
-          sql.run(
-            "INSERT INTO accounts (id, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, NULL, ?, ?, NULL)",
-            newAccountId,
+          accountRow = this.insertAccountInTx(sql, {
+            service: false,
             label,
-            JSON.stringify(permissions),
+            permissions,
+            metadata: {},
             nowIso,
-          );
-          accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
-          if (!accountRow) {
-            throw new Error("Failed to read created account");
-          }
+          });
         }
 
         const credential = this.upsertDeviceCredentialInTx(sql, {

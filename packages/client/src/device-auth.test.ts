@@ -910,6 +910,16 @@ describe("DaemonClient device authentication and access SDK", () => {
     });
     await expect.poll(() => observedCounts, { timeout: 10_000 }).toEqual([1, 2]);
     unobserve();
+    const sentSessionMessages = () =>
+      fake.sent
+        .filter((frame) => frame.type === "session")
+        .map((frame) => frame.message as Record<string, unknown>);
+    await expect.poll(sentSessionMessages, { timeout: 10_000 }).toContainEqual(
+      expect.objectContaining({
+        type: "subscription.release.request",
+        subscriptionId: "sub_acc_1",
+      }),
+    );
 
     const upserted = await paseo.access.accounts.upsertExternal({
       provider: "okta",
@@ -941,10 +951,8 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(await paseo.access.sessions.evict({ sessionId: "sess_1" })).toEqual({ evicted: 1 });
     expect(await paseo.access.accounts.revoke("acc_ext")).toEqual({ revoked: true });
 
-    const sentSessionMessages = fake.sent
-      .filter((frame) => frame.type === "session")
-      .map((frame) => frame.message as Record<string, unknown>);
-    expect(sentSessionMessages).toContainEqual(
+    const messages = sentSessionMessages();
+    expect(messages).toContainEqual(
       expect.objectContaining({
         type: "access.account.upsert_external.request",
         provider: "okta",
@@ -954,10 +962,10 @@ describe("DaemonClient device authentication and access SDK", () => {
         metadata: { role: "eng" },
       }),
     );
-    expect(sentSessionMessages).toContainEqual(
+    expect(messages).toContainEqual(
       expect.objectContaining({ type: "access.session.evict.request", accountId: "acc_ext" }),
     );
-    expect(sentSessionMessages).toContainEqual(
+    expect(messages).toContainEqual(
       expect.objectContaining({ type: "access.session.evict.request", sessionId: "sess_1" }),
     );
     await paseo.dispose();

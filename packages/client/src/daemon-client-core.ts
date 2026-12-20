@@ -793,6 +793,7 @@ export type AccessAccountAvatarGetResult = AccessAccountAvatarGetResponse["paylo
 export type AccessInvitationCreateResult = AccessInvitationCreateResponse["payload"];
 export type AccessInvitationListResult = AccessInvitationListResponse["payload"];
 export type AccessInvitationRevokeResult = AccessInvitationRevokeResponse["payload"];
+export type AccessSessionEvictTarget = { sessionId: string } | { accountId: string };
 export type AccessSessionEvictResult = AccessSessionEvictResponse["payload"];
 
 export interface DaemonClientTrace {
@@ -7643,7 +7644,7 @@ export class DaemonClientCore {
   }
 
   async evictAccessSessions(
-    target: { sessionId: string } | { accountId: string },
+    target: AccessSessionEvictTarget,
     requestId?: string,
   ): Promise<AccessSessionEvictResult> {
     this.requireDaemonAccounts();
