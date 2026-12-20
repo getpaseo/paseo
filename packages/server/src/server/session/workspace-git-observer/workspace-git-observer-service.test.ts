@@ -49,12 +49,22 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setImmediate(done));
 }
 
+interface ObservedSnapshotCallback {
+  cwd: string;
+  branch: string | null;
+}
+
 function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   const listeners = new Map<string, WorkspaceGitListener>();
+  const forgeListeners = new Map<string, WorkspaceGitListener>();
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
+  const forgeRegisterCalls: string[] = [];
+  const forgeUnsubscribeCalls: string[] = [];
+  const lifecycleEvents: string[] = [];
+  const snapshotCallbacks: ObservedSnapshotCallback[] = [];
   const emitCwdCalls: string[] = [];
-  const statusCalls: Array<{ cwd: string; branch: string | null }> = [];
+  const statusCalls: ObservedSnapshotCallback[] = [];
   const branchChanges: Array<[string, string | null, string | null]> = [];
   const warnCalls: unknown[][] = [];
   const configWatchCalls: string[] = [];
@@ -74,14 +84,28 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
     },
   };
 
-  const workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace"> = {
+  const workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace" | "observeForge"> = {
     registerWorkspace({ cwd }, listener) {
       registerCalls.push(cwd);
+      lifecycleEvents.push(`register:${cwd}`);
       listeners.set(cwd, listener);
       return {
         unsubscribe() {
           unsubscribeCalls.push(cwd);
+          lifecycleEvents.push(`unregister:${cwd}`);
           listeners.delete(cwd);
+        },
+      };
+    },
+    observeForge({ cwd }, listener) {
+      forgeRegisterCalls.push(cwd);
+      lifecycleEvents.push(`forge-register:${cwd}`);
+      forgeListeners.set(cwd, listener);
+      return {
+        unsubscribe() {
+          forgeUnsubscribeCalls.push(cwd);
+          lifecycleEvents.push(`forge-unregister:${cwd}`);
+          forgeListeners.delete(cwd);
         },
       };
     },
@@ -99,6 +123,9 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
     emitStatusUpdate: (cwd, snapshot) => {
       statusCalls.push({ cwd, branch: snapshot.git.currentBranch ?? null });
     },
+    onSnapshot: (cwd, snapshot) => {
+      snapshotCallbacks.push({ cwd, branch: snapshot.git.currentBranch ?? null });
+    },
     onBranchChanged: (workspaceId, oldBranch, newBranch) => {
       branchChanges.push([workspaceId, oldBranch, newBranch]);
     },
@@ -109,6 +136,14 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
     const listener = listeners.get(cwd);
     if (!listener) {
       throw new Error(`no listener registered for ${cwd}`);
+    }
+    listener(makeSnapshot(cwd, branch));
+  }
+
+  function emitForgeSnapshot(cwd: string, branch: string | null): void {
+    const listener = forgeListeners.get(cwd);
+    if (!listener) {
+      throw new Error(`no forge listener registered for ${cwd}`);
     }
     listener(makeSnapshot(cwd, branch));
   }
@@ -124,11 +159,16 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   return {
     service,
     emitSnapshot,
+    emitForgeSnapshot,
     changeConfig,
     configWatchCalls,
     configUnwatchCalls,
     registerCalls,
     unsubscribeCalls,
+    forgeRegisterCalls,
+    forgeUnsubscribeCalls,
+    lifecycleEvents,
+    snapshotCallbacks,
     emitCwdCalls,
     statusCalls,
     branchChanges,
@@ -225,6 +265,7 @@ describe("syncObservers", () => {
       watchedDirectoryCount: 2,
       workspaceRecordCount: 3,
       subscriptionCount: 2,
+      forgeObservationCount: 0,
     });
 
     h.service.removeForWorkspaceId("ws1");
@@ -232,6 +273,7 @@ describe("syncObservers", () => {
       watchedDirectoryCount: 2,
       workspaceRecordCount: 2,
       subscriptionCount: 2,
+      forgeObservationCount: 0,
     });
 
     h.service.dispose();
@@ -239,6 +281,7 @@ describe("syncObservers", () => {
       watchedDirectoryCount: 0,
       workspaceRecordCount: 0,
       subscriptionCount: 0,
+      forgeObservationCount: 0,
     });
   });
 
@@ -455,5 +498,63 @@ describe("paseo.json observation", () => {
     expect(() => h.changeConfig(WS1)).not.toThrow();
     await flushMicrotasks();
     expect(h.warnCalls).toHaveLength(1);
+  });
+});
+
+describe("Forge-only observation (Mode 2)", () => {
+  test("observes Forge-only workspaces with zero registerWorkspace or paseo.json watches and emits updates", async () => {
+    const h = buildHarness();
+    const ws1 = makeDescriptor({ id: "ws1", workspaceDirectory: WS1 });
+
+    h.service.reconcileObservers([], { forgePoll: [ws1] });
+
+    expect(h.registerCalls).toEqual([]);
+    expect(h.configWatchCalls).toEqual([]);
+    expect(h.forgeRegisterCalls).toEqual([WS1]);
+    expect(h.service.isObservingCwd(WS1)).toBe(false);
+    expect(h.service.isObservingGitCwd(WS1)).toBe(false);
+    expect(h.service.isObservingForgeCwd(WS1)).toBe(true);
+    expect(h.service.getMetrics()).toEqual({
+      watchedDirectoryCount: 0,
+      workspaceRecordCount: 0,
+      subscriptionCount: 0,
+      forgeObservationCount: 1,
+    });
+
+    h.emitForgeSnapshot(WS1, "feat/pr");
+    await flushMicrotasks();
+
+    expect(h.snapshotCallbacks).toEqual([{ cwd: WS1, branch: "feat/pr" }]);
+    expect(h.emitCwdCalls).toEqual([WS1]);
+    expect(h.statusCalls).toEqual([{ cwd: WS1, branch: "feat/pr" }]);
+
+    h.service.reconcileObservers([], { forgePoll: [] });
+    expect(h.forgeUnsubscribeCalls).toEqual([WS1]);
+    expect(h.service.isObservingForgeCwd(WS1)).toBe(false);
+    expect(h.service.getMetrics().forgeObservationCount).toBe(0);
+  });
+
+  test("overlaps registerWorkspace and observeForge during downgrade and upgrade so Forge polling stays uninterrupted", () => {
+    const h = buildHarness();
+    const ws1 = makeDescriptor({ id: "ws1", workspaceDirectory: WS1 });
+
+    // Mode 1 full watch
+    h.service.reconcileObservers([ws1], { forgePoll: [] });
+    // Downgrade Mode 1 -> Mode 2: must attach observeForge BEFORE releasing registerWorkspace
+    h.service.reconcileObservers([], { forgePoll: [ws1] });
+    // Upgrade Mode 2 -> Mode 1: must attach registerWorkspace BEFORE releasing observeForge
+    h.service.reconcileObservers([ws1], { forgePoll: [] });
+
+    expect(h.lifecycleEvents).toEqual([
+      `register:${WS1}`,
+      `forge-register:${WS1}`,
+      `unregister:${WS1}`,
+      `register:${WS1}`,
+      `forge-unregister:${WS1}`,
+    ]);
+
+    h.service.dispose();
+    expect(h.unsubscribeCalls).toEqual([WS1, WS1]);
+    expect(h.forgeUnsubscribeCalls).toEqual([WS1]);
   });
 });

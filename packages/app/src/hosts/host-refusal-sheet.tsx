@@ -18,11 +18,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
   getHostRefusalActionLabel,
-  isPasswordRefusal,
   resolveHostRefusal,
   type HostRefusalAction,
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
+import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
 import {
   clearHostRefusalFailed,
   clearManualHostRefusalOpen,
@@ -103,6 +103,7 @@ export function HostRefusalSheetHost() {
       serverId={target.serverId}
       rejection={target.rejection}
       episode={target.episode}
+      preferPassword={target.preferPassword}
       actionErrorMessage={target.actionErrorMessage}
     />
   );
@@ -151,6 +152,7 @@ interface HostRefusalSheetProps {
   serverId: string;
   rejection: DaemonHelloRejection | null;
   episode: number;
+  preferPassword: boolean;
   actionErrorMessage: string | null;
 }
 
@@ -158,6 +160,7 @@ function HostRefusalSheet({
   serverId,
   rejection,
   episode,
+  preferPassword,
   actionErrorMessage,
 }: HostRefusalSheetProps) {
   const { t } = useTranslation();
@@ -185,6 +188,12 @@ function HostRefusalSheet({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resetCount, bumpResetCount] = useReducer((count: number) => count + 1, 0);
 
+  // The sheet's own "Enter password" action and `preferPassword` (the same action tapped on an
+  // alert) both switch an invite refusal to the password form. The choice belongs to one refusal
+  // episode, so a later refusal starts on its own first step.
+  const [passwordChosenEpisode, setPasswordChosenEpisode] = useState<number | null>(null);
+  const passwordRequested = passwordChosenEpisode === episode || preferPassword;
+
   const presentation = useMemo(
     () =>
       effectiveRejection
@@ -194,12 +203,13 @@ function HostRefusalSheet({
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
+            passwordRequested,
           })
         : null,
-    [effectiveRejection, hostName, t],
+    [effectiveRejection, hostName, passwordRequested, t],
   );
-
-  const showPasswordForm = effectiveRejection !== null && isPasswordRefusal(effectiveRejection);
+  // The resolver decides which step this refusal is on, so the form and its copy cannot disagree.
+  const showPasswordForm = presentation?.primaryAction.kind === "enter_password";
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -244,7 +254,7 @@ function HostRefusalSheet({
       if (result.status === "rejected") {
         clearHostRefusalFailed(serverId);
         if (useHostRefusalSheetStore.getState().manualOpen?.serverId === serverId) {
-          openHostRefusalSheet(serverId);
+          openHostRefusalSheet(serverId, { preferPassword: true });
         }
         if (result.rejection.reason === "incorrect_password") {
           setPassword("");
@@ -312,10 +322,16 @@ function HostRefusalSheet({
     void executeNonPasswordAction(presentation.primaryAction);
   }, [executeNonPasswordAction, presentation]);
 
-  const handleSecondaryPress = useCallback(() => {
-    if (!presentation?.secondaryAction) return;
-    void executeNonPasswordAction(presentation.secondaryAction);
-  }, [executeNonPasswordAction, presentation]);
+  const handleFollowUpPress = useCallback(
+    (action: HostRefusalAction) => {
+      if (action.kind === "enter_password") {
+        setPasswordChosenEpisode(episode);
+        return;
+      }
+      void executeNonPasswordAction(action);
+    },
+    [episode, executeNonPasswordAction],
+  );
 
   const primaryButtonLabel = useMemo(() => {
     if (isSubmitting) return t("hostRefusal.passwordSheet.connecting");
@@ -418,17 +434,15 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {!showPasswordForm && presentation.secondaryAction ? (
-          <Button
-            variant="outline"
+        {showPasswordForm ? null : (
+          <HostRefusalFollowUps
+            presentation={presentation}
             size={controlSize}
-            onPress={handleSecondaryPress}
             disabled={isSubmitting}
-            testID="host-refusal-sheet-secondary-action"
-          >
-            {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-          </Button>
-        ) : null}
+            onAction={handleFollowUpPress}
+            testIDPrefix="host-refusal-sheet"
+          />
+        )}
       </View>
     </AdaptiveModalSheet>
   );

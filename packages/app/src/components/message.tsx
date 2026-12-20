@@ -1,6 +1,6 @@
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
-import { MessagePreview, MessageSender } from "@/components/user-message";
+import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
+import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -25,7 +26,12 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
-import type { TaskActivity, TodoEntry, UserMessageImageAttachment } from "@/types/stream";
+import type {
+  ResolvedAuthor,
+  TaskActivity,
+  TodoEntry,
+  UserMessageImageAttachment,
+} from "@/types/stream";
 import { setAssistantMessageHeight } from "@/utils/assistant-message-height-estimate";
 import { isRenderProfileEnabled } from "@/utils/render-profiler";
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
@@ -96,6 +102,11 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  /**
+   * Names the human who wrote the prompt above its bubble; null when the thread is solo. Pass the
+   * same object for the same author, so a row that did not change stays memoized.
+   */
+  author?: ResolvedAuthor | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -284,6 +295,7 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[4],
     minWidth: 0,
+    maxWidth: "100%",
     flexShrink: 1,
   },
   // Measures the room a bubble's attachment line may take, which the bubble itself cannot say
@@ -345,8 +357,7 @@ interface UserMessageAttachmentsProps {
   hasText: boolean;
   client?: DaemonClient | null;
   serverId?: string;
-  /** The room the line has inside the bubble; null until the message has been laid out. */
-  availableWidth: number | null;
+  room: MeasuredWidthReader;
 }
 
 /** What a user message carries: one line of chips, or a summary when they would not fit. */
@@ -356,7 +367,7 @@ function UserMessageAttachments({
   hasText,
   client,
   serverId,
-  availableWidth,
+  room,
 }: UserMessageAttachmentsProps) {
   const style = useAttachmentPreviewStyle(hasText);
   if (images.length === 0 && attachments.length === 0) {
@@ -369,7 +380,7 @@ function UserMessageAttachments({
         attachments={attachments}
         client={client}
         serverId={serverId}
-        availableWidth={availableWidth}
+        room={room}
       />
     </View>
   );
@@ -388,6 +399,7 @@ function useAttachmentPreviewStyle(hasText: boolean) {
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  author = null,
   serverId,
   agentId,
   messageId,
@@ -408,16 +420,25 @@ export const UserMessage = memo(function UserMessage({
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
   const hasAttachments = images.length > 0 || attachments.length > 0;
-  const [attachmentLineWidth, setAttachmentLineWidth] = useState<number | null>(null);
-  const handleColumnLayout = useCallback((event: LayoutChangeEvent) => {
-    setAttachmentLineWidth(event.nativeEvent.layout.width);
-  }, []);
-  const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
+  const attachmentRoom = useMeasuredWidth();
+  const handleColumnLayout = useCallback(
+    (event: LayoutChangeEvent) => attachmentRoom.set(event.nativeEvent.layout.width),
+    [attachmentRoom],
+  );
+  const hasContent = hasText || hasAttachments;
+  const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
+  const rewindMutation = useRewindAgentMutation({
+    serverId,
+    agentId,
+    client,
+    messageId,
+    images,
+    attachments,
+  });
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -458,6 +479,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+        <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments
@@ -466,7 +488,7 @@ export const UserMessage = memo(function UserMessage({
               hasText={hasText}
               client={client}
               serverId={serverId}
-              availableWidth={attachmentLineWidth}
+              room={attachmentRoom}
             />
             {hasText ? (
               <AppearanceText
@@ -479,30 +501,30 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
           </MessagePreview>
         </View>
-        {hasText ? (
-          <View
-            style={trailingRowStyle}
-            pointerEvents={showTrailingRow ? "auto" : "none"}
-            testID="user-message-trailing-row"
-          >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
-            </Text>
-            {capabilities && isRewindableMessage(messageId, message) ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
-            ) : null}
+        <View
+          style={trailingRowStyle}
+          pointerEvents={showTrailingRow ? "auto" : "none"}
+          testID="user-message-trailing-row"
+        >
+          <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
+            {formattedTimestamp}
+          </Text>
+          {capabilities && isRewindableMessage(messageId, hasContent) ? (
+            <RewindMenu
+              capabilities={capabilities}
+              isPending={rewindMutation.isPending}
+              rewoundText={message}
+              onRewind={handleRewind}
+            />
+          ) : null}
+          {hasText ? (
             <TurnCopyButton
               getContent={getMessageContent}
               containerStyle={userMessageStylesheet.copyButton}
               accessibilityLabel={t("message.actions.copyMessage")}
             />
-          </View>
-        ) : null}
+          ) : null}
+        </View>
       </View>
       {hasAttachments ? (
         <View
@@ -2096,6 +2118,7 @@ export const ToolCall = memo(function ToolCall({
     if (!shouldRenderInline) return null;
     return (
       <ToolCallDetailsContent
+        borderless
         toolName={toolName}
         mcp={mcp}
         detail={presentation.detail}

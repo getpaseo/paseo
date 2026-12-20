@@ -12,6 +12,7 @@ const entries = {
   "./server": "server",
   "./server/provider": "server",
   "./server/usage": "server",
+  "./server/authentication": "server",
   "./server/acp": "server",
   "./internal/lifecycle": "server",
   "./internal/process-backend": "server",
@@ -60,7 +61,11 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (runtime !== "server" && serverModule.test(module)) violations.push(label);
         pending.push(local);
       } else if (runtime === "shared") {
-        if (specifier !== "zod" && specifier !== "@getpaseo/protocol/agent-types")
+        if (
+          specifier !== "zod" &&
+          specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/daemon-permissions"
+        )
           violations.push(label);
       } else if (runtime === "server") {
         if (uiDependency.test(specifier) || /^@getpaseo\/plugin\/client(\/|$)/.test(specifier))
@@ -105,14 +110,90 @@ function typeErrors(code: string): string[] {
     .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
 }
 describe("plugin SDK import boundaries", () => {
-  it("publishes process capabilities without their Windows implementation helpers", () => {
+  it("publishes server capabilities without their Windows implementation helpers", () => {
     expect(Object.keys(server).sort()).toEqual([
+      "AuthenticationError",
       "defineAgentTool",
       "execCommand",
       "spawnProcess",
       "terminateProcess",
     ]);
   });
+
+  it("does not export DEFAULT_PLUGIN_RPC_PERMISSIONS from the public root", async () => {
+    const root = await import("./index.js");
+    expect("DEFAULT_PLUGIN_RPC_PERMISSIONS" in root).toBe(false);
+  });
+
+  it("typechecks caller-scoped ctx.paseo, server.paseo, permissions, and access audit hooks", () => {
+    expect(
+      typeErrors(`
+      import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+      import type {
+        PluginAccount,
+        PluginCallOrigin,
+        PluginServerContext,
+      } from "@getpaseo/plugin/server";
+      import { z } from "zod";
+      const ping = defineRpc({
+        name: "ping",
+        permissions: ["workspace.write"],
+        input: z.object({}),
+        output: z.object({ accountId: z.string(), service: z.boolean() }),
+      });
+      const events = defineSubscription({
+        name: "events",
+        permissions: "workspace.read",
+        input: z.object({}),
+        event: z.object({ sessionId: z.string().optional() }),
+      });
+      export default function contribute(server: PluginServerContext) {
+        void server.paseo.access.accounts.list();
+        server.handle(ping, (_input, ctx) => {
+          const account: PluginAccount = ctx.account;
+          const origin: PluginCallOrigin = ctx.origin;
+          void origin;
+          void ctx.paseo.agents.list();
+          return { accountId: account.id, service: account.service };
+        });
+        server.handle(events, (_input, ctx) => {
+          void ctx.push({ sessionId: ctx.origin.sessionId });
+        });
+        server.addHook("access.admit.after", async (event, ctx) => {
+          if (event.outcome === "rejected") {
+            const method: string = event.authMethod;
+            void method;
+          }
+          void ctx.account.id;
+          void ctx.origin.transport;
+        });
+        server.addHook("access.session.close.after", async (event) => {
+          void event.sessionId;
+          void event.reason;
+        });
+        server.addHook("access.account.change.after", async (event) => {
+          void event.action;
+        });
+        server.addHook("access.invitation.change.after", async (event) => {
+          void event.action;
+          void event.invitationId;
+          void event.targetAccountId;
+        });
+        server.addHook("access.policy.change.after", async (event) => {
+          void event.previousMode;
+          void event.mode;
+          void event.relayRequiresAuth;
+        });
+        server.addHook("access.denied.after", async (event) => {
+          void event.operation;
+          void event.requirement;
+          void event.reason;
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
 
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(
@@ -1955,6 +2036,265 @@ describe("usage source SDK boundary", () => {
           input: z.object({}),
           discover: async () => [],
           fetch: async () => ({ status: "available", windows: [] }),
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("sidebar footer icon SDK boundary", () => {
+  it("requires addSidebarFooterIcon and types SidebarFooterIcon with PluginIcon, label, and badge tone", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginIconProps,
+        PluginSidebarItemProps,
+      } from "@getpaseo/plugin/client";
+      import {
+        SidebarFooterIcon,
+        type SidebarFooterIconBadge,
+        type SidebarFooterIconBadgeTone,
+        type SidebarFooterIconProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function CustomGlyph({ size, color }: PluginIconProps) {
+        void [size, color];
+        return null;
+      }
+
+      function InboxIcon({ currentScreen, openScreen }: PluginSidebarItemProps) {
+        const tone: SidebarFooterIconBadgeTone = "warning";
+        const badge: SidebarFooterIconBadge = { text: "3", tone };
+        const fullProps: SidebarFooterIconProps = {
+          icon: "Inbox",
+          label: "Review queue",
+          active: currentScreen?.screenId === "inbox",
+          badge,
+          onPress: () => openScreen({ screenId: "inbox" }),
+        };
+        return <SidebarFooterIcon {...fullProps} />;
+      }
+
+      function SvgAlertIcon({ openPopover }: PluginSidebarItemProps) {
+        return (
+          <SidebarFooterIcon
+            icon={{ svg: '<svg viewBox="0 0 24 24"></svg>' }}
+            badge={{ text: "!", tone: "danger", accessibilityLabel: "1 error" }}
+            onPress={() => openPopover(() => null)}
+          />
+        );
+      }
+
+      function CustomGlyphIcon() {
+        return (
+          <SidebarFooterIcon
+            icon={CustomGlyph}
+            badge={{ text: "2", tone: "default" }}
+            onPress={() => {}}
+          />
+        );
+      }
+
+      function AccentBellIcon() {
+        return (
+          <SidebarFooterIcon
+            icon="Bell"
+            badge={{ text: "1", tone: "accent" }}
+            onPress={() => {}}
+          />
+        );
+      }
+
+      function InvalidFooterIcons() {
+        return (
+          <>
+            {/* @ts-expect-error invalid badge tone */}
+            <SidebarFooterIcon icon="Bell" badge={{ text: "1", tone: "info" }} onPress={() => {}} />
+            {/* @ts-expect-error icon is required */}
+            <SidebarFooterIcon onPress={() => {}} />
+            {/* @ts-expect-error onPress is required */}
+            <SidebarFooterIcon icon="Bell" />
+          </>
+        );
+      }
+      void InvalidFooterIcons;
+
+      export default function contribute(client: PluginClientContext) {
+        // Required on PluginClientContext (must be directly callable without optional chaining).
+        const stopInbox = client.addSidebarFooterIcon({
+          id: "inbox",
+          title: "Inbox",
+          Component: InboxIcon,
+        });
+        const stopSvg = client.addSidebarFooterIcon({
+          id: "svg-alert",
+          title: "Alert",
+          Component: SvgAlertIcon,
+        });
+        const stopCustom = client.addSidebarFooterIcon({
+          id: "custom-glyph",
+          title: "Custom",
+          Component: CustomGlyphIcon,
+        });
+        const stopBell = client.addSidebarFooterIcon({
+          id: "bell",
+          title: "Bell",
+          Component: AccentBellIcon,
+        });
+        return () => {
+          stopBell();
+          stopCustom();
+          stopSvg();
+          stopInbox();
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("authentication SDK boundary (Phase 1B)", () => {
+  it("supports login-only sources, isLocalClient, env_override, copy_command, and credentialBindingKey", () => {
+    expect(
+      typeErrors(`
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type { AuthenticationSource, AuthFlowContext, AuthStatus, AuthAction } from "@getpaseo/plugin/server/authentication";
+
+      export default function contribute(server: PluginServerContext) {
+        const loginOnly: AuthenticationSource = {
+          id: "login-only",
+          label: "Login only",
+          credentialBindingKey: "shared-store:/tmp/store",
+          methods: [{ id: "cli", label: "CLI" }],
+          async status(): Promise<AuthStatus> {
+            return { status: "connected", via: "env_override", envKey: "DEMO_TOKEN" };
+          },
+          async authenticate(_methodId: string, flow: AuthFlowContext) {
+            const local: boolean = flow.isLocalClient;
+            // @ts-expect-error isLocalClient is readonly
+            flow.isLocalClient = false;
+            const actions: AuthAction[] = [
+              { type: "copy_command", command: "demo login", label: "Run login command" },
+            ];
+            flow.publish({ message: local ? "Local" : "Remote", actions });
+            await flow.commit(async () => {});
+          },
+          async disconnect() {},
+        };
+        server.registerAuthenticationSource(loginOnly);
+        // @ts-expect-error credential requires acquire
+        const invalidCredentialOnly: AuthenticationSource<{ key: string }> = {
+          id: "bad-cred-only",
+          label: "Bad",
+          credential: { id: "demo.key", schema: { parseAsync: async (v: unknown) => v } as never },
+          methods: [{ id: "cli", label: "CLI" }],
+          async status() {
+            return { status: "sign_in_required", reason: "missing" };
+          },
+          async authenticate() {},
+          async disconnect() {},
+        };
+        // @ts-expect-error acquire requires credential
+        const invalidAcquireOnly: AuthenticationSource<{ key: string }> = {
+          id: "bad-acquire-only",
+          label: "Bad",
+          async acquire() {
+            return { status: "unavailable" as const, message: "missing" };
+          },
+          methods: [{ id: "cli", label: "CLI" }],
+          async status() {
+            return { status: "sign_in_required", reason: "missing" };
+          },
+          async authenticate() {},
+          async disconnect() {},
+        };
+        void invalidCredentialOnly;
+        void invalidAcquireOnly;
+        server.registerProvider({
+          id: "login-only-provider",
+          label: "Login-only provider",
+          authentication: { sourceId: "login-only" },
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("provider instance SDK boundary", () => {
+  it("lets an author declare settings and resolve an instance", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type {
+        ProviderConfigField,
+        ProviderInstanceContext,
+        ProviderInstanceHooks,
+        ResolvedProviderInstance,
+      } from "@getpaseo/plugin/server/provider";
+
+      const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
+      type Settings = z.infer<typeof settings>;
+
+      const fields: ProviderConfigField[] = [
+        { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
+        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
+        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
+        { type: "toggle", key: "share", label: "Share", default: false },
+        // @ts-expect-error options belong to select fields
+        { type: "text", key: "bad", label: "Bad", options: [] },
+      ];
+
+      const hooks: ProviderInstanceHooks<Settings> = {
+        instanceSettings: { fields, schema: settings },
+        resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
+          const dir: string | undefined = ctx.instanceDir;
+          const key: string | undefined = ctx.secrets.apiKey;
+          // @ts-expect-error a secret may be missing
+          const unchecked: string = ctx.secrets.apiKey;
+          void unchecked;
+          // @ts-expect-error contexts are read-only
+          ctx.id = "other";
+          return {
+            env: { TOOL_HOME: dir ?? "", TOOL_KEY: key ?? "" },
+            unsetEnv: ["TOOL_TOKEN"],
+            args: ["--home", dir ?? ""],
+            credentialBindingKey: dir,
+          };
+        },
+        async prepareInstance() {},
+        async cleanupInstance(_ctx, resolved: ResolvedProviderInstance) {
+          void resolved.env;
+        },
+        signInCommand: (ctx) => (ctx.instanceDir ? ["tool", "login"] : undefined),
+      };
+
+      export default function contribute(server: PluginServerContext) {
+        server.registerProvider({
+          id: "tool",
+          label: "Tool",
+          command: ["tool"],
+          instance: hooks,
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        // @ts-expect-error instances add arguments to the provider's command, so it needs one
+        server.registerProvider({
+          id: "no-command",
+          label: "No command",
+          instance: hooks,
+          async connect() {
+            throw new Error("unused");
+          },
         });
         return () => {};
       }

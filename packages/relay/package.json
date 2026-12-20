@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/relay",
-  "version": "0.21.5",
+  "version": "0.22.1",
   "description": "Paseo relay for bridging daemon and client connections",
   "license": "Apache-2.0",
   "repository": {
@@ -26,6 +26,10 @@
     "./cloudflare": {
       "types": "./dist/cloudflare-adapter.d.ts",
       "default": "./dist/cloudflare-adapter.js"
+    },
+    "./route-auth": {
+      "types": "./dist/route-auth.d.ts",
+      "default": "./dist/route-auth.js"
     }
   },
   "publishConfig": {

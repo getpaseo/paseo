@@ -48,6 +48,11 @@ interface CacheOptions<T> {
   key: string;
   isValue: Validator<T>;
   fetchFresh: () => Promise<T>;
+  /**
+   * Optional hard freshness ceiling. Entries older than this revalidate
+   * synchronously before returning (falling back to cached on fetch error).
+   */
+  maxStaleMs?: number;
 }
 
 function refreshInBackground<T>({ context, key, fetchFresh }: CacheOptions<T>): void {
@@ -70,13 +75,29 @@ export async function getNonBlockingColdCache<T>(options: CacheOptions<T>): Prom
 }
 
 export async function getBlockingColdCache<T>(options: CacheOptions<T>): Promise<T> {
-  const { context, key, isValue, fetchFresh } = options;
+  const { context, key, isValue, fetchFresh, maxStaleMs } = options;
   const cached = await readCachedValue(context.cache, key, isValue);
   if (cached) {
-    if (Date.now() - cached.fetchedAt > GITHUB_CACHE_TTL_MS) {
-      refreshInBackground(options);
+    const ageMs = Date.now() - cached.fetchedAt;
+    const isExpired = maxStaleMs !== undefined && ageMs > maxStaleMs;
+    if (!isExpired) {
+      if (ageMs > GITHUB_CACHE_TTL_MS) {
+        refreshInBackground(options);
+      }
+      return cached.value;
     }
-    return cached.value;
+    try {
+      const fresh = await fetchFresh();
+      try {
+        await writeCachedValue(context.cache, key, fresh);
+      } catch (error) {
+        console.warn(`Cache write failed for ${key}; serving fresh value`, error);
+      }
+      return fresh;
+    } catch (error) {
+      console.warn(`Cache revalidation failed for ${key}; serving stale value`, error);
+      return cached.value;
+    }
   }
 
   const fresh = await fetchFresh();

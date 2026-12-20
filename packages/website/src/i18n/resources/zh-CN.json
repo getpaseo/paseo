@@ -65,6 +65,8 @@
   },
   "docs": {
     "headingAnchor": "链接到此部分",
+    "linkCopied": "已复制链接",
+    "copyLinkFailed": "无法复制链接，请从地址栏复制。",
     "onThisPage": "本页内容",
     "copyMarkdown": "复制为 Markdown",
     "copied": "已复制",
@@ -83,34 +85,26 @@
     "productMenu": "产品",
     "products": {
       "core": {
-        "name": "核心",
-        "description": "应用、daemon 和 CLI"
+        "name": "Paseo",
+        "description": "应用、daemon、CLI、SDK 和插件"
       },
       "hub": {
         "name": "Hub",
         "description": "由事件触发的 Agent"
-      },
-      "plugins": {
-        "name": "插件",
-        "description": "扩展应用"
-      },
-      "sdk": {
-        "name": "TypeScript SDK",
-        "description": "用代码驱动 Paseo"
       }
     },
     "categories": {
+      "Features": "功能",
+      "Automate": "自动化",
+      "Extend": "扩展",
+      "Server": "服务器",
+      "References": "参考",
+      "Security & Privacy": "安全与隐私",
+      "Community": "社区",
       "Getting started": "快速上手",
-      "Workspaces": "工作区",
-      "Providers": "Provider",
-      "Orchestration": "编排",
-      "Browser": "浏览器",
-      "Schedules": "定时任务",
-      "Configuration": "配置",
-      "Troubleshooting": "故障排查",
       "Triggers": "触发器",
+      "Configuration": "配置",
       "Operations": "运维",
-      "Guides": "指南",
       "Reference": "参考"
     }
   },
@@ -315,9 +309,26 @@
     },
     "mistral-vibe": {
       "title": "Mistral Vibe 的开源应用",
-      "subtitle": "在你的机器上运行 Mistral 开源的 Vibe 助手，从手机或桌面端操控。",
+      "subtitle": "Mistral 的编程 Agent，Paseo 内置支持。在你的机器上运行 Vibe，从手机或桌面端操控。",
       "metaTitle": "Mistral Vibe 开源移动端与桌面端应用",
-      "metaDescription": "Mistral Vibe 编程助手的开源移动端与桌面端应用。在你的机器上启动会话，随时随地跟踪进度并交付。"
+      "metaDescription": "Mistral Vibe 的开源移动端与桌面端应用。Paseo 内置支持：在自己的机器上运行 Vibe，随时随地回答它的提问、恢复会话。",
+      "docsLink": "Mistral Vibe 设置指南",
+      "details": {
+        "title": "Paseo 内置支持",
+        "description": "Mistral Vibe 默认启用，无需添加插件。在 daemon 主机上安装 Vibe 3.2.5 或更高版本并登录，启动 Agent 时选择它即可。",
+        "signInTitle": "沿用你的登录与模型",
+        "signInDescription": "运行 vibe --setup、设置 MISTRAL_API_KEY，或配置 OpenRouter 等其他模型提供方。",
+        "thinkingTitle": "按模型选择思考级别",
+        "thinkingDescription": "模型及其思考级别来自你的 Vibe 配置。",
+        "questionsTitle": "提问与审批",
+        "questionsDescription": "在手机或桌面端回答 Vibe 的提问，并从 Vibe 提供的审批模式中选择。",
+        "commandsTitle": "斜杠命令与技能",
+        "commandsDescription": "你的 Vibe 命令和技能会出现在斜杠命令菜单中。",
+        "sessionsTitle": "导入与恢复",
+        "sessionsDescription": "将 Vibe 会话导入 Paseo 并继续。",
+        "usageTitle": "套餐用量",
+        "usageDescription": "当 Paseo 找到你的 Mistral API 密钥时，可在「用量」中查看每月的 Vibe 与 API 额度。"
+      }
     },
     "nova": {
       "title": "Nova 编程 Agent 的开源应用",
@@ -382,7 +393,7 @@
   },
   "agents": {
     "metaTitle": "支持的 Agent – Paseo 可运行的所有编程 Agent",
-    "metaDescription": "在手机上运行 Claude Code、Codex、OpenCode、Pi、OMP、Cursor、Muse Code、Antigravity 以及数十个其他编程 Agent。自托管，代码留在你的机器上。",
+    "metaDescription": "在手机上运行 Claude Code、Codex、OpenCode、Pi、OMP、Cursor、Muse Code、Antigravity、Mistral Vibe 以及数十个其他编程 Agent。自托管，代码留在你的机器上。",
     "title": "支持的 Agent",
     "intro": "Paseo 原生支持许多 Agent，还可以运行任何 <acp>ACP Agent</acp>，你也可以通过<plugins>插件</plugins>添加新的 Provider。"
   },
@@ -508,7 +519,7 @@
       "codeQuestion": "我的代码会离开我的机器吗？",
       "codeAnswer": "Paseo 不会把你的代码发送到任何地方。Agent 在本地运行，像平常一样调用各自的 API。远程访问时，你可以使用可选的<relay>端到端加密中继</relay>，也可以通过局域网直连，或使用你自己的隧道。",
       "agentsQuestion": "支持哪些 Agent？",
-      "agentsAnswer": "Paseo 支持很多 Provider。它为 Claude、Codex、OpenCode、Pi、OMP、Antigravity 和 Muse Code 提供了专门的实现，并通过 ACP 支持更多 Agent。完整列表见：<agents>所有支持的 Provider</agents>。另见 <muse>Muse Code 的设置与限制</muse>。",
+      "agentsAnswer": "Paseo 支持很多 Provider。它为 Claude、Codex、OpenCode、Pi、OMP、Antigravity、Mistral Vibe 和 Muse Code 提供了专门的实现，并通过 ACP 支持更多 Agent。完整列表见：<agents>所有支持的 Provider</agents>。另见 <muse>Muse Code 的设置与限制</muse>。",
       "providersQuestion": "Paseo 如何运行 Provider？",
       "providersAnswer": "Paseo 按你平常的方式运行你机器上已安装的 Provider，不会修改或改变它们的行为。",
       "desktopQuestion": "我需要桌面应用吗？",

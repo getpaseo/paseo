@@ -48,6 +48,26 @@ describe("SessionAuthorization", () => {
     ).toBe(true);
   });
 
+  test("authentication metadata is readable while challenges and mutations require management", () => {
+    const read = new SessionAuthorization(["daemon.read"]);
+    const manage = new SessionAuthorization(["daemon.manage"]);
+    expect(read.allowsInbound(inboundMessage("authentication.list_sources.request"))).toBe(true);
+    expect(read.allowsOutbound(outboundMessage("authentication.sources.update"))).toBe(true);
+    for (const type of [
+      "authentication.start.request",
+      "authentication.observe_attempt.request",
+      "authentication.input.request",
+      "authentication.cancel.request",
+      "authentication.disconnect.request",
+      "authentication.revoke.request",
+    ] as const) {
+      expect(read.allowsInbound(inboundMessage(type))).toBe(false);
+      expect(manage.allowsInbound(inboundMessage(type))).toBe(true);
+    }
+    expect(read.allowsOutbound(outboundMessage("authentication.attempt.update"))).toBe(false);
+    expect(manage.allowsOutbound(outboundMessage("authentication.attempt.update"))).toBe(true);
+  });
+
   test("semantic permissions authorize operations instead of RPC namespaces", () => {
     const authorization = new SessionAuthorization(["hub.execute"]);
 
@@ -177,6 +197,17 @@ describe("SessionAuthorization", () => {
     expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
   });
 
+  test("every permission but the Hub's reaches access status and the account directory", () => {
+    for (const permission of DAEMON_PERMISSIONS) {
+      const authorization = new SessionAuthorization([permission]);
+      for (const type of ["access.status.get.request", "access.accounts.list.request"] as const) {
+        expect(authorization.allowsInbound(inboundMessage(type))).toBe(
+          permission !== "hub.execute",
+        );
+      }
+    }
+  });
+
   test("requires both daemon.manage and access.manage for daemon.auth.password.set", () => {
     const daemonOnly = new SessionAuthorization(["daemon.manage"]);
     expect(daemonOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(
@@ -221,5 +252,25 @@ describe("SessionAuthorization", () => {
       "hub.execute",
       "workspace.write",
     ]);
+  });
+
+  test("gates access.account.upsert_external and access.session.evict on access.manage", () => {
+    const collaborator = new SessionAuthorization(["workspace.read"]);
+    expect(
+      collaborator.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(false);
+
+    const accessManager = new SessionAuthorization(["access.manage"]);
+    expect(
+      accessManager.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(true);
+    expect(
+      accessManager.allowsOutbound(outboundMessage("access.account.upsert_external.response")),
+    ).toBe(true);
+    expect(accessManager.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(true);
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.evict.response"))).toBe(
+      true,
+    );
   });
 });

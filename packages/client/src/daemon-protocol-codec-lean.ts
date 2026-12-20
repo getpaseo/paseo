@@ -51,6 +51,31 @@ function parseServerCapabilities(
   return value as ServerInfoStatusPayload["capabilities"];
 }
 
+function validateHelloRejectedOutbound(input: Record<string, unknown>): OutboundValidationResult {
+  if (typeof input.reason !== "string" || input.reason.length === 0) {
+    return { success: false, error: { message: "Invalid hello.rejected reason" } };
+  }
+  if (
+    input.accepts !== undefined &&
+    (!Array.isArray(input.accepts) ||
+      !input.accepts.every((entry) => typeof entry === "string" && entry.length > 0))
+  ) {
+    return { success: false, error: { message: "Invalid hello.rejected accepts" } };
+  }
+  if (input.message !== undefined && typeof input.message !== "string") {
+    return { success: false, error: { message: "Invalid hello.rejected message" } };
+  }
+  return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
+}
+
+// Defaults seed prefault payloads (e.g. pull_request_timeline_response), so after
+// normalization every session type except browser.automation.execute.request — the
+// only outbound schema with no payload field — must carry a record payload. Anything
+// else would crash dispatch code that reads payload fields unguarded.
+function hasRecordPayloadForSessionType(message: Record<string, unknown>): boolean {
+  return message.type === "browser.automation.execute.request" || isRecord(message.payload);
+}
+
 function validateOutbound(input: unknown): OutboundValidationResult {
   if (!isRecord(input) || typeof input.type !== "string") {
     return { success: false, error: { message: "Invalid WebSocket message envelope" } };
@@ -64,27 +89,27 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     }
     return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
-  if (input.type === "hello.rejected") {
-    if (typeof input.reason !== "string" || input.reason.length === 0) {
-      return { success: false, error: { message: "Invalid hello.rejected reason" } };
-    }
+  if (input.type === "hello.challenge") {
     if (
-      input.accepts !== undefined &&
-      (!Array.isArray(input.accepts) ||
-        !input.accepts.every((entry) => typeof entry === "string" && entry.length > 0))
+      typeof input.nonce !== "string" ||
+      typeof input.daemonPublicKeyB64 !== "string" ||
+      (input.serverId !== undefined && typeof input.serverId !== "string")
     ) {
-      return { success: false, error: { message: "Invalid hello.rejected accepts" } };
-    }
-    if (input.message !== undefined && typeof input.message !== "string") {
-      return { success: false, error: { message: "Invalid hello.rejected message" } };
+      return { success: false, error: { message: "Invalid hello.challenge payload" } };
     }
     return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
+  }
+  if (input.type === "hello.rejected") {
+    return validateHelloRejectedOutbound(input);
   }
   if (input.type === "session") {
     if (!isRecord(input.message) || typeof input.message.type !== "string") {
       return { success: false, error: { message: "Invalid session outbound message" } };
     }
     const normalizedMessage = applySessionOutboundDefaults(input.message);
+    if (!hasRecordPayloadForSessionType(normalizedMessage)) {
+      return { success: false, error: { message: "Invalid session outbound message payload" } };
+    }
     const data =
       normalizedMessage === input.message ? input : { ...input, message: normalizedMessage };
     return { success: true, data: data as unknown as WSOutboundMessage, skipped: [] };

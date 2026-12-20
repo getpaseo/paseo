@@ -24,7 +24,13 @@ export interface WorkspaceGitObserverMetrics {
   watchedDirectoryCount: number;
   workspaceRecordCount: number;
   subscriptionCount: number;
+  forgeObservationCount: number;
 }
+
+export type ObservedWorkspaceInput = Pick<
+  WorkspaceDescriptorPayload,
+  "id" | "workspaceDirectory" | "workspaceKind"
+>;
 
 /**
  * Observes a workspace's git state on disk (via WorkspaceGitService) and its paseo.json
@@ -43,24 +49,25 @@ export interface WorkspaceGitObserverMetrics {
 export interface WorkspaceGitObserverService {
   syncObservers(workspaces: Iterable<WorkspaceDescriptorPayload>): void;
   reconcileObservers(
-    workspaces: Iterable<
-      Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">
-    >,
+    workspaces: Iterable<ObservedWorkspaceInput>,
+    options?: { forgePoll?: Iterable<ObservedWorkspaceInput> },
   ): void;
   recordDescriptorState(workspaceId: string, workspace: WorkspaceDescriptorPayload | null): void;
   handleBranchSnapshot(cwd: string, branchName: string | null): void;
   isObservingCwd(cwd: string): boolean;
   isObservingGitCwd(cwd: string): boolean;
+  isObservingForgeCwd(cwd: string): boolean;
   getMetrics(): WorkspaceGitObserverMetrics;
   removeForWorkspaceId(workspaceId: string): void;
   dispose(): void;
 }
 
 export function createWorkspaceGitObserverService(deps: {
-  workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace">;
+  workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace" | "observeForge">;
   projectConfigStore: Pick<ProjectConfigStore, "observe">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
   emitStatusUpdate: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => void;
+  onSnapshot?: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => void;
   onBranchChanged?: (
     workspaceId: string,
     oldBranch: string | null,
@@ -73,12 +80,14 @@ export function createWorkspaceGitObserverService(deps: {
     projectConfigStore,
     emitWorkspaceUpdateForCwd,
     emitStatusUpdate,
+    onSnapshot,
     onBranchChanged,
     logger,
   } = deps;
 
   const cwdTargets = new Map<string, WorkspaceCwdTarget>();
   const workspaces = new Map<string, WorkspaceWatchState>();
+  const forgeSubscriptions = new Map<string, () => void>();
 
   function rememberDescriptorState(
     workspaceId: string,
@@ -205,6 +214,7 @@ export function createWorkspaceGitObserverService(deps: {
     try {
       subscription = workspaceGitService.registerWorkspace({ cwd: normalizedCwd }, (snapshot) => {
         handleBranchSnapshot(normalizedCwd, snapshot.git.currentBranch ?? null);
+        onSnapshot?.(normalizedCwd, snapshot);
         void emitWorkspaceUpdateForCwd(normalizedCwd).catch((error) => {
           logger.warn(
             { err: error, cwd: normalizedCwd },
@@ -220,6 +230,23 @@ export function createWorkspaceGitObserverService(deps: {
     target.unsubscribeGit = subscription.unsubscribe;
   }
 
+  function ensureForgeObserver(normalizedCwd: string): void {
+    if (forgeSubscriptions.has(normalizedCwd)) {
+      return;
+    }
+    const subscription = workspaceGitService.observeForge({ cwd: normalizedCwd }, (snapshot) => {
+      onSnapshot?.(normalizedCwd, snapshot);
+      void emitWorkspaceUpdateForCwd(normalizedCwd).catch((error) => {
+        logger.warn(
+          { err: error, cwd: normalizedCwd },
+          "Failed to emit workspace update after forge PR snapshot",
+        );
+      });
+      emitStatusUpdate(normalizedCwd, snapshot);
+    });
+    forgeSubscriptions.set(normalizedCwd, subscription.unsubscribe);
+  }
+
   function syncObservers(descriptors: Iterable<WorkspaceDescriptorPayload>): void {
     for (const workspace of descriptors) {
       syncObserver(workspace.workspaceDirectory, {
@@ -230,17 +257,54 @@ export function createWorkspaceGitObserverService(deps: {
     }
   }
 
+  function isObservingGitCwd(cwd: string): boolean {
+    const target = cwdTargets.get(resolve(cwd));
+    return Boolean(target?.unsubscribeGit);
+  }
+
   return {
-    reconcileObservers(nextWorkspaces) {
-      const retained = new Map([...nextWorkspaces].map((workspace) => [workspace.id, workspace]));
-      for (const workspaceId of Array.from(workspaces.keys())) {
-        if (!retained.has(workspaceId)) removeForWorkspaceId(workspaceId);
+    reconcileObservers(nextWorkspaces, options) {
+      const retainedLive = new Map<string, ObservedWorkspaceInput>();
+      const liveGitCwds = new Set<string>();
+      for (const workspace of nextWorkspaces) {
+        retainedLive.set(workspace.id, workspace);
+        if (workspace.workspaceKind !== "directory") {
+          liveGitCwds.add(resolve(workspace.workspaceDirectory));
+        }
       }
-      for (const workspace of retained.values()) {
+      const desiredForgeCwds = new Set<string>();
+      for (const workspace of options?.forgePoll ?? []) {
+        if (workspace.workspaceKind === "directory") {
+          continue;
+        }
+        const normalizedCwd = resolve(workspace.workspaceDirectory);
+        if (!liveGitCwds.has(normalizedCwd)) {
+          desiredForgeCwds.add(normalizedCwd);
+        }
+      }
+
+      // Attach new live watches and Forge-only polls before releasing old ones so upgrades
+      // (Forge-only -> full watch) and downgrades (full watch -> Forge-only) overlap briefly
+      // and keep the underlying batched Forge PR poll uninterrupted.
+      for (const workspace of retainedLive.values()) {
         syncObserver(workspace.workspaceDirectory, {
           isGit: workspace.workspaceKind !== "directory",
           workspaceId: workspace.id,
         });
+      }
+      for (const cwd of desiredForgeCwds) {
+        ensureForgeObserver(cwd);
+      }
+      for (const workspaceId of Array.from(workspaces.keys())) {
+        if (!retainedLive.has(workspaceId)) {
+          removeForWorkspaceId(workspaceId);
+        }
+      }
+      for (const [cwd, unsubscribe] of Array.from(forgeSubscriptions.entries())) {
+        if (!desiredForgeCwds.has(cwd)) {
+          forgeSubscriptions.delete(cwd);
+          unsubscribe();
+        }
       }
     },
     syncObservers,
@@ -261,9 +325,11 @@ export function createWorkspaceGitObserverService(deps: {
       return cwdTargets.has(resolve(cwd));
     },
 
-    isObservingGitCwd(cwd: string): boolean {
-      const target = cwdTargets.get(resolve(cwd));
-      return Boolean(target?.unsubscribeGit);
+    isObservingGitCwd,
+
+    isObservingForgeCwd(cwd: string): boolean {
+      const normalized = resolve(cwd);
+      return forgeSubscriptions.has(normalized) || isObservingGitCwd(normalized);
     },
 
     getMetrics() {
@@ -281,12 +347,17 @@ export function createWorkspaceGitObserverService(deps: {
         watchedDirectoryCount,
         workspaceRecordCount,
         subscriptionCount,
+        forgeObservationCount: forgeSubscriptions.size,
       };
     },
 
     removeForWorkspaceId,
 
     dispose() {
+      for (const unsubscribe of forgeSubscriptions.values()) {
+        unsubscribe();
+      }
+      forgeSubscriptions.clear();
       for (const target of cwdTargets.values()) {
         target.unsubscribeGit?.();
         target.unsubscribeConfig();

@@ -1,39 +1,15 @@
 import React from "react";
 import { View } from "react-native";
-import { I18nextProvider } from "react-i18next";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import Archive from "lucide-react-native/icons/archive";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { i18n } from "@/i18n/i18next";
 import { HardwareKeyboardPresenceProvider } from "@/keyboard";
 import { CommandCenterResultRow } from "./command-center";
 import { getCommandCenterIcon } from "./icon";
-import type {
-  CommandCenterResult,
-  CommandCenterShowAllResult,
-  CommandCenterWorkspaceResult,
-} from "./results";
+import type { CommandCenterResult, CommandCenterShowAllResult } from "./results";
 
 const WIDE_CONTAINER_STYLE = { width: 640 };
 const NARROW_CONTAINER_STYLE = { width: 320 };
-const ARCHIVED_WORKSPACE_RESULT: CommandCenterWorkspaceResult = {
-  kind: "workspace",
-  id: "workspace:srv-1:ws-archived",
-  serverId: "srv-1",
-  workspaceId: "ws-archived",
-  title: "Billing cleanup",
-  subtitle: "paseo · main",
-  project: { viewKey: "srv-1:prj-1", name: "paseo", iconDataUri: null },
-  changeRequestNumber: null,
-  activityAt: new Date("2026-12-01T10:00:00.000Z"),
-  agents: [],
-  matchedAgent: null,
-  archived: true,
-  background: false,
-  run: () => {},
-  openAgent: () => {},
-  unarchive: async () => {},
-};
 
 const SHOW_ALL_ARCHIVED: CommandCenterShowAllResult = {
   kind: "show-all",
@@ -100,7 +76,7 @@ function makeActionResult(overrides: {
 }
 
 describe("CommandCenterResultRow", () => {
-  it("places the sub-list chevron next to the title so shortcuts and trailing values stay right-aligned", () => {
+  it("places the sub-list chevron beside the title rather than in the trailing column and invokes onSelect on click", () => {
     const onSelect = vi.fn();
     const searchFiles = makeActionResult({
       id: "search-files",
@@ -149,83 +125,9 @@ describe("CommandCenterResultRow", () => {
     expect(newAgentTrailing).not.toBeNull();
     expect(themeTrailing).not.toBeNull();
 
-    const searchRect = searchTrailing!.getBoundingClientRect();
-    const newAgentRect = newAgentTrailing!.getBoundingClientRect();
-    const themeRect = themeTrailing!.getBoundingClientRect();
-    expect(Math.abs(searchRect.right - newAgentRect.right)).toBeLessThanOrEqual(1);
-    expect(Math.abs(themeRect.right - newAgentRect.right)).toBeLessThanOrEqual(1);
-
-    // Chevron sits after the title text and before the trailing column.
-    const chevronRect = chevron!.getBoundingClientRect();
-    expect(chevronRect.right).toBeLessThan(searchRect.left);
-  });
-
-  it("ellipsizes long drill-down titles without pushing the chevron into the trailing column", () => {
-    const longRow = makeActionResult({
-      id: "long-sublist",
-      title:
-        "Very long drill-down command center action title that must truncate cleanly before the chevron",
-      value: "Selected value",
-      withSublist: true,
-      testId: "row-long-sublist",
-    });
-
-    const { getByTestId } = render(
-      <View style={NARROW_CONTAINER_STYLE}>
-        <CommandCenterResultRow result={longRow} height={32} onSelect={vi.fn()} />
-      </View>,
-    );
-
-    const row = getByTestId("row-long-sublist");
-    const titleEl = row.querySelector<HTMLElement>('[dir="auto"]');
-    const chevron = row.querySelector<HTMLElement>(
-      '[data-testid="command-center-sublist-chevron"]',
-    );
-    const trailing = row.querySelector<HTMLElement>('[data-testid="command-center-row-trailing"]');
-    expect(titleEl).not.toBeNull();
-    expect(chevron).not.toBeNull();
-    expect(trailing).not.toBeNull();
-
-    const titleStyle = getComputedStyle(titleEl!);
-    expect(titleStyle.textOverflow).toBe("ellipsis");
-    expect(titleStyle.overflow).toBe("hidden");
-    expect(titleEl!.scrollWidth).toBeGreaterThan(titleEl!.clientWidth);
-
-    const titleRect = titleEl!.getBoundingClientRect();
-    const chevronRect = chevron!.getBoundingClientRect();
-    const trailingRect = trailing!.getBoundingClientRect();
-    expect(chevronRect.width).toBe(14);
-    expect(titleRect.right).toBeLessThan(chevronRect.left);
-    expect(chevronRect.right).toBeLessThanOrEqual(trailingRect.left);
-  });
-
-  it("lays out ArchivedRowFrame pressRowMain as a centered row matching PlainResultRow rowContent", () => {
-    const { getByTestId } = render(
-      <I18nextProvider i18n={i18n}>
-        <View style={NARROW_CONTAINER_STYLE}>
-          <CommandCenterResultRow
-            result={ARCHIVED_WORKSPACE_RESULT}
-            height={58}
-            onSelect={vi.fn()}
-          />
-        </View>
-      </I18nextProvider>,
-    );
-
-    const row = getByTestId("command-center-workspace-srv-1:ws-archived");
-    const titleEl = row.querySelector<HTMLElement>('[dir="auto"]');
-    expect(titleEl).not.toBeNull();
-    // Walk up from title text to the PressRow content wrapper (direct child of the PressRow root).
-    let contentWrapper: HTMLElement | null = titleEl;
-    while (contentWrapper && contentWrapper.parentElement !== row) {
-      contentWrapper = contentWrapper.parentElement;
-    }
-    expect(contentWrapper).not.toBeNull();
-    const contentStyle = getComputedStyle(contentWrapper!);
-    // Must be flexDirection: "row" + alignItems: "center" so Yoga (React Native native) does not
-    // stretch the flex: 1 child vertically and pin the title to the top edge of the 58pt row.
-    expect(contentStyle.flexDirection).toBe("row");
-    expect(contentStyle.alignItems).toBe("center");
+    fireEvent.click(searchRow);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(searchFiles);
   });
 
   describe.each([

@@ -1,12 +1,19 @@
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LRUCache } from "lru-cache";
 import { CheckoutDiffCache } from "./checkout-diff-cache.js";
+import { readWorktreeAdminStamp, worktreeListCacheKey } from "./worktree-admin-stamp.js";
 import pLimit from "p-limit";
 import type pino from "pino";
 import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
+import {
+  createGitMetadataReader,
+  isReftableRepository,
+  resolveGitCommonDir,
+  type GitMetadataReader,
+} from "../git-metadata/index.js";
 import type { CheckoutReadSession } from "../utils/checkout-read-session.js";
 import type {
   CheckoutContext,
@@ -18,6 +25,7 @@ import {
   type BranchCheckoutResolution,
   type BranchSuggestion,
   type CheckoutSnapshotFacts,
+  type KnownMergeBase,
   type CheckoutDiffCompare,
   type CheckoutDiffResult,
   configuredUpstreamRef,
@@ -47,6 +55,7 @@ import type {
   PullRequestMergeable,
 } from "../services/forge-service.js";
 import { createForgeService } from "../services/forge-registry.js";
+import { createGitHubService } from "../services/github-service.js";
 import {
   createForgeResolver,
   type ForgeResolution,
@@ -61,6 +70,7 @@ import {
 } from "../utils/path.js";
 import {
   createRunGitCommand,
+  type GitCommandRunnerOptions,
   runGitCommand,
   type RunGitCommand,
 } from "../utils/run-git-command.js";
@@ -90,11 +100,13 @@ import {
 } from "./workspace-git-remote-ref-routing.js";
 import {
   collectWorkspaceGitRemoteRefs,
+  diffWorkspaceGitRefs,
   fetchWorkspaceGitRemote,
   isGitFetchAuthError,
   tryReadWorkspaceGitRefs,
   type WorkspaceGitFetchResult,
   type WorkspaceGitFetchObserver,
+  type WorkspaceGitFetchOptions,
   type WorkspaceGitRemoteRefChange,
 } from "./workspace-git-fetch.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
@@ -283,14 +295,50 @@ export type WorkspaceGitLocalSnapshot = Pick<
   "cwd" | "git" | "forgeWeb"
 >;
 
+export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
+  const isGitRepo = snapshot.git.isGit;
+  const hasBranch = Boolean(snapshot.git.currentBranch);
+  const remoteUrl = snapshot.git.remoteUrl;
+  if (!isGitRepo || !hasBranch || !remoteUrl) {
+    return false;
+  }
+  return Boolean(parseGitRemoteLocation(remoteUrl)?.host);
+}
+
+/**
+ * Returns true when `snapshot` carries an authoritative Forge result without a transient lookup
+ * error, or when the snapshot requires no Forge lookup (non-Git, detached HEAD, or local remote).
+ *
+ * Explicit auth/CLI states (`unauthenticated`, `cli_missing`) count as loaded so idle workspaces
+ * do not repeatedly invoke a missing or signed-out CLI. Transient errors (`forge.error !== null`
+ * or `authState === "error"`) return false so they never poison daemon-wide hydration state.
+ */
+export function snapshotHasLoadedForge(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
+  if (!snapshotHasForgeLookup(snapshot)) {
+    return true;
+  }
+  if (snapshot.forge.error !== null) {
+    return false;
+  }
+  return snapshot.forge.authState !== "no_remote" && snapshot.forge.authState !== "error";
+}
+
 export interface WorkspaceGitService {
   registerWorkspace(
     params: { cwd: string },
     listener: WorkspaceGitListener,
   ): WorkspaceGitSubscription;
 
+  /**
+   * Subscribes to lightweight Forge PR/check polling for `cwd` without installing working-tree,
+   * `.git` metadata, or background fetch watchers. Composes idempotently with `registerWorkspace`.
+   */
+  observeForge(params: { cwd: string }, listener: WorkspaceGitListener): WorkspaceGitSubscription;
+
   /** Publishes computed snapshot changes independently of workspace UI subscriptions. */
   onSnapshotUpdated(listener: WorkspaceGitSnapshotUpdatedListener): WorkspaceGitSubscription;
+  /** Publishes cwd invalidations when unwatched state may have changed externally. */
+  onSnapshotInvalidated(listener: (cwd: string) => void): WorkspaceGitSubscription;
   getCheckout(
     cwd: string,
     options?: WorkspaceGitCheckoutReadOptions,
@@ -342,6 +390,8 @@ export interface WorkspaceGitService {
   ): Promise<{ repoRoot: string | null; unsubscribe: () => void }>;
   scheduleRefreshForCwd(cwd: string): void;
   onWorkspaceStateMayHaveChanged(cwd: string): void;
+  /** Marks an unwatched cwd stale without spawning Git/Forge commands while disconnected. */
+  markUnwatchedStateStale(cwd: string): void;
   invalidateForge(cwd: string): void;
   getMetrics(): WorkspaceGitServiceMetrics;
   dispose(): Promise<void>;
@@ -350,6 +400,7 @@ export interface WorkspaceGitService {
 export interface WorkspaceGitServiceMetrics {
   workspaceTargetCount: number;
   workspaceListenerCount: number;
+  forgeListenerCount: number;
   repositoryTargetCount: number;
   repositoryWorkspaceLinkCount: number;
   workingTreeWatchTargetCount: number;
@@ -368,8 +419,16 @@ export interface WorkspaceGitServiceMetrics {
   fileObserver: FileObserverDiagnostics;
 }
 
+export interface WorkspaceGitSnapshotUpdateMeta {
+  /** False when only Forge metadata updated, Git/Forge weren't both loaded, or the refresh was invalidated mid-flight. */
+  refreshed: boolean;
+}
+
 export type WorkspaceGitListener = (snapshot: WorkspaceGitRuntimeSnapshot) => void;
-export type WorkspaceGitSnapshotUpdatedListener = (snapshot: WorkspaceGitRuntimeSnapshot) => void;
+export type WorkspaceGitSnapshotUpdatedListener = (
+  snapshot: WorkspaceGitRuntimeSnapshot,
+  meta: WorkspaceGitSnapshotUpdateMeta,
+) => void;
 
 export interface WorkspaceGitSubscription {
   unsubscribe: () => void;
@@ -421,12 +480,14 @@ export type WorkspaceGitSnapshotOptions =
   | {
       force?: false;
       includeForge: boolean;
+      priority?: "background";
       reason?: string;
     }
   | {
       force: true;
       includeForge: boolean;
       afterInFlight?: boolean;
+      priority?: "background";
       reason: string;
     };
 
@@ -623,6 +684,7 @@ type WorkspaceGitRefreshState =
       promise: Promise<WorkspaceGitRuntimeSnapshot>;
       request: WorkspaceGitRefreshRequest;
       queued: WorkspaceGitRefreshRequest | null;
+      invalidated?: boolean;
     };
 
 interface WorkspaceGitServiceDependencies {
@@ -655,14 +717,17 @@ interface WorkspaceGitServiceDependencies {
     cwd: string,
     observer: WorkspaceGitFetchObserver,
     runGitCommand: RunGitCommand,
+    options?: WorkspaceGitFetchOptions,
   ) => Promise<WorkspaceGitFetchResult>;
   runGitCommand: typeof runGitCommand;
+  createRunGitCommand: typeof createRunGitCommand;
   readSharedGitConfig: typeof readSharedGitConfig;
   getWorkspaceGitSelfHealPhaseMs: typeof getWorkspaceGitObservationReensurePhaseMs;
   createWatcherLivenessCanary: typeof createWatcherLivenessCanary;
   workspaceFolderExists: (cwd: string) => Promise<boolean>;
   now: () => Date;
   monotonicNow: () => number;
+  scheduleRepoFetch: (callback: () => void, delayMs: number) => NodeJS.Timeout;
 }
 
 interface WorkspaceGitServiceOptions {
@@ -691,10 +756,26 @@ class WorkspaceGitWatcherSubscriptionTimeoutError extends Error {
   }
 }
 
+interface RememberSnapshotOptions {
+  forceEmit?: boolean;
+  partial?: boolean;
+}
+
+type PendingInitialFactsOutcome =
+  | { kind: "facts"; facts: CheckoutSnapshotFacts }
+  | { kind: "failed"; error: unknown }
+  | { kind: "skipped" };
+
+interface PendingInitialFacts {
+  promise: Promise<PendingInitialFactsOutcome>;
+  resolve: (outcome: PendingInitialFactsOutcome) => void;
+}
+
 interface WorkspaceGitTarget {
   gitDirPaths: GitObservationPaths | null;
   cwd: string;
   listeners: Set<WorkspaceGitListener>;
+  forgeListeners: Set<WorkspaceGitListener>;
   releaseTimer: NodeJS.Timeout | null;
   workingTreeWatchTarget: WorkingTreeWatchTarget | null;
   debounceTimer: NodeJS.Timeout | null;
@@ -715,10 +796,16 @@ interface WorkspaceGitTarget {
   forgeRefreshedForRemote: { remoteUrl: string | null } | null;
   /** Retained snapshot and forge-web state from before release grace, used to preserve forge state if Git is unchanged on reconnect. */
   retainedSnapshot: RetainedWorkspaceSnapshot | null;
+  /** Preserved PR lookup target when a Forge-only target is hydrated from a retained snapshot. */
+  retainedPullRequestLookupTarget: WorkspaceForgePrStatusPollTarget | null;
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
   latestSnapshotLoadedAtMs: number | null;
   latestFacts: CheckoutSnapshotFacts | null;
+  /** Exact self-verifying merge-base used for `latestGit.diffStat`, reused on worktree edits and ref-only moves. */
+  latestMergeBase: KnownMergeBase | null;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
+  /** Handle settled once the scheduled initial refresh loads facts (or exits), so observation joins it without microtask timing. */
+  pendingInitialFacts: PendingInitialFacts | null;
   latestFingerprint: string | null;
   lastShellOutAtMs: number | null;
   repoGitRoot: string | null;
@@ -736,6 +823,8 @@ interface RetainedWorkspaceSnapshot {
   generation: number;
   snapshot: WorkspaceGitRuntimeSnapshot;
   forgeWeb: ForgeWebEntry | null;
+  forgeLoaded: boolean;
+  pullRequestLookupTarget: WorkspaceForgePrStatusPollTarget | null;
 }
 
 type RepoFetchState =
@@ -777,11 +866,14 @@ interface RepoGitTarget {
   >;
   knownRemoteRefs: Set<string> | null;
   knownRefs: Map<string, string> | null;
+  /** Memoized `<commonDir>/objects` path resolved by the first background fetch. */
+  objectsDir: string | null;
   packedRefsResolve: CoalescedRepoReadState;
   packedRefsResolvePendingRequiresRefresh: boolean;
   packedRefsLoosePruneUntilMs: number;
   sharedConfig: GitConfigSections | null;
   sharedConfigResolve: CoalescedRepoReadState;
+  reftableDetected?: boolean;
   closed: boolean;
 }
 
@@ -919,12 +1011,14 @@ function buildDefaultWorkspaceGitServiceDeps(
     hasOriginRemote,
     runGitFetch: fetchWorkspaceGitRemote,
     runGitCommand,
+    createRunGitCommand,
     readSharedGitConfig,
     getWorkspaceGitSelfHealPhaseMs: getWorkspaceGitObservationReensurePhaseMs,
     createWatcherLivenessCanary,
     workspaceFolderExists,
     now: () => new Date(),
     monotonicNow: () => performance.now(),
+    scheduleRepoFetch: (callback, delayMs) => setTimeout(callback, delayMs),
   };
 }
 
@@ -938,11 +1032,28 @@ export async function workspaceFolderExists(cwd: string): Promise<boolean> {
   }
 }
 
-function resolveWorkspaceGitServiceDeps(
-  subscribe: SubscribeToFileChanges,
-  deps: Partial<WorkspaceGitServiceDependencies> | undefined,
-): WorkspaceGitServiceDependencies {
-  return { ...buildDefaultWorkspaceGitServiceDeps(subscribe), ...deps };
+function resolveWorkspaceGitServiceDeps(input: {
+  subscribe: SubscribeToFileChanges;
+  paseoHome: string;
+  deps: Partial<WorkspaceGitServiceDependencies> | undefined;
+}): WorkspaceGitServiceDependencies {
+  const defaults = buildDefaultWorkspaceGitServiceDeps(input.subscribe);
+  const injectedRunGit = input.deps?.runGitCommand;
+  let resolvedCreateRunGitCommand: typeof createRunGitCommand = (provenance, runnerOptions) =>
+    withManagedGitDiscoveryCeiling(
+      defaults.createRunGitCommand(provenance, runnerOptions),
+      input.paseoHome,
+    );
+  if (input.deps?.createRunGitCommand) {
+    resolvedCreateRunGitCommand = input.deps.createRunGitCommand;
+  } else if (injectedRunGit) {
+    resolvedCreateRunGitCommand = () => injectedRunGit;
+  }
+  return {
+    ...defaults,
+    ...input.deps,
+    createRunGitCommand: resolvedCreateRunGitCommand,
+  };
 }
 
 export class WorkspaceGitServiceImpl implements WorkspaceGitService {
@@ -953,6 +1064,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly fileObserver: FileObserver;
   private readonly deps: WorkspaceGitServiceDependencies;
   private readonly forgeResolver: ForgeResolver;
+  private readonly metadataReader: GitMetadataReader;
+  private readonly checkoutReadGit: RunGitCommand;
+  private readonly checkoutReadBackgroundGit: RunGitCommand;
+  private readonly checkoutIdentityGit: RunGitCommand;
+  private readonly localBranchGit: RunGitCommand;
+  private readonly stashListGit: RunGitCommand;
+  private readonly observationFactsGit: RunGitCommand;
+  private readonly observationFactsBackgroundGit: RunGitCommand;
+  private readonly observationWatchRootGit: RunGitCommand;
+  private readonly observationIgnoredDirsGit: RunGitCommand;
+  private readonly observationPackedRefsGit: RunGitCommand;
   private readonly workspaceRefreshLimit = new PriorityConcurrencyLimit<string>(
     WORKSPACE_GIT_REFRESH_CONCURRENCY,
   );
@@ -967,6 +1089,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly pendingCoverageProbes = new Set<Promise<void>>();
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
+  private readonly snapshotInvalidatedListeners = new Set<(cwd: string) => void>();
   private readonly workspaceTargets = new Map<string, WorkspaceGitTarget>();
   private readonly repoTargets = new Map<string, RepoGitTarget>();
   private readonly workingTreeWatchTargets = new Map<string, WorkingTreeWatchTarget>();
@@ -1013,16 +1136,56 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.worktreesRoot = options.worktreesRoot;
     this.releaseGraceMs = options.releaseGraceMs ?? WORKSPACE_GIT_RELEASE_GRACE_MS;
     this.fileObserver = options.fileObserver ?? createFileObserver();
-    this.deps = resolveWorkspaceGitServiceDeps(
-      this.fileObserver.subscribe.bind(this.fileObserver),
-      options.deps,
-    );
+    this.deps = resolveWorkspaceGitServiceDeps({
+      subscribe: this.fileObserver.subscribe.bind(this.fileObserver),
+      paseoHome: this.paseoHome,
+      deps: options.deps,
+    });
+    this.metadataReader = createGitMetadataReader({
+      paseoHome: this.paseoHome,
+      logger: this.logger,
+      now: () => this.deps.now().getTime(),
+    });
     this.forgeResolver =
       this.deps.forgeResolver ??
       createForgeResolver({
-        createService: (forge) => this.deps.forgeOverrides?.[forge] ?? createForgeService(forge),
+        createService: (forge) => {
+          const override = this.deps.forgeOverrides?.[forge];
+          if (override) {
+            return override;
+          }
+          if (forge === "github") {
+            return createGitHubService({
+              metadataReader: this.metadataReader,
+            });
+          }
+          return createForgeService(forge);
+        },
         resolveSshHostname: this.deps.resolveSshHostname,
       });
+    this.checkoutReadGit = this.buildCheckoutGitCommand("checkout-read");
+    this.checkoutReadBackgroundGit = this.buildCheckoutGitCommand("checkout-read", {
+      priority: "background",
+    });
+    this.checkoutIdentityGit = this.buildCheckoutGitCommand("checkout-identity");
+    this.localBranchGit = this.buildDirectGitCommand("workspace-aux:local-branch");
+    this.stashListGit = this.buildDirectGitCommand("workspace-aux:stash-list");
+    this.observationFactsGit = this.buildCheckoutGitCommand("workspace-observation:facts");
+    this.observationFactsBackgroundGit = this.buildCheckoutGitCommand(
+      "workspace-observation:facts",
+      { priority: "background" },
+    );
+    this.observationWatchRootGit = this.buildDirectGitCommand("workspace-observation:watch-root", {
+      priority: "background",
+    });
+    this.observationIgnoredDirsGit = this.buildDirectGitCommand(
+      "workspace-observation:ignored-dirs",
+      { priority: "background" },
+    );
+    this.observationPackedRefsGit = this.buildDirectGitCommand(
+      "workspace-observation:packed-refs",
+      { priority: "background" },
+    );
   }
 
   resolveForge(cwd: string): Promise<ForgeResolution | null> {
@@ -1045,7 +1208,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.listeners.size === 1) {
       this.startWorkspaceSubscriptionTimers(target);
     }
-    if (!target.latestSnapshot) {
+    if (target.refreshState.status === "in-flight") {
+      this.workspaceRefreshLimit.promote(target.cwd, refreshOriginPriority("initial"));
+    }
+    if (!target.latestSnapshot || target.latestGitLoadedAtMs === null) {
       this.scheduleInitialWorkspaceRefresh(target);
     }
     this.scheduleWorkspaceObservationSetup(target);
@@ -1053,6 +1219,33 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return {
       unsubscribe: () => {
         this.removeWorkspaceListener(cwd, listener);
+      },
+    };
+  }
+
+  observeForge(params: { cwd: string }, listener: WorkspaceGitListener): WorkspaceGitSubscription {
+    this.assertNotDisposed();
+    const cwd = resolve(params.cwd);
+    const target = this.ensureWorkspaceTarget(cwd);
+    this.cancelWorkspaceRelease(target);
+    target.forgeListeners.add(listener);
+    if (target.listeners.size === 0) {
+      this.stopFilesystemObservation(target);
+    }
+    if (target.folderMissing) {
+      void this.resumeWorkspaceIfFolderRestored(target);
+    } else if (target.latestGit) {
+      this.updateForgePrStatusPollForTarget(target);
+    } else if (target.retainedSnapshot) {
+      this.hydrateTargetFromRetainedSnapshotForForgePoll(target, target.retainedSnapshot);
+      this.updateForgePrStatusPollForTarget(target);
+    } else {
+      this.scheduleForgeOnlyInitialRefresh(target);
+    }
+
+    return {
+      unsubscribe: () => {
+        this.removeForgeListener(cwd, listener);
       },
     };
   }
@@ -1067,8 +1260,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
+  onSnapshotInvalidated(listener: (cwd: string) => void): WorkspaceGitSubscription {
+    this.assertNotDisposed();
+    this.snapshotInvalidatedListeners.add(listener);
+    return {
+      unsubscribe: () => {
+        this.snapshotInvalidatedListeners.delete(listener);
+      },
+    };
+  }
+
   getMetrics(): WorkspaceGitServiceMetrics {
     let workspaceListenerCount = 0;
+    let forgeListenerCount = 0;
     let repositoryWorkspaceLinkCount = 0;
     let workingTreeWatchListenerCount = 0;
     let workspaceRefreshInFlightCount = 0;
@@ -1078,6 +1282,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     for (const target of this.workspaceTargets.values()) {
       workspaceListenerCount += target.listeners.size;
+      forgeListenerCount += target.forgeListeners.size;
       if (target.observationSetupPromise) {
         workspaceObservationSetupInFlightCount += 1;
       }
@@ -1101,6 +1306,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return {
       workspaceTargetCount: this.workspaceTargets.size,
       workspaceListenerCount,
+      forgeListenerCount,
       repositoryTargetCount: this.repoTargets.size,
       repositoryWorkspaceLinkCount,
       workingTreeWatchTargetCount: this.workingTreeWatchTargets.size,
@@ -1151,7 +1357,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd = resolve(cwd);
     const target = this.ensureWorkspaceTarget(cwd);
     let scheduledBackgroundRevalidation = false;
-    if (target.listeners.size === 0 && this.releaseGraceMs > 0) {
+    if (!this.hasAnyWorkspaceListeners(target) && this.releaseGraceMs > 0) {
       this.scheduleOrphanWorkspaceRelease(target);
     }
     try {
@@ -1167,13 +1373,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
         return target.latestSnapshot!;
       }
-      if (!request.force && !target.folderMissing && !target.latestSnapshot) {
-        const retained = this.retainedSnapshots.get(cwd);
-        if (retained) {
-          this.scheduleBackgroundRevalidation(target, request);
-          scheduledBackgroundRevalidation = true;
-          return retained.snapshot;
-        }
+      const staleSnapshot = this.findStaleWhileRevalidateSnapshot(cwd, target, request);
+      if (staleSnapshot) {
+        this.scheduleBackgroundRevalidation(target, request);
+        scheduledBackgroundRevalidation = true;
+        return staleSnapshot;
       }
       const effectiveRequest = this.needsForgeOnlyHydration(target, request)
         ? { ...request, refreshStructure: false, refreshWorktree: false }
@@ -1181,22 +1385,80 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
       return await this.requestWorkspaceSnapshot(target, effectiveRequest);
     } finally {
-      if (target.listeners.size === 0 && !scheduledBackgroundRevalidation) {
+      if (!this.hasAnyWorkspaceListeners(target) && !scheduledBackgroundRevalidation) {
         this.scheduleOrphanWorkspaceRelease(target);
       }
     }
+  }
+
+  private isForgeOnlyObservation(target: WorkspaceGitTarget): boolean {
+    return target.listeners.size === 0 && target.forgeListeners.size > 0;
+  }
+
+  private hasLiveGitSnapshot(target: WorkspaceGitTarget): boolean {
+    const hasSnapshot = target.latestSnapshot !== null;
+    const hasFreshGit = target.latestGitLoadedAtMs !== null;
+    const isForgeOnly = this.isForgeOnlyObservation(target);
+    return hasSnapshot && hasFreshGit && !isForgeOnly;
+  }
+
+  private snapshotSatisfiesForgeRequirement(
+    snapshot: WorkspaceGitRuntimeSnapshot,
+    forgeLoaded: boolean,
+    request: WorkspaceGitRefreshRequest,
+  ): boolean {
+    if (!request.includeForge) {
+      return true;
+    }
+    if (forgeLoaded && snapshotHasLoadedForge(snapshot)) {
+      return true;
+    }
+    return !snapshotHasForgeLookup(snapshot);
+  }
+
+  private findStaleWhileRevalidateSnapshot(
+    cwd: string,
+    target: WorkspaceGitTarget,
+    request: WorkspaceGitRefreshRequest,
+  ): WorkspaceGitRuntimeSnapshot | null {
+    if (request.force || target.folderMissing) {
+      return null;
+    }
+    const latestSnapshot = target.latestSnapshot;
+    if (
+      latestSnapshot !== null &&
+      !this.hasLiveGitSnapshot(target) &&
+      this.snapshotSatisfiesForgeRequirement(
+        latestSnapshot,
+        target.latestForgeLoadedAtMs !== null,
+        request,
+      )
+    ) {
+      return latestSnapshot;
+    }
+    if (latestSnapshot === null) {
+      const retained = this.retainedSnapshots.get(cwd);
+      if (
+        retained &&
+        this.snapshotSatisfiesForgeRequirement(retained.snapshot, retained.forgeLoaded, request)
+      ) {
+        return retained.snapshot;
+      }
+    }
+    return null;
   }
 
   private snapshotSatisfiesRequest(
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
   ): boolean {
-    if (!target.latestSnapshot) {
+    if (!this.hasLiveGitSnapshot(target)) {
       return false;
     }
-    return (
-      !request.includeForge || !target.latestGit?.isGit || target.latestForgeLoadedAtMs !== null
-    );
+    if (!request.includeForge || !target.latestGit?.isGit) {
+      return true;
+    }
+    return target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(target.latestSnapshot!);
   }
 
   private needsInitialForgeHydration(
@@ -1216,7 +1478,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): boolean {
     return (
       !request.force &&
-      target.latestSnapshot !== null &&
+      this.hasLiveGitSnapshot(target) &&
       target.latestFacts?.isGit === true &&
       this.needsInitialForgeHydration(target, request)
     );
@@ -1228,19 +1490,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<ProjectCheckoutLitePayload> {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
+    let runCheckoutReadGit: RunGitCommand;
+    if (options?.priority === "background") {
+      runCheckoutReadGit = this.checkoutReadBackgroundGit;
+    } else if (options?.priority) {
+      runCheckoutReadGit = this.buildCheckoutGitCommand("checkout-read", {
+        priority: options.priority,
+      });
+    } else {
+      runCheckoutReadGit = this.checkoutReadGit;
+    }
     const identity = await this.deps.getCheckoutIdentity(normalizedCwd, {
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       logger: this.logger,
       readSession: options?.readSession,
-      ...(options?.priority
-        ? {
-            runGitCommand: withManagedGitDiscoveryCeiling(
-              createRunGitCommand("checkout-read", { priority: options.priority }),
-              this.paseoHome,
-            ),
-          }
-        : {}),
+      runGitCommand: runCheckoutReadGit,
+      metadataReader: this.metadataReader,
     });
     const cached = this.getCachedSnapshot(normalizedCwd);
     if (cached && cached.git.isGit !== identity.isGit) {
@@ -1303,6 +1569,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           {
             paseoHome: this.paseoHome,
             worktreesRoot: this.worktreesRoot,
+            metadataReader: this.metadataReader,
           },
           signal,
         ),
@@ -1345,7 +1612,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ref = `refs/heads/${normalizedBranch}`;
     const key = JSON.stringify(["local-branch", normalizedCwd, ref]);
     return this.readAuxiliaryCache(this.localBranchCache, key, options, async () => {
-      const result = await this.deps.runGitCommand(["rev-parse", "--verify", "--quiet", ref], {
+      const result = await this.localBranchGit(["rev-parse", "--verify", "--quiet", ref], {
         cwd: normalizedCwd,
         envOverlay: READ_ONLY_GIT_ENV,
         acceptExitCodes: [0, 1],
@@ -1385,7 +1652,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const paseoOnly = options?.paseoOnly !== false;
     const key = JSON.stringify(["stashes", normalizedCwd, paseoOnly]);
     return this.readAuxiliaryCache(this.stashListCache, key, readOptions, async () => {
-      const { stdout } = await this.deps.runGitCommand(["stash", "list", "--format=%gd%x00%s"], {
+      const { stdout } = await this.stashListGit(["stash", "list", "--format=%gd%x00%s"], {
         cwd: normalizedCwd,
         envOverlay: READ_ONLY_GIT_ENV,
       });
@@ -1398,8 +1665,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     options?: WorkspaceGitReadOptions,
   ): Promise<WorkspaceGitWorktreeInfo[]> {
     this.assertNotDisposed();
-    const repoRoot = await this.resolveRepoRoot(cwdOrRepoRoot, options);
-    const key = JSON.stringify(["worktrees", repoRoot]);
+    const { repoRoot, gitCommonDir } = await this.readRepository(cwdOrRepoRoot, options);
+    const stamp = gitCommonDir ? await readWorktreeAdminStamp(gitCommonDir) : null;
+    const key = worktreeListCacheKey(repoRoot, stamp);
     return this.readAuxiliaryCache(this.worktreeListCache, key, options, () =>
       this.deps.listPaseoWorktrees({
         cwd: repoRoot,
@@ -1420,12 +1688,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const normalizedCwd = resolve(cwd);
     if (!options?.force) {
       const target = this.workspaceTargets.get(normalizedCwd);
-      if (target?.latestSnapshot && !target.folderMissing) {
-        const git = target.latestSnapshot.git;
+      if (target && this.hasLiveGitSnapshot(target) && !target.folderMissing) {
+        const git = target.latestSnapshot!.git;
         return Promise.resolve(
           git.isGit
             ? {
                 isGit: true,
+                gitCommonDir: target.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null,
                 repoRoot: git.repoRoot ?? normalizedCwd,
                 mainRepoRoot: git.mainRepoRoot ?? null,
                 currentBranch: git.currentBranch,
@@ -1441,19 +1710,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         paseoHome: this.paseoHome,
         worktreesRoot: this.worktreesRoot,
         logger: this.logger,
+        runGitCommand: this.checkoutIdentityGit,
+        metadataReader: this.metadataReader,
       }),
     );
   }
 
   async resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
+    return (await this.readRepository(cwd, options)).repoRoot;
+  }
+
+  private async readRepository(cwd: string, options?: WorkspaceGitReadOptions) {
     const identity = await this.readCheckoutIdentity(cwd, options);
     if (!identity.isGit) {
       throw new Error("Create worktree requires a git repository");
     }
 
-    return identity.isPaseoOwnedWorktree
+    const repoRoot = identity.isPaseoOwnedWorktree
       ? (identity.mainRepoRoot ?? identity.repoRoot)
       : identity.repoRoot;
+    return { repoRoot, gitCommonDir: identity.gitCommonDir };
   }
 
   invalidateWorktrees(): void {
@@ -1496,7 +1772,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       });
       this.scheduleWorkspaceObservationSetup(target);
     } finally {
-      if (target.listeners.size === 0) {
+      if (!this.hasAnyWorkspaceListeners(target)) {
         this.scheduleOrphanWorkspaceRelease(target);
       }
     }
@@ -1533,16 +1809,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.scheduleWorkspaceRefresh(target, { origin: "demand", queueIfBusy: false });
   }
 
+  private getTargetRepoCommonDir(target: WorkspaceGitTarget | undefined): string | null {
+    return (
+      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null)
+    );
+  }
+
   onWorkspaceStateMayHaveChanged(cwd: string): void {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
-    this.checkoutIdentityCache.delete(normalizedCwd);
     const target = this.workspaceTargets.get(normalizedCwd);
+    this.metadataReader.invalidateWorktree(normalizedCwd, {
+      commonDir: this.getTargetRepoCommonDir(target),
+    });
+    this.checkoutIdentityCache.delete(normalizedCwd);
+    this.invalidateForge(normalizedCwd);
     if (!target || target.closed) {
       this.retainedSnapshots.delete(normalizedCwd);
+      this.notifySnapshotInvalidated(normalizedCwd);
       return;
     }
-    this.invalidateForge(normalizedCwd);
     if (target.folderMissing) {
       void this.resumeWorkspaceIfFolderRestored(target);
       return;
@@ -1554,6 +1840,40 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       includeForge: true,
       reason: "external-state-change",
     });
+  }
+
+  markUnwatchedStateStale(cwd: string): void {
+    this.assertNotDisposed();
+    const normalizedCwd = resolve(cwd);
+    const target = this.workspaceTargets.get(normalizedCwd);
+    if (target && !target.closed && target.listeners.size > 0) {
+      return;
+    }
+    this.metadataReader.invalidateWorktree(normalizedCwd, {
+      commonDir: this.getTargetRepoCommonDir(target),
+    });
+    this.checkoutIdentityCache.delete(normalizedCwd);
+    this.invalidateForge(normalizedCwd);
+    this.retainedSnapshots.delete(normalizedCwd);
+    if (target && !target.closed) {
+      target.latestGitLoadedAtMs = null;
+      target.latestForgeLoadedAtMs = null;
+      target.latestFingerprint = null;
+      if (target.refreshState.status === "in-flight") {
+        target.refreshState.invalidated = true;
+      }
+    }
+    this.notifySnapshotInvalidated(normalizedCwd);
+  }
+
+  private notifySnapshotInvalidated(cwd: string): void {
+    for (const listener of this.snapshotInvalidatedListeners) {
+      try {
+        listener(cwd);
+      } catch (error) {
+        this.logger.warn({ err: error, cwd }, "Workspace git invalidation listener threw");
+      }
+    }
   }
 
   /**
@@ -1592,8 +1912,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.workingTreeWatchAliases.clear();
     this.watchSetupTimeouts.clear();
     this.checkoutIdentityCache.clear();
+    this.metadataReader.clear();
     this.retainedSnapshots.clear();
     this.snapshotUpdatedListeners.clear();
+    this.snapshotInvalidatedListeners.clear();
     // Unsubscribing can remove a target while its Git command still owns the cwd.
     // Stop admission first, then drain those refreshes and the parent lookups they start.
     this.disposePromise = (async () => {
@@ -1760,6 +2082,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       gitDirPaths: null,
       cwd,
       listeners: new Set(),
+      forgeListeners: new Set(),
       releaseTimer: null,
       workingTreeWatchTarget: null,
       debounceTimer: null,
@@ -1777,10 +2100,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       forgeRefreshedForRemote: null,
       latestForgeLoadedAtMs: null,
       retainedSnapshot: retained ?? null,
+      retainedPullRequestLookupTarget: retained?.pullRequestLookupTarget ?? null,
       latestSnapshot: null,
       latestSnapshotLoadedAtMs: null,
       latestFacts: null,
+      latestMergeBase: null,
       factsPromise: null,
+      pendingInitialFacts: null,
       latestFingerprint: retained ? JSON.stringify(retained.snapshot) : null,
       lastShellOutAtMs: null,
       repoGitRoot: null,
@@ -1796,21 +2122,111 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return target;
   }
 
-  private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
-    const hasRetainedSnapshot = this.retainedSnapshots.has(target.cwd);
+  private hydrateTargetFromRetainedSnapshotForForgePoll(
+    target: WorkspaceGitTarget,
+    retained: RetainedWorkspaceSnapshot,
+  ): void {
+    target.latestGit = retained.snapshot.git;
+    target.latestForge = retained.snapshot.forge;
+    target.latestForgeWeb = retained.forgeWeb;
+    target.latestSnapshot = retained.snapshot;
+    target.latestFingerprint = JSON.stringify(retained.snapshot);
+    target.retainedPullRequestLookupTarget = retained.pullRequestLookupTarget;
+    if (retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)) {
+      target.latestForgeLoadedAtMs = this.deps.now().getTime();
+    } else {
+      target.latestForgeLoadedAtMs = null;
+    }
+    target.latestGitLoadedAtMs = null;
+    target.retainedSnapshot = null;
+    this.retainedSnapshots.delete(target.cwd);
+  }
+
+  private scheduleForgeOnlyInitialRefresh(target: WorkspaceGitTarget): void {
     queueMicrotask(() => {
-      if (!this.isActiveObservedWorkspaceTarget(target) || target.latestSnapshot) {
+      if (!this.isActiveForgeObservedWorkspaceTarget(target) || target.latestGit) {
         return;
       }
       void this.refreshWorkspaceTarget(target, {
-        origin: hasRetainedSnapshot ? "observation" : "initial",
+        origin: "observation",
+        force: false,
+        refreshStructure: true,
+        refreshWorktree: false,
+        includeForge: true,
+        reason: "forge-observe-init",
+        queueIfBusy: false,
+        movedRemoteRefs: new Set(),
+      });
+    });
+  }
+
+  private buildCheckoutGitCommand(
+    provenance: string,
+    options?: GitCommandRunnerOptions,
+  ): RunGitCommand {
+    return withManagedGitDiscoveryCeiling(createRunGitCommand(provenance, options), this.paseoHome);
+  }
+
+  private buildDirectGitCommand(
+    provenance: string,
+    options?: GitCommandRunnerOptions,
+  ): RunGitCommand {
+    return this.deps.createRunGitCommand(provenance, options);
+  }
+
+  private hasSeededSnapshot(target: WorkspaceGitTarget): boolean {
+    return this.retainedSnapshots.has(target.cwd) || target.latestSnapshot !== null;
+  }
+
+  private settlePendingInitialFacts(input: {
+    target: WorkspaceGitTarget;
+    pending: PendingInitialFacts | null;
+    outcome?: PendingInitialFactsOutcome;
+  }): void {
+    if (!input.pending) {
+      return;
+    }
+    if (input.target.pendingInitialFacts === input.pending) {
+      input.target.pendingInitialFacts = null;
+    }
+    let outcome: PendingInitialFactsOutcome;
+    if (input.outcome) {
+      outcome = input.outcome;
+    } else if (input.target.latestFacts) {
+      outcome = { kind: "facts", facts: input.target.latestFacts };
+    } else {
+      outcome = { kind: "skipped" };
+    }
+    input.pending.resolve(outcome);
+  }
+
+  private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
+    const hasSeededSnapshot = this.hasSeededSnapshot(target);
+    let pending = target.pendingInitialFacts;
+    if (!pending && !target.latestFacts) {
+      let resolveFacts!: (outcome: PendingInitialFactsOutcome) => void;
+      const promise = new Promise<PendingInitialFactsOutcome>((resolvePromise) => {
+        resolveFacts = resolvePromise;
+      });
+      pending = { promise, resolve: resolveFacts };
+      target.pendingInitialFacts = pending;
+    }
+    queueMicrotask(() => {
+      if (!this.isActiveObservedWorkspaceTarget(target) || target.latestGitLoadedAtMs !== null) {
+        this.settlePendingInitialFacts({ target, pending });
+        return;
+      }
+      void this.refreshWorkspaceTarget(target, {
+        origin: hasSeededSnapshot ? "observation" : "initial",
         force: false,
         refreshStructure: true,
         refreshWorktree: true,
         includeForge: false,
-        reason: hasRetainedSnapshot ? "revalidate" : "initial",
+        reason: hasSeededSnapshot ? "revalidate" : "initial",
         queueIfBusy: false,
         movedRemoteRefs: new Set(),
+      }).finally(() => {
+        this.settlePendingInitialFacts({ target, pending });
       });
     });
   }
@@ -1824,10 +2240,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.disposed ||
         target.closed ||
         target.folderMissing ||
-        target.latestSnapshot ||
+        this.hasLiveGitSnapshot(target) ||
         this.workspaceTargets.get(target.cwd) !== target
       ) {
-        if (target.listeners.size === 0) {
+        if (!this.hasAnyWorkspaceListeners(target)) {
           this.scheduleOrphanWorkspaceRelease(target);
         }
         return;
@@ -1872,7 +2288,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async setupWorkspaceObservation(target: WorkspaceGitTarget): Promise<void> {
     const facts = await this.getFactsForObservation(target);
-    if (!this.isActiveObservedWorkspaceTarget(target)) {
+    if (!facts || !this.isActiveObservedWorkspaceTarget(target)) {
       return;
     }
     const watchCwd = facts.isGit ? facts.worktreeRoot : target.cwd;
@@ -2018,13 +2434,36 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private async getFactsForObservation(target: WorkspaceGitTarget): Promise<CheckoutSnapshotFacts> {
+  private async getFactsForObservation(
+    target: WorkspaceGitTarget,
+  ): Promise<CheckoutSnapshotFacts | null> {
     if (target.latestFacts) {
       return target.latestFacts;
     }
+    if (target.pendingInitialFacts) {
+      const outcome = await target.pendingInitialFacts.promise;
+      if (!this.isActiveObservedWorkspaceTarget(target)) {
+        return null;
+      }
+      if (outcome.kind === "facts") {
+        return outcome.facts;
+      }
+      if (outcome.kind === "failed") {
+        throw outcome.error;
+      }
+      if (target.latestFacts) {
+        return target.latestFacts;
+      }
+    }
+    const runObservationGitCommand = this.hasSeededSnapshot(target)
+      ? this.observationFactsBackgroundGit
+      : this.observationFactsGit;
     return this.loadCheckoutFacts(target, {
       paseoHome: this.paseoHome,
+      worktreesRoot: this.worktreesRoot,
       logger: this.logger,
+      runGitCommand: runObservationGitCommand,
+      metadataReader: this.metadataReader,
     });
   }
 
@@ -2038,10 +2477,29 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const promise = this.deps
       .getCheckoutSnapshotFacts(target.cwd, context)
-      .then((facts) => {
-        if (!target.closed) target.latestFacts = facts;
-        return facts;
-      })
+      .then(
+        (facts) => {
+          if (!target.closed) target.latestFacts = facts;
+          if (target.pendingInitialFacts) {
+            this.settlePendingInitialFacts({
+              target,
+              pending: target.pendingInitialFacts,
+              outcome: { kind: "facts", facts },
+            });
+          }
+          return facts;
+        },
+        (error: unknown) => {
+          if (target.pendingInitialFacts) {
+            this.settlePendingInitialFacts({
+              target,
+              pending: target.pendingInitialFacts,
+              outcome: { kind: "failed", error },
+            });
+          }
+          throw error;
+        },
+      )
       .finally(() => {
         if (target.factsPromise === promise) {
           target.factsPromise = null;
@@ -2051,11 +2509,24 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return promise;
   }
 
+  private hasAnyWorkspaceListeners(target: WorkspaceGitTarget): boolean {
+    return target.listeners.size > 0 || target.forgeListeners.size > 0;
+  }
+
   private isActiveObservedWorkspaceTarget(target: WorkspaceGitTarget): boolean {
     return (
       !target.closed &&
       !target.folderMissing &&
       target.listeners.size > 0 &&
+      this.workspaceTargets.get(target.cwd) === target
+    );
+  }
+
+  private isActiveForgeObservedWorkspaceTarget(target: WorkspaceGitTarget): boolean {
+    return (
+      !target.closed &&
+      !target.folderMissing &&
+      this.hasAnyWorkspaceListeners(target) &&
       this.workspaceTargets.get(target.cwd) === target
     );
   }
@@ -2479,6 +2950,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     target.latestFacts = null;
+    target.latestMergeBase = null;
     target.folderMissing = false;
     await this.refreshWorkspaceTarget(target, {
       origin: "observation",
@@ -2499,8 +2971,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.observationReensureTimer = null;
     }
     this.logger.info({ cwd: target.cwd }, "Workspace folder is back; resumed git observation");
-    this.startWorkspaceSubscriptionTimers(target);
-    this.scheduleWorkspaceObservationSetup(target);
+    if (target.listeners.size > 0) {
+      this.startWorkspaceSubscriptionTimers(target);
+      this.scheduleWorkspaceObservationSetup(target);
+    } else if (target.forgeListeners.size > 0) {
+      this.updateForgePrStatusPollForTarget(target);
+    }
   }
 
   private startWorkingTreeWatchFallback(
@@ -3058,7 +3534,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async resolveCheckoutWatchRoot(cwd: string): Promise<string | null> {
     try {
-      const { stdout } = await this.deps.runGitCommand(["rev-parse", "--show-toplevel"], {
+      const { stdout } = await this.observationWatchRootGit(["rev-parse", "--show-toplevel"], {
         cwd,
         envOverlay: READ_ONLY_GIT_ENV,
       });
@@ -3069,16 +3545,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private async resolveWorkspaceGitRefsRoot(gitDir: string): Promise<string> {
-    try {
-      const commonDir = (await readFile(join(gitDir, "commondir"), "utf8")).trim();
-      if (commonDir.length > 0) {
-        return resolve(gitDir, commonDir);
-      }
-    } catch {
-      return gitDir;
-    }
-
-    return gitDir;
+    return (await resolveGitCommonDir(gitDir)) ?? gitDir;
   }
 
   /**
@@ -3142,6 +3609,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       recentFetchRemoteRefChanges: new Map(),
       knownRemoteRefs: null,
       knownRefs: null,
+      objectsDir: null,
       packedRefsResolve: { inFlight: null, pending: false },
       packedRefsResolvePendingRequiresRefresh: false,
       packedRefsLoosePruneUntilMs: 0,
@@ -3272,6 +3740,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
               ignore.every((ignoredPath) => !isPathInsideRoot(ignoredPath, event.path)),
           );
           if (relevantEvents.length > 0) {
+            // Invalidate metadataReader immediately for all relevant repo events (including
+            // remote-ref events buffered during an in-flight fetch) so the watcher epoch
+            // never lags behind on-disk ref mutations.
+            this.invalidateMetadataReaderFromRepoEvents(target, relevantEvents);
             const immediateEvents =
               target.fetchState.kind === "in-flight"
                 ? relevantEvents.filter((event) => {
@@ -3321,7 +3793,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           target.fallbackPollTimer = null;
         }
       }
-      return true;
+      // Activate immediately in fail-closed mode (`isReftable: true`) so watch recovery never
+      // blocks on a libuv `stat` call, then upgrade to the 0-stat watch fast path once
+      // `isReftableRepository` confirms the files backend.
+      const activated = this.activateRepoMetadataWatch({
+        target,
+        subscription,
+        isReftable: true,
+      });
+      if (activated && !target.reftableDetected) {
+        void this.upgradeRepoMetadataWatchIfFilesBackend({ target, subscription });
+      }
+      return activated;
     } catch (error) {
       abandoned = true;
       if (openedSubscription) {
@@ -3346,10 +3829,45 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
+  private async upgradeRepoMetadataWatchIfFilesBackend(input: {
+    readonly target: RepoGitTarget;
+    readonly subscription: FileObserverSubscription;
+  }): Promise<void> {
+    const { target, subscription } = input;
+    const isReftable = await isReftableRepository(target.repoGitRoot);
+    if (isReftable) {
+      target.reftableDetected = true;
+      return;
+    }
+    if (!target.reftableDetected) {
+      this.activateRepoMetadataWatch({ target, subscription, isReftable: false });
+    }
+  }
+
+  private activateRepoMetadataWatch(input: {
+    readonly target: RepoGitTarget;
+    readonly subscription: FileObserverSubscription;
+    readonly isReftable: boolean;
+  }): boolean {
+    const { target, subscription, isReftable } = input;
+    if (
+      this.disposed ||
+      target.closed ||
+      target.subscription !== subscription ||
+      this.repoTargets.get(target.repoGitRoot) !== target
+    ) {
+      return false;
+    }
+    this.metadataReader.setRepoWatchActive(target.repoGitRoot, true, { isReftable });
+    return true;
+  }
+
   private degradeRepoMetadataWatch(target: RepoGitTarget): void {
     const subscription = target.subscription;
     target.subscription = null;
     target.sharedConfig = null;
+    this.metadataReader.setRepoWatchActive(target.repoGitRoot, false);
+    this.metadataReader.invalidateRepo(target.repoGitRoot, "all");
     if (subscription) {
       void this.unsubscribeWatcherSubscription(subscription, target.repoGitRoot);
     }
@@ -3950,7 +4468,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     resolvedOverride?: ForgeResolution,
   ): void {
-    if (!this.isActiveObservedWorkspaceTarget(target)) {
+    if (!this.isActiveForgeObservedWorkspaceTarget(target)) {
       this.stopForgePrStatusPollForTarget(target);
       return;
     }
@@ -3995,7 +4513,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         ...pollTarget,
         pollRemoteUrl: remoteUrl,
         onStatus: (status) => {
-          if (!this.isActiveObservedWorkspaceTarget(target)) {
+          if (!this.isActiveForgeObservedWorkspaceTarget(target)) {
             return;
           }
           this.rememberForgePrStatusSnapshot(
@@ -4016,7 +4534,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             },
             "Failed to run forge PR status self-heal refresh",
           );
-          if (this.isActiveObservedWorkspaceTarget(target) && isForgeAuthError(error)) {
+          if (this.isActiveForgeObservedWorkspaceTarget(target) && isForgeAuthError(error)) {
             this.rememberForgePrStatusSnapshot(
               target,
               {
@@ -4051,7 +4569,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           target.probingForgeRemoteUrl = null;
         }
         if (
-          !this.isActiveObservedWorkspaceTarget(target) ||
+          !this.isActiveForgeObservedWorkspaceTarget(target) ||
           target.latestGit?.remoteUrl !== remoteUrl
         ) {
           return;
@@ -4101,7 +4619,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
 
     const poll = async () => {
-      if (closed || !this.isActiveObservedWorkspaceTarget(target)) {
+      if (closed || !this.isActiveForgeObservedWorkspaceTarget(target)) {
         return;
       }
       try {
@@ -4111,7 +4629,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           reason: "self-heal-forge-pr-status",
           pollRemoteUrl: target.latestGit?.remoteUrl ?? undefined,
         });
-        if (!closed && this.isActiveObservedWorkspaceTarget(target)) {
+        if (!closed && this.isActiveForgeObservedWorkspaceTarget(target)) {
           latestStatus = status;
           consecutiveErrors = 0;
           this.rememberForgePrStatusSnapshot(
@@ -4133,7 +4651,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           },
           "Failed to run forge PR status self-heal refresh",
         );
-        if (!closed && this.isActiveObservedWorkspaceTarget(target) && isForgeAuthError(error)) {
+        if (
+          !closed &&
+          this.isActiveForgeObservedWorkspaceTarget(target) &&
+          isForgeAuthError(error)
+        ) {
           this.rememberForgePrStatusSnapshot(
             target,
             { ...buildForgeSnapshot(forgeAuthStateFromError(error), null, null), forge },
@@ -4173,13 +4695,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const lookupTarget =
       target.latestFacts?.isGit && target.latestFacts.currentBranch === git.currentBranch
         ? target.latestFacts.pullRequestLookupTarget
-        : null;
+        : target.retainedPullRequestLookupTarget;
     if (lookupTarget) {
       return git.currentBranch === lookupTarget.headRef
         ? lookupTarget
         : { ...lookupTarget, currentBranch: git.currentBranch };
     }
-    if (target.latestFacts?.isGit && target.latestFacts.paseoWorktree.isPaseoOwnedWorktree) {
+    if (
+      (target.latestFacts?.isGit && target.latestFacts.paseoWorktree.isPaseoOwnedWorktree) ||
+      git.isPaseoOwnedWorktree
+    ) {
       return null;
     }
     return { headRef: git.currentBranch };
@@ -4215,9 +4740,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<{ ignored: Set<string>; failed: boolean }> {
     const ignored = new Set<string>();
     try {
-      const result = await this.deps.runGitCommand(
+      const result = await this.observationIgnoredDirsGit(
         ["ls-files", "-o", "-i", "--directory", "--exclude-standard"],
-        { cwd: rootPath, env: READ_ONLY_GIT_ENV },
+        {
+          cwd: rootPath,
+          env: READ_ONLY_GIT_ENV,
+        },
       );
       for (const raw of result.stdout.split("\n")) {
         if (!raw.endsWith("/")) {
@@ -4293,7 +4821,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (state.status === "in-flight" && state.promise === promise) {
         target.refreshState = { status: "idle" };
       }
-      if (target.listeners.size === 0) {
+      if (!this.hasAnyWorkspaceListeners(target)) {
         this.scheduleOrphanWorkspaceRelease(target);
       }
     });
@@ -4318,7 +4846,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const force = options.force === true;
     return {
-      origin: "demand",
+      origin: options.priority === "background" ? "observation" : "demand",
       force,
       refreshStructure: true,
       refreshWorktree: true,
@@ -4413,6 +4941,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       ) {
         this.rememberSnapshot(target, target.latestSnapshot, {
           forceEmit: true,
+          partial: true,
         });
       }
       try {
@@ -4472,6 +5001,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       request = state.queued;
       state.queued = null;
       state.request = request;
+      state.invalidated = false;
     }
 
     if (failure) {
@@ -4551,10 +5081,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       throw new Error("Remote ref refresh requires a warmed Git snapshot");
     }
     target.lastShellOutAtMs = this.deps.now().getTime();
+    type ResolvedUpdate<T> = { kind: "unresolved" } | { kind: "resolved"; value: T };
+    const mergeBaseUpdate: { state: ResolvedUpdate<KnownMergeBase | null> } = {
+      state: { kind: "unresolved" },
+    };
+    const comparisonBaseOidUpdate: { state: ResolvedUpdate<string | null> } = {
+      state: { kind: "unresolved" },
+    };
     const derived = await this.deps.getCheckoutRefDerivedState(
       target.cwd,
       facts,
-      { aheadBehind: latestGit.aheadBehind, diffStat: latestGit.diffStat },
+      {
+        aheadBehind: latestGit.aheadBehind,
+        diffStat: latestGit.diffStat,
+      },
       movedRemoteRefs,
       {
         paseoHome: this.paseoHome,
@@ -4562,9 +5102,27 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         logger: this.logger,
         facts,
         runGitCommand: runRefreshGitCommand,
+        metadataReader: this.metadataReader,
+        knownMergeBase: target.latestMergeBase,
+        onMergeBaseResolved: (resolved) => {
+          mergeBaseUpdate.state = { kind: "resolved", value: resolved };
+        },
+        onComparisonBaseOidResolved: (comparisonBaseOid) => {
+          comparisonBaseOidUpdate.state = { kind: "resolved", value: comparisonBaseOid };
+        },
       },
     );
-    target.latestFacts = { ...facts, upstreamStatus: derived.upstreamStatus };
+    const nextFacts: Extract<CheckoutSnapshotFacts, { isGit: true }> = {
+      ...facts,
+      upstreamStatus: derived.upstreamStatus,
+    };
+    if (comparisonBaseOidUpdate.state.kind === "resolved") {
+      nextFacts.comparisonBaseOid = comparisonBaseOidUpdate.state.value;
+    }
+    target.latestFacts = nextFacts;
+    if (mergeBaseUpdate.state.kind === "resolved") {
+      target.latestMergeBase = mergeBaseUpdate.state.value;
+    }
     target.latestGit = {
       ...latestGit,
       aheadBehind: derived.aheadBehind,
@@ -4586,14 +5144,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     target.lastShellOutAtMs = this.deps.now().getTime();
+    const mergeBaseUpdate: { value: KnownMergeBase | null } = { value: target.latestMergeBase };
     const context: CheckoutContext = {
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       logger: this.logger,
       facts,
       runGitCommand: runRefreshGitCommand,
+      metadataReader: this.metadataReader,
+      onMergeBaseResolved: (resolved) => {
+        mergeBaseUpdate.value = resolved;
+      },
     };
     const worktree = await this.deps.getCheckoutWorktreeState(target.cwd, context);
+    target.latestMergeBase = mergeBaseUpdate.value;
     target.latestGit = {
       ...latestGit,
       isDirty: worktree.isDirty,
@@ -4601,6 +5165,53 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
     const loadedAtMs = this.deps.now().getTime();
     target.latestGitLoadedAtMs = loadedAtMs;
+  }
+
+  private async resolveGitSnapshotDiffStat(input: {
+    target: WorkspaceGitTarget;
+    request: WorkspaceGitRefreshRequest;
+    context: CheckoutContext;
+    facts: CheckoutSnapshotFacts;
+    previousFacts: CheckoutSnapshotFacts | null;
+    refreshWorktree: boolean;
+    isDirty: boolean;
+  }): Promise<{ additions: number; deletions: number } | null> {
+    const { target, request, context, facts, previousFacts, refreshWorktree, isDirty } = input;
+    if (!refreshWorktree) {
+      const bothGit = facts.isGit && previousFacts?.isGit === true;
+      const headChanged = !bothGit || (facts.headSha ?? null) !== (previousFacts.headSha ?? null);
+      const baseOidChanged =
+        !bothGit || (facts.comparisonBaseOid ?? null) !== (previousFacts.comparisonBaseOid ?? null);
+      const baseRefChanged = !bothGit || facts.resolvedBaseRef !== previousFacts.resolvedBaseRef;
+      if (headChanged || baseOidChanged || baseRefChanged) {
+        target.latestMergeBase = null;
+      }
+      return target.latestGit?.diffStat ?? null;
+    }
+
+    const mergeBaseUpdate: { value: KnownMergeBase | null } = { value: null };
+    let shortstatFailed = false;
+    const diffStat = await this.deps
+      .getCheckoutShortstat(
+        target.cwd,
+        {
+          ...context,
+          onMergeBaseResolved: (resolved) => {
+            mergeBaseUpdate.value = resolved;
+          },
+        },
+        {
+          force: request.force || target.latestGit !== null,
+          hasUntracked: resolveFactsHasUntracked(facts),
+          isDirty,
+        },
+      )
+      .catch(() => {
+        shortstatFailed = true;
+        return null;
+      });
+    target.latestMergeBase = shortstatFailed ? null : mergeBaseUpdate.value;
+    return diffStat;
   }
 
   private async refreshGitSnapshot(
@@ -4615,7 +5226,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const hadPreviousGit = target.latestGit !== null;
     const previousRemoteUrl = target.latestGit?.isGit ? target.latestGit.remoteUrl : null;
     const previousForgePrStatusPollKey = this.getForgePrStatusPollKey(target);
-    const previousBaseRef = target.latestFacts?.isGit ? target.latestFacts.resolvedBaseRef : null;
+    const previousFacts = target.latestFacts;
+    const previousBaseRef = previousFacts?.isGit ? previousFacts.resolvedBaseRef : null;
     const refreshWorktree = request.refreshWorktree || target.latestGit === null;
     const baseContext: CheckoutContext = {
       paseoHome: this.paseoHome,
@@ -4625,6 +5237,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         ? { preservedWorktreeDirty: target.latestGit.isDirty }
         : {}),
       runGitCommand: runRefreshGitCommand,
+      metadataReader: this.metadataReader,
     };
     const facts = await this.loadCheckoutFacts(target, baseContext);
     if (facts.isGit && facts.resolvedBaseRef !== previousBaseRef) {
@@ -4634,6 +5247,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const context: CheckoutContext = { ...baseContext, facts };
     const checkoutStatus = await this.deps.getCheckoutStatus(cwd, context);
     if (!checkoutStatus.isGit) {
+      target.latestMergeBase = null;
       target.latestGit = buildNotGitSnapshot(cwd).git;
       const loadedAtMs = this.deps.now().getTime();
       target.latestGitLoadedAtMs = loadedAtMs;
@@ -4644,14 +5258,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return facts;
     }
 
-    const diffStat = refreshWorktree
-      ? await this.deps
-          .getCheckoutShortstat(cwd, context, {
-            force: request.force || target.latestGit !== null,
-            hasUntracked: resolveFactsHasUntracked(facts),
-          })
-          .catch(() => null)
-      : (target.latestGit?.diffStat ?? null);
+    const diffStat = await this.resolveGitSnapshotDiffStat({
+      target,
+      request,
+      context,
+      facts,
+      previousFacts,
+      refreshWorktree,
+      isDirty: checkoutStatus.isDirty,
+    });
 
     target.latestGit = {
       isGit: true,
@@ -4723,7 +5338,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const retained = !hadPreviousGit ? target.retainedSnapshot : null;
     if (retained && retainedSnapshotMatchesGit(retained.snapshot, target.latestGit)) {
       target.latestForge = retained.snapshot.forge;
-      target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
+      target.latestForgeLoadedAtMs =
+        retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)
+          ? target.latestGitLoadedAtMs
+          : null;
       this.restoreRetainedForgeWeb(target, remoteUrl, retained);
       return;
     }
@@ -4784,7 +5402,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       };
     }
     if (forgeWebChanged || needsForgeId) {
-      this.rememberSnapshot(target, this.combineSnapshot(target), { forceEmit: false });
+      this.rememberSnapshot(target, this.combineSnapshot(target), {
+        forceEmit: false,
+        partial: true,
+      });
     }
     this.queueForgeWebReferenceLookupIfDue(target);
   }
@@ -4832,6 +5453,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     runRefreshGitCommand: RunGitCommand,
   ): Promise<void> {
     const remoteUrl = target.latestGit?.remoteUrl ?? null;
+    const remoteChangedSinceLastForge =
+      target.forgeRefreshedForRemote !== null &&
+      target.forgeRefreshedForRemote.remoteUrl !== remoteUrl;
     target.forgeRefreshedForRemote = { remoteUrl };
     const resolution = await this.forgeResolver.resolveFromRemoteUrlAsync(remoteUrl);
     // Every forge gates on the resolver alone: a cloud host matches synchronously
@@ -4858,20 +5482,35 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       force: forceForge,
       reason: request.reason,
       facts,
+      remoteUrl,
       runGitCommand: runRefreshGitCommand,
     });
     // Carry the resolved forge (probe-aware) so the wire projection labels
     // self-managed GitLab hosts correctly instead of falling back to "github".
-    target.latestForge = { ...forgeSnapshot, forge: resolution.forge };
+    // Preserve the last known PR across transient lookup errors on the same remote
+    // so a temporary CLI timeout does not erase a known open PR or stop Forge polling.
+    const previousForge = target.latestForge;
+    const preservePreviousPullRequest =
+      forgeSnapshot.error !== null &&
+      forgeSnapshot.pullRequest === null &&
+      !remoteChangedSinceLastForge &&
+      previousForge !== null &&
+      previousForge.forge === resolution.forge;
+    const pullRequest = preservePreviousPullRequest
+      ? previousForge.pullRequest
+      : forgeSnapshot.pullRequest;
+    target.latestForge = { ...forgeSnapshot, pullRequest, forge: resolution.forge };
     // Publish the host with the snapshot; the parent lookup finishes in the background. Read the
     // previous entry after the wait: a lookup for the old entry may have completed meanwhile.
+    const loadedAtMs = this.deps.now().getTime();
     target.latestForgeWeb = forgeWebForResolution({
       remoteUrl,
       resolution,
       previous: target.latestForgeWeb,
-      nowMs: this.deps.now().getTime(),
+      nowMs: loadedAtMs,
     });
-    target.latestForgeLoadedAtMs = this.deps.now().getTime();
+    const forgeSucceeded = forgeSnapshot.error === null && forgeSnapshot.authState !== "error";
+    target.latestForgeLoadedAtMs = forgeSucceeded ? loadedAtMs : null;
     this.queueForgeWebReferenceLookup(target);
   }
 
@@ -4947,7 +5586,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     options?: { includeForge?: boolean },
   ): void {
-    if (!options?.includeForge && target.listeners.size === 0) {
+    if (!options?.includeForge && !this.hasAnyWorkspaceListeners(target)) {
       return;
     }
     if (target.latestForgeWeb?.retryAtMs != null) {
@@ -5008,7 +5647,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       target.latestForgeWeb = next;
-      this.rememberSnapshot(target, this.combineSnapshot(target), { forceEmit: false });
+      this.rememberSnapshot(target, this.combineSnapshot(target), {
+        forceEmit: false,
+        partial: true,
+      });
     } finally {
       if (target.forgeWebLookupEntry === entry) {
         target.forgeWebLookupEntry = null;
@@ -5034,17 +5676,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForgeWeb && target.latestForgeWeb.remoteUrl === snapshot.git.remoteUrl
         ? target.latestForgeWeb
         : null;
+    const retainedPullRequestLookupTarget =
+      target.latestFacts?.isGit && target.latestFacts.currentBranch === snapshot.git.currentBranch
+        ? (target.latestFacts.pullRequestLookupTarget ?? null)
+        : target.retainedPullRequestLookupTarget;
     this.retainedSnapshots.set(target.cwd, {
       generation: target.generation,
       snapshot,
       forgeWeb: retainedForgeWeb,
+      forgeLoaded: target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(snapshot),
+      pullRequestLookupTarget: retainedPullRequestLookupTarget,
     });
   }
 
   private rememberSnapshot(
     target: WorkspaceGitTarget,
     snapshot: WorkspaceGitRuntimeSnapshot,
-    options?: { forceEmit?: boolean },
+    options?: RememberSnapshotOptions,
   ): void {
     if (target.folderMissing) {
       return;
@@ -5053,10 +5701,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.retainSnapshot(target, snapshot);
       return;
     }
+    const explicitlyPartial = options?.partial === true;
+    const invalidatedInFlight =
+      target.refreshState.status === "in-flight" && target.refreshState.invalidated === true;
+    if (invalidatedInFlight) {
+      target.latestGitLoadedAtMs = null;
+      target.latestForgeLoadedAtMs = null;
+    }
+    const gitAndForgeLoaded =
+      target.latestGitLoadedAtMs !== null && target.latestForgeLoadedAtMs !== null;
+    const refreshed = !explicitlyPartial && !invalidatedInFlight && gitAndForgeLoaded;
     target.latestSnapshot = snapshot;
     target.retainedSnapshot = null;
     this.retainedSnapshots.delete(target.cwd);
-    if (target.listeners.size > 0) {
+    if (this.hasAnyWorkspaceListeners(target)) {
       this.updateForgePrStatusPollForTarget(target);
     }
     const fingerprint = JSON.stringify(snapshot);
@@ -5064,10 +5722,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (fingerprintMatches && !options?.forceEmit) {
       return;
     }
-    target.latestFingerprint = fingerprint;
+    target.latestFingerprint = invalidatedInFlight ? null : fingerprint;
     for (const listener of this.snapshotUpdatedListeners) {
       try {
-        listener(snapshot);
+        listener(snapshot, { refreshed });
       } catch (error) {
         this.logger.warn(
           { err: error, cwd: snapshot.cwd },
@@ -5075,7 +5733,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         );
       }
     }
-    for (const listener of target.listeners) {
+    for (const listener of Array.from(target.listeners)) {
+      listener(snapshot);
+    }
+    for (const listener of Array.from(target.forgeListeners)) {
       listener(snapshot);
     }
   }
@@ -5186,7 +5847,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.fetchState.kind === "scheduled") {
       clearTimeout(target.fetchState.timer);
     }
-    const timer = setTimeout(() => {
+    const timer = this.deps.scheduleRepoFetch(() => {
       void this.runRepoFetch(target);
     }, delayMs);
     target.fetchState = { kind: "scheduled", remoteUrl, timer, consecutiveErrors };
@@ -5261,20 +5922,31 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     let result: WorkspaceGitFetchResult | null = null;
     let thrownError: unknown = null;
     const eventsBeforeFetchSnapshot: FileChange[] = [];
+    let sawPackedRefEventDuringFetch = false;
     try {
       try {
-        result = await this.deps.runGitFetch(
-          target.cwd,
-          {
-            onRefSnapshot: (phase) => {
-              const events = target.bufferedFetchMetadataEvents.splice(0);
-              if (phase === "before") {
-                eventsBeforeFetchSnapshot.push(...events);
-              }
-            },
+        const memoizedObjectsDir = target.objectsDir ?? undefined;
+        const skipRefSnapshotsWhenNoOp = target.knownRefs !== null;
+        const fetchObserver: WorkspaceGitFetchObserver = {
+          onRefSnapshot: (phase) => {
+            const events = target.bufferedFetchMetadataEvents.splice(0);
+            if (events.some((event) => this.isPackedRefStoreEvent(target, event))) {
+              sawPackedRefEventDuringFetch = true;
+            }
+            if (phase === "before") {
+              eventsBeforeFetchSnapshot.push(...events);
+            }
           },
-          createRunGitCommand("background-fetch", { priority: "background" }),
-        );
+        };
+        const fetchRunGit = createRunGitCommand("background-fetch", { priority: "background" });
+        const fetchOptions: WorkspaceGitFetchOptions = {};
+        if (memoizedObjectsDir !== undefined) {
+          fetchOptions.objectsDir = memoizedObjectsDir;
+        }
+        if (skipRefSnapshotsWhenNoOp) {
+          fetchOptions.skipRefSnapshotsWhenNoOp = true;
+        }
+        result = await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, fetchOptions);
       } catch (error) {
         thrownError = error;
       }
@@ -5282,7 +5954,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       const fetchError = thrownError ?? result?.error ?? null;
-      this.applyRepoFetchResult(target, result, eventsBeforeFetchSnapshot);
+      this.applyRepoFetchResult({
+        target,
+        result,
+        eventsBeforeFetchSnapshot,
+        sawPackedRefEventDuringFetch,
+      });
       this.completeInFlightRepoFetch(target, fetchError);
     } finally {
       this.finalizeInFlightRepoFetch(target);
@@ -5322,16 +5999,157 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private applyRepoFetchResult(
+  private recordRepoFetchKnownState(
     target: RepoGitTarget,
-    result: WorkspaceGitFetchResult | null,
-    eventsBeforeFetchSnapshot: FileChange[],
+    result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] },
+  ): boolean {
+    const expiresAtMs = this.deps.now().getTime() + FETCH_METADATA_ECHO_TTL_MS;
+    const remoteRefShapeChanged =
+      target.knownRemoteRefs !== null &&
+      result.remoteRefs !== undefined &&
+      !remoteRefShapeExplainedByChanges(target.knownRemoteRefs, result.remoteRefs, result.changes);
+    if (result.remoteRefs) {
+      target.knownRemoteRefs = new Set(result.remoteRefs);
+    }
+    if (result.allRefs) {
+      target.knownRefs = new Map(result.allRefs);
+    }
+    if (result.objectsDir) {
+      target.objectsDir = result.objectsDir;
+    }
+    target.recentFetchRemoteRefChanges.clear();
+    for (const change of result.changes) {
+      target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
+    }
+    return remoteRefShapeChanged;
+  }
+
+  private mergePreSnapshotPackedRefChanges(input: {
+    preSnapshotKnownRefs: Map<string, string> | null;
+    preSnapshotKnownRemoteRefs: Set<string> | null;
+    hasPreSnapshotPackedRefEvent: boolean;
+    sawPackedRefEventDuringFetch: boolean;
+    result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] };
+  }): { changes: WorkspaceGitRemoteRefChange[]; preSnapshotNonRemoteChanged: boolean } {
+    const {
+      preSnapshotKnownRefs,
+      preSnapshotKnownRemoteRefs,
+      hasPreSnapshotPackedRefEvent,
+      sawPackedRefEventDuringFetch,
+      result,
+    } = input;
+    if (
+      preSnapshotKnownRefs === null ||
+      result.allRefs === undefined ||
+      !sawPackedRefEventDuringFetch
+    ) {
+      return { changes: result.changes, preSnapshotNonRemoteChanged: false };
+    }
+    const diff = diffWorkspaceGitRefs(preSnapshotKnownRefs, result.allRefs);
+    const covered = new Set(result.changes.map((change) => change.ref));
+    const reconciled = [...result.changes];
+    for (const change of diff.remoteChanges) {
+      if (covered.has(change.ref)) {
+        continue;
+      }
+      // A loose remote ref created earlier while idle is already recorded in `knownRemoteRefs`
+      // and routed; do not re-emit it as a newly added ref during fetch reconciliation.
+      if (change.kind === "added" && preSnapshotKnownRemoteRefs?.has(change.ref)) {
+        continue;
+      }
+      reconciled.push(change);
+    }
+    return {
+      changes: reconciled,
+      // Only treat baseline non-remote diffs as requiring a full refresh when a packed-ref or
+      // reftable store event arrived before the fetch `before` snapshot (e.g. a concurrent local
+      // branch commit in a reftable repo). Events between `before` and `after` come from fetch
+      // itself (such as pruning a packed ref) and must not let older loose local commits derail
+      // narrow remote routing.
+      preSnapshotNonRemoteChanged: hasPreSnapshotPackedRefEvent && diff.nonRemoteRefsChanged,
+    };
+  }
+
+  private flushPreSnapshotFetchMetadataEvents(input: {
+    target: RepoGitTarget;
+    eventsBeforeFetchSnapshot: FileChange[];
+    canReconcilePackedRefsFromFetch: boolean;
+  }): void {
+    const { target, eventsBeforeFetchSnapshot, canReconcilePackedRefsFromFetch } = input;
+    if (!canReconcilePackedRefsFromFetch) {
+      this.flushFetchMetadataEvents(target, eventsBeforeFetchSnapshot);
+      return;
+    }
+    this.invalidateMetadataReaderFromRepoEvents(target, eventsBeforeFetchSnapshot);
+    target.packedRefsLoosePruneUntilMs =
+      this.deps.now().getTime() + PACKED_REFS_LOOSE_PRUNE_WINDOW_MS;
+    const remainingPreSnapshotEvents = eventsBeforeFetchSnapshot.filter(
+      (event) =>
+        !this.isPackedRefStoreEvent(target, event) && !this.isLooseRefDeleteEvent(target, event),
+    );
+    this.flushFetchMetadataEvents(target, remainingPreSnapshotEvents);
+  }
+
+  private routeFetchRemoteChanges(
+    target: RepoGitTarget,
+    changes: readonly WorkspaceGitRemoteRefChange[],
   ): void {
-    this.flushFetchMetadataEvents(target, eventsBeforeFetchSnapshot);
+    if (changes.length === 0) {
+      return;
+    }
+    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
+    for (const change of changes) {
+      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
+        narrow: change.kind === "moved",
+        existenceChange: change.kind === "moved" ? undefined : change.kind,
+      });
+      if (!routed) {
+        const hasMovedRemoteRef = changes.some((entry) => entry.kind === "moved");
+        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", hasMovedRemoteRef);
+        return;
+      }
+    }
+    if (refreshes.size > 0) {
+      const structureAbsorbedMove = Array.from(refreshes.values()).some(
+        (refresh) => refresh.structural && refresh.movedRemoteRefs.size > 0,
+      );
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch", structureAbsorbedMove, refreshes);
+    }
+  }
+
+  private applyRepoFetchResult(input: {
+    target: RepoGitTarget;
+    result: WorkspaceGitFetchResult | null;
+    eventsBeforeFetchSnapshot: FileChange[];
+    sawPackedRefEventDuringFetch?: boolean;
+  }): void {
+    const {
+      target,
+      result,
+      eventsBeforeFetchSnapshot,
+      sawPackedRefEventDuringFetch = false,
+    } = input;
+    const preSnapshotKnownRefs = target.knownRefs;
+    const preSnapshotKnownRemoteRefs = target.knownRemoteRefs;
+    const hasPreSnapshotPackedRefEvent = eventsBeforeFetchSnapshot.some((event) =>
+      this.isPackedRefStoreEvent(target, event),
+    );
+    const canReconcilePackedRefsFromFetch =
+      result !== null &&
+      result.changes !== null &&
+      result.allRefs !== undefined &&
+      preSnapshotKnownRefs !== null &&
+      hasPreSnapshotPackedRefEvent;
+    this.flushPreSnapshotFetchMetadataEvents({
+      target,
+      eventsBeforeFetchSnapshot,
+      canReconcilePackedRefsFromFetch,
+    });
     if (!result || result.changes === null) {
       target.recentFetchRemoteRefChanges.clear();
       target.knownRemoteRefs = null;
       target.knownRefs = null;
+      target.objectsDir = null;
       this.flushBufferedFetchMetadataEvents(target);
       if (result && !result.error) {
         this.logger.warn(
@@ -5348,43 +6166,30 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         "Background git fetch completed with errors after changing refs",
       );
     }
-    const expiresAtMs = this.deps.now().getTime() + FETCH_METADATA_ECHO_TTL_MS;
-    const remoteRefShapeChanged =
-      target.knownRemoteRefs !== null &&
-      result.remoteRefs !== undefined &&
-      !remoteRefShapeExplainedByChanges(target.knownRemoteRefs, result.remoteRefs, result.changes);
-    if (result.remoteRefs) {
-      target.knownRemoteRefs = new Set(result.remoteRefs);
-    }
-    if (result.allRefs) {
-      target.knownRefs = new Map(result.allRefs);
-    }
-    target.recentFetchRemoteRefChanges.clear();
-    for (const change of result.changes) {
-      target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
-    }
+    const reconciled = this.mergePreSnapshotPackedRefChanges({
+      preSnapshotKnownRefs,
+      preSnapshotKnownRemoteRefs,
+      hasPreSnapshotPackedRefEvent,
+      sawPackedRefEventDuringFetch: sawPackedRefEventDuringFetch || hasPreSnapshotPackedRefEvent,
+      result: { ...result, changes: result.changes },
+    });
+    const remoteRefShapeChanged = this.recordRepoFetchKnownState(target, {
+      ...result,
+      changes: reconciled.changes,
+    });
     this.flushBufferedFetchMetadataEvents(target);
-    if (result.nonRemoteRefsChanged === true || remoteRefShapeChanged) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
+    if (
+      reconciled.preSnapshotNonRemoteChanged ||
+      result.nonRemoteRefsChanged === true ||
+      remoteRefShapeChanged
+    ) {
+      const refreshWorktree =
+        reconciled.preSnapshotNonRemoteChanged ||
+        reconciled.changes.some((change) => change.kind === "moved");
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", refreshWorktree);
       return;
     }
-    if (result.changes.length === 0) {
-      return;
-    }
-    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    for (const change of result.changes) {
-      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
-        narrow: change.kind === "moved",
-        existenceChange: change.kind === "moved" ? undefined : change.kind,
-      });
-      if (!routed) {
-        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
-        return;
-      }
-    }
-    if (refreshes.size > 0) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
-    }
+    this.routeFetchRemoteChanges(target, reconciled.changes);
   }
 
   private flushBufferedFetchMetadataEvents(target: RepoGitTarget): void {
@@ -5440,11 +6245,76 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return effect.kind === "ref" && effect.namespace === "remote" && !effect.ref.includes("/");
   }
 
+  private invalidateWorktreeMetadataFromEvent(target: RepoGitTarget, eventPath: string): void {
+    for (const workspaceKey of target.workspaceKeys) {
+      const workspaceTarget = this.workspaceTargets.get(workspaceKey);
+      const worktreeRel = workspaceTarget?.gitDirPaths?.relative(eventPath)?.replaceAll("\\", "/");
+      if (
+        worktreeRel !== "commondir" &&
+        worktreeRel !== "config.worktree" &&
+        worktreeRel !== "HEAD"
+      ) {
+        continue;
+      }
+      this.metadataReader.invalidateWorktree(workspaceKey);
+      const worktreeGitDir = workspaceTarget?.latestFacts?.isGit
+        ? workspaceTarget.latestFacts.absoluteGitDir
+        : null;
+      if (worktreeGitDir) {
+        this.metadataReader.invalidateWorktree(worktreeGitDir);
+      }
+    }
+  }
+
+  private invalidateMetadataReaderFromRepoEvents(
+    target: RepoGitTarget,
+    events: readonly FileChange[],
+  ): void {
+    let invalidatedConfig = false;
+    let invalidatedRefs = false;
+    let markedReftable = false;
+    for (const event of events) {
+      const commonRel = target.paths.relative(event.path)?.replaceAll("\\", "/");
+      if (commonRel === "commondir") {
+        this.metadataReader.invalidateRepo(target.repoGitRoot, "all");
+        return;
+      }
+      if (isRepoConfigInvalidationPath(commonRel)) {
+        if (!invalidatedConfig) {
+          this.metadataReader.invalidateRepo(target.repoGitRoot, "config");
+          invalidatedConfig = true;
+        }
+        continue;
+      }
+      if (commonRel?.startsWith("reftable/")) {
+        target.reftableDetected = true;
+        if (!markedReftable) {
+          this.metadataReader.setRepoWatchActive(target.repoGitRoot, true, { isReftable: true });
+          markedReftable = true;
+        }
+        if (!invalidatedRefs) {
+          this.metadataReader.invalidateRepo(target.repoGitRoot, "refs");
+          invalidatedRefs = true;
+        }
+        continue;
+      }
+      if (isRepoRefsInvalidationPath(commonRel)) {
+        if (!invalidatedRefs) {
+          this.metadataReader.invalidateRepo(target.repoGitRoot, "refs");
+          invalidatedRefs = true;
+        }
+        continue;
+      }
+      this.invalidateWorktreeMetadataFromEvent(target, event.path);
+    }
+  }
+
   private processRepoMetadataBatch(
     target: RepoGitTarget,
     events: FileChange[],
     reason: string,
   ): void {
+    this.invalidateMetadataReaderFromRepoEvents(target, events);
     const nonDeferredEvents: FileChange[] = [];
     const packedRefEvents: FileChange[] = [];
     const deferredRefCheckEvents: FileChange[] = [];
@@ -5586,7 +6456,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target,
       target.packedRefsResolve,
       async () => {
-        const after = await tryReadWorkspaceGitRefs(target.cwd, this.deps.runGitCommand);
+        const after = await tryReadWorkspaceGitRefs(target.cwd, this.observationPackedRefsGit);
         if (target.closed || this.repoTargets.get(target.repoGitRoot) !== target) {
           return;
         }
@@ -5686,7 +6556,34 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.listeners.size > 0) {
       return;
     }
+    if (target.forgeListeners.size > 0) {
+      // Downgrading from full live watch to Forge-only polling releases filesystem watchers
+      // immediately while keeping the batched Forge PR poll (or missing-folder probe) alive.
+      this.stopFilesystemObservation(target);
+      if (target.folderMissing) {
+        this.scheduleMissingFolderProbe(target);
+      }
+      return;
+    }
 
+    this.releaseTargetIfUnobserved(target);
+  }
+
+  private removeForgeListener(cwd: string, listener: WorkspaceGitListener): void {
+    const target = this.workspaceTargets.get(cwd);
+    if (!target) {
+      return;
+    }
+
+    target.forgeListeners.delete(listener);
+    if (this.hasAnyWorkspaceListeners(target)) {
+      return;
+    }
+
+    this.releaseTargetIfUnobserved(target);
+  }
+
+  private releaseTargetIfUnobserved(target: WorkspaceGitTarget): void {
     if (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target)) {
       this.removeWorkspaceTarget(target);
       return;
@@ -5698,7 +6595,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (
       this.disposed ||
       target.closed ||
-      target.listeners.size > 0 ||
+      this.hasAnyWorkspaceListeners(target) ||
       this.workspaceTargets.get(target.cwd) !== target
     ) {
       return;
@@ -5725,7 +6622,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (
         this.disposed ||
         target.closed ||
-        target.listeners.size > 0 ||
+        this.hasAnyWorkspaceListeners(target) ||
         this.workspaceTargets.get(target.cwd) !== target
       ) {
         return;
@@ -5753,7 +6650,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   /** A change seen while nobody listens ends the grace: the next consumer re-reads, nobody pays now. */
   private releaseChangedWarmTarget(target: WorkspaceGitTarget): boolean {
     if (
-      target.listeners.size > 0 ||
+      this.hasAnyWorkspaceListeners(target) ||
       !target.releaseTimer ||
       !this.isWorkspaceObservationEstablished(target)
     ) {
@@ -5838,12 +6735,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private closeWorkspaceTarget(target: WorkspaceGitTarget): void {
     target.closed = true;
+    this.settlePendingInitialFacts({
+      target,
+      pending: target.pendingInitialFacts,
+      outcome: { kind: "skipped" },
+    });
     this.cancelWorkspaceRelease(target);
     this.stopWorkspaceObservation(target);
     target.listeners.clear();
+    target.forgeListeners.clear();
   }
 
-  private stopWorkspaceObservation(target: WorkspaceGitTarget): void {
+  private stopFilesystemObservation(target: WorkspaceGitTarget): void {
+    this.settlePendingInitialFacts({ target, pending: target.pendingInitialFacts });
     if (target.workingTreeWatchTarget) {
       this.removeWorkspaceWorkingTreeLink(target.workingTreeWatchTarget, target.cwd);
       target.workingTreeWatchTarget = null;
@@ -5857,6 +6761,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       clearTimeout(target.observationReensureTimer);
       target.observationReensureTimer = null;
     }
+    this.detachWorkspaceFromRepoTarget(target);
+    target.repoGitRoot = null;
+    target.observationSetupComplete = false;
+    target.latestGitLoadedAtMs = null;
+  }
+
+  private stopWorkspaceObservation(target: WorkspaceGitTarget): void {
+    this.stopFilesystemObservation(target);
     this.stopForgePrStatusPollForTarget(target);
   }
 
@@ -5896,6 +6808,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private closeRepoTarget(target: RepoGitTarget): void {
     target.closed = true;
+    this.metadataReader.setRepoWatchActive(target.repoGitRoot, false);
+    this.metadataReader.invalidateRepo(target.repoGitRoot, "all");
     this.stopRepoFetchSchedule(target);
     if (target.fallbackPollTimer) {
       clearTimeout(target.fallbackPollTimer);
@@ -5920,6 +6834,30 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 }
 
+function isRepoConfigInvalidationPath(commonRel: string | undefined): boolean {
+  if (!commonRel) {
+    return false;
+  }
+  return (
+    commonRel === "config" ||
+    commonRel === "config.worktree" ||
+    commonRel === "HEAD" ||
+    /^worktrees\/[^/]+\/config\.worktree$/.test(commonRel)
+  );
+}
+
+function isRepoRefsInvalidationPath(commonRel: string | undefined): boolean {
+  if (!commonRel) {
+    return false;
+  }
+  return (
+    commonRel === "packed-refs" ||
+    commonRel.startsWith("refs/") ||
+    commonRel.startsWith("remotes/") ||
+    commonRel.startsWith("branches/")
+  );
+}
+
 async function loadForgeSnapshot(options: {
   cwd: string;
   forgeService: ForgeService | null;
@@ -5928,11 +6866,16 @@ async function loadForgeSnapshot(options: {
   force?: boolean;
   reason?: string;
   facts?: CheckoutSnapshotFacts;
+  remoteUrl?: string | null;
   runGitCommand: RunGitCommand;
 }): Promise<WorkspaceGitRuntimeSnapshot["forge"]> {
   const forgeService = options.forgeService;
   if (!forgeService) {
     return buildForgeSnapshot("no_remote", null, null);
+  }
+  let remoteUrl: string | null | undefined = options.remoteUrl;
+  if (remoteUrl === undefined && options.facts?.isGit) {
+    remoteUrl = options.facts.remoteUrl;
   }
 
   // GitHub's isAuthenticated throws the precise CLI-missing / auth error; GitLab's
@@ -5941,9 +6884,17 @@ async function loadForgeSnapshot(options: {
   // outcome and would just be a wasted CLI spawn on every refresh.
   if (forgeService.authProbeCanThrow) {
     try {
-      await forgeService.isAuthenticated({ cwd: options.cwd });
+      await forgeService.isAuthenticated({
+        cwd: options.cwd,
+        ...(remoteUrl !== undefined ? { remoteUrl } : {}),
+      });
     } catch (error) {
-      return buildForgeSnapshot(forgeAuthStateFromError(error), null, null);
+      if (isForgeAuthError(error)) {
+        return buildForgeSnapshot(forgeAuthStateFromError(error), null, null);
+      }
+      return buildForgeSnapshot("error", null, {
+        message: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -5954,6 +6905,7 @@ async function loadForgeSnapshot(options: {
       {
         force: options.force,
         reason: options.reason,
+        ...(remoteUrl !== undefined ? { remoteUrl } : {}),
       },
       { facts: options.facts, runGitCommand: options.runGitCommand },
     );

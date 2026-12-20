@@ -110,6 +110,14 @@ async function createMcpClient(url: string, authToken?: string | RequestInit): P
   return { callTool: boundCallTool, close: () => rawClient.close() };
 }
 
+const TEMP_DIR_RM_OPTIONS = {
+  recursive: true,
+  force: true,
+  // Windows can briefly hold temp directory handles open (EBUSY) after daemon stop while child handles drain.
+  maxRetries: 10,
+  retryDelay: 100,
+} as const;
+
 interface OfflineDaemon {
   mcpUrl: string;
   localRequest: RequestInit;
@@ -119,7 +127,7 @@ interface OfflineDaemon {
 async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<OfflineDaemon> {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
   const removeDirectories = async () => {
-    await rm(paseoHome, { recursive: true, force: true });
+    await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
   };
   const daemon = await createPaseoDaemon(
     {
@@ -398,8 +406,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -420,7 +428,7 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(await listWorkspaces(daemon.client)).toEqual([created]);
     } finally {
       await daemon.stop();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -491,8 +499,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client?.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -599,13 +607,13 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await disabledClient.close();
       await disabledDaemon.stop();
-      await rm(disabledPaseoHome, { recursive: true, force: true });
-      await rm(disabledStaticDir, { recursive: true, force: true });
-      await rm(disabledAgentCwd, { recursive: true, force: true });
+      await rm(disabledPaseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(disabledStaticDir, TEMP_DIR_RM_OPTIONS);
+      await rm(disabledAgentCwd, TEMP_DIR_RM_OPTIONS);
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -658,7 +666,7 @@ describe("agent MCP end-to-end (offline)", () => {
     } finally {
       await client.close();
       await daemon.close();
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -718,7 +726,7 @@ describe("agent MCP end-to-end (offline)", () => {
       await settingsClient.close();
       await client.close();
       await daemon.close();
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -778,8 +786,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -940,8 +948,8 @@ describe("agent MCP end-to-end (offline)", () => {
         }
         await mcpClient?.close().catch(() => undefined);
         await daemon.stop();
-        await rm(paseoHome, { recursive: true, force: true });
-        await rm(agentCwd, { recursive: true, force: true });
+        await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+        await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
       }
 
       // After daemon.stop(), the dedicated loopback listener is closed.
@@ -1015,8 +1023,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -1183,8 +1191,8 @@ describe("agent MCP end-to-end (offline)", () => {
     } finally {
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 
@@ -1295,8 +1303,8 @@ describe("agent MCP end-to-end (offline)", () => {
       }
       await client.close();
       await daemon.stop();
-      await rm(paseoHome, { recursive: true, force: true });
-      await rm(repoRoot, { recursive: true, force: true });
+      await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+      await rm(repoRoot, TEMP_DIR_RM_OPTIONS);
     }
   }, 60_000);
 });
@@ -1406,7 +1414,7 @@ describe("agent MCP protocol negotiation", () => {
       expect(getStructuredContent(archived)).toEqual({ success: true });
     } finally {
       await daemon.stop();
-      await rm(agentCwd, { recursive: true, force: true });
+      await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
 });
@@ -1690,8 +1698,8 @@ describe("voice-only speak MCP delivery", () => {
       } finally {
         await wsClient.close();
         await daemon.stop();
-        await rm(paseoHome, { recursive: true, force: true });
-        await rm(agentCwd, { recursive: true, force: true });
+        await rm(paseoHome, TEMP_DIR_RM_OPTIONS);
+        await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
       }
     },
     30_000,

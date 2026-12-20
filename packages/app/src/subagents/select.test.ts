@@ -6,12 +6,32 @@ import {
   selectSubagentsForParent,
 } from "./select";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
-import { useProviderSubagentStore } from "./provider-store";
+import { getProviderSubagentDescriptor } from "./provider-index";
+import { providerSubagentKey, useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 
 const SERVER_ID = "server-1";
 const AGENT_TIMESTAMP = new Date("2026-03-08T10:00:00.000Z");
 const EMPTY_PENDING_ARCHIVE_IDS = new Set<string>();
+
+function readDescriptor(id: string) {
+  return getProviderSubagentDescriptor(
+    useProviderSubagentStore.getState().descriptors,
+    providerSubagentKey(SERVER_ID, "parent-a", id),
+  );
+}
+
+const PROVIDER_CHILD = {
+  id: "provider-child",
+  parentAgentId: "parent-a",
+  provider: "codex",
+  title: "Provider child",
+  description: null,
+  status: "completed",
+  createdAt: "2026-03-08T10:01:00.000Z",
+  updatedAt: "2026-03-08T10:02:00.000Z",
+  toolCallId: "call-1",
+} as const;
 
 const AGENT_DEFAULTS: Agent = {
   serverId: SERVER_ID,
@@ -75,6 +95,8 @@ afterEach(() => {
     descriptors: new Map(),
     timelines: new Map(),
     hiddenFromTrack: new Set(),
+    pendingArchivedIds: new Set(),
+    archiveFenceByParent: new Map(),
   });
 });
 
@@ -117,18 +139,7 @@ describe("selectSubagentsForParent", () => {
   it("hides cached provider children when the host does not support them", () => {
     useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
       kind: "upsert",
-      subagent: {
-        id: "provider-child",
-        parentAgentId: "parent-a",
-        provider: "codex",
-        title: "Provider child",
-        description: null,
-        subtitle: "Codex worker · 4.2k tokens",
-        status: "completed",
-        createdAt: "2026-03-08T10:01:00.000Z",
-        updatedAt: "2026-03-08T10:02:00.000Z",
-        toolCallId: "call-1",
-      },
+      subagent: { ...PROVIDER_CHILD, subtitle: "Codex worker · 4.2k tokens" },
     });
     const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
 
@@ -146,21 +157,48 @@ describe("selectSubagentsForParent", () => {
     ).toBe("Codex worker · 4.2k tokens");
   });
 
+  it("selects updated children without scanning the global descriptor map", () => {
+    const store = useProviderSubagentStore.getState();
+    const subagent = { ...PROVIDER_CHILD, status: "running" as const, toolCallId: null };
+    const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent });
+    const select = () =>
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true);
+    expect(select().map(({ status }) => status)).toEqual(["running"]);
+
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, status: "completed" },
+    });
+    const previous = useProviderSubagentStore.getState();
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, id: "other", parentAgentId: "parent-b" },
+    });
+    const snapshot = useProviderSubagentStore.getState();
+    const descriptors = { get: snapshot.descriptors.get.bind(snapshot.descriptors) };
+    const updated = selectProviderSubagentsForParent({ ...snapshot, descriptors }, params, true);
+    expect(updated.map(({ status }) => status)).toEqual(["completed"]);
+
+    const other = { ...params, parentAgentId: "parent-b" };
+    expect(selectProviderSubagentsForParent(previous, other, true)).toEqual([]);
+    expect(
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), other, true),
+    ).toHaveLength(1);
+
+    store.applyUpdate(SERVER_ID, {
+      kind: "remove",
+      parentAgentId: params.parentAgentId,
+      subagentId: subagent.id,
+    });
+    expect(select()).toEqual([]);
+  });
+
   it("hides locally dismissed provider children while retaining their descriptor", () => {
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
-      subagent: {
-        id: "provider-child",
-        parentAgentId: "parent-a",
-        provider: "codex",
-        title: "Provider child",
-        description: null,
-        status: "completed",
-        createdAt: "2026-03-08T10:01:00.000Z",
-        updatedAt: "2026-03-08T10:02:00.000Z",
-        toolCallId: "call-1",
-      },
+      subagent: PROVIDER_CHILD,
     });
     store.hideFromTrack(SERVER_ID, "parent-a", ["provider-child"]);
 
@@ -171,7 +209,60 @@ describe("selectSubagentsForParent", () => {
         true,
       ),
     ).toEqual([]);
-    expect(useProviderSubagentStore.getState().descriptors.size).toBe(1);
+    expect(readDescriptor("provider-child")?.id).toBe("provider-child");
+  });
+
+  it("filters out archivedAt and pendingArchivedIds rows while keeping descriptors for open tabs, and restores on running resume", () => {
+    const store = useProviderSubagentStore.getState();
+    const base = {
+      parentAgentId: "parent-a",
+      provider: "claude" as const,
+      title: "Explore",
+      description: null,
+      status: "completed" as const,
+      createdAt: "2026-03-08T10:01:00.000Z",
+      updatedAt: "2026-03-08T10:02:00.000Z",
+      toolCallId: "call-1",
+    };
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: {
+        ...base,
+        id: "confirmed-archived",
+        archivedAt: "2026-03-08T10:03:00.000Z",
+      },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...base, id: "pending-archived", archivedAt: null },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...base, id: "visible-finished", archivedAt: null },
+    });
+
+    store.markPendingArchive(SERVER_ID, "parent-a", ["pending-archived"]);
+
+    const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
+    expect(
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["visible-finished"]);
+    for (const id of ["confirmed-archived", "pending-archived", "visible-finished"]) {
+      expect(readDescriptor(id)?.id).toBe(id);
+    }
+
+    // Resuming an archived subagent as running makes it reappear in the track.
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...base, id: "confirmed-archived", status: "running", archivedAt: null },
+    });
+    expect(
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["confirmed-archived", "visible-finished"]);
   });
 
   it("places nested provider children only beneath their direct provider parent", () => {

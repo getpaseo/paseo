@@ -9,6 +9,7 @@ import {
   openFileFromExplorer,
   expectFileTabOpen,
 } from "../support/helpers/file-explorer";
+import { dragChipTo } from "../support/helpers/workspace-tabs";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { gotoAppShell } from "../support/helpers/app";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -223,6 +224,27 @@ test.describe("CodeMirror workspace file editing", () => {
         await expect(page.getByText("File not found", { exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
       });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("opens a file followed by a Korean particle in assistant prose", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "korean-prose-",
+      title: "Korean file link",
+      initialPrompt: "요약 파일을 알려 주세요.",
+      featureValues: { mockAssistantResponse: "결과는 docs/요약.md에 있습니다." },
+    });
+    try {
+      await mkdir(path.join(session.cwd, "docs"), { recursive: true });
+      await writeFile(path.join(session.cwd, "docs/요약.md"), "# 작업 요약\n");
+      await openAgentRoute(page, session);
+      const link = page.getByRole("link", { name: "docs/요약.md", exact: true });
+      await expect(link).toBeVisible();
+      await link.click();
+      await expectFileTabOpen(page, "docs/요약.md");
+      await expectPreviewText(page, "작업 요약");
     } finally {
       await session.cleanup();
     }
@@ -888,6 +910,36 @@ test.describe("CodeMirror workspace file editing", () => {
     await visibleFilePane.screenshot({
       path: test.info().outputPath("markdown-relative-images.png"),
     });
+  });
+
+  test("splits a pane over an HTML preview and keeps the preview interactive", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "html-preview-split-" });
+    await writeFile(
+      path.join(workspace.repoPath, "plan.html"),
+      '<button onclick="this.textContent=123">Run</button>',
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "plan.html");
+
+    const preview = htmlPreview(page);
+    const button = preview.document.getByRole("button");
+    await expect(button).toBeVisible();
+    const tab = page.getByTestId("workspace-tab-file_plan.html");
+    const target = await preview.host.boundingBox();
+    if (!target) throw new Error("Missing HTML preview");
+    await dragChipTo(page, tab, {
+      x: target.x + target.width * 0.95,
+      y: target.y + target.height / 2,
+    });
+
+    await expect(
+      page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+    ).toHaveCount(2);
+    await button.click();
+    await expect(button).toHaveText("123");
   });
 
   test("previews and refreshes an HTML plan while preserving source access", async ({

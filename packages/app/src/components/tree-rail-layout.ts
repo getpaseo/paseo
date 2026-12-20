@@ -7,6 +7,7 @@ export function resolveVisibleTreeRailWidth(
   containerWidth: number,
   minimumWidth = MIN_TREE_RAIL_WIDTH,
 ): number {
+  "worklet";
   const maximumVisibleWidth = Math.max(minimumWidth, containerWidth - MIN_CONTENT_WIDTH);
   return Math.min(Math.max(minimumWidth, Math.min(600, requestedWidth)), maximumVisibleWidth);
 }
