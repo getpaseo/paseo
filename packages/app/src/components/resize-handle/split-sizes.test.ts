@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeResizeHandleSizes } from "@/components/resize-handle-sizes";
+import { computeResizeHandleSizes } from "./split-sizes";
 
 describe("computeResizeHandleSizes", () => {
   it("clamps right-edge drags to the adjacent pane minimum", () => {

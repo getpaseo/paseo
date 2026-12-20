@@ -1,0 +1,254 @@
+import React, { act, Profiler } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Dimensions, View } from "react-native";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { TreeRail } from "@/components/tree-rail";
+import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import type { SplitNode } from "@/stores/workspace-layout-store";
+import { SplitLayout } from "./split-layout";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+// The test theme's colours, as the browser reports them.
+const FOREGROUND = "rgb(17, 17, 17)";
+const BORDER = "rgb(228, 228, 231)";
+const HIGHLIGHT_DELAY_MS = 100;
+
+const FILL = { flex: 1 };
+const ROW = { flexDirection: "row", height: 300 } as const;
+const COLUMNS: SplitNode = {
+  kind: "group",
+  group: {
+    id: "columns",
+    direction: "horizontal",
+    sizes: [0.5, 0.5],
+    children: ["left", "right"].map((id) => ({
+      kind: "pane",
+      pane: { id, tabIds: [], focusedTabId: null, hidden: false },
+    })),
+  },
+};
+const EXPLORER_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: false,
+  leadingPreferredWidth: 320,
+  trailingWantedOpen: true,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: false,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: true,
+};
+
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(async () => {
+  vi.stubGlobal("React", React);
+  await page.viewport(1200, 600);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+  useWorkspaceLayoutStore.setState({ explorerSidebarWidthByWorkspace: {} });
+  host = document.createElement("div");
+  host.style.cssText = "position: fixed; top: 0; left: 0; width: 1200px; height: 300px;";
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await userEvent.unhover(document.body);
+  act(() => root.unmount());
+  host.remove();
+});
+
+function ignore() {}
+
+function renderPane(paneId: string) {
+  return <div data-testid={`pane-${paneId}`}>{paneId}</div>;
+}
+
+const SPLIT = (
+  <View style={ROW}>
+    <SplitLayout
+      root={COLUMNS}
+      savedSizes={undefined}
+      maximizedPaneId={null}
+      windowChromeCorners="none"
+      availableWidth={1200}
+      renderPane={renderPane}
+      onResize={ignore}
+    />
+  </View>
+);
+
+const EXPLORER = (
+  <ViewportProvider>
+    <ShellLayoutProvider intent={EXPLORER_INTENT} reconcileOverlayStore={false}>
+      <MobilePanelsProvider>
+        <View style={ROW}>
+          <View role="main" style={FILL} />
+          <ExplorerFrame isWorkspaceActive persistenceKey="workspace">
+            <View testID="panel-content" style={FILL} />
+          </ExplorerFrame>
+        </View>
+      </MobilePanelsProvider>
+    </ShellLayoutProvider>
+  </ViewportProvider>
+);
+
+const TREE_RAIL = (
+  <View style={ROW}>
+    <TreeRail testID="rail" width={220} onWidthChange={ignore}>
+      <View style={FILL} />
+      <View testID="panel-content" style={FILL} />
+    </TreeRail>
+  </View>
+);
+
+interface Surface {
+  name: string;
+  node: React.ReactElement;
+  handle: string;
+  highlight: string;
+}
+
+const SURFACES: Surface[] = [
+  {
+    name: "split divider",
+    node: SPLIT,
+    handle: "workspace-split-resize-handle",
+    highlight: "workspace-split-resize-handle-highlight",
+  },
+  {
+    name: "Explorer sidebar",
+    node: EXPLORER,
+    handle: "workspace-explorer-sidebar-resize-handle",
+    highlight: "workspace-explorer-sidebar-resize-handle-highlight",
+  },
+  {
+    name: "diff tree rail",
+    node: TREE_RAIL,
+    handle: "rail-resize-handle",
+    highlight: "rail-resize-handle-highlight",
+  },
+];
+
+async function mount(node: React.ReactElement) {
+  await act(async () => root.render(node));
+}
+
+function find(testId: string): HTMLElement {
+  const element = host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  if (!element) throw new Error(`Nothing rendered as ${testId}`);
+  return element;
+}
+
+describe.each(SURFACES)("$name resize handle", ({ node, handle, highlight }) => {
+  it("shows a 1px foreground line after the hover delay without adding or removing views", async () => {
+    await mount(node);
+
+    const atRest = find(highlight);
+    expect(getComputedStyle(atRest).opacity).toBe("0");
+
+    const childListChanges: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => childListChanges.push(...records));
+    observer.observe(host, { childList: true, subtree: true });
+
+    const hoveredAt = performance.now();
+    await act(() => userEvent.hover(find(handle)));
+    await expect.poll(() => getComputedStyle(atRest).opacity).toBe("0.25");
+    expect(performance.now() - hoveredAt).toBeGreaterThanOrEqual(HIGHLIGHT_DELAY_MS);
+
+    const line = getComputedStyle(atRest);
+    expect(line.backgroundColor).toBe(FOREGROUND);
+    expect(atRest.getBoundingClientRect().width).toBe(1);
+
+    await act(() => userEvent.unhover(find(handle)));
+    await expect.poll(() => getComputedStyle(atRest).opacity).toBe("0");
+
+    observer.disconnect();
+    expect(childListChanges).toEqual([]);
+    expect(find(highlight)).toBe(atRest);
+  });
+});
+
+describe.each([
+  {
+    name: "Explorer sidebar",
+    node: EXPLORER,
+    handle: "workspace-explorer-sidebar-resize-handle",
+    width: 320,
+  },
+  { name: "diff tree rail", node: TREE_RAIL, handle: "rail-resize-handle", width: 220 },
+])("docked $name", ({ node, handle, width }) => {
+  it("draws a 1px idle divider over its edge and keeps the content at full width", async () => {
+    await mount(node);
+
+    const content = find("panel-content").getBoundingClientRect();
+    const divider = find("dock-divider-left");
+    const line = divider.getBoundingClientRect();
+    expect(getComputedStyle(divider).backgroundColor).toBe(BORDER);
+    expect({ x: line.x, width: line.width }).toEqual({ x: content.x, width: 1 });
+    expect(content.width).toBe(width);
+  });
+
+  it("mounts the handle after its content and highlights beside the divider", async () => {
+    await mount(node);
+
+    const content = find("panel-content");
+    expect(content.compareDocumentPosition(find(handle))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const line = find("dock-divider-left").getBoundingClientRect();
+    expect(find(`${handle}-highlight`).getBoundingClientRect().x).toBe(line.x + 1);
+  });
+});
+
+describe("split divider", () => {
+  it("is a 1px line in the border colour at rest", async () => {
+    await mount(SPLIT);
+
+    const divider = find("workspace-split-resize-handle");
+    expect(divider.getBoundingClientRect().width).toBe(1);
+    expect(getComputedStyle(divider).backgroundColor).toBe(BORDER);
+  });
+});
+
+async function nextFrames(count = 3): Promise<void> {
+  for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+}
+
+describe("diff tree rail inside a resizing pane", () => {
+  it("does not commit React while its width is not the one that has to give", async () => {
+    const onCommit = vi.fn();
+    await mount(
+      <Profiler id="rail" onRender={onCommit}>
+        {TREE_RAIL}
+      </Profiler>,
+    );
+    const rail = find("rail-tree");
+    await act(() => nextFrames());
+    onCommit.mockClear();
+
+    // A neighbouring sidebar drag narrows the pane a few pixels at a time.
+    for (const width of [1100, 1000, 900, 800, 700, 600]) {
+      host.style.width = `${width}px`;
+      await act(() => nextFrames());
+    }
+    expect(rail.getBoundingClientRect().width).toBe(220);
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Once the content would fall under its minimum the rail gives way.
+    host.style.width = "420px";
+    await expect.poll(() => rail.getBoundingClientRect().width).toBe(180);
+    host.style.width = "900px";
+    await expect.poll(() => rail.getBoundingClientRect().width).toBe(220);
+  });
+});

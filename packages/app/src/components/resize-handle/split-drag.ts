@@ -1,4 +1,4 @@
-import { computeResizeHandleSizes } from "@/components/resize-handle-sizes";
+import { computeResizeHandleSizes } from "./split-sizes";
 
 interface StartResizeHandleDragInput {
   sizes: number[];

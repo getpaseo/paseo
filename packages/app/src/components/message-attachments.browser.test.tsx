@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Dimensions, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -145,6 +145,46 @@ it("shows a short pair as chips in a roomy chat and as a summary in a narrow one
   expectInsideColumn("user-message");
   expectInsideColumn("attachment-summary");
 });
+
+async function nextFrames(count = 3): Promise<void> {
+  for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+}
+
+it.each([
+  { name: "one attachment", attachments: files.slice(0, 1) },
+  { name: "chips that fit", attachments: files.slice(0, 2) },
+  { name: "a summary", attachments: [...issues, ...files] },
+])(
+  "does not commit React while a column resize leaves $name unchanged",
+  async ({ attachments }) => {
+    const onCommit = vi.fn();
+    await page.viewport(1200, 852);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    await act(async () =>
+      root?.render(
+        <Profiler id="message" onRender={onCommit}>
+          <SentMessage message="Use these" attachments={attachments} columnWidth={720} />
+        </Profiler>,
+      ),
+    );
+    await expect.poll(() => hasSummary() || bounds("attachment-line").width > 0).toBe(true);
+    await act(() => nextFrames());
+    const column = container.querySelector<HTMLElement>('[data-testid="column"]');
+    if (!column) throw new Error("Nothing rendered as column");
+    onCommit.mockClear();
+
+    // A sidebar drag narrows the chat a few pixels at a time.
+    for (const width of [712, 704, 696, 688, 680]) {
+      column.style.width = `${width}px`;
+      await act(() => nextFrames());
+    }
+
+    expect(onCommit).not.toHaveBeenCalled();
+    expectInsideColumn("user-message");
+  },
+);
 
 it("names a sent workspace file without an extension by its name, not its path", async () => {
   const path = "src/config/nested/deployment/Dockerfile";

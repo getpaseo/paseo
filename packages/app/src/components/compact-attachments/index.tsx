@@ -2,6 +2,11 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
+import {
+  useMeasuredWidth,
+  useMeasuredWidthSelection,
+  type MeasuredWidth,
+} from "@/hooks/use-measured-width";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import type { AttachmentMetadata } from "@/attachments/types";
@@ -21,19 +26,18 @@ export type { AttachmentEntry } from "./types";
  * one summary that opens the full list once they would not. Nothing about the width is fixed: a
  * wider chat or composer shows more chips, and narrowing it folds them into the summary.
  *
- * `availableWidth` is the room a sent message's line may take, which its bubble cannot give since
- * the bubble hugs the line; `null` while that is being measured. Without it (`undefined`) the line
- * fills the width of its parent, as the composer's does.
+ * `room` is the width a sent message's line may take, which its bubble cannot give since the
+ * bubble hugs the line. Without it the line fills the width of its parent, as the composer's does.
  */
 export function CompactAttachments({
   entries,
   disabled = false,
-  availableWidth,
+  room,
   listPlacement = "bottom-start",
 }: {
   entries: readonly AttachmentEntry[];
   disabled?: boolean;
-  availableWidth?: number | null;
+  room?: MeasuredWidth;
   /** Where the list opens from the summary on a wide screen. */
   listPlacement?: ComboboxDesktopPlacement;
 }) {
@@ -72,14 +76,14 @@ export function CompactAttachments({
   return (
     <>
       {entries.length === 1 ? (
-        <AttachmentLine availableWidth={availableWidth} lineRef={lineRef}>
+        <AttachmentLine hugs={room !== undefined} lineRef={lineRef}>
           <AttachmentChips entries={entries} disabled={disabled} onOpen={openChip} />
         </AttachmentLine>
       ) : (
         <SeveralAttachments
           entries={entries}
           disabled={disabled}
-          availableWidth={availableWidth}
+          room={room}
           lineRef={lineRef}
           listPlacement={listPlacement}
           onOpenChip={openChip}
@@ -119,24 +123,24 @@ function openAttachmentEntry(
 
 /** The one-chip-tall line every representation sits in, so the row never changes height. */
 function AttachmentLine({
-  availableWidth,
+  hugs,
   lineRef,
   onLayout,
   clips = false,
   children,
 }: {
-  availableWidth: number | null | undefined;
+  /** As wide as what it shows, up to its parent; otherwise as wide as its parent. */
+  hugs: boolean;
   lineRef?: React.RefObject<View | null>;
   onLayout?: (event: LayoutChangeEvent) => void;
   /** Cut off whatever the chips do not leave room for. */
   clips?: boolean;
   children: ReactNode;
 }) {
-  const style = useMemo(() => {
-    const frame = availableWidth === undefined ? styles.line : styles.lineHugs;
-    const room = typeof availableWidth === "number" ? { maxWidth: availableWidth } : undefined;
-    return [frame, room, clips ? styles.clipped : undefined];
-  }, [availableWidth, clips]);
+  const style = useMemo(
+    () => [hugs ? styles.lineHugs : styles.line, clips ? styles.clipped : undefined],
+    [clips, hugs],
+  );
   return (
     <View ref={lineRef} style={style} onLayout={onLayout} testID="attachment-line">
       {children}
@@ -161,7 +165,7 @@ const FIT_TOLERANCE = 0.5;
 function SeveralAttachments({
   entries,
   disabled,
-  availableWidth,
+  room,
   lineRef,
   listPlacement,
   onOpenChip,
@@ -169,7 +173,7 @@ function SeveralAttachments({
 }: {
   entries: readonly AttachmentEntry[];
   disabled: boolean;
-  availableWidth: number | null | undefined;
+  room: MeasuredWidth | undefined;
   lineRef: React.RefObject<View | null>;
   listPlacement: ComboboxDesktopPlacement;
   onOpenChip: (entry: AttachmentEntry) => void;
@@ -177,10 +181,12 @@ function SeveralAttachments({
 }) {
   const { t } = useTranslation();
   const [chipsWidth, setChipsWidth] = useState<number | null>(null);
-  const [lineWidth, setLineWidth] = useState<number | null>(null);
+  const lineWidth = useMeasuredWidth();
   const [isListOpen, setIsListOpen] = useState(false);
-  const room = availableWidth === undefined ? lineWidth : availableWidth;
-  const fits = chipsWidth === null || room === null ? null : chipsWidth <= room + FIT_TOLERANCE;
+  // Only the answer is state: a resize that does not change it renders nothing.
+  const fits = useMeasuredWidthSelection(room ?? lineWidth, (width) =>
+    chipsWidth === null || width === null ? null : chipsWidth <= width + FIT_TOLERANCE,
+  );
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
     () => describeKinds(entries, (count) => t("composer.attachments.kindImage", { count })),
@@ -190,9 +196,10 @@ function SeveralAttachments({
   const handleChipsLayout = useCallback((event: LayoutChangeEvent) => {
     setChipsWidth(event.nativeEvent.layout.width);
   }, []);
-  const handleLineLayout = useCallback((event: LayoutChangeEvent) => {
-    setLineWidth(event.nativeEvent.layout.width);
-  }, []);
+  const handleLineLayout = useCallback(
+    (event: LayoutChangeEvent) => lineWidth.set(event.nativeEvent.layout.width),
+    [lineWidth],
+  );
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
   const openEntry = useCallback(
@@ -204,12 +211,7 @@ function SeveralAttachments({
     [closeList, onViewImage],
   );
   return (
-    <AttachmentLine
-      availableWidth={availableWidth}
-      lineRef={lineRef}
-      onLayout={handleLineLayout}
-      clips
-    >
+    <AttachmentLine hugs={room !== undefined} lineRef={lineRef} onLayout={handleLineLayout} clips>
       <AttachmentChips
         entries={entries}
         disabled={disabled}
@@ -249,7 +251,7 @@ const styles = StyleSheet.create(() => {
   } as const;
   return {
     line: { ...line, alignSelf: "stretch" },
-    lineHugs: { ...line, alignSelf: "flex-start" },
+    lineHugs: { ...line, alignSelf: "flex-start", flexShrink: 1, minWidth: 0, maxWidth: "100%" },
     clipped: { overflow: "hidden" },
     summarySlot: { flexShrink: 1, minWidth: 0, flexDirection: "row" },
   };

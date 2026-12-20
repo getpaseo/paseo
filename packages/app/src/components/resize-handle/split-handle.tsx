@@ -1,24 +1,21 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { View, type PointerEvent as RNPointerEvent } from "react-native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { Gesture } from "react-native-gesture-handler";
+import { StyleSheet } from "react-native-unistyles";
+import { isWeb } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { RESIZE_ACTIVATION_OFFSET, RESIZE_FAIL_OFFSET } from "./geometry";
+import { ResizeHandle } from "./handle";
 import {
   resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
   type ResizeHandleDrag,
-} from "@/components/resize-handle-drag";
-import { isWeb } from "@/constants/platform";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
-import {
-  SIDEBAR_RESIZE_ACTIVATION_OFFSET,
-  SIDEBAR_RESIZE_FAIL_OFFSET,
-} from "@/components/sidebar-resize-handle-layout";
+} from "./split-drag";
 
-export interface ResizeHandleProps {
+export interface SplitResizeHandleProps {
   testID?: string;
   direction: "horizontal" | "vertical";
-  hitAreaAlignment?: "center" | "end";
   groupId: string;
   index: number;
   sizes: number[];
@@ -42,27 +39,23 @@ function resetWindowHorizontalScroll() {
   window.scrollTo(0, window.scrollY);
 }
 
-export function ResizeHandle({
+/** The 1px line between two panes, dragged to trade size between them. */
+export function SplitResizeHandle({
   testID,
   direction,
-  hitAreaAlignment = "center",
   groupId,
   index,
   sizes,
   readContainerSize,
   onPreviewResizeSplit,
   onResizeSplit,
-}: ResizeHandleProps) {
-  const { theme } = useUnistyles();
+}: SplitResizeHandleProps) {
   const { finePointer } = usePointerCapabilities();
   const interaction = resolveResizeHandleInteraction({ finePointer, isWeb });
   const pointerStatesRef = useRef(new Map<number, PointerState>());
   const touchStateRef = useRef<PointerState | null>(null);
   const cursorBeforeDragRef = useRef<string | null>(null);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [active, setActive] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const highlighted = active || dragging;
 
   const handlePointerDown = useCallback(
     (event: RNPointerEvent) => {
@@ -188,197 +181,40 @@ export function ResizeHandle({
 
     return direction === "horizontal"
       ? gesture
-          .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-          .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
+          .activeOffsetX([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
+          .failOffsetY([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET])
       : gesture
-          .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-          .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
+          .activeOffsetY([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
+          .failOffsetX([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET]);
   }, [direction, groupId, index, onPreviewResizeSplit, onResizeSplit, readContainerSize, sizes]);
 
-  const handlePointerEnter = useCallback(() => {
-    hoverTimerRef.current = setTimeout(() => {
-      setActive(true);
-    }, 150);
-  }, []);
-
-  const handlePointerLeave = useCallback(() => {
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    setActive(false);
-  }, []);
-
-  const handleStyle = useMemo(
-    () => [
-      styles.handle,
-      direction === "horizontal" ? styles.handleHorizontal : styles.handleVertical,
-      { backgroundColor: theme.colors.border },
-    ],
-    [direction, theme.colors.border],
-  );
-  const highlightStyle = useMemo(
-    () => [
-      styles.highlight,
-      direction === "horizontal" ? styles.highlightHorizontal : styles.highlightVertical,
-      { backgroundColor: theme.colors.accent },
-    ],
-    [direction, theme.colors.accent],
-  );
-  const hitAreaStyle = useMemo(
-    () => [
-      styles.hitArea,
-      direction === "horizontal" ? styles.hitAreaHorizontal : styles.hitAreaVertical,
-      {
-        ...(direction === "horizontal"
-          ? { left: hitAreaAlignment === "end" ? 0 : -5 }
-          : { top: hitAreaAlignment === "end" ? 0 : -5 }),
-        cursor: resolveResizeHandleCursor(direction),
-        ...(isWeb ? { touchAction: "none" } : {}),
-      } as object,
-    ],
-    [direction, hitAreaAlignment],
-  );
-  const touchHitAreaStyle = useMemo(
-    () => [
-      styles.touchHitArea,
-      direction === "horizontal" ? styles.touchHitAreaHorizontal : styles.touchHitAreaVertical,
-      {
-        ...(direction === "horizontal"
-          ? { left: hitAreaAlignment === "end" ? 0 : -12 }
-          : { top: hitAreaAlignment === "end" ? 0 : -12 }),
-        touchAction: "none",
-      } as object,
-    ],
-    [direction, hitAreaAlignment],
-  );
-  const touchGripStyle = useMemo(
-    () => [
-      styles.touchGrip,
-      direction === "horizontal" ? styles.touchGripHorizontal : styles.touchGripVertical,
-      highlighted ? styles.touchGripVisible : styles.touchGripHidden,
-      { backgroundColor: theme.colors.foreground },
-    ],
-    [direction, highlighted, theme.colors.foreground],
-  );
-
-  const ariaOrientation = direction === "horizontal" ? "vertical" : "horizontal";
-  const separatorHitArea =
-    interaction === "web-pointer" ? (
-      <View
-        role="separator"
-        aria-orientation={ariaOrientation}
-        style={hitAreaStyle}
-        onPointerDown={handlePointerDown}
-        onPointerEnter={handlePointerEnter}
-        onPointerLeave={handlePointerLeave}
-      />
-    ) : (
-      <GestureDetector gesture={touchGesture}>
-        <View
-          role="separator"
-          aria-orientation={ariaOrientation}
-          collapsable={false}
-          style={interaction === "native-pointer" ? hitAreaStyle : touchHitAreaStyle}
-          onPointerEnter={interaction === "native-pointer" ? handlePointerEnter : undefined}
-          onPointerLeave={interaction === "native-pointer" ? handlePointerLeave : undefined}
-        >
-          {interaction === "touch" ? <View pointerEvents="none" style={touchGripStyle} /> : null}
-        </View>
-      </GestureDetector>
-    );
+  const webPointer = interaction === "web-pointer";
 
   return (
-    <View style={handleStyle} testID={testID}>
-      {highlighted && (
-        <View
-          pointerEvents="none"
-          style={highlightStyle}
-          testID={testID ? `${testID}-highlight` : undefined}
-        />
-      )}
-      {separatorHitArea}
+    <View
+      style={direction === "horizontal" ? styles.columnDivider : styles.rowDivider}
+      testID={testID}
+    >
+      <ResizeHandle
+        placement={direction === "horizontal" ? "column-divider" : "row-divider"}
+        pressed={dragging}
+        highlightTestID={testID && `${testID}-highlight`}
+        gesture={webPointer ? undefined : touchGesture}
+        onPointerDown={webPointer ? handlePointerDown : undefined}
+      />
     </View>
   );
 }
 
-const styles = StyleSheet.create((_theme) => ({
-  handle: {
+const styles = StyleSheet.create((theme) => {
+  const divider = {
     position: "relative",
     flexShrink: 0,
     zIndex: 10,
-  },
-  handleHorizontal: {
-    width: 1,
-    alignSelf: "stretch",
-  },
-  handleVertical: {
-    height: 1,
-    width: "100%",
-  },
-  highlight: {
-    position: "absolute",
-    zIndex: 5,
-  },
-  highlightHorizontal: {
-    top: 0,
-    bottom: 0,
-    width: 3,
-    left: -1,
-  },
-  highlightVertical: {
-    left: 0,
-    right: 0,
-    height: 3,
-    top: -1,
-  },
-  hitArea: {
-    position: "absolute",
-    zIndex: 10,
-  },
-  hitAreaHorizontal: {
-    top: 0,
-    bottom: 0,
-    width: 10,
-  },
-  hitAreaVertical: {
-    left: 0,
-    right: 0,
-    height: 10,
-  },
-  touchHitArea: {
-    position: "absolute",
-    zIndex: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  touchHitAreaHorizontal: {
-    top: "50%",
-    width: 24,
-    height: 88,
-    transform: [{ translateY: -44 }],
-  },
-  touchHitAreaVertical: {
-    left: "50%",
-    width: 88,
-    height: 24,
-    transform: [{ translateX: -44 }],
-  },
-  touchGrip: {
-    borderRadius: 2,
-  },
-  touchGripHorizontal: {
-    width: 4,
-    height: 36,
-  },
-  touchGripVertical: {
-    width: 36,
-    height: 4,
-  },
-  touchGripHidden: {
-    opacity: 0.12,
-  },
-  touchGripVisible: {
-    opacity: 0.3,
-  },
-}));
+    backgroundColor: theme.colors.border,
+  } as const;
+  return {
+    columnDivider: { ...divider, width: 1, alignSelf: "stretch" },
+    rowDivider: { ...divider, height: 1, width: "100%" },
+  };
+});

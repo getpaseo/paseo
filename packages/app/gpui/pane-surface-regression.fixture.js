@@ -6,7 +6,7 @@ import { AppRegistry, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
-import { SidebarResizeHandle } from "../src/components/sidebar-resize-handle";
+import { ResizeHandle } from "../src/components/resize-handle";
 import { WorkspacePaneSurface } from "../src/components/workspace-pane-surface";
 
 // The dark theme is where the launcher rows and the workspace colour are both `surface1`. Adaptive
@@ -24,8 +24,8 @@ function PaneSurfaceRegression() {
     <GestureHandlerRootView testID="scene" style={styles.root}>
       <View style={styles.workspace}>
         <View testID="sidebar" style={styles.sidebar}>
-          <SidebarResizeHandle
-            edge="right"
+          <ResizeHandle
+            placement="right-edge"
             gesture={resizeGesture}
             pressed={false}
             testID="sidebar-resize-handle"
