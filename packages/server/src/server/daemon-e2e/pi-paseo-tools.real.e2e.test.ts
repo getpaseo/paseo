@@ -176,21 +176,17 @@ function findMarkedCodemodeResult<T>(
   results: readonly PiCodemodeResult[],
   prefix: string,
 ): { data: T; images: PiImageBlock[] } {
-  const matched = results.find((result) =>
-    result.text.split("\n").some((candidate) => candidate.trim().startsWith(prefix)),
-  );
-  expect(
-    matched,
+  for (const result of results) {
+    for (const candidate of result.text.split("\n")) {
+      const line = candidate.trim();
+      if (line.startsWith(prefix)) {
+        return { data: JSON.parse(line.slice(prefix.length)) as T, images: result.images };
+      }
+    }
+  }
+  throw new Error(
     `Missing marker ${prefix} in codemode results:\n${results.map((r) => r.text).join("\n---\n")}`,
-  ).toBeDefined();
-  const line = matched!.text
-    .split("\n")
-    .map((candidate) => candidate.trim())
-    .find((candidate) => candidate.startsWith(prefix));
-  return {
-    data: JSON.parse(line!.slice(prefix.length)) as T,
-    images: matched!.images,
-  };
+  );
 }
 
 function parseApiReturnType(declaration: string, label: string): ts.TypeNode {
@@ -231,11 +227,26 @@ function getObjectProperty(node: ts.TypeNode, name: string): ts.PropertySignatur
   );
 }
 
-function isBooleanLiteralType(node: ts.TypeNode | undefined, value: boolean): boolean {
-  if (!node || !ts.isLiteralTypeNode(node)) {
+function getRequiredObjectPropertyType(node: ts.TypeNode, name: string): ts.TypeNode {
+  const prop = getObjectProperty(node, name);
+  expect(prop, `Missing required property "${name}"`).toBeDefined();
+  expect(prop?.questionToken, `Property "${name}" must be required`).toBeUndefined();
+  expect(prop?.type, `Property "${name}" must declare a type`).toBeDefined();
+  return prop!.type!;
+}
+
+function hasRequiredBooleanLiteralProperty(
+  node: ts.TypeNode,
+  name: string,
+  value: boolean,
+): boolean {
+  const prop = getObjectProperty(node, name);
+  if (!prop || prop.questionToken || !prop.type || !ts.isLiteralTypeNode(prop.type)) {
     return false;
   }
-  return node.literal.kind === (value ? ts.SyntaxKind.TrueKeyword : ts.SyntaxKind.FalseKeyword);
+  return (
+    prop.type.literal.kind === (value ? ts.SyntaxKind.TrueKeyword : ts.SyntaxKind.FalseKeyword)
+  );
 }
 
 function isStringLiteralType(node: ts.TypeNode | undefined, value: string): boolean {
@@ -256,16 +267,14 @@ function getDiscriminatedOkBranches(
   expect(branches, `${label} must have exactly 2 union branches`).toHaveLength(2);
   const okTrue = branches.filter(
     (branch): branch is ts.TypeLiteralNode =>
-      ts.isTypeLiteralNode(branch) &&
-      isBooleanLiteralType(getObjectProperty(branch, "ok")?.type, true),
+      ts.isTypeLiteralNode(branch) && hasRequiredBooleanLiteralProperty(branch, "ok", true),
   );
   const okFalse = branches.filter(
     (branch): branch is ts.TypeLiteralNode =>
-      ts.isTypeLiteralNode(branch) &&
-      isBooleanLiteralType(getObjectProperty(branch, "ok")?.type, false),
+      ts.isTypeLiteralNode(branch) && hasRequiredBooleanLiteralProperty(branch, "ok", false),
   );
-  expect(okTrue, `${label} expected one ok: true branch`).toHaveLength(1);
-  expect(okFalse, `${label} expected one ok: false branch`).toHaveLength(1);
+  expect(okTrue, `${label} expected one required ok: true branch`).toHaveLength(1);
+  expect(okFalse, `${label} expected one required ok: false branch`).toHaveLength(1);
   return { okTrue: okTrue[0], okFalse: okFalse[0] };
 }
 
@@ -909,10 +918,10 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
   expect(serverIdProp?.type?.kind).toBe(ts.SyntaxKind.StringKeyword);
 
   const listProviders = parseApiReturnType(parsed.apiListProviders, "list_providers");
-  const providersProp = getObjectProperty(listProviders, "providers");
-  expect(providersProp?.type && ts.isArrayTypeNode(providersProp.type)).toBe(true);
-  const providerElementType = (providersProp!.type as ts.ArrayTypeNode).elementType;
-  expect(getObjectProperty(providerElementType, "status")).toBeDefined();
+  const providersType = getRequiredObjectPropertyType(listProviders, "providers");
+  expect(ts.isArrayTypeNode(providersType)).toBe(true);
+  const providerElementType = (providersType as ts.ArrayTypeNode).elementType;
+  getRequiredObjectPropertyType(providerElementType, "status");
   expect(getObjectProperty(providerElementType, "error")?.questionToken).toBeDefined();
 
   const listTabs = parseApiReturnType(parsed.apiBrowserListTabs, "browser_list_tabs");
@@ -923,20 +932,17 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
     screenshot,
     "browser_screenshot",
   );
-  const imageProp = getObjectProperty(screenshotOkBranch, "image");
-  expect(imageProp?.questionToken, "ok: true image must be required").toBeUndefined();
-  expect(imageProp?.type && ts.isTypeLiteralNode(imageProp.type)).toBe(true);
-  const imageType = imageProp!.type as ts.TypeLiteralNode;
-  expect(isStringLiteralType(getObjectProperty(imageType, "type")?.type, "image")).toBe(true);
-  expect(getObjectProperty(imageType, "data")?.type?.kind).toBe(ts.SyntaxKind.StringKeyword);
-  expect(isStringLiteralType(getObjectProperty(imageType, "mimeType")?.type, "image/png")).toBe(
-    true,
-  );
+  const imageType = getRequiredObjectPropertyType(screenshotOkBranch, "image");
+  expect(ts.isTypeLiteralNode(imageType)).toBe(true);
+  expect(isStringLiteralType(getRequiredObjectPropertyType(imageType, "type"), "image")).toBe(true);
+  expect(getRequiredObjectPropertyType(imageType, "data").kind).toBe(ts.SyntaxKind.StringKeyword);
+  expect(
+    isStringLiteralType(getRequiredObjectPropertyType(imageType, "mimeType"), "image/png"),
+  ).toBe(true);
   // Checks both required `image:` and optional `image?:` on the ok: false branch.
   expect(getObjectProperty(screenshotFailBranch, "image")).toBeUndefined();
-  const screenshotOkResult = getObjectProperty(screenshotOkBranch, "result")?.type;
-  expect(screenshotOkResult).toBeDefined();
-  expect(getObjectProperty(screenshotOkResult!, "dataBase64")).toBeUndefined();
+  const screenshotOkResult = getRequiredObjectPropertyType(screenshotOkBranch, "result");
+  expect(getObjectProperty(screenshotOkResult, "dataBase64")).toBeUndefined();
 
   expect(parsed).toMatchObject({
     tabsOk: true,
