@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { routeHostRequests, waitForProcessedSessionResponse, type HostRequest } from "./sidebar";
+import { routeHostRequests, type HostRequest } from "./sidebar";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -138,7 +138,6 @@ export async function holdArchivedListAnswers(
       const requestIds = route.release();
       for (const requestId of requestIds) {
         await route.waitForResponse(requestId);
-        await waitForProcessedSessionResponse(page, requestId);
       }
     },
   };

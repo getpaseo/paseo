@@ -29,7 +29,6 @@ import {
   expectWorkspaceHoverCardClosed,
   expectWorkspaceHoverCardOpen,
   focusWorkspaceRowWithKeyboard,
-  installClientSessionMessageObserver,
   movePointerAwayFromWorkspaceHoverCard,
   openMobileAgentSidebar,
   openWorkspaceSidebarKebab,
@@ -39,8 +38,6 @@ import {
   selectSidebarGrouping,
   selectSidebarStatusGrouping,
   sweepPointerAcrossWorkspaceRows,
-  waitForProcessedSessionResponse,
-  waitForProcessedWorkspaceTitle,
   workspaceRowTestId,
 } from "../support/helpers/sidebar";
 import { withCleanups } from "../support/helpers/sidebar-views";
@@ -298,15 +295,6 @@ async function chooseRenameFromKebab(page: Page, workspaceId: string): Promise<v
 
 type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
 
-async function releaseSavedTitleResponse(page: Page, gate: DaemonWebSocketGate): Promise<void> {
-  const requestId = gate.getClientRequests("workspace.title.set.request").at(-1)?.requestId;
-  if (typeof requestId !== "string") {
-    throw new Error("Expected a tracked workspace.title.set.request requestId");
-  }
-  gate.releaseHeldServerMessage("workspace.title.set.response");
-  await waitForProcessedSessionResponse(page, requestId);
-}
-
 async function renameFromAnotherClient(
   page: Page,
   gate: DaemonWebSocketGate,
@@ -317,7 +305,7 @@ async function renameFromAnotherClient(
   await workspace.client.setWorkspaceTitle(workspace.workspaceId, title);
   await gate.waitForHeldServerMessage("workspace_update");
   gate.releaseHeldServerMessage("workspace_update");
-  await waitForProcessedWorkspaceTitle(page, title);
+  await expect(page.getByTestId("workspace-header-title")).toHaveText(title);
 }
 
 async function toggleBackgroundWorkspaces(page: Page): Promise<void> {
@@ -728,7 +716,6 @@ async function runHoverScanJourney(page: Page): Promise<void> {
   );
   await withCleanups(
     async () => {
-      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       for (const workspace of workspaces) {
         await waitForSidebarWorkspace(page, workspace.workspaceId);
@@ -761,7 +748,6 @@ async function runOfflineCachedSortJourney(page: Page): Promise<void> {
       });
       cleanups.unshift(() => workspace.cleanup());
 
-      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       const hosts = [
         { ...laptop, label: "Laptop" },
@@ -928,10 +914,9 @@ async function runBasicRenameJourney(page: Page, workspace: SeededWorkspace): Pr
 
 async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace): Promise<void> {
   const gate = await installDaemonWebSocketGate(page);
-  await installClientSessionMessageObserver(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoAppShell(page);
-  const row = await waitForSidebarWorkspace(page, workspace.workspaceId);
+  const row = await openWorkspaceFromSidebar(page, workspace.workspaceId);
   const input = page.getByTestId(workspaceRenameInputTestId(workspace.workspaceId));
 
   await test.step("an untouched in-place rename keeps a title set elsewhere while open", async () => {
@@ -941,7 +926,7 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await expect(input).toHaveValue("main");
 
     await renameFromAnotherClient(page, gate, workspace, "External title");
-    await page.mouse.click(900, 700);
+    await page.getByTestId("workspace-header-title").click();
     await expect(input).toHaveCount(0);
     await expect(row).toContainText("External title");
     expect(gate.getClientRequestCount("workspace.title.set.request")).toBe(requestsBefore);
@@ -1012,17 +997,18 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await gate.waitForHeldServerMessage("workspace.title.set.response");
 
     gate.releaseHeldServerMessage("workspace_update");
-    await waitForProcessedWorkspaceTitle(page, "Racing external title");
+    await expect(page.getByTestId("workspace-header-title")).toHaveText("Racing external title");
     await gate.waitForHeldServerMessage("workspace_update");
     await expect(input).toHaveValue("Pending save");
 
-    await releaseSavedTitleResponse(page, gate);
+    gate.releaseHeldServerMessage("workspace.title.set.response");
     await expect(input).toHaveValue("Pending save");
     await expect(row).not.toContainText("Racing external title");
 
     gate.releaseHeldServerMessage("workspace_update");
     await expect(input).toHaveCount(0);
     await expect(row).toContainText("Pending save");
+    await expect(page.getByTestId("workspace-header-title")).toHaveText("Pending save");
   });
 
   await test.step("a later rename that replaces the saved title closes the field", async () => {
@@ -1035,12 +1021,13 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await page.keyboard.press("Enter");
     await gate.waitForHeldServerMessage("workspace.title.set.response");
     await gate.waitForHeldServerMessage("workspace_update");
-    await releaseSavedTitleResponse(page, gate);
+    gate.releaseHeldServerMessage("workspace.title.set.response");
     await expect(input).toHaveValue("Superseded save");
 
     await workspace.client.setWorkspaceTitle(workspace.workspaceId, "Later title");
     await expect(input).toHaveCount(0);
     await expect(row).toContainText("Later title");
+    await expect(page.getByTestId("workspace-header-title")).toHaveText("Later title");
     await chooseRenameFromKebab(page, workspace.workspaceId);
     await expect(input).toBeFocused();
   });
@@ -1333,7 +1320,6 @@ async function runConcurrentArchiveTeardownJourney(page: Page): Promise<void> {
         },
       });
       if (!worktree) throw new Error(error ?? "Could not seed the worktree");
-      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
 
       await test.step("start the first archive and wait for its teardown", async () => {
@@ -1590,7 +1576,6 @@ test.describe("Sidebar workspace keyboard shortcuts", () => {
   }) => {
     await withSeededWorkspace({ repoPrefix: "pin-shortcut-failure-" }, async (workspace) => {
       const gate = await installPinRpcGate(page, { rejectFirst: 1 });
-      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       await openWorkspaceFromSidebar(page, workspace.workspaceId);
 
@@ -1670,7 +1655,6 @@ test.describe("Wide touch layout", () => {
       if (!created.workspace) throw new Error(created.error ?? "Failed to create a second row");
       const tappedId = created.workspace.id;
 
-      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       const row = await waitForSidebarWorkspace(page, tappedId);
       await expect(

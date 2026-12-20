@@ -41,7 +41,6 @@ import {
   expectMobileAgentSidebarVisible,
   expectWorkspaceAbsentFromSidebar,
   filterSidebarByLabel,
-  installClientSessionMessageObserver,
   listOfferedSidebarSorts,
   openMobileAgentSidebar,
   pinWorkspaceFromSidebar,
@@ -1149,7 +1148,6 @@ async function runArchivedTabWholeListJourney(page: Page): Promise<void> {
         titles: ["Other archived"],
       });
 
-      await installClientSessionMessageObserver(page);
       const agents = await holdArchivedListAnswers(page, "archived-agents");
       const workspaces = await holdArchivedListAnswers(page, "archived-workspaces");
       workspaces.hold();
