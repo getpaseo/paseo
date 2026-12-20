@@ -3,8 +3,16 @@ import {
   startDesktopDaemon,
   type DesktopDaemonStatus,
 } from "@/desktop/daemon/desktop-daemon";
-import { connectionFromListen } from "@/types/host-connection";
+import { connectionFromListen, type HostConnection } from "@/types/host-connection";
 import type { HostRuntimeStore } from "@/runtime/host-runtime";
+
+function isDirectConnection(connection: HostConnection): boolean {
+  return (
+    connection.type === "directTcp" ||
+    connection.type === "directSocket" ||
+    connection.type === "directPipe"
+  );
+}
 
 export type DaemonStartResult = { ok: true } | { ok: false; error: string };
 export type DaemonStartCondition = boolean | (() => boolean | Promise<boolean>);
@@ -32,12 +40,25 @@ export async function upsertDesktopDaemonConnection(
   const listenAddress = daemon.ownerEndpoint ?? daemon.listen?.trim() ?? "";
   const existing = store.getHosts().find((host) => host.serverId === serverId);
   const connection = connectionFromListen(listenAddress);
+  let replaceConnectionId: string | undefined;
   if (existing) {
-    if (!daemon.ownerEndpoint || !connection) return { ok: true };
-    const alreadyPreferred =
-      existing.preferredConnectionId === connection.id &&
-      existing.connections.some((c) => c.id === connection.id);
-    if (alreadyPreferred) return { ok: true };
+    if (!connection) return { ok: true };
+    if (daemon.ownerEndpoint) {
+      const alreadyPreferred =
+        existing.preferredConnectionId === connection.id &&
+        existing.connections.some((c) => c.id === connection.id);
+      if (alreadyPreferred) return { ok: true };
+    } else {
+      // Follow a listen change only while the desktop-managed direct connection is
+      // still preferred; hosts switched to relay or SSH, or with it removed, stay as-is.
+      const preferred = existing.connections.find(
+        (candidate) => candidate.id === existing.preferredConnectionId,
+      );
+      if (!preferred || !isDirectConnection(preferred) || preferred.id === connection.id) {
+        return { ok: true };
+      }
+      replaceConnectionId = preferred.id;
+    }
   }
   if (!listenAddress) {
     return { ok: false, error: "Desktop daemon did not return a listen address." };
@@ -53,6 +74,7 @@ export async function upsertDesktopDaemonConnection(
     serverId,
     hostname: daemon.hostname,
     ...(daemon.ownerEndpoint ? { prefer: true } : {}),
+    ...(replaceConnectionId ? { replaceConnectionId } : {}),
   });
   return { ok: true };
 }

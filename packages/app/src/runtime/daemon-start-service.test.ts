@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DaemonStartService, upsertDesktopDaemonConnection } from "./daemon-start-service";
-import type { HostRuntimeStore } from "./host-runtime";
+import { HostRuntimeStore } from "./host-runtime";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import type { HostProfile } from "@/types/host-connection";
@@ -10,6 +10,7 @@ interface RecordedUpsert {
   serverId: string;
   hostname: string | null;
   prefer?: boolean;
+  replaceConnectionId?: string;
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
@@ -64,6 +65,13 @@ function makeRelayOnlyHost(serverId: string): HostProfile {
   };
 }
 
+function makeDesktopDirectHost(): HostProfile {
+  return {
+    ...makeRelayOnlyHost("srv_desktop"),
+    connections: [{ id: "direct:localhost:6767", type: "directTcp", endpoint: "localhost:6767" }],
+    preferredConnectionId: "direct:localhost:6767",
+  };
+}
 describe("DaemonStartService", () => {
   it("reports a daemon that stops during startup without registering an incomplete host", async () => {
     const fake = createFakeStore();
@@ -408,6 +416,34 @@ describe("upsertDesktopDaemonConnection", () => {
     expect(fake.upserts).toEqual([
       { listenAddress: "127.0.0.1:6767", serverId: "srv_desktop", hostname: "desktop" },
     ]);
+  });
+
+  it("updates the saved desktop listen connection when the daemon listen address changes", async () => {
+    const values = new Map([
+      ["@paseo:daemon-registry", JSON.stringify([makeDesktopDirectHost()])],
+      ["@paseo:e2e", "1"],
+    ]);
+    const store = new HostRuntimeStore({
+      storage: {
+        getItem: async (key) => values.get(key) ?? null,
+        setItem: async (key, value) => void values.set(key, value),
+        removeItem: async (key) => void values.delete(key),
+      },
+      deps: {
+        createClient: () => {
+          throw new Error("unused");
+        },
+        connectToDaemon: async () => {
+          throw new Error("unused");
+        },
+        getClientId: async () => "cid_test",
+      },
+    });
+    await store.boot();
+    await upsertDesktopDaemonConnection(store, makeStatus({ listen: "192.168.1.20:6767" }));
+    const host = store.getHosts().find((candidate) => candidate.serverId === "srv_desktop");
+    expect(host?.connections.map((c) => c.id)).toEqual(["direct:192.168.1.20:6767"]);
+    expect(host?.preferredConnectionId).toBe("direct:192.168.1.20:6767");
   });
 
   it("adds and prefers the owner socket on an upgraded local daemon profile", async () => {

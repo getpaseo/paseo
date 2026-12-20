@@ -2866,6 +2866,7 @@ export class HostRuntimeStore {
     serverId: string;
     hostname: string | null;
     prefer?: boolean;
+    replaceConnectionId?: string;
   }): Promise<HostProfile> {
     const normalizedListenAddress = input.listenAddress.trim();
     const serverId = input.serverId.trim();
@@ -2881,6 +2882,7 @@ export class HostRuntimeStore {
       label: input.hostname ?? undefined,
       connection,
       preferConnection: input.prefer,
+      replaceConnectionId: input.replaceConnectionId,
     });
   }
 
@@ -3049,11 +3051,28 @@ export class HostRuntimeStore {
     enrolled?: boolean;
     connection: HostConnection;
     preferConnection?: boolean;
+    replaceConnectionId?: string;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
+    const previousProfiles = input.replaceConnectionId
+      ? this.hosts.map((host) =>
+          host.serverId === input.serverId
+            ? {
+                ...host,
+                connections: host.connections.filter(
+                  (connection) => connection.id !== input.replaceConnectionId,
+                ),
+                preferredConnectionId:
+                  host.preferredConnectionId === input.replaceConnectionId
+                    ? null
+                    : host.preferredConnectionId,
+              }
+            : host,
+        )
+      : this.hosts;
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
-      profiles: this.hosts,
+      profiles: previousProfiles,
       serverId: input.serverId,
       label: input.label,
       connection: input.connection,
