@@ -412,7 +412,7 @@ export class AccessStore {
   updateAccount(
     targetAccountId: string,
     patch: AccountPatch,
-  ): { account: AccessAccountEntry; permissionsChanged: boolean } {
+  ): { account: AccessAccountEntry; labelChanged: boolean; permissionsChanged: boolean } {
     return this.database.write((sql) => {
       const existing = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, targetAccountId);
       if (!existing) {
@@ -736,10 +736,13 @@ export class AccessStore {
       );
 
       if (existing) {
-        authorizeExistingAccount?.(existing.id);
         if (existing.id === "owner") {
-          throw new AccessError("permission_denied", "Only the owner can modify the owner account");
+          throw new AccessError(
+            "invalid_input",
+            "Built-in owner account cannot be linked as an external account",
+          );
         }
+        authorizeExistingAccount?.(existing.id);
         const wasRevoked = existing.revoked_at !== null;
         if (wasRevoked && input.allowReactivate !== true) {
           throw new AccessError("account_revoked", "Account is revoked");

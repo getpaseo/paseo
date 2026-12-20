@@ -344,6 +344,20 @@ function inviteNewAccount(owner: RawWsSession, label: string): Promise<string> {
   });
 }
 
+/** Connects to `/ws` with a `tunnel_hello` ticket and asserts the daemon rejects it with 4401. */
+async function expectTunnelRejected(wsUrl: string, ticket: string): Promise<void> {
+  const tunnelWs = new WebSocket(wsUrl);
+  const tunnelReject = new Promise<{ code: number }>((resolve) => {
+    tunnelWs.once("close", (code) => resolve({ code }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    tunnelWs.once("open", () => resolve());
+    tunnelWs.once("error", reject);
+  });
+  tunnelWs.send(JSON.stringify({ type: "tunnel_hello", ticket }));
+  expect((await tunnelReject).code).toBe(4401);
+}
+
 /** Invites another device onto an existing account and returns the token it redeems. */
 function inviteExistingAccount(owner: RawWsSession, accountId: string): Promise<string> {
   return createInvitationToken(owner, {
@@ -741,16 +755,7 @@ describe("daemon accounts & admission integration", () => {
     ).toBe(false);
 
     // Redeeming the revoked collaborator's tunnel ticket fails
-    const tunnelWs = new WebSocket(wsUrl);
-    await new Promise<void>((resolve, reject) => {
-      tunnelWs.once("open", () => resolve());
-      tunnelWs.once("error", reject);
-    });
-    const tunnelReject = new Promise<{ code: number }>((resolve) => {
-      tunnelWs.once("close", (code) => resolve({ code }));
-    });
-    tunnelWs.send(JSON.stringify({ type: "tunnel_hello", ticket: tunnelTicket }));
-    expect((await tunnelReject).code).toBe(4401);
+    await expectTunnelRejected(wsUrl, tunnelTicket);
 
     // Revoked device cannot reconnect
     const reconnectDenied = await expectHelloRejected({
@@ -1779,17 +1784,7 @@ describe("daemon accounts & admission integration", () => {
     await expect.poll(hasExtOrRoutedSession, { timeout: 10_000 }).toBe(false);
 
     // Redeeming the evicted session's network tunnel ticket is rejected
-    const tunnelWs = new WebSocket(wsUrl);
-    const tunnelClose = new Promise<{ code: number; reason: string }>((resolve) => {
-      tunnelWs.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
-    });
-    await new Promise<void>((resolve, reject) => {
-      tunnelWs.once("open", () => resolve());
-      tunnelWs.once("error", reject);
-    });
-    tunnelWs.send(JSON.stringify({ type: "tunnel_hello", ticket: tunnelTicket }));
-    const tunnelCloseInfo = await tunnelClose;
-    expect(tunnelCloseInfo.code).toBe(4401);
+    await expectTunnelRejected(wsUrl, tunnelTicket);
 
     // Reconnect ext, disconnect socket to enter 90s reconnect-grace window, then evict by accountId
     const ext2 = await reconnectExternalDevice(extDevice);

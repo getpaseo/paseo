@@ -7635,14 +7635,9 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"access.account.upsert_external.response">({
       requestId,
       message: {
-        type: "access.account.upsert_external.request",
-        provider: input.provider,
-        subject: input.subject,
-        label: input.label,
-        ...(input.service !== undefined ? { service: input.service } : {}),
+        ...input,
         permissions: [...input.permissions],
-        ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
-        ...(input.allowReactivate !== undefined ? { allowReactivate: input.allowReactivate } : {}),
+        type: "access.account.upsert_external.request",
       },
     });
   }

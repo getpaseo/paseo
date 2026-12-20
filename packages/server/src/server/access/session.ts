@@ -260,19 +260,12 @@ export class AccessSession {
         return;
       }
       case "access.account.upsert_external.request": {
-        const result = this.accessService.upsertExternalAccount(caller, {
-          provider: message.provider,
-          subject: message.subject,
-          label: message.label,
-          service: message.service,
-          permissions: message.permissions,
-          metadata: message.metadata,
-          allowReactivate: message.allowReactivate,
-        });
+        const { type: _type, requestId, ...input } = message;
+        const result = this.accessService.upsertExternalAccount(caller, input);
         this.emit({
           type: "access.account.upsert_external.response",
           payload: {
-            requestId: message.requestId,
+            requestId,
             account: result.account,
           },
         });

@@ -1601,7 +1601,11 @@ describe("AccessService", () => {
       });
       v2Db.close();
 
-      const v3Db = openDaemonDatabase({ path: dbPath, modules: [accessSchema], logger });
+      const v3Schema = {
+        name: accessSchema.name,
+        migrations: accessSchema.migrations.slice(0, 3),
+      };
+      const v3Db = openDaemonDatabase({ path: dbPath, modules: [v3Schema], logger });
       try {
         const versionRow = v3Db.read((sql) =>
           sql.get<{ version: number }>(
@@ -1735,9 +1739,10 @@ describe("AccessService", () => {
     ]);
     events.length = 0;
 
-    // Reordering identical permissions agrees across both updateAccount and upsertExternalAccount
+    // Reordering identical permissions and repeating the existing label agree across both writers
     const reorderedUpdate = service.updateAccount(LOCAL_OWNER, {
       accountId: created.account.id,
+      label: "Ada Lovelace",
       permissions: ["workspace.write", "workspace.read"],
     });
     expect(reorderedUpdate.permissionsChanged).toBe(false);
@@ -1745,9 +1750,25 @@ describe("AccessService", () => {
       provider: "github",
       subject: "42",
       label: "Ada Lovelace",
-      permissions: ["workspace.write", "workspace.read"],
+      permissions: ["workspace.read", "workspace.write"],
     });
     expect(reorderedUpsert.permissionsChanged).toBe(false);
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: false,
+        permissionsChanged: false,
+      },
+      { kind: "accounts_changed" },
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: false,
+        permissionsChanged: false,
+      },
+      { kind: "accounts_changed" },
+    ]);
     events.length = 0;
 
     // Non-manager cannot upsert or evict

@@ -759,7 +759,7 @@ export class AccessService {
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
-      labelChanged: patch.label !== undefined,
+      labelChanged: result.labelChanged,
       permissionsChanged: result.permissionsChanged,
     });
     this.emit({ kind: "accounts_changed" });
