@@ -23,6 +23,7 @@ export type HttpPluginAccessResult =
       kind: "admitted";
       accountId: string;
       permissions?: readonly DaemonPermission[];
+      permissionCeiling?: readonly DaemonPermission[];
       expiresAt?: number;
       sessionMetadata?: Readonly<Record<string, JsonValue>>;
     }
@@ -45,6 +46,7 @@ export interface DaemonAuthConfig {
     authMethod: "unprotected" | "header_bearer" | "plugin";
     peer: "loopback" | "external";
     permissions?: readonly DaemonPermission[];
+    permissionCeiling?: readonly DaemonPermission[];
     expiresAt?: number;
     sessionMetadata?: Readonly<Record<string, JsonValue>>;
   }) => Promise<
@@ -231,6 +233,7 @@ async function resolveAccessHttpIdentity(
   accountId: string;
   authMethod: "unprotected" | "header_bearer" | "plugin";
   permissions?: readonly DaemonPermission[];
+  permissionCeiling?: readonly DaemonPermission[];
   expiresAt?: number;
   sessionMetadata?: Readonly<Record<string, JsonValue>>;
 } | null> {
@@ -253,6 +256,9 @@ async function resolveAccessHttpIdentity(
         authMethod: "plugin",
         ...(pluginResult.permissions !== undefined
           ? { permissions: pluginResult.permissions }
+          : {}),
+        ...(pluginResult.permissionCeiling !== undefined
+          ? { permissionCeiling: pluginResult.permissionCeiling }
           : {}),
         ...(pluginResult.expiresAt !== undefined ? { expiresAt: pluginResult.expiresAt } : {}),
         ...(pluginResult.sessionMetadata !== undefined

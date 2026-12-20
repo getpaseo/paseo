@@ -310,10 +310,6 @@ export class AccessService {
     });
   }
 
-  isCredentialActive(credentialId: string): boolean {
-    return this.store.isCredentialActive(credentialId);
-  }
-
   /**
    * Re-validates an admission after an async gate (credential active, account not revoked,
    * live permissions intersected with any explicit ceiling, and expiry not elapsed).

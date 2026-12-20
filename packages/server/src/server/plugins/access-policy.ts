@@ -11,6 +11,7 @@ import {
 } from "@getpaseo/protocol/access";
 import type {
   PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
   PluginAccessAuthMethod,
   PluginAccessAuthResult,
   PluginAccessConnection,
@@ -228,6 +229,132 @@ export function mergeAdmissionLimits(
     ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
+  };
+}
+
+/** Converts an `access.admit.before` request into initial combiner state. */
+export function toAdmissionState(request: PluginAccessAdmitRequest): CombinedAdmissionResult {
+  const expiresAt = parseExpiryMs(request.expiresAt);
+  return {
+    kind: "allow",
+    permissions: request.permissions,
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(request.sessionMetadata !== undefined
+      ? { sessionMetadata: { ...request.sessionMetadata } }
+      : {}),
+  };
+}
+
+/** Rebuilds the next `access.admit.before` request from the base request and accumulated state. */
+export function applyAdmissionStateToRequest(
+  base: PluginAccessAdmitRequest,
+  state: CombinedAdmissionResult,
+): PluginAccessAdmitRequest {
+  return {
+    ...base,
+    permissions: state.permissions,
+    ...(state.expiresAt !== undefined
+      ? { expiresAt: new Date(state.expiresAt).toISOString() }
+      : {}),
+    ...(state.sessionMetadata !== undefined ? { sessionMetadata: state.sessionMetadata } : {}),
+  };
+}
+
+/**
+ * Combines the authenticator's ceiling with the admission hook result and refreshes live account
+ * grants/revocation/expiry in one shared path across HTTP and WebSocket transports.
+ */
+export function finalizeAdmissionWithRefresh(input: {
+  combined: CombinedAdmissionResult | CombinedAdmissionDenied;
+  basePermissionCeiling?: readonly DaemonPermission[];
+  accountId?: string;
+  credentialId?: string | null;
+  authMethod: PluginAccessAuthMethod;
+  refresh?: (params: {
+    accountId?: string;
+    credentialId?: string | null;
+    permissionCeiling?: readonly DaemonPermission[];
+    expiresAt?: number;
+    authMethod: Exclude<PluginAccessAuthMethod, "invite">;
+  }) =>
+    | { kind: "admitted"; accountLabel?: string; permissions?: readonly DaemonPermission[] }
+    | { kind: "rejected"; reason: string; message: string; authMethod: PluginAccessAuthMethod };
+  nowMs?: number;
+}):
+  | {
+      kind: "admitted";
+      permissions: readonly DaemonPermission[];
+      permissionCeiling?: readonly DaemonPermission[];
+      accountLabel?: string;
+      expiresAt?: number;
+      sessionMetadata?: Record<string, JsonValue>;
+    }
+  | {
+      kind: "rejected";
+      reason: string;
+      message?: string;
+      authMethod: PluginAccessAuthMethod;
+      action?: HelloRejectedAction;
+    } {
+  if (input.combined.kind === "deny") {
+    return {
+      kind: "rejected",
+      reason: input.combined.reason,
+      ...(input.combined.message !== undefined ? { message: input.combined.message } : {}),
+      authMethod: input.authMethod,
+      ...(input.combined.action !== undefined ? { action: input.combined.action } : {}),
+    };
+  }
+  const permissionCeiling = intersectOptionalCeilings(
+    input.basePermissionCeiling,
+    input.combined.permissionCeiling,
+  );
+  if (input.refresh && input.authMethod !== "invite") {
+    const refreshed = input.refresh({
+      accountId: input.accountId,
+      credentialId: input.credentialId,
+      permissionCeiling,
+      expiresAt: input.combined.expiresAt,
+      authMethod: input.authMethod,
+    });
+    if (refreshed.kind === "rejected") {
+      return {
+        kind: "rejected",
+        reason: refreshed.reason,
+        message: refreshed.message,
+        authMethod: refreshed.authMethod,
+      };
+    }
+    return {
+      kind: "admitted",
+      permissions: refreshed.permissions ?? input.combined.permissions,
+      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+      ...(refreshed.accountLabel !== undefined ? { accountLabel: refreshed.accountLabel } : {}),
+      ...(input.combined.expiresAt !== undefined ? { expiresAt: input.combined.expiresAt } : {}),
+      ...(input.combined.sessionMetadata !== undefined
+        ? { sessionMetadata: input.combined.sessionMetadata }
+        : {}),
+    };
+  }
+  if (
+    input.combined.expiresAt !== undefined &&
+    input.combined.expiresAt <= (input.nowMs ?? Date.now())
+  ) {
+    return {
+      kind: "rejected",
+      reason: input.authMethod === "plugin" ? "plugin_auth_required" : "auth_required",
+      message: "Session expired",
+      authMethod: input.authMethod,
+    };
+  }
+  return {
+    kind: "admitted",
+    permissions: input.combined.permissions,
+    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+    ...(input.combined.expiresAt !== undefined ? { expiresAt: input.combined.expiresAt } : {}),
+    ...(input.combined.sessionMetadata !== undefined
+      ? { sessionMetadata: input.combined.sessionMetadata }
+      : {}),
   };
 }
 

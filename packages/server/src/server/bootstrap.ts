@@ -24,7 +24,11 @@ import {
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import { authenticateAndResolve, sanitizeAccessHeaders } from "./plugins/access-policy.js";
+import {
+  authenticateAndResolve,
+  finalizeAdmissionWithRefresh,
+  sanitizeAccessHeaders,
+} from "./plugins/access-policy.js";
 import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import type { DaemonCaller } from "./authorization/index.js";
@@ -994,6 +998,7 @@ async function assemblePaseoDaemon({
     accountId: string;
     authMethod: "unprotected" | "header_bearer" | "plugin";
     permissions: readonly DaemonPermission[];
+    permissionCeiling?: readonly DaemonPermission[];
     expiresAt?: number;
     sessionMetadata?: Readonly<Record<string, JsonValue>>;
   }) => {
@@ -1014,21 +1019,19 @@ async function assemblePaseoDaemon({
         origin: { transport: "direct" },
       },
     );
-    if (combined.kind === "deny") {
+    const finalized = finalizeAdmissionWithRefresh({
+      combined,
+      basePermissionCeiling: input.permissionCeiling,
+      accountId: input.accountId,
+      authMethod: input.authMethod,
+      refresh: (params) => accessService.refreshAdmission(params),
+    });
+    if (finalized.kind === "rejected") {
       return {
         allowed: false as const,
-        message: combined.message ?? combined.reason,
-        ...(combined.action ? { action: combined.action } : {}),
+        message: finalized.message ?? finalized.reason,
+        ...(finalized.action ? { action: finalized.action } : {}),
       };
-    }
-    const refreshed = accessService.refreshAdmission({
-      accountId: input.accountId,
-      expiresAt: combined.expiresAt,
-      permissionCeiling: combined.permissionCeiling,
-      authMethod: input.authMethod,
-    });
-    if (refreshed.kind === "rejected") {
-      return { allowed: false as const, message: refreshed.message };
     }
     return { allowed: true as const };
   };
@@ -1069,6 +1072,9 @@ async function assemblePaseoDaemon({
         kind: "admitted",
         accountId,
         permissions: auth.admission.permissions,
+        ...(auth.admission.permissionCeiling !== undefined
+          ? { permissionCeiling: auth.admission.permissionCeiling }
+          : {}),
         ...(auth.admission.expiresAt !== undefined ? { expiresAt: auth.admission.expiresAt } : {}),
         ...(auth.admission.sessionMetadata !== undefined
           ? { sessionMetadata: auth.admission.sessionMetadata }
@@ -1079,6 +1085,7 @@ async function assemblePaseoDaemon({
       accountId,
       authMethod,
       permissions,
+      permissionCeiling,
       expiresAt,
       sessionMetadata,
     }) =>
@@ -1086,6 +1093,7 @@ async function assemblePaseoDaemon({
         accountId,
         authMethod,
         permissions: permissions ?? accessService.resolveAccount(accountId)?.permissions ?? [],
+        ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
         ...(expiresAt !== undefined ? { expiresAt } : {}),
         ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
       }),

@@ -31,17 +31,18 @@ import {
   type ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
 import {
+  applyAdmissionStateToRequest,
   combineAdmissionDecisions,
   combinePermissionDecisions,
   combinePolicyGateDecisions,
   decisionHookParsers,
+  toAdmissionState,
   type CombinedAdmissionDenied,
   type CombinedAdmissionResult,
   type CombinedPermissionDecisionResult,
   type CombinedPolicyGateResult,
   type PluginDecisionHookName,
   parseAccessAuthenticatorResult,
-  parseExpiryMs,
 } from "./access-policy.js";
 import type {
   PluginAccessAdmitRequest,
@@ -1197,25 +1198,9 @@ export class PluginRuntime {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.hooks.includes("access.admit.before"))
       .sort((left, right) => left.id.localeCompare(right.id));
-    let state: CombinedAdmissionResult = {
-      kind: "allow",
-      permissions: request.permissions,
-      ...(parseExpiryMs(request.expiresAt) !== undefined
-        ? { expiresAt: parseExpiryMs(request.expiresAt) }
-        : {}),
-      ...(request.sessionMetadata !== undefined
-        ? { sessionMetadata: { ...request.sessionMetadata } }
-        : {}),
-    };
+    let state = toAdmissionState(request);
     for (const loaded of plugins) {
-      const currentRequest: PluginAccessAdmitRequest = {
-        ...request,
-        permissions: state.permissions,
-        ...(state.expiresAt !== undefined
-          ? { expiresAt: new Date(state.expiresAt).toISOString() }
-          : {}),
-        ...(state.sessionMetadata !== undefined ? { sessionMetadata: state.sessionMetadata } : {}),
-      };
+      const currentRequest = applyAdmissionStateToRequest(request, state);
       try {
         const pluginDecisions = await this.requestPluginDecisions(
           loaded,
@@ -1668,9 +1653,7 @@ export class PluginRuntime {
     const requestId = message.requestId;
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
-      const cancel = () => {
-        clearTimeout(timeout);
-        loaded.pending.delete(requestId);
+      const sendCancel = () => {
         if (message.type === "tool.call")
           void send(child, { type: "tool.cancel", requestId }).catch(() => {});
         if (message.type === "hook")
@@ -1683,6 +1666,11 @@ export class PluginRuntime {
           void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
         if (message.type === "access.authenticate")
           void send(child, { type: "access.authenticate.cancel", requestId }).catch(() => {});
+      };
+      const cancel = () => {
+        clearTimeout(timeout);
+        loaded.pending.delete(requestId);
+        sendCancel();
         signal?.removeEventListener("abort", cancel);
         reject(signal?.reason ?? new Error("Plugin request canceled"));
       };
@@ -1693,27 +1681,12 @@ export class PluginRuntime {
           : setTimeout(() => {
               loaded.pending.delete(requestId);
               signal?.removeEventListener("abort", cancel);
-              if (message.type === "tool.call")
-                void send(child, { type: "tool.cancel", requestId }).catch(() => {});
-              if (message.type === "hook") {
-                void send(child, { type: "hook.cancel", requestId }).catch(() => {});
-              }
-              if (isWorktreeManagerRequest(message)) {
-                void send(child, { type: "worktree.cancel", requestId }).catch(() => {});
-              }
+              sendCancel();
               // The handler may still start after the daemon gave up on it.
               if (message.type === "subscribe") {
                 const { subscriptionId } = message;
                 void send(child, { type: "unsubscribe", subscriptionId }).catch(() => {});
               }
-              if (isInstallationRequest(message))
-                void send(child, { type: "provider.installation.cancel", requestId }).catch(
-                  () => {},
-                );
-              if (message.type === "tunnel.status")
-                void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
-              if (message.type === "access.authenticate")
-                void send(child, { type: "access.authenticate.cancel", requestId }).catch(() => {});
               const operation =
                 message.type === "invoke" || message.type === "subscribe"
                   ? message.method

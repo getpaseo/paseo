@@ -7,7 +7,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
-import { authenticateAndResolve } from "./access-policy.js";
+import { authenticateAndResolve, finalizeAdmissionWithRefresh } from "./access-policy.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -567,4 +567,27 @@ test("authenticateAndResolve rejects expired sign-ins before calling resolveIden
   });
   expect(result).toMatchObject({ kind: "rejected", status: 401, reason: "plugin_auth_required" });
   expect(resolveCalls).toBe(0);
+});
+
+test("finalizeAdmissionWithRefresh preserves authenticator ceiling across hook narrowing and grant refresh", () => {
+  const seenCeilings: Array<readonly string[] | undefined> = [];
+  const finalized = finalizeAdmissionWithRefresh({
+    combined: { kind: "allow", permissions: ["workspace.read"] },
+    basePermissionCeiling: ["workspace.read", "daemon.read"],
+    accountId: "acct_1",
+    authMethod: "plugin",
+    refresh: ({ permissionCeiling }) => {
+      seenCeilings.push(permissionCeiling);
+      return {
+        kind: "admitted",
+        permissions: (permissionCeiling ?? []).filter((p) => p === "workspace.read"),
+      };
+    },
+  });
+  expect(seenCeilings).toEqual([["workspace.read", "daemon.read"]]);
+  expect(finalized).toMatchObject({
+    kind: "admitted",
+    permissionCeiling: ["workspace.read", "daemon.read"],
+    permissions: ["workspace.read"],
+  });
 });

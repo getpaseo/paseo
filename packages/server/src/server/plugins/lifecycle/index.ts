@@ -17,10 +17,11 @@ import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import {
+  applyAdmissionStateToRequest,
   combineAdmissionDecisions,
   decisionHookParsers,
   parseAccessAdmitDecision,
-  parseExpiryMs,
+  toAdmissionState,
   type CombinedAdmissionDenied,
   type CombinedAdmissionResult,
   type CombinedPermissionDecisionResult,
@@ -641,15 +642,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
   ): Promise<unknown[]> {
     const initial = input as { request: PluginAccessAdmitRequest };
     let currentRequest = initial.request;
-    let state = {
-      permissions: currentRequest.permissions,
-      ...(parseExpiryMs(currentRequest.expiresAt) !== undefined
-        ? { expiresAt: parseExpiryMs(currentRequest.expiresAt) }
-        : {}),
-      ...(currentRequest.sessionMetadata !== undefined
-        ? { sessionMetadata: { ...currentRequest.sessionMetadata } }
-        : {}),
-    };
+    let state = toAdmissionState(currentRequest);
     const decisions: unknown[] = [];
     for (const handler of this.handlers.get("access.admit.before") ?? []) {
       signal.throwIfAborted();
@@ -660,16 +653,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
       const combined = combineAdmissionDecisions(state, [parsed]);
       if (combined.kind === "deny") return decisions;
       state = combined;
-      currentRequest = {
-        ...initial.request,
-        permissions: combined.permissions,
-        ...(combined.expiresAt !== undefined
-          ? { expiresAt: new Date(combined.expiresAt).toISOString() }
-          : {}),
-        ...(combined.sessionMetadata !== undefined
-          ? { sessionMetadata: combined.sessionMetadata }
-          : {}),
-      };
+      currentRequest = applyAdmissionStateToRequest(initial.request, combined);
     }
     return decisions;
   }

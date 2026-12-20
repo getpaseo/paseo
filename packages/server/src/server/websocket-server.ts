@@ -48,6 +48,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import {
   authenticateAndResolve,
+  finalizeAdmissionWithRefresh,
   intersectOptionalCeilings,
   mergeAdmissionLimits,
   sanitizeAccessHeaders,
@@ -2766,6 +2767,7 @@ export class VoiceAssistantWebSocketServer {
         ws,
         message,
         pending,
+        admitted,
         pluginRegistration,
         isCallerScopedPlugin,
         clientId,
@@ -2798,7 +2800,7 @@ export class VoiceAssistantWebSocketServer {
     clientId: string;
     sessionKey: string;
   }): Promise<void> {
-    const allowed = await this.applyAccessAdmitBefore(
+    const finalAdmitted = await this.applyAccessAdmitBefore(
       params.ws,
       params.message,
       params.pending,
@@ -2806,28 +2808,37 @@ export class VoiceAssistantWebSocketServer {
       params.existingBeforeAdmit !== undefined,
       params.existingBeforeAdmit?.session.getSessionId(),
     );
-    if (!allowed) return;
-    this.finishFinalizeHello(params);
+    if (!finalAdmitted) return;
+    this.finishFinalizeHello({ ...params, admitted: finalAdmitted });
   }
 
   private finishFinalizeHello(params: {
     ws: WebSocketLike;
     message: WSHelloMessage;
     pending: PendingConnection;
+    admitted: SessionAdmission;
     pluginRegistration: PluginSocketRegistration | undefined;
     isCallerScopedPlugin: boolean;
     clientId: string;
     sessionKey: string;
   }): void {
-    const { ws, message, pending, pluginRegistration, isCallerScopedPlugin, clientId, sessionKey } =
-      params;
+    const {
+      ws,
+      message,
+      pending,
+      admitted: finalAdmitted,
+      pluginRegistration,
+      isCallerScopedPlugin,
+      clientId,
+      sessionKey,
+    } = params;
+    pending.admission = finalAdmitted;
     this.clearPendingConnection(ws);
     const existing = this.findReconnectableSession(pluginRegistration, sessionKey);
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
       return;
     }
-    const finalAdmitted = pending.admission!;
 
     const connectionLogger = pending.connectionLogger.child({ clientId });
     this.incrementRuntimeCounter("helloNew");
@@ -3031,43 +3042,6 @@ export class VoiceAssistantWebSocketServer {
     await this.handleHelloResolutionRejection(ws, message, rejection);
   }
 
-  private async recheckAdmissionAfterAsyncGate(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-  ): Promise<boolean> {
-    const admission = pending.admission;
-    if (!admission) return false;
-    if (this.accessService) {
-      const refreshed = this.accessService.refreshAdmission({
-        accountId: admission.accountId,
-        credentialId: admission.credentialId,
-        permissionCeiling: admission.permissionCeiling,
-        expiresAt: admission.expiresAt,
-        authMethod: admission.authMethod ?? "unprotected",
-      });
-      if (refreshed.kind === "rejected") {
-        await this.rejectPendingHello(ws, message, refreshed);
-        return false;
-      }
-      if (refreshed.accountLabel !== undefined || refreshed.permissions !== undefined) {
-        pending.admission = {
-          ...admission,
-          ...(refreshed.accountLabel !== undefined ? { accountLabel: refreshed.accountLabel } : {}),
-          ...(refreshed.permissions !== undefined ? { permissions: refreshed.permissions } : {}),
-        };
-      }
-    } else if (admission.expiresAt !== undefined && admission.expiresAt <= Date.now()) {
-      await this.rejectPendingHello(ws, message, {
-        reason: "auth_required",
-        message: "Session expired",
-        authMethod: admission.authMethod ?? "unprotected",
-      });
-      return false;
-    }
-    return this.pendingConnections.get(ws) === pending;
-  }
-
   private async applyAccessAdmitBefore(
     ws: WebSocketLike,
     message: WSHelloMessage,
@@ -3075,9 +3049,9 @@ export class VoiceAssistantWebSocketServer {
     admitted: SessionAdmission,
     resumed: boolean,
     sessionId?: string,
-  ): Promise<boolean> {
+  ): Promise<SessionAdmission | null> {
     if (!this.pluginRuntime?.checkAccessAdmitBefore) {
-      return true;
+      return admitted;
     }
     const authMethod = admitted.authMethod ?? "unprotected";
     const combined = await this.pluginRuntime.checkAccessAdmitBefore(
@@ -3106,30 +3080,33 @@ export class VoiceAssistantWebSocketServer {
         },
       },
     );
-    if (this.pendingConnections.get(ws) !== pending) return false;
-    if (combined.kind === "deny") {
-      await this.rejectPendingHello(ws, message, {
-        reason: combined.reason,
-        message: combined.message,
-        authMethod,
-        ...(combined.action ? { action: combined.action } : {}),
-      });
-      return false;
+    if (this.pendingConnections.get(ws) !== pending) return null;
+    const accessService = this.accessService;
+    const finalized = finalizeAdmissionWithRefresh({
+      combined,
+      basePermissionCeiling: admitted.permissionCeiling,
+      accountId: admitted.accountId,
+      credentialId: admitted.credentialId,
+      authMethod,
+      refresh: accessService ? (params) => accessService.refreshAdmission(params) : undefined,
+    });
+    if (finalized.kind === "rejected") {
+      await this.rejectPendingHello(ws, message, finalized);
+      return null;
     }
-    const permissionCeiling = intersectOptionalCeilings(
-      admitted.permissionCeiling,
-      combined.permissionCeiling,
-    );
-    pending.admission = {
+    if (this.pendingConnections.get(ws) !== pending) return null;
+    return {
       ...admitted,
-      permissions: combined.permissions,
-      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
-      ...(combined.expiresAt !== undefined ? { expiresAt: combined.expiresAt } : {}),
-      ...(combined.sessionMetadata !== undefined
-        ? { sessionMetadata: combined.sessionMetadata }
+      permissions: finalized.permissions,
+      ...(finalized.permissionCeiling !== undefined
+        ? { permissionCeiling: finalized.permissionCeiling }
+        : {}),
+      ...(finalized.accountLabel !== undefined ? { accountLabel: finalized.accountLabel } : {}),
+      ...(finalized.expiresAt !== undefined ? { expiresAt: finalized.expiresAt } : {}),
+      ...(finalized.sessionMetadata !== undefined
+        ? { sessionMetadata: finalized.sessionMetadata }
         : {}),
     };
-    return this.recheckAdmissionAfterAsyncGate(ws, message, pending);
   }
 
   private scheduleSessionExpiry(connection: SessionConnection): void {
