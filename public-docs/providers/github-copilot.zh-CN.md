@@ -18,6 +18,12 @@ GitHub Copilot 内置于 Paseo 且默认启用。
 
 如果 `copilot` 不在 daemon 的 PATH 中，请使用[命令覆盖](/docs/providers/custom#custom-binary)，并在参数中保留 `--acp`。
 
+## 使用情况报告 {#usage-reports}
+
+启用主机使用情况报告后，Paseo 可以从 macOS 钥匙串、GitHub CLI 登录信息或受支持的 GitHub
+token 环境变量读取凭据并显示账户配额。运行 `paseo usage ls --refresh` 刷新报告；它显示账户
+配额，而不是每个会话的 token 历史记录。
+
 ## 模式 {#modes}
 
 **Agent** 是默认模式。

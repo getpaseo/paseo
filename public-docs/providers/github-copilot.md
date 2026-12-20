@@ -20,6 +20,12 @@ GitHub Copilot is built into Paseo and enabled by default.
 
 If `copilot` is outside your daemon PATH, use a [command override](/docs/providers/custom#custom-binary) and keep `--acp` in the arguments.
 
+## Usage reports
+
+When host usage reporting is enabled, Paseo can read the Copilot CLI login from the macOS Keychain,
+GitHub CLI login, or a supported GitHub token environment variable to show account quotas. Refresh
+reports with `paseo usage ls --refresh`; this reports account quota, not per-session token history.
+
 ## Modes
 
 **Agent** is the default mode.

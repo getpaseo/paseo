@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inputSchema } from "../shared/input.js";
 import { discover, discoverSession, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
@@ -167,7 +168,7 @@ it("discovery returns a locator when fetch finds copilot credentials", async () 
       return new Response(null, { status: 401 });
     });
     expect(requested).toBe(true);
-    expect(await discover()).toEqual([
+    expect(await discover({ platform: "linux" })).toEqual([
       { key: "default", input: { store: "env", locator: "COPILOT_TOKEN" } },
     ]);
   } finally {
@@ -186,17 +187,75 @@ describe("account discovery", () => {
       process.env.HOME = directory;
       process.env.USERPROFILE = directory;
       if (scenario === "unrelated files") await writeFile(join(directory, "unrelated.json"), "{}");
-      expect(await discover()).toEqual([]);
+      expect(await discover({ platform: "linux" })).toEqual([]);
     } finally {
       for (const key of Object.keys(process.env)) delete process.env[key];
       Object.assign(process.env, original);
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("discovers and fetches usage using the Copilot CLI macOS Keychain login", async () => {
+    const readKeychain = vi.fn(async (service: string) =>
+      service === "copilot-cli" ? "gho_keychain_fixture" : undefined,
+    );
+    const accounts = await discover({ platform: "darwin", readKeychain });
+    expect(accounts).toEqual([
+      { key: "default", input: { store: "keychain", locator: "copilot-cli" } },
+    ]);
+    expect(JSON.stringify(accounts)).not.toContain("gho_keychain_fixture");
+
+    const report = await fetchUsage(
+      inputSchema.parse(accounts[0]!.input),
+      async (_url, init) => {
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          "token gho_keychain_fixture",
+        );
+        return jsonResponse({ copilot_plan: "individual" });
+      },
+      { platform: "darwin", readKeychain },
+    );
+
+    expect(report).toMatchObject({ status: "available", planLabel: "individual" });
+    expect(readKeychain).toHaveBeenCalledWith("copilot-cli");
+  });
+
+  it("discovers and fetches usage using the GitHub CLI login", async () => {
+    const readGitHubCli = vi.fn(async (hostname: string) =>
+      hostname === "github.com" ? "gho_github_cli_fixture" : undefined,
+    );
+    const accounts = await discover({ platform: "linux", readGitHubCli });
+    expect(accounts).toEqual([
+      { key: "default", input: { store: "gh", locator: "github.com" } },
+    ]);
+    expect(JSON.stringify(accounts)).not.toContain("gho_github_cli_fixture");
+
+    const report = await fetchUsage(
+      inputSchema.parse(accounts[0]!.input),
+      async (_url, init) => {
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          "token gho_github_cli_fixture",
+        );
+        return jsonResponse({ copilot_plan: "business" });
+      },
+      { platform: "linux", readGitHubCli },
+    );
+
+    expect(report).toMatchObject({ status: "available", planLabel: "business" });
+    expect(readGitHubCli).toHaveBeenCalledWith("github.com");
+  });
+
+  it("does not read the Copilot CLI Keychain off macOS", async () => {
+    const readKeychain = vi.fn(async () => "unused-fixture-token");
+    const readGitHubCli = vi.fn(async () => undefined);
+
+    expect(await discover({ platform: "linux", readKeychain, readGitHubCli })).toEqual([]);
+    expect(readKeychain).not.toHaveBeenCalled();
+  });
 });
 
 async function fetchFirst(fetchApi: typeof fetch) {
-  const accounts = await discover();
+  const accounts = await discover({ platform: "linux" });
   const account = accounts[0];
   if (!account) throw new Error("No configured account");
   return fetchUsage(account.input as Parameters<typeof fetchUsage>[0], fetchApi);
@@ -211,6 +270,21 @@ it.each([401, 403])("reports an existing login rejected with HTTP %i", async (st
       async () => new Response(null, { status }),
     );
     expect(report).toEqual({ status: "unavailable", problem: { kind: "rejected", status } });
+  } finally {
+    if (previous === undefined) delete process.env["COPILOT_TOKEN"];
+    else process.env["COPILOT_TOKEN"] = previous;
+  }
+});
+
+it("rejects header-breaking environment tokens before making a request", async () => {
+  const previous = process.env["COPILOT_TOKEN"];
+  try {
+    process.env["COPILOT_TOKEN"] = "gho_bad\r\nX-Injected: 1";
+    const fetchApi = vi.fn() as unknown as typeof fetch;
+    await expect(
+      fetchUsage({ store: "env", locator: "COPILOT_TOKEN" }, fetchApi),
+    ).rejects.toThrow("Copilot login store no longer exists");
+    expect(fetchApi).not.toHaveBeenCalled();
   } finally {
     if (previous === undefined) delete process.env["COPILOT_TOKEN"];
     else process.env["COPILOT_TOKEN"] = previous;
@@ -334,6 +408,66 @@ async function fetchPremiumQuota(
 }
 
 describe("session discovery", () => {
+  it("uses the GitHub CLI only for sessions running under the host home", async () => {
+    const home = mkdtempSync(join(tmpdir(), "copilot-gh-session-"));
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    const readGitHubCli = vi.fn(async () => "gho_session_fixture");
+
+    try {
+      expect(
+        await discoverSession(
+          { kind: "session", provider: "copilot", env: { HOME: home } },
+          { platform: "linux", readGitHubCli },
+        ),
+      ).toEqual([{ key: "default", input: { store: "gh", locator: "github.com" } }]);
+      expect(
+        await discoverSession(
+          { kind: "session", provider: "copilot", env: { HOME: join(home, "other") } },
+          { platform: "linux", readGitHubCli },
+        ),
+      ).toEqual([]);
+      expect(readGitHubCli).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the host Keychain only for sessions running under the host home", async () => {
+    const home = mkdtempSync(join(tmpdir(), "copilot-keychain-session-"));
+    const previousHome = process.env.HOME;
+    const previousUserProfile = process.env.USERPROFILE;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    const readKeychain = vi.fn(async () => "session-keychain-fixture");
+
+    try {
+      expect(
+        await discoverSession(
+          { kind: "session", provider: "copilot", env: { HOME: home } },
+          { platform: "darwin", readKeychain },
+        ),
+      ).toEqual([
+        { key: "default", input: { store: "keychain", locator: "copilot-cli" } },
+      ]);
+      expect(
+        await discoverSession(
+          { kind: "session", provider: "copilot", env: { HOME: join(home, "other") } },
+          { platform: "darwin", readKeychain },
+        ),
+      ).toEqual([]);
+      expect(readKeychain).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previousUserProfile;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(["github-copilot/gpt-4o", "github-copilot-enterprise/gpt-4o"])(
     "discovers Copilot accounts for OpenCode model %s",
     async (model) => {
@@ -419,7 +553,9 @@ describe("gh hosts.yml scoping and parsing", () => {
       ].join("\n"),
     );
 
-    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await discover({ platform: "linux" })).toEqual([
+      { key: "default", input: { store: "file", locator } },
+    ]);
     expect(await captureAuthorizationHeader(locator)).toBe("token gho_public_github_token");
   });
 
@@ -434,13 +570,16 @@ describe("gh hosts.yml scoping and parsing", () => {
       ].join("\n"),
     );
 
-    expect(await discover()).toEqual([]);
+    expect(await discover({ platform: "linux" })).toEqual([]);
     expect(
-      await discoverSession({
-        kind: "session",
-        provider: "copilot",
-        env: { HOME: homeDir },
-      }),
+      await discoverSession(
+        {
+          kind: "session",
+          provider: "copilot",
+          env: { HOME: homeDir },
+        },
+        { platform: "linux" },
+      ),
     ).toEqual([]);
 
     const fetchApi = vi.fn(async () => jsonResponse({ copilot_plan: "enterprise" }));
@@ -460,7 +599,7 @@ describe("gh hosts.yml scoping and parsing", () => {
     ],
   ])("ignores %s", async (_label, content) => {
     const locator = writeHostsYml(content);
-    expect(await discover()).toEqual([]);
+    expect(await discover({ platform: "linux" })).toEqual([]);
     const fetchApi = vi.fn(async () => jsonResponse({}));
     await expect(
       fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
@@ -488,7 +627,9 @@ describe("gh hosts.yml scoping and parsing", () => {
       ].join("\n"),
     );
 
-    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await discover({ platform: "linux" })).toEqual([
+      { key: "default", input: { store: "file", locator } },
+    ]);
     expect(await captureAuthorizationHeader(locator)).toBe("token gho_bob_active");
   });
 
@@ -506,7 +647,9 @@ describe("gh hosts.yml scoping and parsing", () => {
       ].join("\n"),
     );
 
-    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await discover({ platform: "linux" })).toEqual([
+      { key: "default", input: { store: "file", locator } },
+    ]);
     expect(await captureAuthorizationHeader(locator)).toBe("token gho_alice_active");
   });
 
@@ -523,7 +666,7 @@ describe("gh hosts.yml scoping and parsing", () => {
       ].join("\n"),
     );
 
-    expect(await discover()).toEqual([]);
+    expect(await discover({ platform: "linux" })).toEqual([]);
     const fetchApi = vi.fn(async () => jsonResponse({}));
     await expect(
       fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
@@ -536,7 +679,7 @@ describe("gh hosts.yml scoping and parsing", () => {
       ["github.com:", "  users:", "    alice:", "      oauth_token: gho_alice_only", ""].join("\n"),
     );
 
-    expect(await discover()).toEqual([]);
+    expect(await discover({ platform: "linux" })).toEqual([]);
     const fetchApi = vi.fn(async () => jsonResponse({}));
     await expect(
       fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
@@ -557,7 +700,9 @@ describe("gh hosts.yml scoping and parsing", () => {
       ].join("\r\n"),
     );
 
-    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await discover({ platform: "linux" })).toEqual([
+      { key: "default", input: { store: "file", locator } },
+    ]);
     expect(await captureAuthorizationHeader(locator)).toBe("token gho_single_account_token");
   });
 
@@ -579,7 +724,9 @@ describe("gh hosts.yml scoping and parsing", () => {
     ],
   ])("parses %s", async (_label, content, expectedHeader) => {
     const locator = writeHostsYml(content);
-    expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
+    expect(await discover({ platform: "linux" })).toEqual([
+      { key: "default", input: { store: "file", locator } },
+    ]);
     expect(await captureAuthorizationHeader(locator)).toBe(expectedHeader);
   });
 
@@ -606,7 +753,7 @@ describe("gh hosts.yml scoping and parsing", () => {
     ],
   ])("fails closed on %s", async (_label, content) => {
     const locator = writeHostsYml(content);
-    expect(await discover()).toEqual([]);
+    expect(await discover({ platform: "linux" })).toEqual([]);
     const fetchApi = vi.fn(async () => jsonResponse({}));
     await expect(
       fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
