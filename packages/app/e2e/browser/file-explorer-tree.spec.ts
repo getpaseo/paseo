@@ -3,7 +3,10 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
-import { getOrInstallDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import {
+  getOrInstallDaemonWebSocketGate,
+  type DaemonWebSocketGate,
+} from "../support/helpers/daemon-websocket-gate";
 import {
   collapseFolder,
   downloadFileFromExplorer,
@@ -31,6 +34,21 @@ function filterMatches(page: Page): Locator {
 
 function filterMatch(page: Page, name: string): Locator {
   return filterMatches(page).filter({ hasText: name });
+}
+
+async function releaseAndFlushDirectoryListing(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  staleDirectory: string,
+  barrier: { folder: string; entry: string },
+): Promise<void> {
+  const freshListing = gate.waitForNextDirectoryListingResponse(barrier.folder);
+  gate.releaseHeldDirectoryListingResponse(staleDirectory);
+  await expandFolder(page, barrier.folder);
+  // Confirm a real post-release listing reply crossed the gate (not a cache hit)
+  // so FIFO delivery guarantees the stale reply was already dispatched.
+  await freshListing;
+  await expectExplorerEntryVisible(page, barrier.entry);
 }
 
 async function readClipboardText(page: Page): Promise<string> {
@@ -172,11 +190,10 @@ test.describe("file explorer collapse and refresh", () => {
     await collapseFolder(page, "docs");
     await createFileOutsidePaseo("docs/DELAYED.md");
     await refreshFiles(page);
-    gate.releaseHeldDirectoryListingResponse("docs");
-    // Flush the browser's FIFO WebSocket queue with a fresh neighboring listing so
-    // the stale `docs` reply has been processed before reopening `docs`.
-    await expandFolder(page, "assets");
-    await expectExplorerEntryVisible(page, "logo.png");
+    await releaseAndFlushDirectoryListing(page, gate, "docs", {
+      folder: "assets",
+      entry: "logo.png",
+    });
     await expandFolder(page, "docs");
     await expectExplorerEntryVisible(page, "DELAYED.md");
     await expectExplorerEntryVisible(page, "guide.md");
@@ -198,11 +215,10 @@ test.describe("file explorer collapse and refresh", () => {
     await refreshFiles(page);
     await expectExplorerEntryVisible(page, "RESTORED.md");
     await expectExplorerEntryVisible(page, "guide.md");
-    gate.releaseHeldDirectoryListingResponse("docs");
-    // Flush the browser's FIFO WebSocket queue so the older `guide.md`-only reply
-    // has been processed before checking that the refreshed contents remain visible.
-    await expandFolder(page, "assets");
-    await expectExplorerEntryVisible(page, "logo.png");
+    await releaseAndFlushDirectoryListing(page, gate, "docs", {
+      folder: "assets",
+      entry: "logo.png",
+    });
     await expectExplorerEntryVisible(page, "RESTORED.md");
     await expectExplorerEntryVisible(page, "guide.md");
   });

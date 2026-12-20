@@ -1,6 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
@@ -16,11 +15,13 @@ import {
   openAgentRoute,
   seedMockAgentWorkspace,
 } from "../support/helpers/mock-agent";
-import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
-import { pluginRequirements } from "../support/helpers/plugin-fixture";
+import {
+  withInstalledDirectoryPlugins,
+  type DirectoryPluginDefinition,
+} from "../support/helpers/plugin-fixture";
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
-import { seedWorkspace } from "../support/helpers/seed-client";
+import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
 import { seedCorruptedWorkspaceLayout } from "../support/helpers/workspace-layout";
 import {
@@ -210,15 +211,10 @@ async function restoreHostConnection(gate: DaemonWebSocketGate): Promise<void> {
   gate.releaseHeldServerMessage("status");
 }
 
-async function writePanelPlugin(id: string, title: string): Promise<string> {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-explorer-menu-"));
-  await writeFile(
-    path.join(directory, "paseo-plugin.json"),
-    JSON.stringify({ id, requirements: pluginRequirements }),
-  );
-  await writeFile(
-    path.join(directory, "index.client.tsx"),
-    `
+function panelPluginDefinition(id: string, title: string): DirectoryPluginDefinition {
+  return {
+    id,
+    source: `
 import React from "react";
 import { Text } from "react-native";
 export default function contribute(client) {
@@ -228,52 +224,94 @@ export default function contribute(client) {
   client.addWorkspacePanel({ id: "agent", title: ${JSON.stringify(`${title} agent`)}, icon: "Blocks", context: "agent", locations: ["explorer"], Component: () => null });
   return () => {};
 }`,
-  );
-  return directory;
+  };
 }
 
-async function setupExplorerPanelPlugins(page: Page) {
-  const cleanups: Array<() => Promise<unknown>> = [];
-  const teardown = async (originalError?: unknown) => {
-    const failures: unknown[] = [];
-    for (const step of cleanups.splice(0).toReversed()) {
-      try {
-        await step();
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (originalError !== undefined) throw originalError;
-    if (failures.length > 0) throw new AggregateError(failures, "Plugin test teardown failed");
-  };
-  try {
-    const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-    cleanups.push(() => client.close());
-    const previousConfig = await client.getDaemonConfig();
-    const workspace = await seedWorkspace({ repoPrefix: "explorer-plugin-menu-" });
-    cleanups.push(() => workspace.cleanup());
-    const first = await writePanelPlugin("explorer-review", "Review");
-    cleanups.push(() => rm(first, { recursive: true, force: true }));
-    const second = await writePanelPlugin("explorer-other", "Other review");
-    cleanups.push(() => rm(second, { recursive: true, force: true }));
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    cleanups.push(() =>
-      client.patchDaemonConfig({
-        pluginsEnabled: previousConfig.config.pluginsEnabled ?? false,
-      }),
+async function runExplorerPanelPluginJourney(
+  page: Page,
+  workspace: SeededWorkspace,
+): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await gotoWorkspace(page, workspace.workspaceId);
+  await approveClientPluginsInUi(page, ["explorer-review", "explorer-other"]);
+
+  await test.step("the + menu offers compatible workspace panels", async () => {
+    const menu = await openExplorerMenu(page);
+    await expect(menu.getByRole("menuitem", { name: "Review", exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Review agent", exact: true })).toHaveCount(0);
+    await expect(menu.getByRole("menuitem", { name: "Review main only", exact: true })).toHaveCount(
+      0,
     );
-    await client.installDirectoryPlugin(first);
-    cleanups.push(() => client.removePlugin("explorer-review"));
-    await client.installDirectoryPlugin(second);
-    cleanups.push(() => client.removePlugin("explorer-other"));
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await gotoWorkspace(page, workspace.workspaceId);
-    await approveClientPluginsInUi(page, ["explorer-review", "explorer-other"]);
-    return { workspace, teardown };
-  } catch (error) {
-    await teardown(error);
-    throw error;
-  }
+    await page.keyboard.press("Escape");
+  });
+
+  await test.step("the + menu opens a workspace panel in Explorer", async () => {
+    const menu = await openExplorerMenu(page);
+    await expect(menu.getByRole("menuitem", { name: "Review", exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Other review", exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Review summary", exact: true })).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: "Other review summary", exact: true }),
+    ).toBeVisible();
+    await menu.getByRole("menuitem", { name: "Review", exact: true }).click();
+    await expect(
+      page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
+    ).toBeVisible();
+  });
+
+  await test.step("different panels and plugins keep independent selection and closing", async () => {
+    await launchExplorerPanel(page, "Other review");
+    await expect(
+      page.getByText(`Other review workspace ${workspace.workspaceId}`, { exact: true }),
+    ).toBeVisible();
+    await launchExplorerPanel(page, "Review summary");
+    const tabs = explorerTabRow(page);
+    await expect(tabs.getByRole("button", { name: "Review", exact: true })).toBeVisible();
+    await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toBeVisible();
+    await expect(tabs.getByRole("button", { name: "Review summary", exact: true })).toBeVisible();
+    await tabs
+      .getByRole("button", { name: "Review", exact: true })
+      .click({ button: "right", position: { x: 12, y: 13 } });
+    await page.getByRole("menuitem", { name: "Close", exact: true }).click();
+    await expect(tabs.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
+    await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toBeVisible();
+    await expect(tabs.getByRole("button", { name: "Review summary", exact: true })).toBeVisible();
+    const files = tabs.getByRole("button", { name: "Browse workspace files", exact: true });
+    await expect(files).toHaveCount(1);
+    const menu = await openExplorerMenu(page);
+    await expect(menu.getByRole("menuitem", { name: /^Files/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await files.click({ button: "right", position: { x: 12, y: 13 } });
+    await page.getByRole("menuitem", { name: "Close", exact: true }).click();
+    await expect(files).toHaveCount(0);
+    await launchExplorerPanel(page, /^Files/);
+    await expect(files).toHaveCount(1);
+    const restoredMenu = await openExplorerMenu(page);
+    await expect(restoredMenu.getByRole("menuitem", { name: /^Files/ })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+  });
+
+  await test.step("focusing an agent does not add agent panels to Explorer", async () => {
+    const agent = await workspace.client.createAgent({
+      provider: "mock",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Focused agent",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    });
+    await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
+    await expect(agentTabChip(page, agent.id)).toHaveAttribute("aria-selected", "true");
+    const menu = await openExplorerMenu(page);
+    await expect(menu.getByRole("menuitem", { name: "Review agent", exact: true })).toHaveCount(0);
+    await expect(
+      menu.getByRole("menuitem", { name: "Other review agent", exact: true }),
+    ).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "Review", exact: true }).click();
+    await expect(
+      page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
+    ).toBeVisible();
+  });
 }
 
 function readPersistedPanelState(page: Page): Promise<string | null> {
@@ -773,102 +811,17 @@ test.describe("Explorer sidebar", () => {
   test("Explorer opens and closes workspace panel tabs independently without inheriting agent context", async ({
     page,
   }) => {
-    const { workspace, teardown } = await setupExplorerPanelPlugins(page);
-    let testError: unknown;
+    const workspace = await seedWorkspace({ repoPrefix: "explorer-plugin-menu-" });
     try {
-      await test.step("the + menu offers compatible workspace panels", async () => {
-        const menu = await openExplorerMenu(page);
-        await expect(menu.getByRole("menuitem", { name: "Review", exact: true })).toBeVisible();
-        await expect(menu.getByRole("menuitem", { name: "Review agent", exact: true })).toHaveCount(
-          0,
-        );
-        await expect(
-          menu.getByRole("menuitem", { name: "Review main only", exact: true }),
-        ).toHaveCount(0);
-        await page.keyboard.press("Escape");
-      });
-
-      await test.step("the + menu opens a workspace panel in Explorer", async () => {
-        const menu = await openExplorerMenu(page);
-        await expect(menu.getByRole("menuitem", { name: "Review", exact: true })).toBeVisible();
-        await expect(
-          menu.getByRole("menuitem", { name: "Other review", exact: true }),
-        ).toBeVisible();
-        await expect(
-          menu.getByRole("menuitem", { name: "Review summary", exact: true }),
-        ).toBeVisible();
-        await expect(
-          menu.getByRole("menuitem", { name: "Other review summary", exact: true }),
-        ).toBeVisible();
-        await menu.getByRole("menuitem", { name: "Review", exact: true }).click();
-        await expect(
-          page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
-        ).toBeVisible();
-      });
-
-      await test.step("different panels and plugins keep independent selection and closing", async () => {
-        await launchExplorerPanel(page, "Other review");
-        await expect(
-          page.getByText(`Other review workspace ${workspace.workspaceId}`, { exact: true }),
-        ).toBeVisible();
-        await launchExplorerPanel(page, "Review summary");
-        const tabs = explorerTabRow(page);
-        await expect(tabs.getByRole("button", { name: "Review", exact: true })).toBeVisible();
-        await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toBeVisible();
-        await expect(
-          tabs.getByRole("button", { name: "Review summary", exact: true }),
-        ).toBeVisible();
-        await tabs
-          .getByRole("button", { name: "Review", exact: true })
-          .click({ button: "right", position: { x: 12, y: 13 } });
-        await page.getByRole("menuitem", { name: "Close", exact: true }).click();
-        await expect(tabs.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
-        await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toBeVisible();
-        await expect(
-          tabs.getByRole("button", { name: "Review summary", exact: true }),
-        ).toBeVisible();
-        const files = tabs.getByRole("button", { name: "Browse workspace files", exact: true });
-        await expect(files).toHaveCount(1);
-        const menu = await openExplorerMenu(page);
-        await expect(menu.getByRole("menuitem", { name: /^Files/ })).toHaveCount(0);
-        await page.keyboard.press("Escape");
-        await files.click({ button: "right", position: { x: 12, y: 13 } });
-        await page.getByRole("menuitem", { name: "Close", exact: true }).click();
-        await expect(files).toHaveCount(0);
-        await launchExplorerPanel(page, /^Files/);
-        await expect(files).toHaveCount(1);
-        const restoredMenu = await openExplorerMenu(page);
-        await expect(restoredMenu.getByRole("menuitem", { name: /^Files/ })).toHaveCount(0);
-        await page.keyboard.press("Escape");
-      });
-
-      await test.step("focusing an agent does not add agent panels to Explorer", async () => {
-        const agent = await workspace.client.createAgent({
-          provider: "mock",
-          cwd: workspace.repoPath,
-          workspaceId: workspace.workspaceId,
-          title: "Focused agent",
-          model: "ten-second-stream",
-          modeId: "load-test",
-        });
-        await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
-        await expect(agentTabChip(page, agent.id)).toHaveAttribute("aria-selected", "true");
-        const menu = await openExplorerMenu(page);
-        await expect(menu.getByRole("menuitem", { name: "Review agent", exact: true })).toHaveCount(
-          0,
-        );
-        await expect(
-          menu.getByRole("menuitem", { name: "Other review agent", exact: true }),
-        ).toHaveCount(0);
-        await menu.getByRole("menuitem", { name: "Review", exact: true }).click();
-        await expect(
-          page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
-        ).toBeVisible();
-      });
-    } catch (error) {
-      testError = error;
+      await withInstalledDirectoryPlugins(
+        [
+          panelPluginDefinition("explorer-review", "Review"),
+          panelPluginDefinition("explorer-other", "Other review"),
+        ],
+        () => runExplorerPanelPluginJourney(page, workspace),
+      );
     } finally {
-      await teardown(testError);
+      await workspace.cleanup();
     }
   });
 });

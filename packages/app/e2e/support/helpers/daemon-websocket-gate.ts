@@ -462,6 +462,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     }
     return false;
   };
+  const recordForwardedDirectoryListing = (serverMessage: ClientRequest | null): void => {
+    if (
+      serverMessage?.type !== "file_explorer_response" ||
+      !serverMessage.payload ||
+      typeof serverMessage.payload !== "object"
+    ) {
+      return;
+    }
+    const payload = serverMessage.payload as { mode?: unknown; path?: unknown };
+    if (payload.mode !== "list" || typeof payload.path !== "string") return;
+    const waiters = forwardedDirectoryListingWaiters.get(payload.path);
+    if (!waiters) return;
+    forwardedDirectoryListingWaiters.delete(payload.path);
+    for (const resolve of waiters) resolve();
+  };
   const recordResponseRequestId = (serverMessage: ClientRequest | null): void => {
     const payload = serverMessage?.payload;
     let responseRequestId: string | null = null;
@@ -542,6 +557,20 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       },
     };
   };
+  const addOneShotClientRequestRoute = (
+    matches: (request: ClientRequest) => boolean,
+    decide: (request: ClientRequest) => InternalClientRequestRouteDecision,
+  ): { wait: () => Promise<void> } => {
+    let resolveMatched: (() => void) | undefined;
+    const matched = new Promise<void>((resolve) => {
+      resolveMatched = resolve;
+    });
+    addClientRequestRoute((request) => (matches(request) ? decide(request) : null), "", {
+      once: true,
+      onMatch: () => resolveMatched?.(),
+    });
+    return { wait: () => matched };
+  };
   let heldSingleRequestRoute: InternalClientRequestRouteHandle | null = null;
   let dropConnectionServerMessageType: string | null = null;
   let onDroppedConnectionServerMessage: (() => void) | null = null;
@@ -568,6 +597,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
+  const forwardedDirectoryListingWaiters = new Map<string, Set<() => void>>();
   const suppressedServerMessageTypes = new Set<string>();
   const suppressedAgentStreamEventTypes = new Set<string>();
   const suppressedAgentStreamItemTypes = new Set<string>();
@@ -837,6 +867,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       try {
         sendWsFrames(ws, outbound.frames);
         recordResponseRequestId(outbound.message);
+        recordForwardedDirectoryListing(outbound.message);
       } catch {
         activeSockets.delete(ws);
       }
@@ -989,6 +1020,16 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         (message) => message.key === key,
         `No held directory listing response for "${directoryPath}" to release`,
       );
+    },
+    waitForNextDirectoryListingResponse(directoryPath: string): Promise<void> {
+      return new Promise((resolve) => {
+        let waiters = forwardedDirectoryListingWaiters.get(directoryPath);
+        if (!waiters) {
+          waiters = new Set();
+          forwardedDirectoryListingWaiters.set(directoryPath, waiters);
+        }
+        waiters.add(resolve);
+      });
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };
@@ -1254,45 +1295,27 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       matches: (request: ClientRequest) => boolean,
       buildReply: (request: ClientRequest) => { type: string; payload: Record<string, unknown> },
     ): { wait: () => Promise<void> } {
-      let resolveMatched: (() => void) | undefined;
-      const matched = new Promise<void>((resolve) => {
-        resolveMatched = resolve;
-      });
-      addClientRequestRoute(
-        (request) => {
-          if (!matches(request)) return null;
-          const reply = buildReply(request);
-          return {
-            reply: {
-              type: "session",
-              message: {
-                type: reply.type,
-                payload: {
-                  ...reply.payload,
-                  requestId: request.requestId,
-                },
+      return addOneShotClientRequestRoute(matches, (request) => {
+        const reply = buildReply(request);
+        return {
+          reply: {
+            type: "session",
+            message: {
+              type: reply.type,
+              payload: {
+                ...reply.payload,
+                requestId: request.requestId,
               },
             },
-          };
-        },
-        "",
-        { once: true, onMatch: () => resolveMatched?.() },
-      );
-      return { wait: () => matched };
+          },
+        };
+      });
     },
     closeOnNextClientRequest(
       matches: (request: ClientRequest) => boolean,
       close: { code: number; reason: string },
     ): { wait: () => Promise<void> } {
-      let resolveMatched: (() => void) | undefined;
-      const matched = new Promise<void>((resolve) => {
-        resolveMatched = resolve;
-      });
-      addClientRequestRoute((request) => (matches(request) ? { close } : null), "", {
-        once: true,
-        onMatch: () => resolveMatched?.(),
-      });
-      return { wait: () => matched };
+      return addOneShotClientRequestRoute(matches, () => ({ close }));
     },
   };
 }
