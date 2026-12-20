@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type EncryptedChannelEvents,
   createClientChannel,
   createDaemonChannel,
   openClientSecureChannel,
@@ -10,46 +11,16 @@ import { enqueuePendingSend } from "./pending-sends.js";
 import { createLink, deferred, type TestLink } from "./test-support/test-links.js";
 import { exportPublicKey, generateKeyPair } from "./crypto.js";
 
-/**
- * One pre-open overflow scenario, run against both public clients (secure
- * and legacy) over the shared link: delivery is paused content-blind (no
- * frame contents inspected), the overflow is asserted while the handshake
- * cannot complete, then resume() replays the buffer.
- *
- * The scenario owns the receipt tracker, the open signal, and the post-open
- * retry frame; each adapter only wires the scenario's hooks (message, open,
- * error, close) into its daemon and client and returns the client and the
- * daemon promise. The `events.onopen` hook fires before the queued flush in
- * both channels (secure in `becomeOpen`, legacy in `handleMessage` before
- * `flushPendingSends`), but completion is awaited through the tracker's
- * `allDelivered` signal — never a timer or a quiescence heuristic. If a
- * channel reports an error instead — a flush that stops halfway, or a
- * handshake that never opens (no `onopen` ever fires) — the tracker and the
- * open signal fail with that error, so the scenario reports the reason
- * delivery stopped (or never started) instead of timing out.
- *
- * The guarantee that no extra frame is queued on overflow is proven by the
- * standalone `enqueuePendingSend` test below (pure helper, compared after
- * the throwing call). This scenario proves the public rejection, the
- * ordered receipt of the admitted batch, and the post-open retry — not
- * queue non-mutation.
- */
 interface OverflowClient {
   send(frame: string): Promise<void>;
   isOpen(): boolean;
   close(): void;
 }
 
-interface ScenarioHooks {
-  onmessage: (data: string | ArrayBuffer) => void;
-  onopen: () => void;
-  onerror: (error: Error) => void;
-  onclose: (code: number, reason: string) => void;
-}
-
 type OpenPair = (
   link: TestLink,
-  hooks: ScenarioHooks,
+  clientEvents: EncryptedChannelEvents,
+  daemonEvents: EncryptedChannelEvents,
 ) => Promise<{ client: OverflowClient; daemon: Promise<unknown> }>;
 
 /**
@@ -133,13 +104,16 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
     void tracker.allDelivered.catch(() => undefined);
     void tracker.retryDelivered.catch(() => undefined);
 
-    const { client: openedClient, daemon } = await openPair(link, {
-      onmessage: tracker.onmessage,
-      onopen: () => onOpened.resolve(),
+    const failures = {
       onerror: failOpen,
-      onclose: (code, reason) =>
+      onclose: (code: number, reason: string) =>
         failOpen(new Error(`channel closed before delivery completed (${code} ${reason})`)),
-    });
+    };
+    const { client: openedClient, daemon } = await openPair(
+      link,
+      { ...failures, onopen: () => onOpened.resolve() },
+      { ...failures, onmessage: tracker.onmessage },
+    );
     client = openedClient;
     const { received, allDelivered, retryDelivered } = tracker;
 
@@ -179,15 +153,15 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
   }
 }
 
-const openSecurePair: OpenPair = async (link, hooks) => {
+const openSecurePair: OpenPair = async (link, clientEvents, daemonEvents) => {
   const daemonKeyPair = generateKeyPair();
   const daemon = openDaemonSecureChannel(link.daemon, {
     daemonKeyPair,
-    events: { onmessage: hooks.onmessage, onerror: hooks.onerror, onclose: hooks.onclose },
+    events: daemonEvents,
   });
   const client = await openClientSecureChannel(link.client, {
     daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
-    events: { onopen: hooks.onopen, onerror: hooks.onerror, onclose: hooks.onclose },
+    events: clientEvents,
   });
   return { client, daemon };
 };
@@ -217,17 +191,13 @@ describe("pre-open send queue overflow (shared scenario)", () => {
   });
 
   it("legacy encrypted channel rejects beyond the cap and delivers queued frames in order", async () => {
-    await runPreOpenOverflowScenario(async (link, hooks) => {
+    await runPreOpenOverflowScenario(async (link, clientEvents, daemonEvents) => {
       const daemonKeyPair = generateKeyPair();
-      const daemon = createDaemonChannel(link.daemon, daemonKeyPair, {
-        onmessage: hooks.onmessage,
-        onerror: hooks.onerror,
-        onclose: hooks.onclose,
-      });
+      const daemon = createDaemonChannel(link.daemon, daemonKeyPair, daemonEvents);
       const client = await createClientChannel(
         link.client,
         exportPublicKey(daemonKeyPair.publicKey),
-        { onopen: hooks.onopen, onerror: hooks.onerror, onclose: hooks.onclose },
+        clientEvents,
       );
       return { client, daemon };
     });
