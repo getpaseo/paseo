@@ -158,6 +158,10 @@ async function scrollTo(top: number) {
   await layoutSettled();
 }
 
+function renderedHeight(line: HTMLElement | undefined): number {
+  return line?.getBoundingClientRect().height ?? Number.NaN;
+}
+
 function setContainerWidth(width: number) {
   if (container) container.style.width = `${width}px`;
 }
@@ -238,15 +242,20 @@ describe("GPUI DiffSurface wrapped width changes", () => {
     render({ files, wrapLines: true });
     await layoutSettled();
     const openedWide = byTestId("git-diff-scroll").scrollHeight;
+    const line = mountedTexts()[1] ?? "";
+    const wideHeight = renderedHeight(lineElement(line));
     root?.render(null);
+    await expect.poll(() => mountedLines().length).toBe(0);
 
     setContainerWidth(500);
     render({ files, wrapLines: true });
     await layoutSettled();
+    expect(renderedHeight(lineElement(line))).toBeGreaterThan(wideHeight);
     for (let top = 1000; top <= 6000; top += 1000) await scrollTo(top);
     await scrollTo(0);
     await setViewportWidth(1000);
 
+    expect(renderedHeight(lineElement(line))).toBe(wideHeight);
     // Heights from the narrow width would make the document taller than one opened wide.
     expect(byTestId("git-diff-scroll").scrollHeight).toBeLessThanOrEqual(openedWide);
   });
