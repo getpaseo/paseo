@@ -19,6 +19,7 @@ import {
   expectExplorerEntryHidden,
   expectExplorerEntryVisible,
   expectFileTabOpen,
+  fileExplorerEntry,
   openFileExplorer,
   openFileFromExplorer,
 } from "../support/helpers/file-explorer";
@@ -38,6 +39,7 @@ import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/he
 import type { WithWorkspace } from "../support/helpers/with-workspace";
 import { seedCorruptedWorkspaceLayout } from "../support/helpers/workspace-layout";
 import {
+  dragChipTo,
   dragTabIntoExplorer,
   ensureExplorerSidebar,
   openChangesPanel,
@@ -850,21 +852,6 @@ async function paneBoxContainingChip(page: Page, chip: Locator) {
   return box;
 }
 
-async function dragChipTo(
-  page: Page,
-  chip: Locator,
-  target: { x: number; y: number },
-): Promise<void> {
-  const chipBox = await chip.boundingBox();
-  expect(chipBox).not.toBeNull();
-  if (!chipBox) throw new Error("Dragged chip has no bounding box");
-  await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
-  await page.mouse.move(target.x, target.y, { steps: 20 });
-  await page.mouse.up();
-}
-
 async function closeOnlyDraft(page: Page): Promise<void> {
   await draftTabChip(page).hover();
   await page.getByRole("button", { name: "Close", exact: true }).click();
@@ -1013,19 +1000,24 @@ test.describe("Explorer pane tab placement", () => {
     await visible(page, "workspace-explorer-toggle").first().click({ timeout: 5_000 });
   });
 
-  test("closing split-born tabs keeps a usable workspace", async ({ page, withWorkspace }) => {
-    test.setTimeout(90_000);
-    const hiddenWorkspace = await withWorkspace({ prefix: "last-pane-hidden-explorer-" });
-    await test.step("closing the last split-born tab with hidden Explorer keeps a usable workspace", () =>
-      verifyLastSplitTabClosedWithExplorer(page, hiddenWorkspace.workspaceId, {
-        openExplorerFirst: false,
-      }));
+  test("closing the last split-born tab with hidden Explorer keeps a usable workspace", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "last-pane-hidden-explorer-" });
+    await verifyLastSplitTabClosedWithExplorer(page, workspace.workspaceId, {
+      openExplorerFirst: false,
+    });
+  });
 
-    const visibleWorkspace = await withWorkspace({ prefix: "last-pane-visible-explorer-" });
-    await test.step("visible Explorer does not replace the last ordinary workspace pane", () =>
-      verifyLastSplitTabClosedWithExplorer(page, visibleWorkspace.workspaceId, {
-        openExplorerFirst: true,
-      }));
+  test("visible Explorer does not replace the last ordinary workspace pane", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "last-pane-visible-explorer-" });
+    await verifyLastSplitTabClosedWithExplorer(page, workspace.workspaceId, {
+      openExplorerFirst: true,
+    });
   });
 
   test("reloading a saved hidden generated Explorer recovers a usable workspace", async ({
@@ -1326,10 +1318,6 @@ test.describe("File explorer filter", () => {
   });
 });
 
-function treeEntry(page: Page, name: string): Locator {
-  return page.getByTestId("file-explorer-tree-scroll").getByText(name, { exact: true }).first();
-}
-
 function rowAncestor(locator: Locator): Locator {
   return locator.locator("xpath=ancestor::*[starts-with(@data-testid, 'file-explorer-row-')][1]");
 }
@@ -1374,36 +1362,36 @@ async function verifyCreateAndNestedFolderCollapse(page: Page): Promise<void> {
   await page.getByTestId("files-empty-area-new-folder").click();
   await nameInput.fill("folder");
   await nameInput.press("Enter");
-  await expect(treeEntry(page, "folder")).toBeVisible();
+  await expect(fileExplorerEntry(page, "folder")).toBeVisible();
 
-  await treeEntry(page, "folder").click({ button: "right" });
+  await fileExplorerEntry(page, "folder").click({ button: "right" });
   await page.getByText("New file", { exact: true }).click();
   await nameInput.fill("child.txt");
   await nameInput.press("Enter");
-  await expect(treeEntry(page, "child.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeVisible();
 
-  await treeEntry(page, "folder").click({ button: "right" });
+  await fileExplorerEntry(page, "folder").click({ button: "right" });
   await page.getByText("New folder", { exact: true }).click();
   await nameInput.fill("nested");
   await nameInput.press("Enter");
-  await treeEntry(page, "nested").click({ button: "right" });
+  await fileExplorerEntry(page, "nested").click({ button: "right" });
   await page.getByText("New folder", { exact: true }).click();
   await nameInput.fill("deep");
   await nameInput.press("Enter");
-  await expect(treeEntry(page, "deep")).toBeVisible();
+  await expect(fileExplorerEntry(page, "deep")).toBeVisible();
 
-  await treeEntry(page, "folder").click({ button: "right" });
+  await fileExplorerEntry(page, "folder").click({ button: "right" });
   await page.getByText("Collapse folder", { exact: true }).click();
-  await expect(treeEntry(page, "child.txt")).toBeHidden();
-  await expect(treeEntry(page, "nested")).toBeHidden();
-  await expect(treeEntry(page, "deep")).toBeHidden();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeHidden();
+  await expect(fileExplorerEntry(page, "nested")).toBeHidden();
+  await expect(fileExplorerEntry(page, "deep")).toBeHidden();
 
-  await treeEntry(page, "folder").click();
-  await expect(treeEntry(page, "child.txt")).toBeVisible();
-  await expect(treeEntry(page, "nested")).toBeVisible();
-  await expect(treeEntry(page, "deep")).toBeHidden();
-  await treeEntry(page, "nested").click();
-  await expect(treeEntry(page, "deep")).toBeVisible();
+  await fileExplorerEntry(page, "folder").click();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "nested")).toBeVisible();
+  await expect(fileExplorerEntry(page, "deep")).toBeHidden();
+  await fileExplorerEntry(page, "nested").click();
+  await expect(fileExplorerEntry(page, "deep")).toBeVisible();
 }
 
 async function verifyRenameCopyPathAndDelete(page: Page): Promise<void> {
@@ -1411,33 +1399,33 @@ async function verifyRenameCopyPathAndDelete(page: Page): Promise<void> {
   await page.getByTestId("files-new-file").click();
   await nameInput.fill("created.txt");
   await nameInput.press("Enter");
-  await expect(treeEntry(page, "created.txt")).toBeVisible();
-  await treeEntry(page, "created.txt").dblclick();
+  await expect(fileExplorerEntry(page, "created.txt")).toBeVisible();
+  await fileExplorerEntry(page, "created.txt").dblclick();
   expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
 
-  const folderRow = rowAncestor(treeEntry(page, "folder"));
-  const fileRow = rowAncestor(treeEntry(page, "created.txt"));
+  const folderRow = rowAncestor(fileExplorerEntry(page, "folder"));
+  const fileRow = rowAncestor(fileExplorerEntry(page, "created.txt"));
   await expect(folderRow.locator("svg")).toHaveCount(1);
   await expect(fileRow.locator("svg")).toHaveCount(1);
 
   await folderRow.click();
   await expect(folderRow).toHaveAttribute("aria-selected", "true");
-  await expect(treeEntry(page, "child.txt")).toBeHidden();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeHidden();
   await folderRow.click();
   await expect(folderRow).toHaveAttribute("aria-selected", "true");
-  await expect(treeEntry(page, "child.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeVisible();
 
-  await treeEntry(page, "folder").click({ button: "right" });
+  await fileExplorerEntry(page, "folder").click({ button: "right" });
   await page.getByText("Rename", { exact: true }).click();
   await nameInput.fill("renamed-folder");
   await nameInput.press("Tab");
-  await expect(treeEntry(page, "renamed-folder")).toBeVisible();
-  await expect(treeEntry(page, "folder")).toBeHidden();
-  await expect(treeEntry(page, "child.txt")).toBeVisible();
-  const renamedFolderRow = rowAncestor(treeEntry(page, "renamed-folder"));
+  await expect(fileExplorerEntry(page, "renamed-folder")).toBeVisible();
+  await expect(fileExplorerEntry(page, "folder")).toBeHidden();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeVisible();
+  const renamedFolderRow = rowAncestor(fileExplorerEntry(page, "renamed-folder"));
   await expect(renamedFolderRow).toHaveAttribute("aria-selected", "true");
 
-  await treeEntry(page, "created.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "created.txt").click({ button: "right" });
   await expect(fileRow).toHaveAttribute("aria-selected", "true");
   await expect(renamedFolderRow).toHaveAttribute("aria-selected", "false");
   const menu = page.getByTestId(/file-explorer-row-\d+-context-menu$/);
@@ -1447,75 +1435,75 @@ async function verifyRenameCopyPathAndDelete(page: Page): Promise<void> {
   await page.getByTestId(/file-explorer-row-\d+-context-menu-backdrop$/).click({ button: "right" });
   await expect(menu).toBeHidden();
 
-  await treeEntry(page, "created.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "created.txt").click({ button: "right" });
   await page.getByText("Rename", { exact: true }).click();
   await expect(nameInput).toHaveValue("created.txt");
   await nameInput.press("Escape");
-  await expect(treeEntry(page, "created.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "created.txt")).toBeVisible();
 
-  await treeEntry(page, "created.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "created.txt").click({ button: "right" });
   await page.getByText("Rename", { exact: true }).click();
   await nameInput.fill("README.md");
   await nameInput.press("Enter");
   await expect(page.getByText('"README.md" already exists', { exact: true })).toBeVisible();
 
-  await treeEntry(page, "created.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "created.txt").click({ button: "right" });
   await page.getByText("Rename", { exact: true }).click();
   await nameInput.fill("renamed.txt");
   await nameInput.press("Tab");
-  await expect(treeEntry(page, "renamed.txt")).toBeVisible();
-  await expect(treeEntry(page, "created.txt")).toBeHidden();
+  await expect(fileExplorerEntry(page, "renamed.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "created.txt")).toBeHidden();
 
-  await treeEntry(page, "renamed.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "renamed.txt").click({ button: "right" });
   await page.getByText("Copy relative path", { exact: true }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("renamed.txt");
 
-  await treeEntry(page, "renamed.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "renamed.txt").click({ button: "right" });
   const cancelledMsg = await waitForDialogResult(page, "dismiss", () =>
     page.getByText("Delete", { exact: true }).click(),
   );
   expect(cancelledMsg).toContain("renamed.txt");
-  await expect(treeEntry(page, "renamed.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "renamed.txt")).toBeVisible();
 
-  await treeEntry(page, "renamed.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "renamed.txt").click({ button: "right" });
   const deleteMsg = await waitForDialogResult(page, "accept", () =>
     page.getByText("Delete", { exact: true }).click(),
   );
   expect(deleteMsg).toContain("renamed.txt");
-  await expect(treeEntry(page, "renamed.txt")).toBeHidden();
+  await expect(fileExplorerEntry(page, "renamed.txt")).toBeHidden();
 
-  await treeEntry(page, "renamed-folder").click({ button: "right" });
+  await fileExplorerEntry(page, "renamed-folder").click({ button: "right" });
   const folderDeleteMsg = await waitForDialogResult(page, "accept", () =>
     page.getByText("Delete", { exact: true }).click(),
   );
   expect(folderDeleteMsg).toContain("renamed-folder");
-  await expect(treeEntry(page, "renamed-folder")).toBeHidden();
-  await expect(treeEntry(page, "child.txt")).toBeHidden();
+  await expect(fileExplorerEntry(page, "renamed-folder")).toBeHidden();
+  await expect(fileExplorerEntry(page, "child.txt")).toBeHidden();
 }
 
 async function verifyDuplicateEntries(page: Page, repoPath: string): Promise<void> {
-  await treeEntry(page, "duplicate-source.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "duplicate-source.txt").click({ button: "right" });
   await page.getByTestId(/file-explorer-row-\d+-duplicate$/).click();
-  await expect(treeEntry(page, "duplicate-source copy.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "duplicate-source copy.txt")).toBeVisible();
   await expectFileTextOnDisk(
     path.join(repoPath, "duplicate-source copy.txt"),
     "duplicate contents",
   );
 
-  await treeEntry(page, "duplicate-source.txt").click({ button: "right" });
+  await fileExplorerEntry(page, "duplicate-source.txt").click({ button: "right" });
   await page.getByTestId(/file-explorer-row-\d+-duplicate$/).click();
-  await expect(treeEntry(page, "duplicate-source copy 2.txt")).toBeVisible();
+  await expect(fileExplorerEntry(page, "duplicate-source copy 2.txt")).toBeVisible();
 
-  await treeEntry(page, "duplicate-folder").click({ button: "right" });
+  await fileExplorerEntry(page, "duplicate-folder").click({ button: "right" });
   await page.getByTestId(/file-explorer-row-\d+-duplicate$/).click();
-  await expect(treeEntry(page, "duplicate-folder copy")).toBeVisible();
+  await expect(fileExplorerEntry(page, "duplicate-folder copy")).toBeVisible();
   await expectFileTextOnDisk(
     path.join(repoPath, "duplicate-folder copy", "nested.txt"),
     "nested contents",
   );
 }
 
-async function verifyDeleteFailureAndDisconnectDrop(
+async function verifyDeleteFailure(
   page: Page,
   gate: DaemonWebSocketGate,
   workspaceId: string,
@@ -1527,13 +1515,22 @@ async function verifyDeleteFailureAndDisconnectDrop(
   await gotoWorkspace(page, workspaceId);
   await openFileExplorer(page);
 
-  const readme = treeEntry(page, "README.md");
+  const readme = fileExplorerEntry(page, "README.md");
   await readme.click({ button: "right" });
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByText("Delete", { exact: true }).click();
   await expect(page.getByTestId("app-toast-message")).toContainText("Injected delete failure");
   await expect(readme).toBeVisible();
   deleteRoute.remove();
+}
+
+async function verifyDisconnectDropOnCreate(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  workspaceId: string,
+): Promise<void> {
+  await gotoWorkspace(page, workspaceId);
+  await openFileExplorer(page);
 
   let dropped = false;
   const dropRoute = gate.routeClientRequests((request) => {
@@ -1565,6 +1562,7 @@ async function verifyDeleteFailureAndDisconnectDrop(
 async function verifyUnsupportedCapabilitiesHidden(
   page: Page,
   gate: DaemonWebSocketGate,
+  workspaceId: string,
 ): Promise<void> {
   gate.setServerMessageTransformer((message) => {
     if (
@@ -1585,11 +1583,11 @@ async function verifyUnsupportedCapabilitiesHidden(
     return false;
   });
 
-  await page.reload();
+  await gotoWorkspace(page, workspaceId);
   await openFileExplorer(page);
   await expect(page.getByTestId("files-new-file")).toHaveCount(0);
   await expect(page.getByTestId("files-new-folder")).toHaveCount(0);
-  await treeEntry(page, "README.md").click({ button: "right" });
+  await fileExplorerEntry(page, "README.md").click({ button: "right" });
   const filesMenu = page.getByTestId(/file-explorer-row-\d+-context-menu$/);
   await expect(filesMenu.getByText("Rename", { exact: true })).toHaveCount(0);
   await expect(filesMenu.getByText("Duplicate", { exact: true })).toHaveCount(0);
@@ -1619,7 +1617,7 @@ async function verifyDownload404AndRetry(
     },
     { times: 1 },
   );
-  await treeEntry(page, missingName).click({ button: "right" });
+  await fileExplorerEntry(page, missingName).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Download", exact: true }).click();
   await expect(
     page.getByText("Failed to download file (HTTP 404).", { exact: true }),
@@ -1664,14 +1662,22 @@ test.describe("File explorer context actions and downloads", () => {
       verifyDuplicateEntries(page, workspace.repoPath));
   });
 
-  test("handles delete failure, disconnect error, and hidden capabilities", async ({ page }) => {
+  test("delete failure surfaces an error and keeps the file", async ({ page }) => {
+    const gate = await getOrInstallDaemonWebSocketGate(page);
+    await verifyDeleteFailure(page, gate, workspace.workspaceId);
+  });
+
+  test("connection drop on entry creation surfaces an error without adding the entry", async ({
+    page,
+  }) => {
+    const gate = await getOrInstallDaemonWebSocketGate(page);
+    await verifyDisconnectDropOnCreate(page, gate, workspace.workspaceId);
+  });
+
+  test("unsupported file operations and revert actions stay hidden", async ({ page }) => {
     const gate = await getOrInstallDaemonWebSocketGate(page);
     await writeFile(path.join(workspace.repoPath, "README.md"), "# Changed while testing\n");
-
-    await test.step("delete failure and connection drop surface actionable errors", () =>
-      verifyDeleteFailureAndDisconnectDrop(page, gate, workspace.workspaceId));
-    await test.step("unsupported file operations and revert actions stay hidden", () =>
-      verifyUnsupportedCapabilitiesHidden(page, gate));
+    await verifyUnsupportedCapabilitiesHidden(page, gate, workspace.workspaceId);
   });
 
   test("downloads files over direct TCP from explorer and binary preview, recovering from 404", async ({
@@ -1939,7 +1945,7 @@ test.describe("Workspace file change conflicts", () => {
     await writeFile(filePath, "const afterSave = true;\n", "utf8");
     await expect(visibleEditor(page)).toContainText("const afterSave = true;");
     const snapshots = await collectEditorMutationSnapshots(page);
-    expect(snapshots.some((text) => text.includes("const before = true;"))).toBe(false);
+    assertSavedSequenceWithoutBeforeReplay(snapshots);
     await expect(fileCallout(page)).toHaveCount(0);
     await expect.poll(() => recordedFileCallouts(page)).toEqual([]);
   });
@@ -1965,17 +1971,24 @@ test.describe("Workspace file change conflicts", () => {
 
 async function installEditorMutationRecorder(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const editor = [
-      ...document.querySelectorAll<HTMLElement>('[data-testid="file-source-editor"] .cm-content'),
+    const pane = [
+      ...document.querySelectorAll<HTMLElement>('[data-testid="workspace-file-pane"]'),
     ].find((el) => el.offsetParent !== null);
+    if (!pane) throw new Error("Expected visible workspace file pane before recording");
     const snapshots: string[] = [];
-    if (editor) {
-      snapshots.push(editor.textContent ?? "");
-      const observer = new MutationObserver(() => snapshots.push(editor.textContent ?? ""));
-      observer.observe(editor, { childList: true, subtree: true, characterData: true });
-      Object.assign(window, { __savedEditorObserver: observer });
-    }
-    Object.assign(window, { __savedEditorSnapshots: snapshots });
+    const recordEditor = () => {
+      const editor = [
+        ...pane.querySelectorAll<HTMLElement>('[data-testid="file-source-editor"] .cm-content'),
+      ].find((el) => el.offsetParent !== null);
+      if (editor) snapshots.push(editor.textContent ?? "");
+    };
+    recordEditor();
+    const observer = new MutationObserver(recordEditor);
+    observer.observe(pane, { childList: true, subtree: true, characterData: true });
+    Object.assign(window, {
+      __savedEditorObserver: observer,
+      __savedEditorSnapshots: snapshots,
+    });
   });
 }
 
@@ -1988,6 +2001,16 @@ async function collectEditorMutationSnapshots(page: Page): Promise<string[]> {
     scope.__savedEditorObserver?.disconnect();
     return scope.__savedEditorSnapshots ?? [];
   });
+}
+
+function assertSavedSequenceWithoutBeforeReplay(snapshots: string[]): void {
+  const savedIndex = snapshots.findIndex((text) => text.includes("const saved = true;"));
+  expect(savedIndex).toBeGreaterThanOrEqual(0);
+  const afterSaveIndex = snapshots.findIndex(
+    (text, index) => index >= savedIndex && text.includes("const afterSave = true;"),
+  );
+  expect(afterSaveIndex).toBeGreaterThanOrEqual(savedIndex);
+  expect(snapshots.some((text) => text.includes("const before = true;"))).toBe(false);
 }
 
 async function openSourceA(page: Page): Promise<void> {
@@ -2140,18 +2163,16 @@ const LONG_HTML = `<!doctype html><html><body>${Array.from(
   (_, i) => `<h2>Section ${i}</h2><p>Paragraph ${i}</p>`,
 ).join("")}</body></html>`;
 
-function htmlPreviewFrame(page: Page) {
-  const frame = page.frames().find((candidate) => candidate.url().startsWith("data:text/html"));
-  if (!frame) throw new Error("The HTML preview frame is not loaded.");
-  return frame;
-}
-
 async function viewScroll(page: Page, view: FileView, offset?: number): Promise<number> {
   if (view === "html preview") {
-    return htmlPreviewFrame(page).evaluate((target) => {
-      if (target !== undefined) window.scrollTo(0, target);
-      return window.scrollY;
-    }, offset);
+    return htmlPreview(page)
+      .document.locator("html")
+      .evaluate((root, target) => {
+        const previewWindow = root.ownerDocument.defaultView;
+        if (!previewWindow) throw new Error("The HTML preview frame is not loaded.");
+        if (target !== undefined) previewWindow.scrollTo(0, target);
+        return previewWindow.scrollY;
+      }, offset);
   }
   return page.evaluate(
     (input) => {
@@ -2215,11 +2236,17 @@ async function verifyMarkdownAndSourceScrollOffsets(page: Page): Promise<void> {
 async function verifyHtmlPreviewScrollOffset(page: Page): Promise<void> {
   await openFileFromExplorer(page, "long.html");
   await expect(page.getByTestId("file-mode-preview")).toBeVisible({ timeout: 30_000 });
+  await expect(htmlPreview(page).document.getByRole("heading", { level: 2 }).first()).toBeVisible({
+    timeout: 30_000,
+  });
 
   const htmlOffset = await scrollDownAndSettle(page, "html preview");
   await page.getByTestId("file-mode-source").click();
   await expect(page.getByTestId("file-source-editor")).toBeVisible();
   await page.getByTestId("file-mode-preview").click();
+  await expect(htmlPreview(page).document.getByRole("heading", { level: 2 }).first()).toBeVisible({
+    timeout: 30_000,
+  });
 
   await expect.poll(() => viewScroll(page, "html preview"), { timeout: 5_000 }).toBe(htmlOffset);
 }
@@ -2873,6 +2900,36 @@ test.describe("Markdown, image, and HTML file previews", () => {
       verifyRasterZoomReloadAndSvg(page, imagePath));
   });
 
+  test("splits a pane over an HTML preview and keeps the preview interactive", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "html-preview-split-" });
+    await writeFile(
+      path.join(workspace.repoPath, "plan.html"),
+      '<button onclick="this.textContent=123">Run</button>',
+    );
+    await workspace.navigateTo();
+    await openFileInWorkspace(page, "plan.html");
+
+    const preview = htmlPreview(page);
+    const button = preview.document.getByRole("button");
+    await expect(button).toBeVisible();
+    const tab = page.getByTestId("workspace-tab-file_plan.html");
+    const target = await preview.host.boundingBox();
+    if (!target) throw new Error("Missing HTML preview");
+    await dragChipTo(page, tab, {
+      x: target.x + target.width * 0.95,
+      y: target.y + target.height / 2,
+    });
+
+    await expect(
+      page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+    ).toHaveCount(2);
+    await button.click();
+    await expect(button).toHaveText("123");
+  });
+
   test("previews HTML plans safely with live refresh, CSP/origin isolation, and fragment navigation", async ({
     page,
     withWorkspace,
@@ -3340,18 +3397,17 @@ async function verifyUnifiedChatProtocolLinks(
 }
 
 test.describe("Assistant file links, line targets, and context menus", () => {
-  test("downloads external binary and opens screenshots, Korean, non-ASCII, and line links", async ({
-    page,
-  }, testInfo) => {
-    test.setTimeout(90_000);
+  test("downloads an assistant-linked binary outside the workspace", async ({ page }, testInfo) => {
     const outsidePath = testInfo.outputPath("outside.bin");
     const outsideBytes = Buffer.from([0, 1, 128, 255]);
     await writeFile(outsidePath, outsideBytes);
+    await verifyOutsideBinaryLinkDownload(page, testInfo, outsidePath, outsideBytes);
+  });
 
-    await test.step("downloads an assistant-linked binary outside the workspace", () =>
-      verifyOutsideBinaryLinkDownload(page, testInfo, outsidePath, outsideBytes));
-    await test.step("opens screenshots, missing notices, Korean, non-ASCII, and line links", () =>
-      verifyMixedAssistantMarkdownFileLinks(page));
+  test("opens screenshots, missing notices, Korean, non-ASCII, and line links", async ({
+    page,
+  }) => {
+    await verifyMixedAssistantMarkdownFileLinks(page);
   });
 
   test("opens literal and encoded percent filenames independently", async ({ page }) => {

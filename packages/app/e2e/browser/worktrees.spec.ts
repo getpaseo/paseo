@@ -19,6 +19,7 @@ import { buildCreateAgentPreferences, buildSeededHost } from "../support/helpers
 import {
   getOrInstallDaemonWebSocketGate,
   type ClientRequestRouteHandle,
+  type DaemonWebSocketGate,
 } from "../support/helpers/daemon-websocket-gate";
 import {
   startIsolatedHostDaemon,
@@ -43,6 +44,7 @@ import {
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
   answerArchiveWarning,
+  expectDirectoryPresence,
   pressArchiveShortcut,
   rowArchiveButton,
   undoButton,
@@ -126,15 +128,39 @@ function removeGitStatusFromDescriptors(value: unknown, workspaceId: string): nu
   return count;
 }
 
-async function relayWorktreeDaemon(
-  page: Page,
-  input: { workspaceId: string; failArchiveInspectWith?: string },
-) {
+function isArchiveRequestForWorkspace(
+  request: { workspaceId?: unknown; workspaceIds?: unknown },
+  workspaceId: string,
+): boolean {
+  if (request.workspaceId === workspaceId) return true;
+  return Array.isArray(request.workspaceIds) && request.workspaceIds.includes(workspaceId);
+}
+
+function countArchiveWorkspaceRequests(gate: DaemonWebSocketGate, workspaceId: string): number {
+  return gate
+    .getClientRequests("archive_workspace_request")
+    .filter((request) => isArchiveRequestForWorkspace(request, workspaceId)).length;
+}
+
+async function stripWorkspaceGitStatusFromMessages(page: Page, workspaceId: string) {
   const gate = await getOrInstallDaemonWebSocketGate(page);
   let descriptorRewrites = 0;
   gate.setServerMessageTransformer((message) => {
+    const rewrites = removeGitStatusFromDescriptors(message, workspaceId);
+    descriptorRewrites += rewrites;
+    return rewrites > 0;
+  });
+  return {
+    gate,
+    descriptorRewrites: () => descriptorRewrites,
+    archiveRequests: () => countArchiveWorkspaceRequests(gate, workspaceId),
+  };
+}
+
+async function failArchiveInspectResponses(page: Page, workspaceId: string, errorMessage: string) {
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  gate.setServerMessageTransformer((message) => {
     if (
-      input.failArchiveInspectWith &&
       message.type === "workspace.archive.inspect.response" &&
       message.payload &&
       typeof message.payload === "object"
@@ -142,21 +168,14 @@ async function relayWorktreeDaemon(
       message.payload = {
         ...(message.payload as Record<string, unknown>),
         results: [],
-        error: input.failArchiveInspectWith,
+        error: errorMessage,
       };
       return true;
     }
-    const rewrites = removeGitStatusFromDescriptors(message, input.workspaceId);
-    descriptorRewrites += rewrites;
-    return rewrites > 0;
+    return false;
   });
   return {
-    descriptorRewrites: () => descriptorRewrites,
-    archiveRequests: () =>
-      gate
-        .getClientRequests("archive_workspace_request")
-        .filter((request) => request.workspaceId === input.workspaceId).length,
-    clear: () => gate.setServerMessageTransformer(null),
+    archiveRequests: () => countArchiveWorkspaceRequests(gate, workspaceId),
   };
 }
 
@@ -167,8 +186,7 @@ async function holdArchiveInspectRequest(page: Page, worktree: { workspaceId: st
     if (
       armed &&
       request.type === "workspace.archive.inspect.request" &&
-      Array.isArray(request.workspaceIds) &&
-      request.workspaceIds.includes(worktree.workspaceId)
+      isArchiveRequestForWorkspace(request, worktree.workspaceId)
     ) {
       return "hold";
     }
@@ -179,10 +197,7 @@ async function holdArchiveInspectRequest(page: Page, worktree: { workspaceId: st
       armed = true;
     },
     waitForHeld: () => route.waitForHeldRequest(),
-    archiveRequests: () =>
-      gate
-        .getClientRequests("archive_workspace_request")
-        .filter((request) => request.workspaceId === worktree.workspaceId).length,
+    archiveRequests: () => countArchiveWorkspaceRequests(gate, worktree.workspaceId),
     release: () => {
       route.release();
       route.remove();
@@ -242,14 +257,6 @@ async function expectWorktreeKept(page: Page, worktree: { workspaceId: string })
 async function hostListsWorkspace(client: WorktreeClient, workspaceId: string): Promise<boolean> {
   const { entries } = await client.fetchWorkspaces();
   return entries.some((entry) => entry.id === workspaceId);
-}
-
-async function expectDirectoryDeleted(directory: string): Promise<void> {
-  await expect.poll(() => existsSync(directory), { timeout: 30_000 }).toBe(false);
-}
-
-async function expectDirectoryExists(directory: string): Promise<void> {
-  await expect.poll(() => existsSync(directory), { timeout: 30_000 }).toBe(true);
 }
 
 async function expectAgentUnarchived(client: SeedClient, agentId: string): Promise<void> {
@@ -373,7 +380,7 @@ async function verifyRestoreFailureAndRetry(
   }
 
   await page.getByTestId("workspace-recovery-action").click();
-  await expectDirectoryExists(worktree.workspaceDirectory);
+  await expectDirectoryPresence(worktree.workspaceDirectory, true);
   await waitForWorkspaceInSidebar(page, {
     serverId: getServerId(),
     workspaceId: worktree.workspaceId,
@@ -439,12 +446,11 @@ test.describe("Worktree archive and risk warnings", () => {
   });
 
   test.afterEach(async () => {
-    for (const directory of createdWorktreeDirectories) {
-      await archiveWorkspaceFromDaemon(client, directory).catch(() => undefined);
-    }
-    createdWorktreeDirectories.clear();
-    await client?.close().catch(() => undefined);
-    await tempRepo?.cleanup().catch(() => undefined);
+    await cleanupWorktreeTestResources({
+      worktreeClient: client,
+      createdWorktreeDirectories,
+      tempRepo,
+    });
   });
 
   async function createWorktree(slug: string, repoPath = tempRepo.path) {
@@ -539,7 +545,7 @@ test.describe("Worktree archive and risk warnings", () => {
     expect(warnings[0]).toContain(`Archive "Second workspace"?`);
     expect(warnings[0]).toContain(UNCOMMITTED_FILE_WARNING);
     await expectWorkspaceAbsentFromSidebar(page, sibling.id);
-    await expectDirectoryDeleted(first.workspaceDirectory);
+    await expectDirectoryPresence(first.workspaceDirectory, false);
   });
 
   test("a dirty worktree warns on archive, respects Cancel, and deletes on confirm", async ({
@@ -566,7 +572,7 @@ test.describe("Worktree archive and risk warnings", () => {
     expect(confirmWarning.message()).toContain(UNCOMMITTED_FILE_WARNING);
 
     await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
-    await expectDirectoryDeleted(worktree.workspaceDirectory);
+    await expectDirectoryPresence(worktree.workspaceDirectory, false);
     createdWorktreeDirectories.delete(worktree.workspaceDirectory);
   });
 
@@ -581,7 +587,7 @@ test.describe("Worktree archive and risk warnings", () => {
     if (!sibling.workspace) throw new Error(sibling.error ?? "Failed to open a sibling workspace");
     const siblingId = sibling.workspace.id;
     await seedUncommittedFile(client, worktree.workspaceDirectory);
-    const relay = await relayWorktreeDaemon(page, { workspaceId: worktree.workspaceId });
+    const gate = await getOrInstallDaemonWebSocketGate(page);
     await openSidebarRow(page, siblingId);
     await selectRows(page, [worktree.workspaceId, siblingId]);
 
@@ -593,15 +599,15 @@ test.describe("Worktree archive and risk warnings", () => {
     expect(cancelled.message()).toContain(`Sibling workspace: ${UNCOMMITTED_FILE_WARNING}`);
     await expectWorktreeKept(page, worktree);
     await expectWorktreeKept(page, { workspaceId: siblingId });
-    expect(relay.archiveRequests()).toBe(0);
+    expect(countArchiveWorkspaceRequests(gate, worktree.workspaceId)).toBe(0);
 
     await answerArchiveWarning(page, "accept", () =>
       page.getByTestId("workspace-selection-archive").click(),
     );
     await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
     await expectWorkspaceAbsentFromSidebar(page, siblingId);
-    await expectDirectoryDeleted(worktree.workspaceDirectory);
-    expect(relay.archiveRequests()).toBe(1);
+    await expectDirectoryPresence(worktree.workspaceDirectory, false);
+    expect(countArchiveWorkspaceRequests(gate, worktree.workspaceId)).toBe(1);
     createdWorktreeDirectories.delete(worktree.workspaceDirectory);
   });
 
@@ -610,7 +616,7 @@ test.describe("Worktree archive and risk warnings", () => {
   }) => {
     const worktree = await createWorktree("archive-risk-uncached");
     await seedUncommittedFile(client, worktree.workspaceDirectory);
-    const relay = await relayWorktreeDaemon(page, { workspaceId: worktree.workspaceId });
+    const relay = await stripWorkspaceGitStatusFromMessages(page, worktree.workspaceId);
     await openSidebarRow(page, worktree.workspaceId);
     expect(relay.descriptorRewrites()).toBeGreaterThan(0);
 
@@ -660,17 +666,18 @@ test.describe("Worktree archive and risk warnings", () => {
   test("a failed archive check shows its error and keeps the worktree", async ({ page }) => {
     const worktree = await createWorktree("archive-risk-read-failure");
     await seedUncommittedFile(client, worktree.workspaceDirectory);
-    const relay = await relayWorktreeDaemon(page, {
-      workspaceId: worktree.workspaceId,
-      failArchiveInspectWith: "archive check failed",
-    });
+    const inspectFailure = await failArchiveInspectResponses(
+      page,
+      worktree.workspaceId,
+      "archive check failed",
+    );
     await openSidebarRow(page, worktree.workspaceId);
 
     await clickRowArchiveButton(page, worktree.workspaceId);
 
     await expect(page.getByTestId("app-toast-message")).toHaveText("archive check failed");
     await expectWorktreeKept(page, worktree);
-    expect(relay.archiveRequests()).toBe(0);
+    expect(inspectFailure.archiveRequests()).toBe(0);
     expect(existsSync(path.join(worktree.workspaceDirectory, "DIRTY.md"))).toBe(true);
   });
 
@@ -825,7 +832,7 @@ test.describe("Worktree restore", () => {
     if (!agent) throw new Error("Expected at least one archived-worktree agent");
 
     await archiveWorkspaceFromDaemon(worktreeClient, worktree.workspaceDirectory);
-    await expectDirectoryDeleted(worktree.workspaceDirectory);
+    await expectDirectoryPresence(worktree.workspaceDirectory, false);
 
     if (options.keepAgentsArchived) {
       for (const archivedAgent of agents) {
@@ -894,7 +901,7 @@ test.describe("Worktree restore", () => {
     await expectCommittedFile(page, "restored-change.txt");
 
     await archiveWorkspaceFromSidebar(page, worktree.workspaceId);
-    await expectDirectoryDeleted(worktree.workspaceDirectory);
+    await expectDirectoryPresence(worktree.workspaceDirectory, false);
 
     await page.goto(route);
     await unarchiveFromArchivedScreen(page);
@@ -989,7 +996,7 @@ test.describe("Worktree restore", () => {
     try {
       await page.getByTestId("workspace-recovery-action").click();
       await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchiving...");
-      await expectDirectoryExists(worktree.workspaceDirectory);
+      await expectDirectoryPresence(worktree.workspaceDirectory, true);
       await secondaryWorkspaceUpdate;
       await waitForWorkspaceInSidebar(page, {
         serverId: getServerId(),
@@ -1033,7 +1040,7 @@ test.describe("Worktree restore", () => {
 
     await expect(page.getByTestId("workspace-archived-name")).toBeVisible({ timeout: 30_000 });
     await page.getByTestId("workspace-recovery-action").click();
-    await expectDirectoryExists(worktree.workspaceDirectory);
+    await expectDirectoryPresence(worktree.workspaceDirectory, true);
     const firstTab = page
       .getByTestId(`workspace-tab-agent_${firstAgent.id}`)
       .filter({ visible: true })
@@ -1102,7 +1109,7 @@ test.describe("Worktree restore", () => {
     await archiveWorkspaceFromDaemon(worktreeClient, backingWorktree.workspaceDirectory, {
       scope: "worktree",
     });
-    await expectDirectoryDeleted(backingWorktree.workspaceDirectory);
+    await expectDirectoryPresence(backingWorktree.workspaceDirectory, false);
     await expect.poll(() => fetchAgentArchivedAt(client, agent.id)).not.toBeNull();
 
     await gotoAppShell(page);
@@ -1113,7 +1120,7 @@ test.describe("Worktree restore", () => {
     await expect(page.getByTestId("workspace-archived-branch")).toHaveCount(0);
 
     await page.getByTestId("workspace-recovery-action").click();
-    await expectDirectoryExists(backingWorktree.workspaceDirectory);
+    await expectDirectoryPresence(backingWorktree.workspaceDirectory, true);
     await expect(page.getByTestId("workspace-recovery-action")).toHaveCount(0);
     await expectAgentUnarchived(client, agent.id);
     await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable();
@@ -1224,7 +1231,7 @@ metroTest.describe("Worktree restore after daemon restart", () => {
       expect(existsSync(worktree.workspaceDirectory)).toBe(true);
 
       await archiveWorkspaceFromDaemon(worktreeClient, worktree.workspaceDirectory);
-      await expectDirectoryDeleted(worktree.workspaceDirectory);
+      await expectDirectoryPresence(worktree.workspaceDirectory, false);
 
       await client.close().catch(() => undefined);
       await worktreeClient.close().catch(() => undefined);

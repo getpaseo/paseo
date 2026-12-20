@@ -5,7 +5,7 @@ function fileExplorerTree(page: Page) {
   return page.getByTestId("file-explorer-tree-scroll");
 }
 
-function fileExplorerEntry(page: Page, name: string) {
+export function fileExplorerEntry(page: Page, name: string) {
   return fileExplorerTree(page).getByText(name, { exact: true }).first();
 }
 
