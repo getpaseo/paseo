@@ -119,9 +119,10 @@ export async function fetchAgentArchivedAt(
     }): Promise<{ agent: { archivedAt?: string | null } } | null>;
   },
   agentId: string,
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   const result = await client.fetchAgent({ agentId });
-  return result?.agent.archivedAt ?? null;
+  if (!result) return undefined;
+  return result.agent.archivedAt ?? null;
 }
 
 export async function primeAdditionalPage(page: Page): Promise<void> {

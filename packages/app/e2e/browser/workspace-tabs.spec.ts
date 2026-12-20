@@ -41,7 +41,14 @@ import {
   type SeededWorkspace,
 } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
-import { tapSettledRow, waitForSettledPosition } from "../support/helpers/sheet-layout";
+import {
+  expectNoSheetOpen,
+  expectOneSheetOpen,
+  openTabSwitcher,
+  selectTabFromSwitcher,
+  tapSheetBackdrop,
+} from "../support/helpers/sheet";
+import { tapSettledRow } from "../support/helpers/sheet-layout";
 import {
   createAgentTabFromMenu,
   expectTerminalCloseControl,
@@ -76,8 +83,23 @@ async function expectAgentTitle(
   await expect.poll(agentTitle).toBe(title);
 }
 
+async function waitForSingleId(listIds: () => Promise<string[]>, label: string): Promise<string> {
+  let singleId = "";
+  await expect
+    .poll(
+      async () => {
+        const ids = await listIds();
+        singleId = ids.length === 1 ? ids[0] : "";
+        return ids.length;
+      },
+      { timeout: 30_000, message: `expected exactly one ${label}` },
+    )
+    .toBe(1);
+  return singleId;
+}
+
 async function waitForOnlyAgentId(workspace: SeededWorkspace): Promise<string> {
-  const agentIds = async () => {
+  return waitForSingleId(async () => {
     const result = await workspace.client.fetchAgents({ scope: "active" });
     return result.entries
       .filter(
@@ -86,22 +108,16 @@ async function waitForOnlyAgentId(workspace: SeededWorkspace): Promise<string> {
           entry.agent.workspaceId === workspace.workspaceId,
       )
       .map((entry) => entry.agent.id);
-  };
-  await expect.poll(agentIds, { timeout: 30_000 }).toHaveLength(1);
-  const [agentId] = await agentIds();
-  return agentId;
+  }, "active agent");
 }
 
 async function waitForOnlyTerminalId(workspace: SeededWorkspace): Promise<string> {
-  const terminalIds = async () => {
+  return waitForSingleId(async () => {
     const result = await workspace.client.listTerminals(workspace.repoPath, undefined, {
       workspaceId: workspace.workspaceId,
     });
     return result.terminals.map((entry) => entry.id);
-  };
-  await expect.poll(terminalIds, { timeout: 30_000 }).toHaveLength(1);
-  const [terminalId] = await terminalIds();
-  return terminalId;
+  }, "terminal");
 }
 
 async function expectTerminalTitle(
@@ -129,10 +145,20 @@ async function expectAgentArchivedState(
   archived: boolean,
 ): Promise<void> {
   if (archived) {
-    await expect.poll(() => fetchAgentArchivedAt(client, agentId)).not.toBeNull();
+    await expect.poll(() => fetchAgentArchivedAt(client, agentId)).toEqual(expect.any(String));
     return;
   }
   await expect.poll(() => fetchAgentArchivedAt(client, agentId)).toBeNull();
+}
+
+async function closeAndExpectArchived(
+  page: Page,
+  client: Parameters<typeof fetchAgentArchivedAt>[0],
+  agentId: string,
+): Promise<void> {
+  await selectWorkspaceAgentTab(page, agentId);
+  await closeWorkspaceAgentTab(page, agentId);
+  await expectAgentArchivedState(client, agentId, true);
 }
 
 // Tab interactions
@@ -264,31 +290,22 @@ function numberedTitles(prefix: string, count: number): string[] {
 }
 
 async function readLauncherNames(panel: Locator): Promise<string[]> {
-  const buttons = panel
+  const rows = panel
     .getByTestId("workspace-new-tab-launchers")
     .getByRole("button")
-    .filter({ visible: true });
-  await expect(buttons.first()).toBeVisible();
-  const count = await buttons.count();
+    .and(panel.locator('[data-new-tab-launcher-row="true"]'));
+  await expect(rows.nth(2)).toBeVisible();
+  const count = await rows.count();
   const names: string[] = [];
   for (let index = 0; index < count; index += 1) {
-    names.push((await buttons.nth(index).getAttribute("aria-label")) ?? "");
+    const row = rows.nth(index);
+    await expect(row).toBeVisible();
+    names.push((await row.getAttribute("aria-label")) ?? "");
   }
   return names;
 }
 
 // Compact tab switcher
-
-async function openTabSwitcher(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /Switch tabs/ }).click();
-  await expect(page.getByRole("button", { name: "New terminal", exact: true })).toBeInViewport();
-  // Clicking into a sheet that is still sliding up makes Playwright scroll its clipped host.
-  await waitForSettledPosition(page.getByText("Workspace tabs", { exact: true }));
-}
-
-async function expectTabSwitcherClosed(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
-}
 
 async function expectTabCount(page: Page, count: number): Promise<void> {
   await expect(page.getByRole("button", { name: /Switch tabs/ })).toHaveText(String(count));
@@ -611,10 +628,7 @@ test.describe("Workspace tab recovery", () => {
       });
 
       await test.step("closing an agent tab shows an Undo toast that unarchives it live", async () => {
-        await selectWorkspaceAgentTab(page, agentA.id);
-        await closeWorkspaceAgentTab(page, agentA.id);
-        await expectWorkspaceTabHidden(page, agentA.id);
-        await expectAgentArchivedState(workspace.client, agentA.id, true);
+        await closeAndExpectArchived(page, workspace.client, agentA.id);
 
         const undoButton = page.getByRole("button", { name: /^Undo/ });
         await expect(page.getByText("Agent archived", { exact: true })).toBeVisible();
@@ -628,10 +642,7 @@ test.describe("Workspace tab recovery", () => {
       });
 
       await test.step("the Reopen closed tab shortcut unarchives a closed agent live", async () => {
-        await selectWorkspaceAgentTab(page, agentA.id);
-        await closeWorkspaceAgentTab(page, agentA.id);
-        await expectWorkspaceTabHidden(page, agentA.id);
-        await expectAgentArchivedState(workspace.client, agentA.id, true);
+        await closeAndExpectArchived(page, workspace.client, agentA.id);
 
         await page.keyboard.press(REOPEN_WEB_SHORTCUT);
         await expectWorkspaceTabVisible(page, agentA.id);
@@ -930,7 +941,6 @@ test.describe("Workspace tabs on a phone", () => {
       repoPrefix: "workspace-switcher-rename-",
       title: initialTitle,
     });
-    const backdrop = page.getByRole("button", { name: "Bottom sheet backdrop" });
 
     try {
       await openAgentRoute(page, session);
@@ -941,7 +951,7 @@ test.describe("Workspace tabs on a phone", () => {
 
       await test.step("rename the agent from its actions sheet", async () => {
         await openTabSwitcher(page);
-        await expect(backdrop.first()).toBeVisible();
+        await expectOneSheetOpen(page);
         const menu = `workspace-tab-menu-agent_${session.agentId}`;
         await page.getByTestId(`${menu}-trigger`).click();
         await tapSettledRow(page.getByTestId(`${menu}-rename`));
@@ -952,34 +962,32 @@ test.describe("Workspace tabs on a phone", () => {
         await expect(page.getByText(renamed, { exact: true })).toBeVisible();
         await expectTabCount(page, 1);
         await expectAgentTitle(session.client, session.agentId, renamed);
-        await expect(backdrop).toHaveCount(1);
+        await expectOneSheetOpen(page);
         await expect(page.getByText("Rename agent", { exact: true })).toBeHidden();
       });
 
       await test.step("the switcher footer creates terminal and draft tabs, then returns to the chat", async () => {
         // The switcher sheet stays open after rename; create the terminal tab from it.
         await page.getByRole("button", { name: "New terminal", exact: true }).click();
-        await expectTabSwitcherClosed(page);
+        await expectNoSheetOpen(page);
         await expectTabCount(page, 2);
         await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
 
         await openTabSwitcher(page);
         await page.getByRole("button", { name: "New agent", exact: true }).click();
-        await expectTabSwitcherClosed(page);
+        await expectNoSheetOpen(page);
         await expectTabCount(page, 3);
         await expect(
           page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true }),
         ).toHaveCount(1);
 
-        await openTabSwitcher(page);
-        await page.getByText(renamed, { exact: true }).click();
-        await expectTabSwitcherClosed(page);
+        await selectTabFromSwitcher(page, renamed);
         await expectTabCount(page, 3);
 
         await openTabSwitcher(page);
         await expect(page.getByText(renamed, { exact: true })).toBeVisible();
         await page.keyboard.press("Escape");
-        await expectTabSwitcherClosed(page);
+        await expectNoSheetOpen(page);
       });
 
       await test.step("closing the agent shows an Undo toast without a shortcut hint", async () => {
@@ -996,9 +1004,10 @@ test.describe("Workspace tabs on a phone", () => {
       });
 
       await test.step("Reopen closed tab in the ... sheet brings the agent back", async () => {
-        // Tap the backdrop near the top edge to leave the switcher, then open `...`.
-        await backdrop.first().click({ position: { x: 20, y: 80 } });
-        await expect(backdrop).toHaveCount(0);
+        // Wait for the row actions sheet to finish unmounting before tapping the switcher backdrop.
+        await expectOneSheetOpen(page);
+        await tapSheetBackdrop(page);
+        await expectNoSheetOpen(page);
         await openCompactWorkspaceMenu(page);
         await expect(page.getByRole("menuitem", { name: /^Archived agents/ })).toBeVisible();
         await tapSettledRow(page.getByTestId("workspace-header-reopen-closed-tab"));
