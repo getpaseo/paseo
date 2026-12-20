@@ -149,7 +149,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     yourAccount,
     sharedAccounts,
     pendingInvitations,
-    otherConnections: buildOtherConnections(context),
+    otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
 
@@ -288,16 +288,17 @@ function roleOfInvitation(
   return target?.role ?? "collaborator";
 }
 
-function buildOtherConnections(context: Context): DaemonSessionSummary[] {
+/** Live sessions that none of the account cards on screen stands for. */
+function buildOtherConnections(
+  context: Context,
+  cards: readonly AccountView[],
+): DaemonSessionSummary[] {
   if (context.clients.status !== "ready") return [];
-  // A service account has no card here, so its live sessions belong in this list.
-  const enrolled = new Set(
-    context.access.accounts
-      .filter((entry) => !entry.service)
-      .flatMap((entry) => (entry.credentials ?? []).map((credential) => credential.id)),
+  const onCards = new Set(
+    cards.flatMap((card) => card.devices.map((device) => device.credentialId)),
   );
   return partitionSessions(context.clients.sessions).clients.filter(
-    (session) => session.credentialId == null || !enrolled.has(session.credentialId),
+    (session) => session.credentialId == null || !onCards.has(session.credentialId),
   );
 }
 

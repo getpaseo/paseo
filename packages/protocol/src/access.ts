@@ -38,11 +38,7 @@ export const AccessCredentialSummarySchema = z.object({
 });
 export type AccessCredentialSummary = z.infer<typeof AccessCredentialSummarySchema>;
 
-export const AccessAccountEntrySchema = z.object({
-  id: z.string(),
-  service: z.boolean(),
-  label: z.string(),
-  avatarRevision: z.string().nullable(),
+export const AccessAccountEntrySchema = AccessAccountSummarySchema.extend({
   permissions: z.array(DaemonPermissionSchema).optional(),
   /** Only an account manager receives it. */
   metadata: EntityMetadataSchema.optional(),

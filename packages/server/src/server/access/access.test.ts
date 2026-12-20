@@ -1195,7 +1195,8 @@ describe("AccessService", () => {
       const permissions = JSON.stringify(["workspace.read"]);
       sql.run("UPDATE accounts SET label = 'Mo' WHERE id = 'owner'");
       sql.run(insertAccount, "acc_user", "user", "Alex", "custom:1", permissions, createdAt, null);
-      sql.run(insertAccount, "acc_svc", "service", "CI", null, permissions, createdAt, null);
+      const later = "2026-12-18T11:00:00.000Z";
+      sql.run(insertAccount, "acc_svc", "service", "CI", null, permissions, later, null);
       sql.run(insertAccount, "acc_gone", "user", "Sam", null, permissions, createdAt, createdAt);
       for (const [accountId, key] of Object.entries(keys)) {
         sql.run(

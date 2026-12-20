@@ -61,13 +61,8 @@ interface InvitationRow {
 const SELECT_ACCOUNTS =
   "SELECT id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at FROM accounts";
 
-export interface ResolvedAccountRecord {
-  id: string;
-  service: boolean;
-  label: string;
-  avatarRevision: string | null;
+export interface ResolvedAccountRecord extends AccessAccountSummary {
   permissions: DaemonPermission[];
-  metadata: Record<string, JsonValue>;
   createdAt: string;
   revokedAt: string | null;
 }
@@ -124,12 +119,8 @@ function resolveAccountPermissions(row: AccountRow): DaemonPermission[] {
 
 function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
   return {
-    id: row.id,
-    service: row.service === 1,
-    label: row.label,
-    avatarRevision: row.avatar_revision,
+    ...toAccountSummary(row),
     permissions: resolveAccountPermissions(row),
-    metadata: parseMetadataJson(row.metadata_json),
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
   };
@@ -141,6 +132,20 @@ function toAccountSummary(row: AccountRow): AccessAccountSummary {
     service: row.service === 1,
     label: row.label,
     avatarRevision: row.avatar_revision,
+  };
+}
+
+/** The directory entry an account manager sees. The only place metadata is decoded. */
+function toManagerEntry(
+  row: AccountRow,
+  credentials: AccessCredentialSummary[],
+): AccessAccountEntry {
+  return {
+    ...toAccountSummary(row),
+    permissions: resolveAccountPermissions(row),
+    metadata: parseMetadataJson(row.metadata_json),
+    createdAt: row.created_at,
+    credentials,
   };
 }
 
@@ -371,29 +376,16 @@ export class AccessStore {
         return {
           accounts: accountRows.map((row) =>
             toPublicAccountEntry(
-              {
-                id: row.id,
-                service: row.service === 1,
-                label: row.label,
-                avatarRevision: row.avatar_revision,
-                credentials: credentialsByAccount.get(row.id) ?? [],
-              },
+              { ...toAccountSummary(row), credentials: credentialsByAccount.get(row.id) ?? [] },
               options.selfAccountId,
             ),
           ),
         };
       }
 
-      const accounts: AccessAccountEntry[] = accountRows.map((row) => ({
-        id: row.id,
-        service: row.service === 1,
-        label: row.label,
-        avatarRevision: row.avatar_revision,
-        permissions: resolveAccountPermissions(row),
-        metadata: parseMetadataJson(row.metadata_json),
-        createdAt: row.created_at,
-        credentials: credentialsByAccount.get(row.id) ?? [],
-      }));
+      const accounts = accountRows.map((row) =>
+        toManagerEntry(row, credentialsByAccount.get(row.id) ?? []),
+      );
 
       const invitations = this.listPendingInvitationsInTx(sql, nowIso);
       return { accounts, invitations };
@@ -448,12 +440,18 @@ export class AccessStore {
         input.metadata ?? {},
       );
 
+      const updated: AccountRow = {
+        ...existing,
+        label: nextLabel,
+        permissions_json: JSON.stringify(nextPermissions),
+        metadata_json: JSON.stringify(nextMetadata),
+      };
       sql.run(
         "UPDATE accounts SET label = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
-        nextLabel,
-        JSON.stringify(nextPermissions),
-        JSON.stringify(nextMetadata),
-        existing.id,
+        updated.label,
+        updated.permissions_json,
+        updated.metadata_json,
+        updated.id,
       );
 
       const credentials = sql
@@ -464,19 +462,7 @@ export class AccessStore {
         )
         .map(toCredentialSummary);
 
-      return {
-        account: {
-          id: existing.id,
-          service: existing.service === 1,
-          label: nextLabel,
-          avatarRevision: existing.avatar_revision,
-          permissions: nextPermissions,
-          metadata: nextMetadata,
-          createdAt: existing.created_at,
-          credentials,
-        },
-        permissionsChanged,
-      };
+      return { account: toManagerEntry(updated, credentials), permissionsChanged };
     });
   }
 

@@ -17,6 +17,7 @@ import type {
 import { renderTable } from "../../output/table.js";
 import { parseDuration } from "../../utils/duration.js";
 import {
+  type AccessStatus,
   accessCommandError,
   openAccessControl,
   parseRevokeTarget,
@@ -48,7 +49,7 @@ export interface AccessPolicyView {
   mode: AccessPolicy["mode"];
   relayRequiresAuth: boolean;
   updatedAt: string;
-  account: { id: string; service: boolean; label: string };
+  account: AccessStatus["account"];
   /** The daemon is stopped; the policy was read or written in `paseo.db`. */
   offline: boolean;
   /** Remote sessions closed because the policy changed. Only set by `protect`. */
@@ -94,7 +95,7 @@ const policySchema: OutputSchema<AccessPolicyView> = {
 
 function toPolicyView(input: {
   control: AccessControl;
-  state: { policy: AccessPolicy; account: AccessPolicyView["account"] };
+  state: AccessStatus;
   disconnectedSessionCount?: number;
 }): AccessPolicyView {
   const { control, state, disconnectedSessionCount } = input;
