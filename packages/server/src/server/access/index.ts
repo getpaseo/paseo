@@ -19,6 +19,7 @@ import type {
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
+  intersectPermissions,
   OWNER_PERMISSIONS,
   PermissionCeilingError,
 } from "../authorization/index.js";
@@ -29,12 +30,14 @@ import {
   isValidEd25519PublicKeyB64,
   verifyEd25519DeviceSignature,
 } from "./internal/crypto.js";
-import { AccessError } from "./internal/errors.js";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
-import { AccessStore, toPublicAccountEntry } from "./internal/store.js";
+import { AccessStore, type ResolvedAccountRecord, toPublicAccountEntry } from "./internal/store.js";
 
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
+export type { AccessDenialRequirement, ResolvedAccountRecord };
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -82,7 +85,12 @@ export type AccessWsUpgradeResult =
 
 export type AccessHelloResolution =
   | { kind: "admitted"; admission: AccessAdmission }
-  | { kind: "rejected"; reason: KnownHelloRejectedReason | "throttled"; message: string };
+  | {
+      kind: "rejected";
+      reason: KnownHelloRejectedReason | "throttled";
+      message: string;
+      authMethod: AccessAuthMethod | "invite";
+    };
 
 type PasswordAdmissionCheck =
   | { ok: true }
@@ -108,8 +116,8 @@ interface AccountRevocation {
   revoked: boolean;
 }
 
-/** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
-export type AccessTransport = "local_ipc" | "direct" | "relay";
+/** How a caller reached the daemon: local IPC, TCP, relay, or a plugin service socket. */
+export type AccessTransport = "local_ipc" | "direct" | "relay" | "plugin";
 
 export type AccessSessionEvictTarget =
   | { kind: "account"; accountId: string }
@@ -143,15 +151,34 @@ export type AccessChangeEvent =
       enrolledCredential: AccessCredentialSummary | null;
       /** The session that made the change; it stays connected while others are re-evaluated. */
       originSessionId?: string;
+      actor?: AccessCallerIdentity;
+    }
+  | {
+      kind: "account_created";
+      accountId: string;
+      actor?: AccessCallerIdentity;
     }
   | {
       kind: "account_updated";
       accountId: string;
       labelChanged: boolean;
       permissionsChanged: boolean;
+      actor?: AccessCallerIdentity;
     }
-  | { kind: "account_revoked"; accountId: string }
-  | { kind: "credential_revoked"; credentialId: string };
+  | { kind: "account_revoked"; accountId: string; actor?: AccessCallerIdentity }
+  | {
+      kind: "credential_revoked";
+      credentialId: string;
+      accountId: string | null;
+      actor?: AccessCallerIdentity;
+    }
+  | {
+      kind: "invitation_changed";
+      action: "created" | "redeemed" | "revoked";
+      invitationId: string | null;
+      targetAccountId: string | null;
+      actor?: AccessCallerIdentity;
+    };
 
 export interface AccessServiceOptions {
   database: DaemonDatabase;
@@ -245,6 +272,37 @@ export class AccessService {
 
   getAccountSummary(accountId: string): AccessAccountSummary | null {
     return this.store.getActiveAccountSummary(accountId);
+  }
+
+  /**
+   * Resolves an account's live record, intersecting its current permissions (`[]` when revoked)
+   * with an optional ceiling. The ceiling can only narrow, never restore or widen.
+   */
+  resolveAccount(
+    accountId: string,
+    permissionCeiling?: readonly DaemonPermission[],
+  ): ResolvedAccountRecord | null {
+    const account = this.store.getAccount(accountId);
+    if (!account) {
+      return null;
+    }
+    const livePermissions = account.revokedAt === null ? account.permissions : [];
+    const permissions = intersectPermissions(livePermissions, permissionCeiling);
+    return { ...account, permissions };
+  }
+
+  ensureServiceAccount(input: {
+    id: string;
+    label: string;
+    permissions: readonly DaemonPermission[];
+    metadata?: Record<string, JsonValue>;
+  }): ResolvedAccountRecord {
+    return this.store.ensureServiceAccount({
+      id: input.id,
+      label: input.label,
+      permissions: input.permissions,
+      metadata: input.metadata ?? {},
+    });
   }
 
   getAccountPermissions(accountId: string): DaemonPermission[] | null {
@@ -493,6 +551,7 @@ export class AccessService {
         kind: "rejected",
         reason: "invalid_invite",
         message: "Device authentication is required to redeem an invitation",
+        authMethod: "invite",
       };
     }
     const redemption = this.store.redeemInvitation({
@@ -507,8 +566,18 @@ export class AccessService {
         kind: "rejected",
         reason: redemption.reason,
         message: redemption.message,
+        authMethod: "invite",
       };
     }
+    if (redemption.createdAccount) {
+      this.emit({ kind: "account_created", accountId: redemption.account.id });
+    }
+    this.emit({
+      kind: "invitation_changed",
+      action: "redeemed",
+      invitationId: redemption.invitationId,
+      targetAccountId: redemption.account.id,
+    });
     this.emit({ kind: "accounts_changed" });
     return {
       kind: "admitted",
@@ -545,6 +614,7 @@ export class AccessService {
             kind: "rejected",
             reason: passwordCheck.reason,
             message: passwordCheck.message,
+            authMethod: "password",
           };
         }
       }
@@ -569,11 +639,17 @@ export class AccessService {
       });
     }
     return resolved.account.revokedAt !== null
-      ? { kind: "rejected", reason: "account_revoked", message: "Account has been revoked" }
+      ? {
+          kind: "rejected",
+          reason: "account_revoked",
+          message: "Account has been revoked",
+          authMethod: "device_key",
+        }
       : {
           kind: "rejected",
           reason: "invalid_credential",
           message: "Device credential has been revoked",
+          authMethod: "device_key",
         };
   }
 
@@ -596,6 +672,7 @@ export class AccessService {
         kind: "rejected",
         reason: "auth_required",
         message: "Daemon requires authentication",
+        authMethod: input.provenDevice ? "device_key" : "unprotected",
       };
     }
     return {
@@ -619,6 +696,7 @@ export class AccessService {
         kind: "rejected",
         reason: passwordCheck.reason,
         message: passwordCheck.message,
+        authMethod: "password",
       };
     }
     if (provenDevice) {
@@ -679,6 +757,7 @@ export class AccessService {
       kind: "policy_changed",
       ...change,
       ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
+      actor: callerIdentityOf(caller),
     });
     return change;
   }
@@ -756,7 +835,7 @@ export class AccessService {
     const account = this.managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
-    this.emitAccountUpdated(targetAccountId, result);
+    this.emitAccountUpdated(targetAccountId, result, callerIdentityOf(caller));
     return { account, permissionsChanged: result.permissionsChanged };
   }
 
@@ -767,10 +846,12 @@ export class AccessService {
     this.requireManagePermission(caller);
     this.enforcePermissionCeiling(caller.permissions, input.permissions);
     const result = this.store.upsertExternalAccount(input);
+    const actor = callerIdentityOf(caller);
     if (result.created) {
+      this.emit({ kind: "account_created", accountId: result.account.id, actor });
       this.emit({ kind: "accounts_changed" });
     } else {
-      this.emitAccountUpdated(result.account.id, result);
+      this.emitAccountUpdated(result.account.id, result, actor);
     }
     return {
       account: result.account,
@@ -782,12 +863,14 @@ export class AccessService {
   private emitAccountUpdated(
     accountId: string,
     changes: { labelChanged: boolean; permissionsChanged: boolean },
+    actor?: AccessCallerIdentity,
   ): void {
     this.emit({
       kind: "account_updated",
       accountId,
       labelChanged: changes.labelChanged,
       permissionsChanged: changes.permissionsChanged,
+      ...(actor ? { actor } : {}),
     });
     this.emit({ kind: "accounts_changed" });
   }
@@ -852,6 +935,7 @@ export class AccessService {
         accountId: targetAccountId,
         labelChanged: false,
         permissionsChanged: false,
+        actor: callerIdentityOf(caller),
       });
       this.emit({ kind: "accounts_changed" });
       return { accountId: targetAccountId, avatarRevision };
@@ -884,7 +968,7 @@ export class AccessService {
       return { accountId, revoked };
     }
     // Live sockets are evicted from these events, so they go out before any file cleanup.
-    this.emit({ kind: "account_revoked", accountId });
+    this.emit({ kind: "account_revoked", accountId, actor: callerIdentityOf(caller) });
     this.emit({ kind: "accounts_changed" });
     await this.avatars
       .serialize(accountId, () => this.avatars.remove(accountId))
@@ -906,11 +990,19 @@ export class AccessService {
     } else if (!caller.accountId || credentialAccountId !== caller.accountId) {
       // A device may revoke only its own account's credentials. A foreign or unknown id gets the
       // same answer, so a caller cannot probe which credential ids exist.
-      throw new AccessError("permission_denied", "You can only revoke your own devices");
+      throw new AccessError("permission_denied", "You can only revoke your own devices", {
+        kind: "any_permission",
+        permissions: ["access.manage"],
+      });
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {
-      this.emit({ kind: "credential_revoked", credentialId });
+      this.emit({
+        kind: "credential_revoked",
+        credentialId,
+        accountId: credentialAccountId,
+        actor: callerIdentityOf(caller),
+      });
       this.emit({ kind: "accounts_changed" });
     }
     return { credentialId, revoked };
@@ -928,7 +1020,9 @@ export class AccessService {
   ): { invitation: AccessInvitationSummary; token: string } {
     this.requireManagePermission(caller);
     if (!caller.accountId) {
-      throw new AccessError("permission_denied", "Authenticated daemon account is required");
+      throw new AccessError("permission_denied", "Authenticated daemon account is required", {
+        kind: "authenticated_account",
+      });
     }
 
     const expiresInMs = input.expiresInMs ?? DEFAULT_INVITATION_TTL_MS;
@@ -973,6 +1067,13 @@ export class AccessService {
       targetPermissions: input.targetPermissions,
       expiresInMs,
     });
+    this.emit({
+      kind: "invitation_changed",
+      action: "created",
+      invitationId: created.invitation.id,
+      targetAccountId: created.invitation.targetAccountId,
+      actor: callerIdentityOf(caller),
+    });
     this.emit({ kind: "accounts_changed" });
     return created;
   }
@@ -987,10 +1088,17 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const revoked = this.store.revokeInvitation(invitationId, (accountId) => {
+    const { revoked, targetAccountId } = this.store.revokeInvitation(invitationId, (accountId) => {
       this.requireOwnerToTouchOwner(caller, accountId);
     });
     if (revoked) {
+      this.emit({
+        kind: "invitation_changed",
+        action: "revoked",
+        invitationId,
+        targetAccountId,
+        actor: callerIdentityOf(caller),
+      });
       this.emit({ kind: "accounts_changed" });
     }
     return { invitationId, revoked };
@@ -1015,7 +1123,9 @@ export class AccessService {
   // Delegated managers administer other accounts, but the owner is the root of trust.
   private requireOwnerToTouchOwner(caller: AccessCallerContext, targetAccountId: string): void {
     if (targetAccountId === "owner" && caller.accountId !== "owner") {
-      throw new AccessError("permission_denied", "Only the owner can modify the owner account");
+      throw new AccessError("permission_denied", "Only the owner can modify the owner account", {
+        kind: "owner_account",
+      });
     }
   }
 
@@ -1049,6 +1159,7 @@ export class AccessService {
     throw new AccessError(
       "permission_denied",
       "Relaxing the access policy requires every owner permission",
+      { kind: "all_permissions", permissions: OWNER_PERMISSIONS },
     );
   }
 
@@ -1071,6 +1182,7 @@ export class AccessService {
     throw new AccessError(
       "permission_denied",
       "Turning on authentication from a remote connection requires a proven device key",
+      { kind: "proven_device" },
     );
   }
 
@@ -1091,7 +1203,10 @@ export class AccessService {
 
   private requireManagePermission(caller: AccessCallerContext): void {
     if (!this.managesAccess(caller)) {
-      throw new AccessError("permission_denied", "Operation requires access.manage permission");
+      throw new AccessError("permission_denied", "Operation requires access.manage permission", {
+        kind: "any_permission",
+        permissions: ["access.manage"],
+      });
     }
   }
 
@@ -1103,9 +1218,21 @@ export class AccessService {
       assertPermissionsWithinCeiling(requested, ceiling);
     } catch (error) {
       if (error instanceof PermissionCeilingError) {
-        throw new AccessError("permission_denied", error.message);
+        throw new AccessError("permission_denied", error.message, {
+          kind: "all_permissions",
+          permissions: error.missingPermissions,
+        });
       }
       throw error;
     }
   }
+}
+
+function callerIdentityOf(caller: AccessCallerContext): AccessCallerIdentity {
+  return {
+    accountId: caller.accountId,
+    provenDevice: caller.provenDevice,
+    transport: caller.transport,
+    sessionId: caller.sessionId,
+  };
 }

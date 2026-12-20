@@ -649,8 +649,8 @@ import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 const operate = defineRpc({ name: "operate", input: z.object({ serverId: z.string(), path: z.string() }), output: z.object({ workspaceId: z.string(), registrationId: z.string(), sourceId: z.string() }) });
 export default function contribute(server) {
-  server.handle(operate, async (input, context) => {
-    const remote = await context.paseo.hosts.client(input.serverId);
+  server.handle(operate, async (input) => {
+    const remote = await server.paseo.hosts.client(input.serverId);
     try {
       const workspace = await remote.workspaces.create({ source: { kind: "directory", path: input.path }, title: "Plugin remote workspace" });
       const host = await remote.hosts.add({ connection: "127.0.0.1:1", sourceKey: "plugin-stable", metadata: { team: "plugin" } });

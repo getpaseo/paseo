@@ -12,7 +12,7 @@ import {
   type AccessService,
   type AccessSessionEvictTarget,
 } from "./index.js";
-import { AccessError } from "./internal/errors.js";
+import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 
 type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
 type AccessRequest<T extends AccessInboundMessage["type"]> = Extract<
@@ -49,6 +49,11 @@ export interface AccessSessionOptions {
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
   ) => Promise<number> | number;
+  onAccessDenied?: (event: {
+    operation: string;
+    requirement: AccessDenialRequirement;
+    reason: string;
+  }) => void;
 }
 
 export class AccessSession {
@@ -59,6 +64,7 @@ export class AccessSession {
   private readonly logger: Logger;
   private readonly onPolicyApplied: AccessSessionOptions["onPolicyApplied"];
   private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
+  private readonly onAccessDenied: AccessSessionOptions["onAccessDenied"];
 
   constructor(options: AccessSessionOptions) {
     this.accessService = options.accessService;
@@ -68,12 +74,13 @@ export class AccessSession {
     this.logger = options.logger;
     this.onPolicyApplied = options.onPolicyApplied;
     this.onSessionEvict = options.onSessionEvict;
+    this.onAccessDenied = options.onAccessDenied;
   }
 
   /**
-   * The account behind this connection as the author of a prompt it sends, read live so a
-   * renamed account or new avatar shows on its next prompt. Undefined when the connection has
-   * no account the daemon still knows.
+   * The human account behind this connection as the author of a prompt it sends, read live so a
+   * renamed account or new avatar shows on its next prompt. Undefined for service accounts or
+   * accounts the daemon no longer knows.
    */
   promptAuthor(): UserMessageAuthor | undefined {
     const { accountId } = this.caller();
@@ -81,7 +88,7 @@ export class AccessSession {
       return undefined;
     }
     const summary = this.accessService.getAccountSummary(accountId);
-    if (!summary) {
+    if (!summary || summary.service) {
       return undefined;
     }
     return { accountId: summary.id, label: summary.label, avatarRevision: summary.avatarRevision };
@@ -104,6 +111,16 @@ export class AccessSession {
 
   // Only `AccessError` messages are written for callers; anything else is an internal failure.
   private fail(message: AccessInboundMessage, error: unknown): void {
+    if (error instanceof AccessError && error.code === "permission_denied") {
+      if (!error.denial) {
+        throw new Error("permission_denied AccessError must carry a denial requirement");
+      }
+      this.onAccessDenied?.({
+        operation: message.type,
+        requirement: error.denial,
+        reason: error.message,
+      });
+    }
     if (!(error instanceof AccessError)) {
       this.logger.error({ err: error, requestType: message.type }, "Access request failed");
     }
@@ -123,7 +140,9 @@ export class AccessSession {
     switch (message.type) {
       case "access.status.get.request": {
         if (!caller.accountId) {
-          throw new AccessError("permission_denied", "Authenticated daemon account is required");
+          throw new AccessError("permission_denied", "Authenticated daemon account is required", {
+            kind: "authenticated_account",
+          });
         }
         const status = this.accessService.getStatus(caller.accountId);
         this.emit({

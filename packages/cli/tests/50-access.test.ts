@@ -145,9 +145,15 @@ try {
     alexCredentialId = alex.devices[0]!.id;
     assert.match(alexCredentialId, /^cred_/);
     assert.ok(list.accounts.some((account) => account.id === "owner"));
+    const humanAccounts = list.accounts.filter((account) => !account.service);
     assert.deepStrictEqual(
-      list.accounts.map((account) => account.service),
-      [false, false],
+      humanAccounts.map((account) => account.id).sort(),
+      [alexAccountId, "owner"].sort(),
+    );
+    const serviceAccounts = list.accounts.filter((account) => account.service);
+    assert.ok(
+      serviceAccounts.every((account) => account.id.startsWith("plugin:")),
+      "Only plugin service accounts should appear alongside human accounts",
     );
     assert.deepStrictEqual(
       list.invitations.map((entry) => entry.id),

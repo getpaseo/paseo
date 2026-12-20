@@ -4,6 +4,7 @@ import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
+  buildContractPermissionsCatalog,
   PluginProcessRequestSchema,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
@@ -17,7 +18,9 @@ import type {
   PluginRpcContract,
   PluginSubscriptionContract,
 } from "@getpaseo/plugin";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
+  PluginAccount,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -30,6 +33,7 @@ import type {
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./access-audit.js";
 import { randomUUID } from "node:crypto";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
@@ -217,6 +221,9 @@ export function createPluginWorker(options: {
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
+  let initializedPluginId = "";
+  let initializedAppVersion = "";
+  const scopedApis = new Set<{ dispose(): Promise<void> }>();
   let stopping = false;
   function send(message: PluginProcessMessage): void {
     channel.send(message);
@@ -673,20 +680,92 @@ export function createPluginWorker(options: {
     },
   });
 
-  async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {
-    daemonClient = new DaemonClient({
-      url: `ipc://plugin/${encodeURIComponent(message.pluginId)}`,
-      clientId: createPluginClientId(message.pluginId),
+  function createPluginDaemonClient(clientOptions: {
+    url: string;
+    clientId: string;
+    appVersion: string;
+    reconnect: boolean;
+    transportFactory: typeof transportFactory;
+  }): DaemonClient {
+    return new DaemonClient({
+      url: clientOptions.url,
+      clientId: clientOptions.clientId,
       clientType: "cli",
-      appVersion: message.appVersion,
-      // The runtime re-attaches a session when the daemon drops this socket.
-      reconnect: { enabled: true },
-      transportFactory,
+      appVersion: clientOptions.appVersion,
+      reconnect: { enabled: clientOptions.reconnect },
+      transportFactory: clientOptions.transportFactory,
       // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
       capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
+    });
+  }
+
+  async function openScopedPaseo(callScopeId: string): Promise<{
+    paseo: PaseoApi;
+    dispose(): Promise<void>;
+  }> {
+    let closePromise: Promise<void> | null = null;
+    const client = createPluginDaemonClient({
+      url: `ipc://plugin/${encodeURIComponent(initializedPluginId)}/scope/${encodeURIComponent(callScopeId)}`,
+      clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
+      appVersion: initializedAppVersion,
+      reconnect: false,
+      transportFactory: createPluginDaemonTransportFactory(
+        {
+          send(message) {
+            if (message.type === "paseo_close") {
+              closePromise ??= sendAndWait(message);
+              return;
+            }
+            send(message);
+          },
+          onMessage(handler) {
+            return channel.onMessage(handler);
+          },
+        },
+        callScopeId,
+      ),
+    });
+    const api = createPaseoApi(client);
+    let disposed = false;
+    const scope = {
+      paseo: api,
+      async dispose(): Promise<void> {
+        if (disposed) return;
+        disposed = true;
+        scopedApis.delete(scope);
+        await api.dispose().catch(() => undefined);
+        await client.close().catch(() => undefined);
+        // The transport sends paseo_close on close(); only send directly if it never opened.
+        await (closePromise ?? sendAndWait({ type: "paseo_close", callScopeId }));
+      },
+    };
+    scopedApis.add(scope);
+    try {
+      await client.connect();
+    } catch (error) {
+      await scope.dispose();
+      throw error;
+    }
+    return scope;
+  }
+
+  function rpcPermissionsCatalog(): Record<string, DaemonPermission[]> {
+    return buildContractPermissionsCatalog(handlers);
+  }
+
+  async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {
+    initializedPluginId = message.pluginId;
+    initializedAppVersion = message.appVersion;
+    daemonClient = createPluginDaemonClient({
+      url: `ipc://plugin/${encodeURIComponent(message.pluginId)}`,
+      clientId: createPluginClientId(message.pluginId),
+      appVersion: message.appVersion,
+      // The runtime re-attaches a session when the daemon drops this socket.
+      reconnect: true,
+      transportFactory,
     });
     paseo = createPaseoApi(daemonClient);
     await daemonClient.connect();
@@ -696,6 +775,7 @@ export function createPluginWorker(options: {
         )
       : null;
     const contributedCleanup = contribute({
+      paseo,
       handle,
       registerProvider,
       registerUsageSource,
@@ -733,6 +813,8 @@ export function createPluginWorker(options: {
       type: "ready",
       methods: [...handlers.keys()].sort(),
       subscriptions: subscriptions.catalog(),
+      methodPermissions: rpcPermissionsCatalog(),
+      subscriptionPermissions: subscriptions.permissionsCatalog(),
       hooks: hooks.catalog(),
       worktreeManager: worktreeManagerCapabilities(),
       tunnelProviders: tunnelProviderCatalog(),
@@ -793,6 +875,7 @@ export function createPluginWorker(options: {
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
     await authenticationClosed;
     await releaseSubscriptions;
+    await Promise.all([...scopedApis].map((scope) => scope.dispose()));
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -908,9 +991,20 @@ export function createPluginWorker(options: {
   function handleSubscriptionMessage(
     message: Extract<PluginProcessRequest, { type: "subscribe" | "unsubscribe" }>,
   ): void {
-    if (message.type === "unsubscribe") subscriptions.release(message.subscriptionId);
-    else if (paseo) subscriptions.start(message, paseo);
-    else send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
+    if (message.type === "unsubscribe") {
+      subscriptions.release(message.subscriptionId);
+      return;
+    }
+    if (!paseo) {
+      send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
+      return;
+    }
+    if (!message.callScopeId) {
+      subscriptions.start(message, paseo);
+      return;
+    }
+    const callScopeId = message.callScopeId;
+    subscriptions.start(message, () => openScopedPaseo(callScopeId));
   }
 
   /** Handles a provider's status, catalogue key and installation requests; false for others. */
@@ -1126,11 +1220,21 @@ export function createPluginWorker(options: {
       });
       return;
     }
+    const account: PluginAccount = message.account ?? SYSTEM_PLUGIN_ACCOUNT;
+    const origin = message.origin ?? EMPTY_PLUGIN_ORIGIN;
     void registered.contract.input
       .parseAsync(message.input)
-      .then((input) => {
+      .then(async (input) => {
         if (!paseo) throw new Error("Plugin Paseo API is unavailable");
-        return registered.handler(input, { paseo });
+        if (!message.callScopeId) {
+          return await registered.handler(input, { paseo, account, origin });
+        }
+        const scoped = await openScopedPaseo(message.callScopeId);
+        try {
+          return await registered.handler(input, { paseo: scoped.paseo, account, origin });
+        } finally {
+          await scoped.dispose();
+        }
       })
       .then((output: unknown) => {
         assertPluginWireValue(output, "output");
@@ -1160,14 +1264,23 @@ export function createPluginWorker(options: {
         });
         return;
       }
-      void hooks.invoke(message.requestId, message.name, message.input, paseo).then(
-        (output) => {
-          return send({ type: "result", requestId: message.requestId, output });
-        },
-        (error) => {
-          return send({ type: "error", requestId: message.requestId, error: describeError(error) });
-        },
-      );
+      void hooks
+        .invoke(message.requestId, message.name, message.input, paseo, {
+          account: message.account,
+          origin: message.origin,
+        })
+        .then(
+          (output) => {
+            return send({ type: "result", requestId: message.requestId, output });
+          },
+          (error) => {
+            return send({
+              type: "error",
+              requestId: message.requestId,
+              error: describeError(error),
+            });
+          },
+        );
       return;
     }
   }
@@ -1221,7 +1334,12 @@ export function createPluginWorker(options: {
     }
     const controller = new AbortController();
     worktreeRequests.set(message.requestId, controller);
-    const context = { paseo, signal: controller.signal };
+    const context = {
+      paseo,
+      signal: controller.signal,
+      account: SYSTEM_PLUGIN_ACCOUNT,
+      origin: EMPTY_PLUGIN_ORIGIN,
+    };
     void (async () => {
       if (message.type === "worktree.create") {
         return (
