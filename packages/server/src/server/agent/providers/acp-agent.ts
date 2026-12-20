@@ -2607,7 +2607,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.currentMode = providerResult.currentModeId ?? modeId;
       if (providerResult.configOptions) {
         this.configOptions = this.transformConfigOptions(providerResult.configOptions);
-        this.syncThinkingAfterModeChange();
+        this.syncThinkingAfterConfigChange("mode");
       }
       this.availableModes = this.modesFromConfig().modes;
       this.pushEvent({
@@ -2689,7 +2689,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modeId,
       label: "mode",
     });
-    this.syncThinkingAfterModeChange();
+    this.syncThinkingAfterConfigChange("mode");
     this.reportFeatureChanges(before);
     this.availableModes = this.modesFromConfig().modes;
     this.pushEvent({
@@ -2700,9 +2700,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
-  private syncThinkingAfterModeChange(): void {
+  private syncThinkingAfterConfigChange(change: "mode" | "model"): void {
     const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
-    if (level === null || level === this.thinkingOptionId) return;
+    if ((level === null && change === "mode") || level === this.thinkingOptionId) return;
     this.thinkingOptionId = level;
     this.pushEvent({
       type: "thinking_option_changed",
@@ -2767,7 +2767,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
-    if (selection.hasAvailableModels && !selection.availableModel) {
+    if (!selection.configChoice && selection.hasAvailableModels && !selection.availableModel) {
       this.warnInvalidSelection(
         modelId,
         `is not a valid ${this.provider} model. Available options: ${this.availableModels
@@ -2777,7 +2777,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    // The config selector returns the new model's options for subsequent writes.
     if (
       !selection.configChoice &&
       selection.availableModel &&
@@ -2825,7 +2824,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         value: modelId,
       }),
     );
-    const previousThinkingOptionId = this.thinkingOptionId;
     this.currentModel = this.applyConfigOptionResponse({
       response,
       configId: modelOption.id,
@@ -2833,22 +2831,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modelId,
       label: "model",
     });
-    this.thinkingOptionId =
-      deriveCurrentConfigValue(this.configOptions, "thought_level") ??
-      (this.thinkingOptionWriter ? previousThinkingOptionId : null);
+    this.syncThinkingAfterConfigChange("model");
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
       provider: this.provider,
       runtimeInfo: this.runtimeInfo(),
     });
-    if (this.thinkingOptionId !== previousThinkingOptionId) {
-      this.pushEvent({
-        type: "thinking_option_changed",
-        provider: this.provider,
-        thinkingOptionId: this.thinkingOptionId,
-      });
-    }
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {

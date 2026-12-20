@@ -1593,6 +1593,58 @@ describe("ACPAgentSession Zed parity", () => {
     });
   });
 
+  test("clears and publishes the thinking level when the next model has no selector", async () => {
+    const session = createSession();
+    const ids = ["old", "new"];
+    prepareConfiguredOverrideSession(session, {
+      availableModels: [{ modelId: "old", name: "Old" }],
+      currentModel: "old",
+      configOptions: [
+        selectConfigOption("model", ids),
+        selectConfigOption("thought_level", ["high"]),
+      ],
+      connection: {
+        async setSessionConfigOption() {
+          return { configOptions: [selectConfigOption("model", ids, "new")] };
+        },
+      },
+    });
+    const levels: Array<string | null> = [];
+    session.subscribe((event) => {
+      if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
+    });
+
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "high" });
+    await session.setModel("new");
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+      model: "new",
+      thinkingOptionId: null,
+    });
+    expect(levels).toEqual([null]);
+  });
+
+  test("surfaces a rejected model selector write without a legacy retry", async () => {
+    const session = createSession();
+    const ids = ["old", "new"];
+    const legacy: string[] = [];
+    prepareConfiguredOverrideSession(session, {
+      availableModels: ids.map((modelId) => ({ modelId, name: modelId })),
+      currentModel: "old",
+      configOptions: [selectConfigOption("model", ids)],
+      connection: {
+        async setSessionConfigOption() {
+          throw new Error("model rejected");
+        },
+        async unstable_setSessionModel({ modelId }) {
+          legacy.push(modelId);
+        },
+      },
+    });
+
+    await expect(session.setModel("new")).rejects.toThrow("model rejected");
+    expect(legacy).toEqual([]);
+  });
+
   test("applies the new model's thought-level selector after switching models", async () => {
     const session = createSession();
     const availableModels = [
