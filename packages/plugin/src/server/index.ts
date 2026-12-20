@@ -5,6 +5,7 @@ export type {
   UsageBalance,
   UsageDetail,
 } from "./usage.js";
+export type { PluginAccessAuthMethod, PluginAccount, PluginCallOrigin } from "./access.js";
 export type {
   PluginHandlerContext,
   PluginServerContext,

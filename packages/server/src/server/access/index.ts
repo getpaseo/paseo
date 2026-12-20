@@ -29,12 +29,14 @@ import {
   isValidEd25519PublicKeyB64,
   verifyEd25519DeviceSignature,
 } from "./internal/crypto.js";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AccessError } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
-import { AccessStore, toPublicAccountEntry } from "./internal/store.js";
+import { AccessStore, type ResolvedAccountRecord, toPublicAccountEntry } from "./internal/store.js";
 
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
+export type { ResolvedAccountRecord };
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -143,15 +145,34 @@ export type AccessChangeEvent =
       enrolledCredential: AccessCredentialSummary | null;
       /** The session that made the change; it stays connected while others are re-evaluated. */
       originSessionId?: string;
+      actor?: AccessCallerIdentity;
+    }
+  | {
+      kind: "account_created";
+      accountId: string;
+      actor?: AccessCallerIdentity;
     }
   | {
       kind: "account_updated";
       accountId: string;
       labelChanged: boolean;
       permissionsChanged: boolean;
+      actor?: AccessCallerIdentity;
     }
-  | { kind: "account_revoked"; accountId: string }
-  | { kind: "credential_revoked"; credentialId: string };
+  | { kind: "account_revoked"; accountId: string; actor?: AccessCallerIdentity }
+  | {
+      kind: "credential_revoked";
+      credentialId: string;
+      accountId: string | null;
+      actor?: AccessCallerIdentity;
+    }
+  | {
+      kind: "invitation_changed";
+      action: "created" | "redeemed" | "revoked";
+      invitationId: string | null;
+      targetAccountId: string | null;
+      actor?: AccessCallerIdentity;
+    };
 
 export interface AccessServiceOptions {
   database: DaemonDatabase;
@@ -245,6 +266,39 @@ export class AccessService {
 
   getAccountSummary(accountId: string): AccessAccountSummary | null {
     return this.store.getActiveAccountSummary(accountId);
+  }
+
+  /**
+   * Resolves an account's live record, intersecting its current permissions (`[]` when revoked)
+   * with an optional ceiling. The ceiling can only narrow, never restore or widen.
+   */
+  resolveAccount(
+    accountId: string,
+    permissionCeiling?: readonly DaemonPermission[],
+  ): ResolvedAccountRecord | null {
+    const account = this.store.getAccount(accountId);
+    if (!account) {
+      return null;
+    }
+    const livePermissions = account.revokedAt === null ? account.permissions : [];
+    const permissions = permissionCeiling
+      ? livePermissions.filter((permission) => permissionCeiling.includes(permission))
+      : livePermissions;
+    return { ...account, permissions };
+  }
+
+  ensureServiceAccount(input: {
+    id: string;
+    label: string;
+    permissions: readonly DaemonPermission[];
+    metadata?: Record<string, JsonValue>;
+  }): ResolvedAccountRecord {
+    return this.store.ensureServiceAccount({
+      id: input.id,
+      label: input.label,
+      permissions: input.permissions,
+      metadata: input.metadata ?? {},
+    });
   }
 
   getAccountPermissions(accountId: string): DaemonPermission[] | null {
@@ -509,6 +563,15 @@ export class AccessService {
         message: redemption.message,
       };
     }
+    if (redemption.createdAccount) {
+      this.emit({ kind: "account_created", accountId: redemption.account.id });
+    }
+    this.emit({
+      kind: "invitation_changed",
+      action: "redeemed",
+      invitationId: redemption.invitationId,
+      targetAccountId: redemption.account.id,
+    });
     this.emit({ kind: "accounts_changed" });
     return {
       kind: "admitted",
@@ -679,6 +742,7 @@ export class AccessService {
       kind: "policy_changed",
       ...change,
       ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
+      actor: callerIdentityOf(caller),
     });
     return change;
   }
@@ -756,7 +820,7 @@ export class AccessService {
     const account = this.managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
-    this.emitAccountUpdated(targetAccountId, result);
+    this.emitAccountUpdated(targetAccountId, result, callerIdentityOf(caller));
     return { account, permissionsChanged: result.permissionsChanged };
   }
 
@@ -767,10 +831,12 @@ export class AccessService {
     this.requireManagePermission(caller);
     this.enforcePermissionCeiling(caller.permissions, input.permissions);
     const result = this.store.upsertExternalAccount(input);
+    const actor = callerIdentityOf(caller);
     if (result.created) {
+      this.emit({ kind: "account_created", accountId: result.account.id, actor });
       this.emit({ kind: "accounts_changed" });
     } else {
-      this.emitAccountUpdated(result.account.id, result);
+      this.emitAccountUpdated(result.account.id, result, actor);
     }
     return {
       account: result.account,
@@ -782,12 +848,14 @@ export class AccessService {
   private emitAccountUpdated(
     accountId: string,
     changes: { labelChanged: boolean; permissionsChanged: boolean },
+    actor?: AccessCallerIdentity,
   ): void {
     this.emit({
       kind: "account_updated",
       accountId,
       labelChanged: changes.labelChanged,
       permissionsChanged: changes.permissionsChanged,
+      ...(actor ? { actor } : {}),
     });
     this.emit({ kind: "accounts_changed" });
   }
@@ -852,6 +920,7 @@ export class AccessService {
         accountId: targetAccountId,
         labelChanged: false,
         permissionsChanged: false,
+        actor: callerIdentityOf(caller),
       });
       this.emit({ kind: "accounts_changed" });
       return { accountId: targetAccountId, avatarRevision };
@@ -884,7 +953,7 @@ export class AccessService {
       return { accountId, revoked };
     }
     // Live sockets are evicted from these events, so they go out before any file cleanup.
-    this.emit({ kind: "account_revoked", accountId });
+    this.emit({ kind: "account_revoked", accountId, actor: callerIdentityOf(caller) });
     this.emit({ kind: "accounts_changed" });
     await this.avatars
       .serialize(accountId, () => this.avatars.remove(accountId))
@@ -910,7 +979,12 @@ export class AccessService {
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {
-      this.emit({ kind: "credential_revoked", credentialId });
+      this.emit({
+        kind: "credential_revoked",
+        credentialId,
+        accountId: credentialAccountId,
+        actor: callerIdentityOf(caller),
+      });
       this.emit({ kind: "accounts_changed" });
     }
     return { credentialId, revoked };
@@ -973,6 +1047,13 @@ export class AccessService {
       targetPermissions: input.targetPermissions,
       expiresInMs,
     });
+    this.emit({
+      kind: "invitation_changed",
+      action: "created",
+      invitationId: created.invitation.id,
+      targetAccountId: created.invitation.targetAccountId,
+      actor: callerIdentityOf(caller),
+    });
     this.emit({ kind: "accounts_changed" });
     return created;
   }
@@ -987,10 +1068,17 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const revoked = this.store.revokeInvitation(invitationId, (accountId) => {
+    const { revoked, targetAccountId } = this.store.revokeInvitation(invitationId, (accountId) => {
       this.requireOwnerToTouchOwner(caller, accountId);
     });
     if (revoked) {
+      this.emit({
+        kind: "invitation_changed",
+        action: "revoked",
+        invitationId,
+        targetAccountId,
+        actor: callerIdentityOf(caller),
+      });
       this.emit({ kind: "accounts_changed" });
     }
     return { invitationId, revoked };
@@ -1108,4 +1196,13 @@ export class AccessService {
       throw error;
     }
   }
+}
+
+function callerIdentityOf(caller: AccessCallerContext): AccessCallerIdentity {
+  return {
+    accountId: caller.accountId,
+    provenDevice: caller.provenDevice,
+    transport: caller.transport,
+    sessionId: caller.sessionId,
+  };
 }

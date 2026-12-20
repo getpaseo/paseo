@@ -1,7 +1,9 @@
 import type { PluginSubscriptionContract } from "@getpaseo/plugin";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./access-audit.js";
 import type { PluginProcessMessage, PluginProcessRequest } from "./plugin-process-protocol.js";
 
 export type PluginSubscriptionHandler = (
@@ -14,6 +16,7 @@ type CleanupFn = () => unknown;
 interface ActiveSubscription {
   controller: AbortController;
   cleanup?: CleanupFn;
+  dispose?: () => Promise<void>;
 }
 
 interface SubscriptionChannel {
@@ -54,10 +57,32 @@ export class PluginSubscriptionHandlers {
     return [...this.registered.keys()].sort();
   }
 
-  start(message: SubscribeRequest, paseo: PaseoApi): void {
+  permissionsCatalog(
+    defaultPermissions: readonly DaemonPermission[],
+  ): Record<string, DaemonPermission[]> {
+    const entries: Record<string, DaemonPermission[]> = {};
+    for (const [name, { contract }] of this.registered) {
+      const declared = contract.permissions;
+      if (declared === undefined) {
+        entries[name] = [...defaultPermissions];
+      } else if (typeof declared === "string") {
+        entries[name] = [declared];
+      } else {
+        entries[name] = [...new Set(declared)];
+      }
+    }
+    return entries;
+  }
+
+  start(
+    message: SubscribeRequest,
+    paseo: PaseoApi,
+    options?: { dispose?: () => Promise<void> },
+  ): void {
     const { requestId, subscriptionId } = message;
     const registered = this.registered.get(message.method);
     if (!registered) {
+      void options?.dispose?.();
       this.channel.send({
         type: "error",
         requestId,
@@ -67,6 +92,7 @@ export class PluginSubscriptionHandlers {
     }
     const parsed = registered.contract.input.safeParse(message.input);
     if (!parsed.success) {
+      void options?.dispose?.();
       this.channel.send({
         type: "error",
         requestId,
@@ -90,14 +116,21 @@ export class PluginSubscriptionHandlers {
       if (signal.aborted) return;
       await this.channel.sendAndWait({ type: "subscription.event", subscriptionId, event });
     };
-    const active: ActiveSubscription = { controller };
+    const active: ActiveSubscription = { controller, dispose: options?.dispose };
     this.active.set(subscriptionId, active);
     let result: unknown;
     try {
-      result = registered.handler(parsed.data, { paseo, push, signal });
+      result = registered.handler(parsed.data, {
+        paseo,
+        account: message.account ?? SYSTEM_PLUGIN_ACCOUNT,
+        origin: message.origin ?? EMPTY_PLUGIN_ORIGIN,
+        push,
+        signal,
+      });
     } catch (error) {
       this.active.delete(subscriptionId);
       controller.abort();
+      void options?.dispose?.();
       this.channel.send({ type: "error", requestId, error: describeError(error) });
       return;
     }
@@ -132,9 +165,15 @@ export class PluginSubscriptionHandlers {
     if (!active) return;
     this.active.delete(subscriptionId);
     const cleanup = active.cleanup;
+    const dispose = active.dispose;
     active.cleanup = undefined;
+    active.dispose = undefined;
     active.controller.abort();
-    if (cleanup) this.invokeCleanup(cleanup);
+    if (cleanup) {
+      this.invokeCleanup(cleanup, dispose);
+    } else if (dispose) {
+      this.trackCleanup(dispose());
+    }
   }
 
   async releaseAll(): Promise<void> {
@@ -158,7 +197,7 @@ export class PluginSubscriptionHandlers {
     active.cleanup = cleanup;
   }
 
-  private invokeCleanup(cleanup: CleanupFn): void {
+  private invokeCleanup(cleanup: CleanupFn, dispose?: () => Promise<void>): void {
     try {
       const result = cleanup();
       if (isPromiseLike(result)) {
@@ -170,13 +209,27 @@ export class PluginSubscriptionHandlers {
             },
           )
           .finally(() => {
+            if (dispose) this.trackCleanup(dispose());
             this.pendingCleanups.delete(pending);
           });
         this.pendingCleanups.add(pending);
+        return;
       }
     } catch (error) {
       console.error("Plugin subscription cleanup failed", error);
     }
+    if (dispose) this.trackCleanup(dispose());
+  }
+
+  private trackCleanup(promise: Promise<void>): void {
+    const pending = promise
+      .catch((error: unknown) => {
+        console.error("Plugin subscription cleanup failed", error);
+      })
+      .finally(() => {
+        this.pendingCleanups.delete(pending);
+      });
+    this.pendingCleanups.add(pending);
   }
 
   private close(subscriptionId: string, error?: string): void {

@@ -17,7 +17,9 @@ import type {
   PluginRpcContract,
   PluginSubscriptionContract,
 } from "@getpaseo/plugin";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
+  PluginAccount,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -30,6 +32,7 @@ import type {
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./access-audit.js";
 import { randomUUID } from "node:crypto";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
@@ -69,6 +72,15 @@ import { readPluginProviderIcon } from "./provider-icon.js";
 import { initializeEnvironmentProxy } from "../network/index.js";
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
+
+function normalizeContractPermissions(
+  permissions: PluginRpcContract["permissions"],
+): DaemonPermission[] {
+  if (permissions === undefined) return [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
+  return typeof permissions === "string" ? [permissions] : [...new Set(permissions)];
 }
 
 function isHttpUrl(value: string): boolean {
@@ -217,6 +229,10 @@ export function createPluginWorker(options: {
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
+  let initializedPluginId = "";
+  let initializedAppVersion = "";
+  const scopedApis = new Set<{ dispose(): Promise<void> }>();
+  const pendingSubscriptionScopes = new Set<string>();
   let stopping = false;
   function send(message: PluginProcessMessage): void {
     channel.send(message);
@@ -673,7 +689,62 @@ export function createPluginWorker(options: {
     },
   });
 
+  async function openScopedPaseo(callScopeId: string): Promise<{
+    paseo: PaseoApi;
+    dispose(): Promise<void>;
+  }> {
+    const client = new DaemonClient({
+      url: `ipc://plugin/${encodeURIComponent(initializedPluginId)}/scope/${encodeURIComponent(callScopeId)}`,
+      clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
+      clientType: "cli",
+      appVersion: initializedAppVersion,
+      reconnect: { enabled: false },
+      transportFactory: createPluginDaemonTransportFactory(
+        {
+          send,
+          onMessage(handler) {
+            return channel.onMessage(handler);
+          },
+        },
+        callScopeId,
+      ),
+      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
+      livenessHeartbeat: false,
+    });
+    const api = createPaseoApi(client);
+    let disposed = false;
+    const scope = {
+      paseo: api,
+      async dispose(): Promise<void> {
+        if (disposed) return;
+        disposed = true;
+        scopedApis.delete(scope);
+        await api.dispose().catch(() => undefined);
+        await client.close().catch(() => undefined);
+        await sendAndWait({ type: "paseo_close", callScopeId });
+      },
+    };
+    scopedApis.add(scope);
+    try {
+      await client.connect();
+    } catch (error) {
+      await scope.dispose();
+      throw error;
+    }
+    return scope;
+  }
+
+  function rpcPermissionsCatalog(): Record<string, DaemonPermission[]> {
+    const entries: Record<string, DaemonPermission[]> = {};
+    for (const [name, { contract }] of handlers) {
+      entries[name] = normalizeContractPermissions(contract.permissions);
+    }
+    return entries;
+  }
+
   async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {
+    initializedPluginId = message.pluginId;
+    initializedAppVersion = message.appVersion;
     daemonClient = new DaemonClient({
       url: `ipc://plugin/${encodeURIComponent(message.pluginId)}`,
       clientId: createPluginClientId(message.pluginId),
@@ -696,6 +767,7 @@ export function createPluginWorker(options: {
         )
       : null;
     const contributedCleanup = contribute({
+      paseo,
       handle,
       registerProvider,
       registerUsageSource,
@@ -733,6 +805,8 @@ export function createPluginWorker(options: {
       type: "ready",
       methods: [...handlers.keys()].sort(),
       subscriptions: subscriptions.catalog(),
+      methodPermissions: rpcPermissionsCatalog(),
+      subscriptionPermissions: subscriptions.permissionsCatalog(DEFAULT_PLUGIN_RPC_PERMISSIONS),
       hooks: hooks.catalog(),
       worktreeManager: worktreeManagerCapabilities(),
       tunnelProviders: tunnelProviderCatalog(),
@@ -793,6 +867,8 @@ export function createPluginWorker(options: {
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
     await authenticationClosed;
     await releaseSubscriptions;
+    pendingSubscriptionScopes.clear();
+    await Promise.all([...scopedApis].map((scope) => scope.dispose()));
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -908,9 +984,36 @@ export function createPluginWorker(options: {
   function handleSubscriptionMessage(
     message: Extract<PluginProcessRequest, { type: "subscribe" | "unsubscribe" }>,
   ): void {
-    if (message.type === "unsubscribe") subscriptions.release(message.subscriptionId);
-    else if (paseo) subscriptions.start(message, paseo);
-    else send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
+    if (message.type === "unsubscribe") {
+      pendingSubscriptionScopes.delete(message.subscriptionId);
+      subscriptions.release(message.subscriptionId);
+      return;
+    }
+    if (!paseo) {
+      send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
+      return;
+    }
+    if (!message.callScopeId) {
+      subscriptions.start(message, paseo);
+      return;
+    }
+    const callScopeId = message.callScopeId;
+    pendingSubscriptionScopes.add(message.subscriptionId);
+    void openScopedPaseo(callScopeId).then(
+      (scoped) => {
+        if (stopping || !pendingSubscriptionScopes.delete(message.subscriptionId)) {
+          void scoped.dispose();
+          return undefined;
+        }
+        subscriptions.start(message, scoped.paseo, { dispose: () => scoped.dispose() });
+        return undefined;
+      },
+      (error) => {
+        pendingSubscriptionScopes.delete(message.subscriptionId);
+        send({ type: "error", requestId: message.requestId, error: describeError(error) });
+        return undefined;
+      },
+    );
   }
 
   /** Handles a provider's status, catalogue key and installation requests; false for others. */
@@ -1126,11 +1229,21 @@ export function createPluginWorker(options: {
       });
       return;
     }
+    const account: PluginAccount = message.account ?? SYSTEM_PLUGIN_ACCOUNT;
+    const origin = message.origin ?? EMPTY_PLUGIN_ORIGIN;
     void registered.contract.input
       .parseAsync(message.input)
-      .then((input) => {
+      .then(async (input) => {
         if (!paseo) throw new Error("Plugin Paseo API is unavailable");
-        return registered.handler(input, { paseo });
+        if (!message.callScopeId) {
+          return await registered.handler(input, { paseo, account, origin });
+        }
+        const scoped = await openScopedPaseo(message.callScopeId);
+        try {
+          return await registered.handler(input, { paseo: scoped.paseo, account, origin });
+        } finally {
+          await scoped.dispose();
+        }
       })
       .then((output: unknown) => {
         assertPluginWireValue(output, "output");
@@ -1160,14 +1273,23 @@ export function createPluginWorker(options: {
         });
         return;
       }
-      void hooks.invoke(message.requestId, message.name, message.input, paseo).then(
-        (output) => {
-          return send({ type: "result", requestId: message.requestId, output });
-        },
-        (error) => {
-          return send({ type: "error", requestId: message.requestId, error: describeError(error) });
-        },
-      );
+      void hooks
+        .invoke(message.requestId, message.name, message.input, paseo, {
+          account: message.account,
+          origin: message.origin,
+        })
+        .then(
+          (output) => {
+            return send({ type: "result", requestId: message.requestId, output });
+          },
+          (error) => {
+            return send({
+              type: "error",
+              requestId: message.requestId,
+              error: describeError(error),
+            });
+          },
+        );
       return;
     }
   }
@@ -1221,7 +1343,12 @@ export function createPluginWorker(options: {
     }
     const controller = new AbortController();
     worktreeRequests.set(message.requestId, controller);
-    const context = { paseo, signal: controller.signal };
+    const context = {
+      paseo,
+      signal: controller.signal,
+      account: SYSTEM_PLUGIN_ACCOUNT,
+      origin: EMPTY_PLUGIN_ORIGIN,
+    };
     void (async () => {
       if (message.type === "worktree.create") {
         return (

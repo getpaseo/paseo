@@ -152,6 +152,19 @@ import type {
 import type { GitCommandRuntimeMetricsSnapshot } from "../utils/git-command-runtime-metrics.js";
 import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
 import { sharedSuspendGapDetector, SuspendGapDetector } from "../utils/suspend-gap-detector.js";
+import type {
+  PluginAccessAuthMethod,
+  PluginAccount,
+  PluginCallOrigin,
+} from "@getpaseo/plugin/server";
+import {
+  EMPTY_PLUGIN_ORIGIN,
+  mapAccessChangeToAuditHook,
+  resolvePluginActorAccount,
+  SYSTEM_PLUGIN_ACCOUNT,
+  toPluginAccount,
+} from "./plugins/access-audit.js";
+import type { PluginRpcCaller, PluginScopedSessionIdentity } from "./plugins/runtime.js";
 import type { PluginNotificationDelivery } from "./plugins/notifications.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -647,14 +660,18 @@ interface ReconnectableSessionConnection extends SessionConnectionBase {
 interface PluginSessionConnection extends SessionConnectionBase {
   lifecycle: "ephemeral-plugin";
   pluginId: string;
+  parentSessionId?: string;
+  transportOverride?: AccessTransport;
 }
 
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
 
 interface SocketSessionOptions {
   principalId: string;
+  pluginId?: string;
   accountId?: string;
   getAccessCallerContext?: SessionOptions["getAccessCallerContext"];
+  getPluginRpcCaller?: SessionOptions["getPluginRpcCaller"];
   onAccessSessionEvict?: SessionOptions["onAccessSessionEvict"];
   onAccessPolicyApplied?: SessionOptions["onAccessPolicyApplied"];
   sourceId?: string;
@@ -850,6 +867,15 @@ export class VoiceAssistantWebSocketServer {
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
   private readonly externalSessionsByKey: Map<string, ReconnectableSessionConnection> = new Map();
   private readonly pluginSocketIds = new WeakMap<WebSocketLike, string>();
+  private readonly scopedPluginSockets = new WeakMap<
+    WebSocketLike,
+    {
+      pluginId: string;
+      parentSessionId?: string;
+      transport?: AccessTransport;
+      permissionCeiling?: readonly DaemonPermission[];
+    }
+  >();
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
   private readonly serverId: string;
   private readonly daemonVersion: string;
@@ -1597,6 +1623,13 @@ export class VoiceAssistantWebSocketServer {
     if (this.connectionLifecycle === "stopping") {
       throw new Error(`Cannot attach plugin session while shutting down: ${pluginId}`);
     }
+    const accountId = createPluginClientId(pluginId);
+    this.accessService?.ensureServiceAccount({
+      id: accountId,
+      label: pluginId,
+      permissions: OWNER_PERMISSIONS,
+      metadata: { pluginId },
+    });
     let resolve: () => void = () => undefined;
     const closed = new Promise<void>((finish) => {
       resolve = finish;
@@ -1605,11 +1638,53 @@ export class VoiceAssistantWebSocketServer {
     this.pluginSocketCleanup.set(ws, resolve);
     try {
       await this.attachSocket(ws, undefined, undefined, true, {
-        ...OWNER_SESSION_ADMISSION,
+        principalId: accountId,
+        accountId,
+        accountLabel: pluginId,
+        credentialId: null,
+        permissions: OWNER_PERMISSIONS,
         authMethod: "plugin",
       });
     } catch (error) {
       this.pluginSocketIds.delete(ws);
+      this.finishPluginSocketCleanup(ws);
+      throw error;
+    }
+    return { closed };
+  }
+
+  public async attachPluginScopedSocket(
+    pluginId: string,
+    caller: PluginScopedSessionIdentity,
+    ws: WebSocketLike,
+  ): Promise<{ closed: Promise<void> }> {
+    if (this.connectionLifecycle === "stopping") {
+      throw new Error(`Cannot attach scoped plugin session while shutting down: ${pluginId}`);
+    }
+    const livePermissions = this.resolveScopedPermissions(caller);
+    let resolve: () => void = () => undefined;
+    const closed = new Promise<void>((finish) => {
+      resolve = finish;
+    });
+    this.scopedPluginSockets.set(ws, {
+      pluginId,
+      parentSessionId: caller.parentSessionId,
+      transport: caller.transport,
+      permissionCeiling: caller.permissionCeiling,
+    });
+    this.pluginSocketCleanup.set(ws, resolve);
+    try {
+      await this.attachSocket(ws, undefined, undefined, true, {
+        principalId: caller.principalId,
+        accountId: caller.accountId,
+        accountLabel: caller.accountLabel,
+        credentialId: caller.credentialId,
+        provenDevice: caller.provenDevice,
+        authMethod: caller.authMethod,
+        permissions: livePermissions,
+      });
+    } catch (error) {
+      this.scopedPluginSockets.delete(ws);
       this.finishPluginSocketCleanup(ws);
       throw error;
     }
@@ -1634,7 +1709,7 @@ export class VoiceAssistantWebSocketServer {
         pending.admission = { ...pending.admission, permissions };
       }
     }
-    for (const connection of new Set(this.externalSessionsByKey.values())) {
+    for (const connection of this.snapshotSessionConnections()) {
       if (connection.principalId === principalId) {
         connection.session.setPermissions(
           connection.permissionCeiling
@@ -2096,7 +2171,14 @@ export class VoiceAssistantWebSocketServer {
     appVersion: string | null;
     clientCapabilities: Record<string, unknown> | null;
     connectionLogger: pino.Logger;
-    lifecycle: { kind: "reconnectable" } | { kind: "ephemeral-plugin"; pluginId: string };
+    lifecycle:
+      | { kind: "reconnectable" }
+      | {
+          kind: "ephemeral-plugin";
+          pluginId: string;
+          parentSessionId?: string;
+          transportOverride?: AccessTransport;
+        };
     admission: SessionAdmission;
     identity: WebSocketConnectionIdentity;
   }): SessionConnection {
@@ -2117,13 +2199,14 @@ export class VoiceAssistantWebSocketServer {
 
     const session = this.createSocketSession({
       principalId: admission.principalId,
+      pluginId: lifecycle.kind === "ephemeral-plugin" ? lifecycle.pluginId : undefined,
       accountId: admission.accountId,
       clientId,
       appVersion,
       clientCapabilities,
       permissions: admission.permissions,
       sourceId:
-        lifecycle.kind === "ephemeral-plugin"
+        lifecycle.kind === "ephemeral-plugin" && lifecycle.parentSessionId === undefined
           ? `plugin:${lifecycle.pluginId}`
           : admission.principalId,
       connectionLogger,
@@ -2147,6 +2230,12 @@ export class VoiceAssistantWebSocketServer {
         return this.handleSessionSetDaemonPassword(connection, input);
       },
       getAccessCallerContext: () => (connection ? this.accessCallerOf(connection) : {}),
+      getPluginRpcCaller: () => {
+        if (!connection) {
+          throw new Error("Session connection is not initialized");
+        }
+        return this.pluginRpcCallerOf(connection);
+      },
       onAccessSessionEvict: (caller, target) => this.evictAccessSessions(caller, target),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
@@ -2233,7 +2322,17 @@ export class VoiceAssistantWebSocketServer {
     };
     connection =
       lifecycle.kind === "ephemeral-plugin"
-        ? { ...base, lifecycle: "ephemeral-plugin", pluginId: lifecycle.pluginId }
+        ? {
+            ...base,
+            lifecycle: "ephemeral-plugin",
+            pluginId: lifecycle.pluginId,
+            ...(lifecycle.parentSessionId !== undefined
+              ? { parentSessionId: lifecycle.parentSessionId }
+              : {}),
+            ...(lifecycle.transportOverride !== undefined
+              ? { transportOverride: lifecycle.transportOverride }
+              : {}),
+          }
         : { ...base, lifecycle: "reconnectable", externalDisconnectCleanupTimeout: null };
     session.updateClientCapabilities(clientCapabilities, ws, appVersion);
     return connection;
@@ -2243,6 +2342,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       accessService: this.accessService,
       getAccessCallerContext: options.getAccessCallerContext,
+      getPluginRpcCaller: options.getPluginRpcCaller,
       onAccessSessionEvict: options.onAccessSessionEvict,
       onAccessPolicyApplied: options.onAccessPolicyApplied,
       connectedHosts: this.connectedHosts,
@@ -2263,6 +2363,7 @@ export class VoiceAssistantWebSocketServer {
       sourceId: options.sourceId,
       browserToolsBroker: this.browserToolsBroker,
       clientId: options.clientId,
+      pluginId: options.pluginId,
       principalId: options.principalId,
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
@@ -2539,6 +2640,10 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const pluginId = this.pluginSocketIds.get(ws);
+    const scopedPlugin = this.scopedPluginSockets.get(ws);
+    if (scopedPlugin) {
+      return true;
+    }
     const expectedPluginClientId = pluginId ? createPluginClientId(pluginId) : null;
     if (
       (expectedPluginClientId !== null && clientId !== expectedPluginClientId) ||
@@ -2560,9 +2665,14 @@ export class VoiceAssistantWebSocketServer {
     const { ws, message, pending } = params;
     const clientId = message.clientId.trim();
     const pluginId = this.pluginSocketIds.get(ws);
+    const scopedPlugin = this.scopedPluginSockets.get(ws);
+    const ephemeralPluginId = pluginId ?? scopedPlugin?.pluginId;
 
     this.clearPendingConnection(ws);
-    const admitted = applySessionPermissionCeiling(pending.admission, message.sessionPermissions);
+    const admitted = applySessionPermissionCeiling(
+      pending.admission,
+      scopedPlugin ? undefined : message.sessionPermissions,
+    );
     pending.admission = admitted;
     pending.identity.clientId = clientId;
     if (message.appVersion) {
@@ -2575,7 +2685,7 @@ export class VoiceAssistantWebSocketServer {
       admitted.credentialId,
       admitted.provenDevice,
     );
-    const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
+    const existing = ephemeralPluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
       return;
@@ -2592,13 +2702,20 @@ export class VoiceAssistantWebSocketServer {
       appVersion: message.appVersion ?? null,
       clientCapabilities: message.capabilities ?? null,
       connectionLogger,
-      lifecycle: pluginId ? { kind: "ephemeral-plugin", pluginId } : { kind: "reconnectable" },
+      lifecycle: resolveHelloLifecycle(ephemeralPluginId, scopedPlugin),
       admission: admitted,
       identity: pending.identity,
     });
-    connection.permissionCeiling = message.sessionPermissions;
+    connection.permissionCeiling = scopedPlugin
+      ? scopedPlugin.permissionCeiling
+      : message.sessionPermissions;
     connection.session.setRouted(message.routed === true);
-    this.assignHostSource(connection, message, admitted.principalId, pluginId);
+    this.assignHostSource(
+      connection,
+      message,
+      admitted.principalId,
+      scopedPlugin ? undefined : pluginId,
+    );
     this.sessions.set(ws, connection);
     if (connection.lifecycle === "reconnectable") {
       this.externalSessionsByKey.set(sessionKey, connection);
@@ -2606,6 +2723,20 @@ export class VoiceAssistantWebSocketServer {
     pending.identity.sessionId = connection.session.getSessionId();
     this.sendHelloResponse(ws, connection, message);
     this.connectedClientsNotifier.notify();
+    if (!scopedPlugin) {
+      this.emitAdmitAuditHook({
+        outcome: "admitted",
+        authMethod: admitted.authMethod ?? "unprotected",
+        sessionId: connection.session.getSessionId(),
+        credentialId: admitted.credentialId ?? null,
+        resumed: false,
+        accountId: admitted.accountId,
+        origin: {
+          sessionId: connection.session.getSessionId(),
+          transport: this.accessTransportOf(connection),
+        },
+      });
+    }
     connection.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -2910,6 +3041,12 @@ export class VoiceAssistantWebSocketServer {
       }
     }
     const effectiveReason = resolveEffectiveHelloRejectionReason(hello, rejection);
+    this.emitAdmitAuditHook({
+      outcome: "rejected",
+      authMethod: inferRejectedAuthMethod(hello),
+      reason: effectiveReason,
+      origin: this.socketOriginOf(ws),
+    });
     const closeReason = closeReasonForHelloRejection(effectiveReason);
     try {
       ws.close(
@@ -3008,6 +3145,18 @@ export class VoiceAssistantWebSocketServer {
     pending.identity.sessionId = existing.session.getSessionId();
     this.sendHelloResponse(ws, existing, message);
     this.connectedClientsNotifier.notify();
+    this.emitAdmitAuditHook({
+      outcome: "admitted",
+      authMethod: existing.authMethod,
+      sessionId: existing.session.getSessionId(),
+      credentialId: existing.credentialId ?? null,
+      resumed: true,
+      accountId: existing.accountId,
+      origin: {
+        sessionId: existing.session.getSessionId(),
+        transport: this.accessTransportOf(existing),
+      },
+    });
     pending.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -3494,6 +3643,13 @@ export class VoiceAssistantWebSocketServer {
     }
     const accessService = this.accessService;
     return accessService.subscribe((event) => {
+      const audit = mapAccessChangeToAuditHook(event);
+      if (audit && this.pluginRuntime) {
+        this.pluginRuntime.emit(audit.name, audit.payload, {
+          account: resolvePluginActorAccount(accessService, audit.accountId),
+          origin: audit.origin,
+        });
+      }
       if (event.kind === "account_revoked") {
         this.evictInBackground(
           this.evictAccountSessions(event.accountId, {
@@ -3597,7 +3753,89 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  private pluginRpcCallerOf(connection: SessionConnection): PluginRpcCaller {
+    const resolved =
+      connection.accountId && this.accessService
+        ? this.accessService.resolveAccount(connection.accountId, connection.permissionCeiling)
+        : null;
+    const account: PluginAccount = resolved
+      ? toPluginAccount(resolved)
+      : {
+          ...SYSTEM_PLUGIN_ACCOUNT,
+          id: connection.accountId ?? connection.principalId,
+          label: connection.accountLabel ?? connection.principalId,
+          permissions: connection.session.getPermissions(),
+        };
+    const transport = this.accessTransportOf(connection);
+    const origin: PluginCallOrigin = {
+      sessionId: connection.session.getSessionId(),
+      transport,
+    };
+    return {
+      account,
+      origin,
+      hasPermission: (permission) => connection.session.allowsPermission(permission),
+      scopedSession: {
+        principalId: connection.principalId,
+        accountId: connection.accountId,
+        accountLabel: connection.accountLabel,
+        credentialId: connection.credentialId,
+        provenDevice: connection.provenDevice,
+        authMethod: connection.authMethod,
+        permissions: connection.session.getPermissions(),
+        permissionCeiling: connection.permissionCeiling,
+        parentSessionId: connection.session.getSessionId(),
+        transport,
+      },
+    };
+  }
+
+  private socketOriginOf(ws: WebSocketLike): PluginCallOrigin {
+    const identity = this.socketIdentities.get(ws);
+    if (!identity) return EMPTY_PLUGIN_ORIGIN;
+    if (identity.transport === "relay") return { transport: "relay" };
+    if (identity.transport === "hub") return { transport: "hub" };
+    return { transport: "direct" };
+  }
+
+  private emitAdmitAuditHook(
+    input:
+      | {
+          outcome: "admitted";
+          authMethod: PluginAccessAuthMethod;
+          sessionId: string;
+          credentialId: string | null;
+          resumed: boolean;
+          accountId?: string;
+          origin: PluginCallOrigin;
+        }
+      | {
+          outcome: "rejected";
+          authMethod: PluginAccessAuthMethod;
+          reason: string;
+          origin: PluginCallOrigin;
+        },
+  ): void {
+    if (!this.pluginRuntime) return;
+    if (input.outcome === "admitted") {
+      const { accountId, origin, ...payload } = input;
+      this.pluginRuntime.emit("access.admit.after", payload, {
+        account: resolvePluginActorAccount(this.accessService, accountId),
+        origin,
+      });
+      return;
+    }
+    const { origin, ...payload } = input;
+    this.pluginRuntime.emit("access.admit.after", payload, {
+      account: SYSTEM_PLUGIN_ACCOUNT,
+      origin,
+    });
+  }
+
   private accessTransportOf(connection: SessionConnection): AccessTransport {
+    if (connection.lifecycle === "ephemeral-plugin" && connection.transportOverride) {
+      return connection.transportOverride;
+    }
     if (connection.authMethod === "local_credential") {
       return "local_ipc";
     }
@@ -3680,17 +3918,20 @@ export class VoiceAssistantWebSocketServer {
       });
     }
     const matched = this.snapshotSessionConnections().filter(
-      (connection) => connection.session.getSessionId() === target.sessionId,
+      (connection) =>
+        connection.session.getSessionId() === target.sessionId ||
+        isScopedPluginConnectionOf(connection, target.sessionId),
     );
     this.accessService?.authorizeSessionEvict(
       caller,
       matched.map((connection) => connection.accountId ?? connection.principalId),
     );
-    return this.evictConnections(matched, {
+    await this.evictConnections(matched, {
       closeReason: "Session evicted",
       logReason: "Session evicted by access manager",
       broadcastServerInfo: true,
     });
+    return matched.filter((connection) => !isScopedPluginConnection(connection)).length;
   }
 
   private async evictSessionsMatching(options: {
@@ -3746,7 +3987,7 @@ export class VoiceAssistantWebSocketServer {
     if (failedCleanup) {
       throw failedCleanup.reason;
     }
-    return evictedConnections.length;
+    return evictedConnections.filter((connection) => !isScopedPluginConnection(connection)).length;
   }
 
   private shouldPreserveSessionOnPasswordChange(
@@ -3757,7 +3998,7 @@ export class VoiceAssistantWebSocketServer {
       connection.session.getSessionId() === exceptSessionId ||
       connection.authMethod === "local_credential" ||
       connection.authMethod === "hub" ||
-      connection.lifecycle === "ephemeral-plugin"
+      connection.authMethod === "plugin"
     );
   }
 
@@ -3893,6 +4134,7 @@ export class VoiceAssistantWebSocketServer {
     if (connection.sockets.size === 0) {
       if (connection.lifecycle === "ephemeral-plugin") {
         this.pluginSocketIds.delete(ws);
+        this.scopedPluginSockets.delete(ws);
         await this.cleanupConnection(connection, "Plugin session disconnected");
         this.finishPluginSocketCleanup(ws);
         return;
@@ -3980,6 +4222,22 @@ export class VoiceAssistantWebSocketServer {
       logMessage,
     );
     await connection.session.cleanup();
+    if (this.pluginRuntime && !isScopedPluginConnection(connection)) {
+      this.pluginRuntime.emit(
+        "access.session.close.after",
+        {
+          sessionId: connection.session.getSessionId(),
+          reason: logMessage,
+        },
+        {
+          account: resolvePluginActorAccount(this.accessService, connection.accountId),
+          origin: {
+            sessionId: connection.session.getSessionId(),
+            transport: this.accessTransportOf(connection),
+          },
+        },
+      );
+    }
     this.connectedClientsNotifier.notify();
   }
 
@@ -4255,13 +4513,32 @@ export class VoiceAssistantWebSocketServer {
     closeSocket();
   }
 
+  private resolveScopedPermissions(caller: PluginScopedSessionIdentity): DaemonPermission[] {
+    if (caller.accountId && this.accessService) {
+      return (
+        this.accessService.resolveAccount(caller.accountId, caller.permissionCeiling)
+          ?.permissions ?? []
+      );
+    }
+    if (caller.permissionCeiling) {
+      return caller.permissions.filter((permission) =>
+        caller.permissionCeiling!.includes(permission),
+      );
+    }
+    return [...caller.permissions];
+  }
+
+  private isAnyPluginSocket(ws: WebSocketLike): boolean {
+    return this.pluginSocketIds.has(ws) || this.scopedPluginSockets.has(ws);
+  }
+
   private handleRawMessage(
     ws: WebSocketLike,
     data: Buffer | ArrayBuffer | Buffer[] | string,
   ): void {
     if (
       this.connectionLifecycle === "stopping" ||
-      (this.connectionLifecycle === "starting" && !this.pluginSocketIds.has(ws))
+      (this.connectionLifecycle === "starting" && !this.isAnyPluginSocket(ws))
     ) {
       return;
     }
@@ -4306,7 +4583,7 @@ export class VoiceAssistantWebSocketServer {
       if (message.type === "ping" && activeConnection) {
         // A plugin socket is IPC to a child this daemon already supervises, not
         // an abandonable application socket.
-        if (!this.pluginSocketIds.has(ws)) {
+        if (!this.isAnyPluginSocket(ws)) {
           this.applicationSocketLease.claim(ws);
         }
         this.sendToClient(ws, { type: "pong" });
@@ -4868,7 +5145,7 @@ export class VoiceAssistantWebSocketServer {
     }> = [];
 
     for (const [ws, connection] of this.sessions) {
-      if (this.pluginSocketIds.has(ws)) {
+      if (this.isAnyPluginSocket(ws)) {
         continue;
       }
       if (!connection.session.wantsSourceEvent(ws, "plugin.notification")) {
@@ -4992,6 +5269,50 @@ function logSkippedInboundElements(
     },
     "Skipped inbound message elements this daemon does not recognize",
   );
+}
+
+function resolveHelloLifecycle(
+  ephemeralPluginId: string | undefined,
+  scopedPlugin: { parentSessionId?: string; transport?: AccessTransport } | undefined,
+):
+  | { kind: "reconnectable" }
+  | {
+      kind: "ephemeral-plugin";
+      pluginId: string;
+      parentSessionId?: string;
+      transportOverride?: AccessTransport;
+    } {
+  if (!ephemeralPluginId) {
+    return { kind: "reconnectable" };
+  }
+  return {
+    kind: "ephemeral-plugin",
+    pluginId: ephemeralPluginId,
+    ...(scopedPlugin?.parentSessionId !== undefined
+      ? { parentSessionId: scopedPlugin.parentSessionId }
+      : {}),
+    ...(scopedPlugin?.transport !== undefined ? { transportOverride: scopedPlugin.transport } : {}),
+  };
+}
+
+function isScopedPluginConnection(connection: SessionConnection): boolean {
+  return connection.lifecycle === "ephemeral-plugin" && connection.parentSessionId !== undefined;
+}
+
+function isScopedPluginConnectionOf(
+  connection: SessionConnection,
+  parentSessionId: string,
+): boolean {
+  return (
+    connection.lifecycle === "ephemeral-plugin" && connection.parentSessionId === parentSessionId
+  );
+}
+
+function inferRejectedAuthMethod(hello: WSHelloMessage): PluginAccessAuthMethod {
+  if (hello.invite !== undefined) return "invite";
+  if (hello.device !== undefined) return "device_key";
+  if (hello.auth?.kind === "password") return "password";
+  return "unprotected";
 }
 
 function isHandshakeMessage(message: WSInboundMessage): boolean {

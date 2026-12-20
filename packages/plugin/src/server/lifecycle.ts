@@ -5,12 +5,16 @@ import type {
   AgentSessionConfig,
   JsonValue,
 } from "@getpaseo/protocol/agent-types";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { PaseoApi } from "@getpaseo/client";
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
+import type { PluginAccessAuthMethod, PluginAccount, PluginCallOrigin } from "./access.js";
 
 export interface PluginHookContext {
-  paseo: PaseoApi;
-  signal: AbortSignal;
+  readonly paseo: PaseoApi;
+  readonly signal: AbortSignal;
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
 }
 
 export interface PluginHookWorkspace {
@@ -215,6 +219,56 @@ export interface PluginHookEvents {
   "agent.close.after": { agent: PluginHookAgent };
   "workspace.create.after": { workspace: PluginHookWorkspace };
   "workspace.archive.after": { workspace: PluginHookWorkspace };
+  "access.admit.after":
+    | {
+        outcome: "admitted";
+        authMethod: PluginAccessAuthMethod;
+        sessionId: string;
+        credentialId: string | null;
+        resumed: boolean;
+      }
+    | {
+        outcome: "rejected";
+        authMethod: PluginAccessAuthMethod;
+        reason: string;
+      };
+  "access.session.close.after": {
+    sessionId: string;
+    reason: string;
+  };
+  "access.account.change.after":
+    | {
+        action: "created" | "updated";
+        accountId: string;
+        labelChanged: boolean;
+        permissionsChanged: boolean;
+      }
+    | {
+        action: "revoked";
+        accountId: string;
+      }
+    | {
+        action: "credential_revoked";
+        credentialId: string;
+        accountId: string | null;
+      };
+  "access.invitation.change.after": {
+    action: "created" | "redeemed" | "revoked";
+    invitationId: string | null;
+    targetAccountId: string | null;
+  };
+  "access.policy.change.after": {
+    previousMode: "open" | "protected";
+    mode: "open" | "protected";
+    previousRelayRequiresAuth: boolean;
+    relayRequiresAuth: boolean;
+    enrolledCredentialId: string | null;
+  };
+  "access.denied.after": {
+    operation: string;
+    requiredPermissions: readonly DaemonPermission[];
+    reason: string;
+  };
 }
 
 export interface PluginHookRequests {
@@ -320,6 +374,12 @@ export const pluginHookRegistry = {
   "agent.permission.after": { waits: false },
   "terminal.create.before": { waits: true },
   "command.run.before": { waits: true },
+  "access.admit.after": { waits: false },
+  "access.session.close.after": { waits: false },
+  "access.account.change.after": { waits: false },
+  "access.invitation.change.after": { waits: false },
+  "access.policy.change.after": { waits: false },
+  "access.denied.after": { waits: false },
 } as const satisfies Record<keyof PluginHooks, { waits: boolean }>;
 
 // COMPAT(pluginHookNames): added in v0.14, remove after 2027-04-30
