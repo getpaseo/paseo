@@ -885,8 +885,11 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
     await test.step("a phone-sized layout keeps the copy control clickable", async () => {
       await page.mouse.move(0, 0);
       await page.setViewportSize({ width: 390, height: 844 });
+      await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
       await quoteCopyControl(quote).click();
       await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+      await expect.poll(async () => (await readRichClipboard(page)).plainText).toBe(QUOTE_BODY);
     });
   } finally {
     await agent.cleanup();

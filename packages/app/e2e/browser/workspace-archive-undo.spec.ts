@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { decodeWsTextFrame } from "../support/helpers/ws-frames";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   archiveLocalWorkspaceFromDaemon,
   archiveWorkspaceFromDaemon,
@@ -54,47 +54,6 @@ async function clearIndexedDbDatabases(page: Page): Promise<void> {
       });
     }
   });
-}
-
-async function holdNextUnarchiveAgentRequest(page: Page): Promise<{
-  waitForHeld(): Promise<void>;
-  release(): void;
-}> {
-  let releaseHeld: (() => void) | null = null;
-  await page.routeWebSocket(/\/ws/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => {
-      const text = decodeWsTextFrame(message);
-      if (text !== null && isUnarchiveAgentRequestMessage(text) && releaseHeld === null) {
-        releaseHeld = () => {
-          server.send(message);
-        };
-        return;
-      }
-      server.send(message);
-    });
-    server.onMessage((message) => {
-      ws.send(message);
-    });
-  });
-  return {
-    waitForHeld: () => expect.poll(() => releaseHeld !== null).toBe(true),
-    release: () => {
-      const release = releaseHeld;
-      releaseHeld = null;
-      release?.();
-    },
-  };
-}
-
-function isUnarchiveAgentRequestMessage(message: string): boolean {
-  try {
-    const parsed = JSON.parse(message) as { type?: string; message?: { type?: string } };
-    const type = parsed.message?.type ?? parsed.type;
-    return type === "agent.unarchive.request" || type === "refresh_agent_request";
-  } catch {
-    return false;
-  }
 }
 
 test.describe("Workspace archive undo", () => {
@@ -433,8 +392,7 @@ test.describe("Workspace archive undo", () => {
       await seedClient.archiveAgent(agent1.id);
       await expect.poll(() => fetchAgentArchivedAt(seedClient, agent1.id)).not.toBeNull();
 
-      // Hold `agent.unarchive.request` until the unarchiving callout is observed, then release it.
-      const unarchiveGate = await holdNextUnarchiveAgentRequest(page);
+      const daemonGate = await installDaemonWebSocketGate(page);
 
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
@@ -445,12 +403,13 @@ test.describe("Workspace archive undo", () => {
         page.getByText("single-unarchive-turn-5", { exact: false }).first(),
       ).toBeVisible();
 
+      daemonGate.holdNextClientRequest("agent.unarchive.request");
       await unarchiveBtn.click();
-      await unarchiveGate.waitForHeld();
+      await daemonGate.waitForHeldClientRequest();
       await expect(
         page.getByTestId("agent-unarchiving-callout").filter({ visible: true }),
       ).toBeVisible();
-      unarchiveGate.release();
+      daemonGate.releaseHeldClientRequest();
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
         timeout: 30_000,
       });

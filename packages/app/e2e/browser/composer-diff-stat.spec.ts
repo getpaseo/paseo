@@ -760,14 +760,15 @@ async function seedMultiFileReview() {
   return workspace;
 }
 async function expectFeedbackReachable(page: Page) {
-  await expect(page.getByRole("button", { name: "Send feedback (1)", exact: true })).toBeInViewport(
-    { ratio: 1 },
-  );
+  const sendFeedbackButton = page.getByRole("button", { name: "Send feedback (1)", exact: true });
+  await expect(sendFeedbackButton).toBeInViewport({ ratio: 1 });
+  await sendFeedbackButton.click({ trial: true });
 }
 async function expectReviewNavigationReachable(page: Page) {
   await expectFeedbackReachable(page);
   const jump = page.getByRole("button", { name: "Jump to file", exact: true });
   await expect(jump).toBeInViewport({ ratio: 1 });
+  await jump.click({ trial: true });
 }
 async function jumpToReviewFile(page: Page, name: string) {
   await page.getByRole("button", { name: "Jump to file", exact: true }).click();
