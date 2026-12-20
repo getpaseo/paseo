@@ -6,6 +6,7 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { beforeAll, beforeEach, expect, test } from "vitest";
 import pino from "pino";
 
+import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { createPaseoDaemon } from "../bootstrap.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { PiRpcAgentClient } from "../agent/providers/pi/agent.js";
@@ -74,6 +75,36 @@ async function readInitialDeclaredToolsFromSession(
 interface RealPiHarnessOptions {
   piSettings?: Record<string, unknown>;
   extraPiArgs?: string[];
+  agentProfiles?: AgentProfile[];
+}
+
+async function readCodemodeToolResultsFromSession(sessionFile: string): Promise<string[]> {
+  const raw = await readFile(sessionFile, "utf8");
+  const results: string[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const entry = JSON.parse(trimmed) as {
+      type?: string;
+      message?: {
+        role?: string;
+        toolName?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      };
+    };
+    if (
+      entry.type === "message" &&
+      entry.message?.role === "toolResult" &&
+      entry.message.toolName === "codemode"
+    ) {
+      const text = (entry.message.content ?? [])
+        .filter((part) => part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text ?? "")
+        .join("\n");
+      results.push(text);
+    }
+  }
+  return results;
 }
 
 async function runRealPiScenario(
@@ -119,6 +150,7 @@ async function runRealPiScenario(
       mcpEnabled: true,
       mcpInjectIntoAgents: true,
       mcpDebug: false,
+      ...(options.agentProfiles !== undefined ? { agentProfiles: options.agentProfiles } : {}),
       agentClients: {
         pi: new PiRpcAgentClient({
           logger,
@@ -153,6 +185,7 @@ async function runRealPiScenario(
       throw new Error("Expected persisted Pi session handle");
     }
     const initialDeclared = await readInitialDeclaredToolsFromSession(sessionFile);
+    const codemodeOutputs = await readCodemodeToolResultsFromSession(sessionFile);
     const timeline = await client.fetchAgentTimeline(agent.id, {
       direction: "tail",
       limit: 0,
@@ -171,7 +204,7 @@ async function runRealPiScenario(
           : { name: entry.item.name, status: entry.item.status },
       );
     }
-    return { initialDeclared, toolCalls };
+    return { initialDeclared, toolCalls, codemodeOutputs };
   } finally {
     await client.close().catch(() => undefined);
     await daemon.stop();
@@ -237,14 +270,42 @@ test("Scenario B: Pi without codemode keeps Paseo tools deferred and discovers l
   ).toBe(true);
 }, 240_000);
 
-test("Scenario C: Pi with codemode active calls deferred Paseo list_agents from a codemode script with zero initial schema bloat", async () => {
-  const { initialDeclared, toolCalls } = await runRealPiScenario(
-    { piSettings: { extensions: ["-builtin:tool-search"] } },
-    "Use the codemode tool to run a script that calls await tools.list_agents({}) and returns the result. Reply DONE afterward.",
+test("Scenario C: Pi with codemode active calls Paseo tools as structured objects and rejects on errors with zero initial schema bloat", async () => {
+  const { initialDeclared, toolCalls, codemodeOutputs } = await runRealPiScenario(
+    {
+      piSettings: { extensions: ["-builtin:tool-search"] },
+      agentProfiles: [
+        {
+          id: "prof-codemode",
+          name: "Codemode Reviewer",
+          provider: "pi",
+          model: "openrouter/google/gemini-2.5-flash-lite",
+          notes: "Seeded profile for codemode test",
+        },
+      ],
+    },
+    [
+      "Use the codemode tool once to run this exact JavaScript:",
+      "const res = await tools.list_profiles({});",
+      "let failedError = null;",
+      "try {",
+      '  await tools.get_agent_status({ agentId: "missing-agent-id" });',
+      "} catch (err) {",
+      "  failedError = err instanceof Error ? err.message : String(err);",
+      "}",
+      "return {",
+      '  isObject: typeof res === "object" && res !== null,',
+      "  isProfilesArray: Array.isArray(res?.profiles),",
+      "  profileNames: (res?.profiles ?? []).map((p) => p.name),",
+      '  failedCaught: typeof failedError === "string" && failedError.length > 0,',
+      "};",
+      "Reply DONE afterward.",
+    ].join("\n"),
   );
 
   expect(initialDeclared.toolNames).toContain("codemode");
   expect(initialDeclared.toolNames).not.toContain("tool_search");
+  expect(initialDeclared.toolNames).not.toContain("list_profiles");
   expect(initialDeclared.toolNames).not.toContain("list_agents");
   expect(initialDeclared.toolNames.some((name) => name.startsWith("mcp__paseo__"))).toBe(false);
   expect(initialDeclared.toolNames.length).toBeLessThanOrEqual(6);
@@ -257,12 +318,34 @@ test("Scenario C: Pi with codemode active calls deferred Paseo list_agents from 
   expect(
     toolCalls.some(
       (call) =>
-        call.name === "list_agents" &&
+        call.name === "list_profiles" &&
         call.status === "completed" &&
         call.mcp?.server === "paseo" &&
-        call.mcp?.tool === "list_agents",
+        call.mcp?.tool === "list_profiles",
     ),
   ).toBe(true);
+  expect(
+    toolCalls.some(
+      (call) =>
+        call.name === "get_agent_status" &&
+        call.mcp?.server === "paseo" &&
+        call.mcp?.tool === "get_agent_status",
+    ),
+  ).toBe(true);
+
+  const combinedCodemodeOutput = codemodeOutputs.join("\n");
+  expect(combinedCodemodeOutput).toContain("Script completed");
+  const jsonLine = combinedCodemodeOutput
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("{"));
+  expect(jsonLine, combinedCodemodeOutput).toBeDefined();
+  expect(JSON.parse(jsonLine!)).toEqual({
+    isObject: true,
+    isProfilesArray: true,
+    profileNames: ["Codemode Reviewer"],
+    failedCaught: true,
+  });
 }, 240_000);
 
 test("Scenario D: Pi with --no-extensions falls back to activating Paseo tools directly and calls list_agents", async () => {

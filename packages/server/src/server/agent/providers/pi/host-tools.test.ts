@@ -1,9 +1,21 @@
+import path from "node:path";
 import { createServer, type Server } from "node:http";
 
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
+import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { BrowserToolsBroker } from "../../../browser-tools/broker.js";
+import { registerBrowserTools } from "../../../browser-tools/tools.js";
+import { AgentManager } from "../../agent-manager.js";
+import { AgentStorage } from "../../agent-storage.js";
+import type { ToolHosts } from "../../host-operations/index.js";
+import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
+import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
+import { BUILTIN_TOOL_METADATA } from "../../tools/tool-metadata.js";
 import {
   PaseoToolInputError,
   type PaseoToolCatalog,
@@ -641,5 +653,290 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
 
     const otherImageResult = await otherImageTool.execute("call-other", {});
     expect(otherImageResult.structuredContent).toEqual({ ok: true });
+  });
+
+  test("forwards real list_profiles, list_hosts, and browser_* outputSchemas and preserves direct text + structuredContent", async () => {
+    const logger = createTestLogger();
+    const stateDir = createTempDirSync("paseo-pi-host-tools-catalog-");
+    const parsedConfig = MutableDaemonConfigSchema.parse({
+      relay: { enabled: true },
+      mcp: { injectIntoAgents: true },
+      agentProfiles: [
+        {
+          id: "prof-1",
+          name: "Fast Reviewer",
+          provider: "pi",
+          model: "openrouter/test",
+          notes: "Fast review profile",
+        },
+      ],
+    });
+    const hosts: ToolHosts = {
+      directory: async () => ({
+        self: { serverId: "srv_self", label: "Local Host" },
+        hosts: [],
+      }),
+      use: async () => {
+        throw new Error("Unused");
+      },
+    };
+    const topLevelCatalog = createPaseoToolCatalog({
+      agentManager: new AgentManager({ logger }),
+      agentStorage: new AgentStorage(path.join(stateDir, "agents"), logger),
+      providerSnapshotManager: new ProviderSnapshotManager({ logger }),
+      projectConfigStore: createTestProjectConfigStore(),
+      daemonConfigStore: { get: () => parsedConfig },
+      hosts: () => hosts,
+      toolsConfig: {
+        enabled: true,
+        groups: {
+          orchestration: true,
+          schedules: true,
+          changeRequests: true,
+          browser: false,
+        },
+      },
+      logger,
+    });
+
+    const topLevelBridge = await startPiPaseoToolBridge({ catalog: topLevelCatalog, logger });
+    expect(topLevelBridge).not.toBeNull();
+    bridges.push(topLevelBridge!);
+
+    const topLevelExt = await loadPiExtensionBridge(topLevelBridge!.extensionConfig);
+    const listProfilesTool = topLevelExt.registeredTools.find(
+      (tool) => tool.name === "list_profiles",
+    )!;
+    const listHostsTool = topLevelExt.registeredTools.find((tool) => tool.name === "list_hosts")!;
+
+    expect(listProfilesTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: { profiles: { type: "array" } },
+      required: ["profiles"],
+    });
+    expect(listHostsTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        self: { type: "object" },
+        hosts: { type: "array" },
+      },
+      required: ["self", "hosts"],
+    });
+
+    const directProfiles = await listProfilesTool.execute("direct-profiles", {});
+    expect(directProfiles.isError).not.toBe(true);
+    expect(directProfiles.content[0]?.text).toContain("profiles_count=1");
+    expect(directProfiles.structuredContent).toEqual({
+      profiles: [
+        {
+          id: "prof-1",
+          name: "Fast Reviewer",
+          provider: "pi",
+          model: "openrouter/test",
+          notes: "Fast review profile",
+        },
+      ],
+    });
+
+    const directHosts = await listHostsTool.execute("direct-hosts", {});
+    expect(directHosts.content[0]?.text).toContain("hosts_count=0");
+    expect(directHosts.structuredContent).toEqual({
+      self: { serverId: "srv_self", label: "Local Host" },
+      hosts: [],
+    });
+
+    // Exercise the real browser_* catalog and broker with a connected desktop host.
+    const broker = new BrowserToolsBroker({});
+    const unregisterHost = broker.registerClient({
+      id: "browser-client-1",
+      hostKind: "desktop",
+      label: "Local Desktop",
+      supportedCommands: ["list_tabs", "screenshot"],
+      sendBrowserAutomationRequest(request) {
+        if (request.command.command === "screenshot") {
+          broker.receiveResponse({
+            type: "browser.automation.execute.response",
+            payload: {
+              requestId: request.requestId,
+              ok: true,
+              result: {
+                command: "screenshot",
+                browserId: "11111111-1111-4111-8111-111111111111",
+                mimeType: "image/png",
+                dataBase64: "iVBORw0KGgo=",
+                width: 800,
+                height: 600,
+              },
+            },
+          });
+          return;
+        }
+        broker.receiveResponse({
+          type: "browser.automation.execute.response",
+          payload: {
+            requestId: request.requestId,
+            ok: true,
+            result: {
+              command: "list_tabs",
+              tabs: [
+                {
+                  browserId: "11111111-1111-4111-8111-111111111111",
+                  url: "https://example.com",
+                  title: "Example",
+                  isActive: true,
+                  isLoading: false,
+                },
+              ],
+            },
+          },
+        });
+      },
+    });
+    try {
+      const browserDefinitions: PaseoToolDefinition[] = [];
+      registerBrowserTools({
+        registerTool: (name, config, handler) => {
+          const meta = BUILTIN_TOOL_METADATA[name];
+          browserDefinitions.push({
+            name,
+            title: config.title,
+            description: config.description ?? name,
+            group: meta.group,
+            scope: meta.scope,
+            permission: meta.permission,
+            inputSchema: config.inputSchema,
+            outputSchema: config.outputSchema,
+            handler,
+          });
+        },
+        broker,
+        callerAgentId: "agent-1",
+        resolveCallerAgent: () => ({ id: "agent-1", cwd: stateDir, workspaceId: "wks_1" }),
+      });
+
+      const browserCatalog = createCatalog(browserDefinitions);
+      const browserBridge = await startPiPaseoToolBridge({ catalog: browserCatalog, logger });
+      expect(browserBridge).not.toBeNull();
+      bridges.push(browserBridge!);
+
+      const browserExt = await loadPiExtensionBridge(browserBridge!.extensionConfig);
+      const listBrowserHosts = browserExt.registeredTools.find(
+        (tool) => tool.name === "browser_list_hosts",
+      )!;
+      const listTabs = browserExt.registeredTools.find(
+        (tool) => tool.name === "browser_list_tabs",
+      )!;
+      const screenshot = browserExt.registeredTools.find(
+        (tool) => tool.name === "browser_screenshot",
+      )!;
+
+      expect(listBrowserHosts.outputSchema).toMatchObject({
+        type: "object",
+        properties: { browserHosts: { type: "array" } },
+      });
+      expect(listTabs.outputSchema).toMatchObject({
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          result: { type: "object", properties: { tabs: { type: "array" } } },
+        },
+      });
+      expect(screenshot.outputSchema).toMatchObject({
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          image: { type: "object" },
+        },
+      });
+
+      const tabsResult = await listTabs.execute("call-tabs", {});
+      expect(tabsResult.structuredContent).toMatchObject({
+        ok: true,
+        result: {
+          command: "list_tabs",
+          tabs: [{ browserId: "11111111-1111-4111-8111-111111111111" }],
+        },
+      });
+
+      // Catalog keeps screenshot structuredContent metadata-only; Pi bridge attaches image.
+      const rawShot = await browserCatalog.executeTool("browser_screenshot", {
+        browserId: "11111111-1111-4111-8111-111111111111",
+        fullPage: false,
+      });
+      expect(JSON.stringify(rawShot.structuredContent)).not.toContain("iVBORw0KGgo=");
+
+      const piShot = await screenshot.execute("call-pi-shot", {
+        browserId: "11111111-1111-4111-8111-111111111111",
+        fullPage: false,
+      });
+      expect(piShot.content).toEqual([
+        { type: "text", text: "Captured browser screenshot (800x600)." },
+        { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      ]);
+      expect(piShot.structuredContent).toMatchObject({
+        ok: true,
+        result: { command: "screenshot", width: 800, height: 600 },
+        image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      });
+    } finally {
+      unregisterHost();
+    }
+  });
+
+  test("handles schema-less plugin tools: structured returns object, text-only returns text, isError omits structuredContent", async () => {
+    const pluginCatalog = createCatalog([
+      createTool({
+        name: "plugin_structured",
+        group: "plugin",
+        handler: async () => ({
+          content: [{ type: "text", text: 'decisions_count=1\n\n{"decisions":[{"id":"D1"}]}' }],
+          structuredContent: { decisions: [{ id: "D1" }] },
+        }),
+      }),
+      createTool({
+        name: "plugin_text_only",
+        group: "plugin",
+        handler: async () => ({
+          content: [{ type: "text", text: "Plain text result" }],
+        }),
+      }),
+      createTool({
+        name: "plugin_error",
+        group: "plugin",
+        handler: async () => ({
+          isError: true,
+          content: [{ type: "text", text: "Plugin failed" }],
+          structuredContent: { reason: "boom" },
+        }),
+      }),
+    ]);
+
+    const bridge = await startPiPaseoToolBridge({
+      catalog: pluginCatalog,
+      logger: createTestLogger(),
+    });
+    expect(bridge).not.toBeNull();
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const structuredTool = ext.registeredTools.find((tool) => tool.name === "plugin_structured")!;
+    const textTool = ext.registeredTools.find((tool) => tool.name === "plugin_text_only")!;
+    const errorTool = ext.registeredTools.find((tool) => tool.name === "plugin_error")!;
+
+    expect(structuredTool.outputSchema).toEqual({});
+    expect(textTool.outputSchema).toEqual({});
+    expect(errorTool.outputSchema).toEqual({});
+
+    const structuredResult = await structuredTool.execute("call-1", {});
+    expect(structuredResult.structuredContent).toEqual({ decisions: [{ id: "D1" }] });
+
+    const textResult = await textTool.execute("call-2", {});
+    expect(textResult.content).toEqual([{ type: "text", text: "Plain text result" }]);
+    expect(textResult).not.toHaveProperty("structuredContent");
+
+    const errResult = await errorTool.execute("call-3", {});
+    expect(errResult.isError).toBe(true);
+    expect(errResult.content).toEqual([{ type: "text", text: "Plugin failed" }]);
+    expect(errResult).not.toHaveProperty("structuredContent");
   });
 });
