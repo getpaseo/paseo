@@ -1,18 +1,18 @@
 ---
 title: 访问与权限
-description: 通过 daemon 密码、受保护访问模式、Ed25519 设备邀请和语义化权限控制谁可以访问你的 Paseo daemon。
+description: 通过访问控制、daemon 密码、Ed25519 设备邀请和语义化权限控制谁可以访问你的 Paseo daemon。
 nav: 访问与权限
 ---
 
 # 访问与权限 {#access--permissions}
 
-Paseo 提供两套相互独立的机制来控制对 daemon 的访问：共享 daemon 密码，以及基于语义化权限的单设备 Ed25519 认证。对于单人使用的网络或 Docker 部署，daemon 密码可以快速提供保护；需要与队友共享 daemon 或希望按设备随时撤销凭据时，请使用受保护访问模式和配对邀请。
+访问控制决定谁可以连接到你的 daemon。开启后，客户端需要已配对设备密钥、一次性邀请或 daemon 密码。单人使用的网络或 Docker 部署可以使用密码；需要与队友共享 daemon 或希望逐台撤销设备时，请使用邀请。
 
 访问策略、账号、设备凭据和待使用的邀请均保存在 `$PASEO_HOME/paseo.db` 中。本地信任边界、`$PASEO_HOME` 密钥保护和 DNS 重绑定校验说明见[安全概览](/docs/security)。
 
 ## daemon 密码 {#daemon-password}
 
-设置共享密码后，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
+共享密码是以 owner 身份登录的一种方式。设置密码会开启访问控制，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
 
 ```bash
 paseo daemon set-password
@@ -34,33 +34,33 @@ paseo daemon set-password --remove
 - **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话。移除密码会立即生效，且不会断开已有的远程会话。
 - **速率限制**：daemon 允许前 3 次验证失败无延迟，随后按 500 ms 至 5 秒指数退避，同时最多允许 2 个并发验证和 16 个排队请求。
 - **本地 owner IPC 免密**：本地 CLI 命令和 Paseo 桌面端通过 daemon 的用户私有 IPC 套接字（`ownerEndpoint`，Unix 下权限为 `0600`，Windows 下为随机命名的当前用户管道）连接，以 owner 身份认证，无需输入 daemon 密码。
-- **与访问策略独立**：开启或关闭受保护访问模式不会停用已配置的 daemon 密码。持有正确 daemon 密码的客户端仍会被准入。
+- **保持访问控制开启**：设置了密码时无法关闭访问控制。移除密码后访问控制保持开启，新连接需要已配对设备或邀请。
 - **传输机密性**：中继客户端在[端到端加密中继通道](/docs/security/relay-encryption)内发送密码，中继永远看不到密码。直连 HTTP 和 WebSocket 本身不加密流量，在不受信任的网络上请在反向代理或 VPN 处终止 TLS。
 - **豁免路径**：`GET /api/health`、CORS `OPTIONS` 预检请求以及[自托管 Web UI](/docs/server/web-ui) 的静态资源无需密码即可加载，以确保健康检查和登录界面正常工作。所有 API 和 WebSocket Agent 端点均需要身份验证。
 
-## 访问模式 {#access-modes}
+## 访问控制 {#access-control}
 
-基于设备的访问控制由保存在 `$PASEO_HOME/paseo.db` 中的访问策略决定。使用 [`paseo access`](/docs/reference/cli#paseo-access) 命令管理访问策略、邀请和撤销。查看当前策略：
+在应用的 **设置 → 设备 → 访问控制** 中开启或关闭访问控制，或使用 [`paseo access`](/docs/reference/cli#paseo-access) 命令。查看当前状态：
 
 ```bash
 paseo access status
 ```
 
-使用 `paseo access protect` 在三种策略模式之间切换：
+| 命令                                 | 效果                                                                   |
+| ------------------------------------ | ---------------------------------------------------------------------- |
+| `paseo access enable`                | 所有网络和中继客户端都需要已配对设备、邀请或 daemon 密码。             |
+| `paseo access disable`               | 直接网络客户端无需配对即可连接。要求中继邀请后，中继客户端仍需要邀请。 |
+| `paseo access require-relay-invites` | 中继客户端需要已配对设备或邀请。直连和 Tailscale 保持开放。无法撤销。  |
 
-| 命令                                | 策略状态                             | 允许连接的对象                                       |
-| ----------------------------------- | ------------------------------------ | ---------------------------------------------------- |
-| `paseo access protect`              | `protected`                          | 仅持有 Ed25519 凭据的已配对设备或有效邀请            |
-| `paseo access protect --relay-only` | `open` 且 `relayRequiresAuth: true`  | 直接网络连接保持开放；通过中继的连接必须为已配对设备 |
-| `paseo access protect --off`        | `open` 且 `relayRequiresAuth: false` | 不要求配对                                           |
+`enable` 同时会要求中继连接提供邀请，因此之后执行 `disable` 只会开放直接连接。
 
-启用 `protected` 或 `--relay-only` 会立即断开当前不满足新策略的其他打开会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，新策略在下次启动时生效。
+设置了 daemon 密码时，`disable` 会失败。请先运行 `paseo daemon set-password --remove` 移除密码。在应用中关闭访问控制时，应用会提示同时移除密码。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
 
-请注意，已配置的 daemon 密码独立于访问策略保持生效。如果希望只允许设备凭据登录，请运行 `paseo daemon set-password --remove` 移除 daemon 密码。
+开启任一要求都会断开不满足该要求的现有会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，更改在下次启动时生效。
 
 ## 配对邀请 {#pairing-invitations}
 
-在受保护模式下，签发一次性邀请即可接入队友或你自己的另一台设备。
+开启访问控制后，签发一次性邀请即可接入队友或你自己的另一台设备。
 
 邀请一个新账号（默认使用 `collaborator` 预设，有效期 24 小时）：
 

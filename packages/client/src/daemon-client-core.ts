@@ -187,6 +187,7 @@ import type {
   AccessAccountAvatarSetResponse,
   AccessAccountEntry,
   AccessAccountRevokeResponse,
+  AccessAccountUpdateRequest,
   AccessAccountUpdateResponse,
   AccessAvatarSource,
   AccessCredentialRevokeResponse,
@@ -7524,18 +7525,13 @@ export class DaemonClientCore {
   }
 
   async updateAccessAccount(
-    input: { accountId?: string; label?: string; permissions?: DaemonPermission[] },
+    patch: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
     requestId?: string,
   ): Promise<AccessAccountUpdateResult> {
     this.requireDaemonAccounts();
     return this.sendNamespacedCorrelatedSessionRequest<"access.account.update.response">({
       requestId,
-      message: {
-        type: "access.account.update.request",
-        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
-        ...(input.label !== undefined ? { label: input.label } : {}),
-        ...(input.permissions !== undefined ? { permissions: input.permissions } : {}),
-      },
+      message: { ...patch, type: "access.account.update.request" },
     });
   }
 

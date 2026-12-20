@@ -13,7 +13,7 @@ import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-
 import { useCommitDiffFiles } from "@/git/use-diff-files";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { defaultChangesState, changesStateSchema } from "@/panels/changes/state";
@@ -73,7 +73,9 @@ function PanelState({
 
 export function ChangesPanel() {
   const { t } = useTranslation();
-  const { workspace, tabId, target, openPreferredTarget, openTargetToSide } = usePaneContext();
+  const { workspace, tabId, commands } = usePaneContext();
+  const { openPreferredTarget, openTargetToSide } = commands;
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   const [changesState, setChangesState] = usePanelState(changesStateSchema, defaultChangesState);
   const { preferences } = useChangesPreferences();
@@ -143,7 +145,8 @@ export function ChangesPanel() {
 
 export function CommitDiffPanel() {
   const { t } = useTranslation();
-  const { workspace, target } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   const isActive = useRetainedPanelActive();
   const cwd = useWorkspaceDirectory(serverId, workspaceId);

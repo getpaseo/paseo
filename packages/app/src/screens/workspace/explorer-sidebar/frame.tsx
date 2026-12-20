@@ -1,7 +1,7 @@
 import { shouldMountExplorerContent } from "@/mobile-panels/model";
 import { isNative } from "@/constants/platform";
 import { usePanelStore } from "@/stores/panel-store";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -11,10 +11,12 @@ import {
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
+import { useEdgeResize } from "@/components/resize-handle";
+import { HEADER_TOP_PADDING_MOBILE } from "@/constants/layout";
 import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { useExplorerGeometry } from "./geometry";
 import type { ExplorerFrameProps } from "./frame-props";
 
 function ExplorerFrameBase({
@@ -47,15 +49,39 @@ function ExplorerFrameBase({
     },
     [persistenceKey, resize, resolvedWidth],
   );
-  const geometry = useExplorerGeometry({
+  const minWidth = trailing.minWidth;
+  const clampExplorerWidth = useCallback(
+    (requestedWidth: number) => {
+      "worklet";
+      return resolveExplorerSidebarWidth({ requestedWidth, containerWidth, minWidth });
+    },
+    [containerWidth, minWidth],
+  );
+  const explorerResize = useEdgeResize({
+    edge: "left",
     width: resolvedWidth,
-    minWidth: trailing.minWidth,
-    containerWidth,
-    insets: trailing.insets,
-    overlay,
-    resizeEnabled,
+    enabled: resizeEnabled,
+    clampWidth: clampExplorerWidth,
     onResize,
   });
+  // Native draws under the system bars. An overlay covers the screen, so the whole panel clears
+  // the insets; docked, only the content clears the top one and the divider runs the full height.
+  const { insets } = trailing;
+  const overlayPadding = useMemo(
+    () =>
+      isNative && overlay
+        ? {
+            paddingTop: insets.top + HEADER_TOP_PADDING_MOBILE,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+          }
+        : null,
+    [insets.left, insets.right, insets.top, overlay],
+  );
+  const contentStyle = useMemo(
+    () => [styles.content, isNative && !overlay ? { paddingTop: insets.top } : null],
+    [insets.top, overlay],
+  );
   return (
     <RetainedPanelActivity active={active}>
       <FileExplorerCloseGestureContext value={gestureRef}>
@@ -64,16 +90,15 @@ function ExplorerFrameBase({
           closeGesture={gesture}
           presentation={overlay ? "overlay" : "dock"}
           dockVisible={dockOpen}
-          panelStyle={[{ backgroundColor: surfaceColor }, geometry.panelStyle]}
+          panelStyle={[{ backgroundColor: surfaceColor }, overlayPadding]}
         >
           <ResizableDockFrame
-            width={geometry.dockWidth}
             docked={!overlay}
-            dragging={geometry.dragging}
-            dragWidth={geometry.dragWidth}
+            resize={explorerResize}
+            resizeHandleTestID="workspace-explorer-sidebar-resize-handle"
+            divider={dockOpen}
           >
-            <View style={styles.content}>
-              {resizeEnabled ? geometry.resizeHandle : null}
+            <View style={contentStyle}>
               {shouldMountExplorerContent({
                 defer: isNative && overlay,
                 requested,

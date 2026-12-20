@@ -4,33 +4,34 @@ use crate::layout::{
 };
 use gpui::ScrollHandle;
 use react_native_gpui::extensions::input::{
-    ButtonSet, InputContext, InputSpec, MouseEvent, Propagation,
+    ButtonSet, CursorStyle, InputContext, InputSpec, MouseEvent, Propagation,
 };
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-struct TableScrollEntry {
+struct ScrollEntry {
     handle: ScrollHandle,
     generation: u64,
 }
 
 thread_local! {
     static NEXT_SCROLL_GENERATION: Cell<u64> = const { Cell::new(1) };
-    static TABLE_SCROLLS: RefCell<HashMap<(i32, usize), TableScrollEntry>> = RefCell::new(HashMap::new());
+    static SCROLLS: RefCell<HashMap<(i32, usize), ScrollEntry>> = RefCell::new(HashMap::new());
 }
 
-/// Remove a table scroll handle when its mounted GPUI element unmounts, ignoring
-/// stale cleanups if the same `(tag, table_idx)` was re-mounted in a newer generation.
-pub fn release_table_scroll(tag: i32, table_idx: usize, generation: u64) {
-    TABLE_SCROLLS.with(|scrolls| {
+/// Remove a scroll handle of a table or code block when its mounted GPUI element
+/// unmounts, ignoring stale cleanups if the same `(tag, item_idx)` was re-mounted
+/// in a newer generation.
+pub fn release_scroll(tag: i32, item_idx: usize, generation: u64) {
+    SCROLLS.with(|scrolls| {
         let mut map = scrolls.borrow_mut();
         if map
-            .get(&(tag, table_idx))
+            .get(&(tag, item_idx))
             .is_some_and(|entry| entry.generation == generation)
         {
-            map.remove(&(tag, table_idx));
+            map.remove(&(tag, item_idx));
         }
     });
 }
@@ -187,17 +188,29 @@ where
 }
 
 impl InteractionState {
-    pub fn input_spec() -> InputSpec {
+    pub fn input_spec(selectable: bool) -> InputSpec {
         InputSpec {
             mouse_buttons: ButtonSet::all(),
+            drag: selectable,
+            context_menu: selectable,
+            cursor: selectable.then_some(CursorStyle::Text),
             ..Default::default()
         }
     }
 
-    pub fn acquire_table_scroll(&self, tag: i32, table_idx: usize) -> (ScrollHandle, u64) {
-        TABLE_SCROLLS.with(|scrolls| {
+    /// Forgets a press that turned into a drag, so releasing it does not also
+    /// follow the link underneath.
+    pub fn cancel_press(&self, tag: i32) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tag);
+    }
+
+    pub fn acquire_scroll(&self, tag: i32, item_idx: usize) -> (ScrollHandle, u64) {
+        SCROLLS.with(|scrolls| {
             let mut map = scrolls.borrow_mut();
-            if let Some(existing) = map.get(&(tag, table_idx)) {
+            if let Some(existing) = map.get(&(tag, item_idx)) {
                 return (existing.handle.clone(), existing.generation);
             }
             let generation = NEXT_SCROLL_GENERATION.with(|next| {
@@ -207,8 +220,8 @@ impl InteractionState {
             });
             let handle = ScrollHandle::new();
             map.insert(
-                (tag, table_idx),
-                TableScrollEntry {
+                (tag, item_idx),
+                ScrollEntry {
                     handle: handle.clone(),
                     generation,
                 },
@@ -217,11 +230,11 @@ impl InteractionState {
         })
     }
 
-    fn table_scroll_x(&self, tag: i32, table_idx: usize) -> f32 {
-        TABLE_SCROLLS.with(|scrolls| {
+    pub fn scroll_x(&self, tag: i32, item_idx: usize) -> f32 {
+        SCROLLS.with(|scrolls| {
             scrolls
                 .borrow()
-                .get(&(tag, table_idx))
+                .get(&(tag, item_idx))
                 .map(|entry| -f32::from(entry.handle.offset().x))
                 .unwrap_or(0.0)
         })
@@ -238,7 +251,7 @@ impl InteractionState {
         }
         let x = f32::from(event.local.x);
         let y = f32::from(event.local.y);
-        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx)) else {
+        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx)) else {
             return Propagation::Continue;
         };
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -275,7 +288,7 @@ impl InteractionState {
             return Propagation::Stop;
         }
         let Some(released_target) =
-            hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx))
+            hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx))
         else {
             return Propagation::Stop;
         };
@@ -395,16 +408,16 @@ mod tests {
     }
 
     #[test]
-    fn release_table_scroll_clears_matching_generation_only() {
+    fn release_scroll_clears_matching_generation_only() {
         let state = InteractionState::default();
-        let (_, gen1) = state.acquire_table_scroll(77, 0);
-        let (_, reused_gen) = state.acquire_table_scroll(77, 0);
+        let (_, gen1) = state.acquire_scroll(77, 0);
+        let (_, reused_gen) = state.acquire_scroll(77, 0);
         assert_eq!(gen1, reused_gen);
 
-        release_table_scroll(77, 0, gen1.wrapping_add(1));
-        assert!(TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+        release_scroll(77, 0, gen1.wrapping_add(1));
+        assert!(SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
 
-        release_table_scroll(77, 0, gen1);
-        assert!(!TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+        release_scroll(77, 0, gen1);
+        assert!(!SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
     }
 }

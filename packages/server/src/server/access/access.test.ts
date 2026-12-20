@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
@@ -10,7 +10,12 @@ import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
-import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import {
+  DatabaseSchemaTooNewError,
+  openDaemonDatabase,
+  type DaemonDatabase,
+  type WriteSql,
+} from "../database/index.js";
 import {
   AccessService,
   type AccessChangeEvent,
@@ -25,6 +30,13 @@ const PNG_1X1 = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
   0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
 ]);
+
+/** The owner on the daemon's own machine. */
+const LOCAL_OWNER = {
+  accountId: "owner",
+  permissions: OWNER_PERMISSIONS,
+  transport: "local_ipc" as const,
+};
 
 function thrown(fn: () => unknown): unknown {
   try {
@@ -82,6 +94,7 @@ describe("AccessService", () => {
     serverId?: string;
     daemonPublicKeyB64?: string;
     password?: string;
+    passwordFromEnv?: boolean;
     now?: () => Date;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
@@ -104,6 +117,7 @@ describe("AccessService", () => {
     };
     const passwordStore = new DaemonPasswordStore({
       initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
+      managedByEnv: options?.passwordFromEnv,
     });
     const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
     const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
@@ -240,7 +254,7 @@ describe("AccessService", () => {
 
     expect(service.getStatus("owner").currentAccount).toMatchObject({
       id: "owner",
-      kind: "owner",
+      service: false,
       label: "Owner",
       avatarRevision: null,
       permissions: OWNER_PERMISSIONS,
@@ -660,13 +674,13 @@ describe("AccessService", () => {
     expect(redacted.accounts).toHaveLength(2);
     expect(redacted.accounts[0]).toEqual({
       id: "owner",
-      kind: "owner",
+      service: false,
       label: "Owner",
       avatarRevision: null,
     });
     expect(redacted.accounts[1]).toEqual({
       id: aliceId,
-      kind: "user",
+      service: false,
       label: "Alice",
       avatarRevision: null,
       credentials: [expect.objectContaining({ accountId: aliceId, label: "Alice" })],
@@ -817,7 +831,7 @@ describe("AccessService", () => {
     expect(withPassword.service.isProtected()).toBe(true);
   });
 
-  test("a passwordless remote caller that turns on Invite only over relay keeps a way back in", async () => {
+  test("a passwordless remote caller that requires invites over the relay keeps a way back in", async () => {
     const remoteOwner = {
       accountId: "owner",
       permissions: OWNER_PERMISSIONS,
@@ -1103,35 +1117,155 @@ describe("AccessService", () => {
 
   test("a delegated manager cannot relax the policy to one that admits unauthenticated clients as owner", async () => {
     const { service } = await createHarness();
-    const localOwner = {
-      accountId: "owner",
-      permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
-    service.setPolicy(localOwner, { mode: "protected", relayRequiresAuth: true });
+    service.setPolicy(LOCAL_OWNER, { mode: "protected", relayRequiresAuth: true });
     const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
 
     expect(thrown(() => service.setPolicy(manager.caller, { mode: "open" }))).toMatchObject({
       name: "AccessError",
       code: "permission_denied",
     });
-    expect(
-      thrown(() => service.setPolicy(manager.caller, { relayRequiresAuth: false })),
-    ).toMatchObject({ name: "AccessError", code: "permission_denied" });
     expect(service.getPolicy()).toMatchObject({ mode: "protected", relayRequiresAuth: true });
 
     // Holding every owner permission is the same authority as the owner's.
     const delegate = await admitNewAccount(service, "Delegate", OWNER_PERMISSIONS);
-    service.setPolicy(delegate.caller, { relayRequiresAuth: false });
-    expect(service.getPolicy().relayRequiresAuth).toBe(false);
-    service.setPolicy(localOwner, { mode: "open" });
+    service.setPolicy(delegate.caller, { mode: "open" });
     expect(service.getPolicy().mode).toBe("open");
 
     // Tightening needs no more than access.manage.
-    service.setPolicy(manager.caller, { relayRequiresAuth: true });
-    expect(service.getPolicy().relayRequiresAuth).toBe(true);
     service.setPolicy(manager.caller, { mode: "protected" });
     expect(service.getPolicy().mode).toBe("protected");
+  });
+
+  test("invite-only relay cannot be turned off once it is on", async () => {
+    const latched = {
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Invite-only relay cannot be turned off",
+    };
+
+    const relayOnly = await createHarness();
+    relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    expect(
+      thrown(() => relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
+    ).toMatchObject(latched);
+
+    // Turning access control on latches it in the same write, so turning it off leaves it.
+    const enabled = await createHarness();
+    enabled.service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    expect(enabled.service.getPolicy()).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    enabled.service.setPolicy(LOCAL_OWNER, { mode: "open" });
+    expect(enabled.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: true });
+    expect(
+      thrown(() => enabled.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
+    ).toMatchObject(latched);
+  });
+
+  test("a password set before the daemon started turns access control on and keeps it on", async () => {
+    const harness = await createHarness({ password: "secret-pass" });
+
+    expect(harness.service.getPolicy()).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Remove the daemon password before disabling access control",
+    });
+
+    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
+    expect(harness.service.getPolicy()).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    harness.service.setPolicy(LOCAL_OWNER, { mode: "open" });
+    expect(harness.service.getPolicy().mode).toBe("open");
+  });
+
+  test("setting a password turns access control on and enrolls the caller's device", async () => {
+    const harness = await createHarness();
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Phone",
+      clientType: "mobile",
+    };
+    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
+
+    const change = harness.service.recordPasswordLogin({
+      accountId: "owner",
+      provenDevice: device,
+      transport: "relay",
+    });
+
+    const credentialId = change?.enrolledCredential?.id;
+    expect(credentialId).toEqual(expect.any(String));
+    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
+    const reconnect = await harness.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-phone",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+      },
+      transport: "relay",
+      provenDevice: device,
+    });
+    expect(reconnect).toMatchObject({
+      kind: "admitted",
+      admission: { authMethod: "device_key", credentialId },
+    });
+  });
+
+  test("a hello with the password and a device key outranks a bearer upgrade, and only that", async () => {
+    const { service } = await createHarness({ password: "secret-pass" });
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientId: "cid-browser",
+      clientType: "browser" as const,
+    };
+    const auth = { kind: "password" as const, password: "secret-pass" };
+    const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
+    const bearer = { authMethod: "header_bearer" as const };
+
+    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth, device })).toBe(true);
+    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth })).toBe(false);
+    expect(service.helloSupersedesUpgrade(bearer, { ...hello, device })).toBe(false);
+    expect(
+      service.helloSupersedesUpgrade(
+        { authMethod: "local_credential" },
+        { ...hello, auth, device },
+      ),
+    ).toBe(false);
+  });
+
+  test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
+    const harness = await createHarness({ password: "secret-pass", passwordFromEnv: true });
+
+    expect(harness.service.getStatus("owner").policy).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    expect(harness.service.recordPasswordLogin(LOCAL_OWNER)).toBeNull();
+    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Access control cannot be disabled while PASEO_PASSWORD is set",
+    });
+
+    // The next start without the environment variable finds the database untouched.
+    const withoutEnv = new AccessService({
+      database: harness.database,
+      paseoHome: harness.dir,
+      serverId: harness.serverId,
+      daemonPublicKeyB64: harness.daemonPublicKeyB64,
+    });
+    expect(withoutEnv.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: false });
   });
 
   test("an avatar download that overlaps an upload returns the image with its own revision", async () => {
@@ -1169,25 +1303,185 @@ describe("AccessService", () => {
     expect(managed.account.credentials).toHaveLength(1);
   });
 
-  test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {
-    const { service } = await createHarness();
-    const localOwner = {
+  test("upgrades a version 1 database in place, keeping accounts, devices and invitations", async () => {
+    const dir = await createTempDir("paseo-access-migration-", { cleanup: "manual" });
+    cleanups.push(() => removeTempDir(dir));
+    const file = path.join(dir, "paseo.db");
+    const logger = pino({ level: "silent" });
+    const versionOne = { name: "access", migrations: accessSchema.migrations.slice(0, 1) };
+    const createdAt = "2026-12-18T10:00:00.000Z";
+    const keys = {
+      owner: makeDeviceKeyPair(),
+      acc_user: makeDeviceKeyPair(),
+      acc_svc: makeDeviceKeyPair(),
+    };
+    const inviteToken = "paseo_inv_from_version_one";
+
+    const before = openDaemonDatabase({ path: file, modules: [versionOne], logger });
+    cleanups.push(() => before.close());
+    before.write((sql) => {
+      const insertAccount =
+        "INSERT INTO accounts (id, kind, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)";
+      const permissions = JSON.stringify(["workspace.read"]);
+      sql.run("UPDATE accounts SET label = 'Mo' WHERE id = 'owner'");
+      sql.run(insertAccount, "acc_user", "user", "Alex", "custom:1", permissions, createdAt, null);
+      const later = "2026-12-18T11:00:00.000Z";
+      sql.run(insertAccount, "acc_svc", "service", "CI", null, permissions, later, null);
+      sql.run(insertAccount, "acc_gone", "user", "Sam", null, permissions, createdAt, createdAt);
+      for (const [accountId, key] of Object.entries(keys)) {
+        sql.run(
+          "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES (?, ?, 'ed25519', ?, 'device', 'cli', ?, ?, NULL)",
+          `cred_${accountId}`,
+          accountId,
+          key.publicKeyB64,
+          createdAt,
+          createdAt,
+        );
+      }
+      sql.run(
+        "INSERT INTO pairing_invitations (id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at) VALUES ('inv_1', ?, 'existing_account', 'acc_svc', 'CI', NULL, '2999-01-01T00:00:00.000Z', 'owner', ?, NULL)",
+        createHash("sha256").update(inviteToken).digest("hex"),
+        createdAt,
+      );
+    });
+    before.close();
+
+    const database = openDaemonDatabase({ path: file, modules: [accessSchema], logger });
+    cleanups.push(() => database.close());
+    const service = new AccessService({
+      database,
+      paseoHome: dir,
+      serverId: "srv",
+      daemonPublicKeyB64: makeDeviceKeyPair().publicKeyB64,
+    });
+
+    const { accounts, invitations } = service.listAccounts({
       accountId: "owner",
       permissions: OWNER_PERMISSIONS,
-      transport: "local_ipc" as const,
-    };
+    });
+    const migrated = (input: {
+      id: string;
+      service: boolean;
+      label: string;
+      avatarRevision?: string;
+      permissions?: readonly DaemonPermission[];
+    }) => ({
+      avatarRevision: null,
+      permissions: ["workspace.read"],
+      ...input,
+      metadata: {},
+      createdAt: expect.any(String),
+      credentials: [expect.objectContaining({ id: `cred_${input.id}` })],
+    });
+    expect(accounts).toEqual([
+      migrated({ id: "owner", service: false, label: "Mo", permissions: OWNER_PERMISSIONS }),
+      migrated({ id: "acc_user", service: false, label: "Alex", avatarRevision: "custom:1" }),
+      migrated({ id: "acc_svc", service: true, label: "CI" }),
+    ]);
+    expect(service.getAccountPermissions("acc_gone")).toBeNull();
+    expect(invitations?.map((invitation) => invitation.targetAccountId)).toEqual(["acc_svc"]);
+
+    const redeemed = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-ci",
+        clientType: "cli",
+        capabilities: { device_auth: true },
+        invite: inviteToken,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+        label: "CI runner",
+        clientType: "cli",
+      },
+    });
+    expect(redeemed).toMatchObject({ kind: "admitted", admission: { accountId: "acc_svc" } });
+
+    // Credentials and invitations still hold their foreign keys on the accounts they named.
+    expect(database.read((sql) => sql.all("PRAGMA foreign_key_check"))).toEqual([]);
+    expect(database.read((sql) => sql.all("PRAGMA foreign_key_list(pairing_invitations)"))).toEqual(
+      expect.arrayContaining(
+        ["target_account_id", "created_by_account_id"].map((from) =>
+          expect.objectContaining({ from, table: "accounts", to: "id" }),
+        ),
+      ),
+    );
+    const deleteAlex = (sql: WriteSql) => sql.run("DELETE FROM accounts WHERE id = 'acc_user'");
+    expect(() => database.write(deleteAlex)).toThrow(/FOREIGN KEY/);
+    database.close();
+    expect(() => openDaemonDatabase({ path: file, modules: [versionOne], logger })).toThrow(
+      DatabaseSchemaTooNewError,
+    );
+  });
+
+  test("patches account metadata key by key, and only for an account manager", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    const listedAlice = () =>
+      service.listAccounts(ownerCaller).accounts.find((entry) => entry.id === alice.accountId);
+    expect(listedAlice()).toMatchObject({ service: false, metadata: {} });
+
+    service.updateAccount(ownerCaller, {
+      accountId: alice.accountId,
+      metadata: { unixUser: "alice", groups: ["eng"], temporary: true },
+    });
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
+    const patched = service.updateAccount(ownerCaller, {
+      accountId: alice.accountId,
+      metadata: { groups: ["ops"], temporary: null },
+    });
+
+    expect(patched.account.metadata).toEqual({ unixUser: "alice", groups: ["ops"] });
+    expect(listedAlice()?.metadata).toEqual({ unixUser: "alice", groups: ["ops"] });
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: alice.accountId,
+        labelChanged: false,
+        permissionsChanged: false,
+      },
+      { kind: "accounts_changed" },
+    ]);
+
+    expect(() => service.updateAccount(alice.caller, { metadata: { unixUser: "root" } })).toThrow(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+
+    const renamed = service.updateAccount(alice.caller, { label: "Alice M." });
+    expect(renamed.account).not.toHaveProperty("metadata");
+    expect(listedAlice()?.metadata).toEqual({ unixUser: "alice", groups: ["ops"] });
+
+    const directory = service.listAccounts(alice.caller).accounts;
+    expect(directory).toEqual([
+      { id: "owner", service: false, label: "Owner", avatarRevision: null },
+      {
+        id: alice.accountId,
+        service: false,
+        label: "Alice M.",
+        avatarRevision: null,
+        credentials: [expect.objectContaining({ id: alice.credentialId })],
+      },
+    ]);
+  });
+
+  test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {
+    const { service } = await createHarness();
     const seen: string[] = [];
     service.subscribe(() => {
       throw new Error("listener boom");
     });
     service.subscribe((event) => seen.push(event.kind));
 
-    expect(() => service.setPolicy(localOwner, { mode: "protected" })).not.toThrow();
+    expect(() => service.setPolicy(LOCAL_OWNER, { mode: "protected" })).not.toThrow();
     expect(service.isProtected()).toBe(true);
     expect(seen).toContain("policy_changed");
 
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
-    await expect(service.revokeAccount(localOwner, alice.accountId)).resolves.toMatchObject({
+    await expect(service.revokeAccount(LOCAL_OWNER, alice.accountId)).resolves.toMatchObject({
       revoked: true,
     });
     expect(seen).toContain("account_revoked");

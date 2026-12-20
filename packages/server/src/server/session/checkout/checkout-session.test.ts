@@ -1,6 +1,14 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -15,7 +23,11 @@ import {
   type GitMutationService,
 } from "../git-mutation/git-mutation-service.js";
 import { WorkspaceGitServiceImpl } from "../../workspace-git-service.js";
-import { renameCurrentBranch } from "../../../utils/checkout-git.js";
+import {
+  getCheckoutShortstat,
+  getCheckoutSnapshotFacts,
+  renameCurrentBranch,
+} from "../../../utils/checkout-git.js";
 import { createGitHubService } from "../../../services/github-service.js";
 import { ForgeCliMissingError } from "../../../services/forge-cli-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
@@ -32,6 +44,7 @@ import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
+import { createGitFixture } from "../../../test-utils/git-fixture.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
@@ -479,7 +492,15 @@ describe("CheckoutSession", () => {
       });
 
       expect(snapshotCalls).toEqual([
-        { cwd: "/repo", options: { force: true, includeForge: true, reason: "manual-refresh" } },
+        {
+          cwd: "/repo",
+          options: {
+            force: true,
+            includeForge: true,
+            reason: "manual-refresh",
+            afterInFlight: true,
+          },
+        },
       ]);
       expect(refreshedCwds).toEqual(["/repo"]);
       expect(emitted).toEqual([
@@ -517,6 +538,77 @@ describe("CheckoutSession", () => {
       expect(snapshotCalls).toEqual([resolvedCwd]);
       expect(refreshedCwds).toEqual([resolvedCwd]);
     });
+
+    it.each(["getCheckoutSnapshotFacts", "getCheckoutShortstat"] as const)(
+      "reports an edit made after a running refresh finished %s",
+      async (heldRead) => {
+        const fixture = await createGitFixture({ withRemote: true });
+        const repo = fixture.dir;
+
+        const readFinished = Promise.withResolvers<void>();
+        const releaseRead = Promise.withResolvers<void>();
+        async function holdRead<T>(read: typeof heldRead, result: Promise<T>): Promise<T> {
+          const value = await result;
+          if (read === heldRead) {
+            readFinished.resolve();
+            await releaseRead.promise;
+          }
+          return value;
+        }
+        const workspaceGitService = new WorkspaceGitServiceImpl({
+          logger: pino({ level: "silent" }),
+          paseoHome: join(repo, "..", ".paseo"),
+          deps: {
+            getCheckoutSnapshotFacts: (...args) =>
+              holdRead("getCheckoutSnapshotFacts", getCheckoutSnapshotFacts(...args)),
+            getCheckoutShortstat: (...args) =>
+              holdRead("getCheckoutShortstat", getCheckoutShortstat(...args)),
+          },
+        });
+        const refreshRequested = Promise.withResolvers<void>();
+        const { checkout, emitted } = makeCheckoutSession({
+          git: {
+            resolveForge: (cwd) => workspaceGitService.resolveForge(cwd),
+            getSnapshot: (cwd, snapshotOptions) => {
+              const snapshot = workspaceGitService.getSnapshot(cwd, snapshotOptions);
+              refreshRequested.resolve();
+              return snapshot;
+            },
+          },
+        });
+
+        try {
+          const openProject = workspaceGitService.getSnapshot(repo, {
+            force: true,
+            includeForge: true,
+            reason: "open_project",
+          });
+          // Racing each signal with its operation reports an early failure instead of a timeout.
+          await Promise.race([readFinished.promise, openProject]);
+          appendFileSync(join(repo, "README.md"), "one\ntwo\n");
+          const refresh = checkout.handleRefreshRequest({
+            type: "checkout.refresh.request",
+            cwd: repo,
+            requestId: "r-in-flight",
+          });
+          await Promise.race([refreshRequested.promise, refresh]);
+          releaseRead.resolve();
+          await Promise.all([openProject, refresh]);
+
+          expect(emitted).toEqual([
+            {
+              type: "checkout.refresh.response",
+              payload: { cwd: repo, success: true, error: null, requestId: "r-in-flight" },
+            },
+          ]);
+          const snapshot = await workspaceGitService.getSnapshot(repo, { includeForge: false });
+          expect(snapshot.git.diffStat).toEqual({ additions: 2, deletions: 0 });
+        } finally {
+          releaseRead.resolve();
+          await workspaceGitService.dispose();
+        }
+      },
+    );
   });
 
   describe("discard changes", () => {

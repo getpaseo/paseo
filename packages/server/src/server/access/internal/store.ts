@@ -1,7 +1,7 @@
 import type {
   AccessAccountEntry,
-  AccessAccountKind,
   AccessAccountSummary,
+  AccessAccountUpdateRequest,
   AccessCredentialSummary,
   AccessInvitationSummary,
   AccessInvitationTargetKind,
@@ -10,8 +10,10 @@ import type {
   DaemonPermission,
   KnownHelloRejectedReason,
 } from "@getpaseo/protocol/messages";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { isDaemonPermission, OWNER_PERMISSIONS } from "../../authorization/index.js";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
+import { applyRecordPatch } from "../../record-patch.js";
 import { sha256Hex } from "./crypto.js";
 import { AccessError } from "./errors.js";
 
@@ -23,10 +25,11 @@ interface PolicyRow {
 
 interface AccountRow {
   id: string;
-  kind: AccessAccountKind;
+  service: number;
   label: string;
   avatar_revision: string | null;
   permissions_json: string;
+  metadata_json: string;
   created_at: string;
   revoked_at: string | null;
 }
@@ -56,11 +59,13 @@ interface InvitationRow {
   consumed_at: string | null;
 }
 
-export interface ResolvedAccountRecord {
-  id: string;
-  kind: AccessAccountKind;
-  label: string;
-  avatarRevision: string | null;
+const SELECT_ACCOUNTS =
+  "SELECT id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at FROM accounts";
+
+/** The editable fields of an account, as the protocol defines them. */
+export type AccountPatch = Omit<AccessAccountUpdateRequest, "type" | "requestId" | "accountId">;
+
+export interface ResolvedAccountRecord extends AccessAccountSummary {
   permissions: DaemonPermission[];
   createdAt: string;
   revokedAt: string | null;
@@ -103,6 +108,11 @@ function parsePermissionsJson(raw: string | null): DaemonPermission[] {
   return unique;
 }
 
+// Only this store writes the column, always from a validated record.
+function parseMetadataJson(raw: string): Record<string, JsonValue> {
+  return JSON.parse(raw) as Record<string, JsonValue>;
+}
+
 function resolveAccountPermissions(row: AccountRow): DaemonPermission[] {
   // Built-in owner always resolves live OWNER_PERMISSIONS in code.
   if (row.id === "owner") {
@@ -113,10 +123,7 @@ function resolveAccountPermissions(row: AccountRow): DaemonPermission[] {
 
 function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
   return {
-    id: row.id,
-    kind: row.kind,
-    label: row.label,
-    avatarRevision: row.avatar_revision,
+    ...toAccountSummary(row),
     permissions: resolveAccountPermissions(row),
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
@@ -126,23 +133,35 @@ function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
 function toAccountSummary(row: AccountRow): AccessAccountSummary {
   return {
     id: row.id,
-    kind: row.kind,
+    service: row.service === 1,
     label: row.label,
     avatarRevision: row.avatar_revision,
   };
 }
 
+/** The directory entry an account manager sees. */
+function toManagerEntry(
+  row: AccountRow,
+  details: {
+    permissions: DaemonPermission[];
+    metadata: Record<string, JsonValue>;
+    credentials: AccessCredentialSummary[];
+  },
+): AccessAccountEntry {
+  return { ...toAccountSummary(row), ...details, createdAt: row.created_at };
+}
+
 /**
- * The directory entry a caller without access.manage sees: no permissions or dates, and devices
- * only on the caller's own account.
+ * The directory entry a caller without access.manage sees: no permissions, metadata or dates, and
+ * devices only on the caller's own account.
  */
 export function toPublicAccountEntry(
-  account: Pick<AccessAccountEntry, "id" | "kind" | "label" | "avatarRevision" | "credentials">,
+  account: Pick<AccessAccountEntry, "id" | "service" | "label" | "avatarRevision" | "credentials">,
   selfAccountId: string | undefined,
 ): AccessAccountEntry {
   const entry: AccessAccountEntry = {
     id: account.id,
-    kind: account.kind,
+    service: account.service,
     label: account.label,
     avatarRevision: account.avatarRevision,
   };
@@ -184,7 +203,8 @@ function toInvitationSummary(row: InvitationRow): AccessInvitationSummary {
 function toPolicy(row: PolicyRow): AccessPolicy {
   return {
     mode: row.mode,
-    relayRequiresAuth: row.relay_requires_auth === 1,
+    // Protected mode covers the relay, whatever the column says.
+    relayRequiresAuth: row.relay_requires_auth === 1 || row.mode === "protected",
     updatedAt: row.updated_at,
   };
 }
@@ -232,7 +252,7 @@ export class AccessStore {
         nowIso,
       );
       sql.run(
-        "INSERT OR IGNORE INTO accounts (id, kind, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES ('owner', 'owner', 'Owner', NULL, ?, ?, NULL)",
+        "INSERT OR IGNORE INTO accounts (id, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES ('owner', 'Owner', NULL, ?, ?, NULL)",
         JSON.stringify(OWNER_PERMISSIONS),
         nowIso,
       );
@@ -253,10 +273,7 @@ export class AccessStore {
 
   getAccount(accountId: string): ResolvedAccountRecord | null {
     return this.database.read((sql) => {
-      const row = sql.get<AccountRow>(
-        "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
-        accountId,
-      );
+      const row = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, accountId);
       return row ? toResolvedAccount(row) : null;
     });
   }
@@ -264,7 +281,7 @@ export class AccessStore {
   getActiveAccountSummary(accountId: string): AccessAccountSummary | null {
     return this.database.read((sql) => {
       const row = sql.get<AccountRow>(
-        "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ? AND revoked_at IS NULL",
+        `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
         accountId,
       );
       return row ? toAccountSummary(row) : null;
@@ -282,7 +299,6 @@ export class AccessStore {
       clientType: string;
     };
   }): {
-    previousPolicy: AccessPolicy;
     policy: AccessPolicy;
     enrolledCredential: AccessCredentialSummary | null;
   } {
@@ -295,7 +311,11 @@ export class AccessStore {
         ? toPolicy(currentRow)
         : { mode: "open" as const, relayRequiresAuth: false, updatedAt: nowIso };
       const nextMode = input.mode ?? previousPolicy.mode;
-      const nextRelayRequiresAuth = input.relayRequiresAuth ?? previousPolicy.relayRequiresAuth;
+      // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
+      const nextRelayRequiresAuth =
+        previousPolicy.relayRequiresAuth ||
+        nextMode === "protected" ||
+        input.relayRequiresAuth === true;
 
       sql.run(
         "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at) VALUES (1, ?, ?, ?) " +
@@ -308,7 +328,7 @@ export class AccessStore {
       let enrolledCredential: AccessCredentialSummary | null = null;
       if (input.enrollCallerDevice) {
         const account = sql.get<AccountRow>(
-          "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ? AND revoked_at IS NULL",
+          `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
           input.enrollCallerDevice.accountId,
         );
         if (!account) {
@@ -326,7 +346,6 @@ export class AccessStore {
       }
 
       return {
-        previousPolicy,
         policy: {
           mode: nextMode,
           relayRequiresAuth: nextRelayRequiresAuth,
@@ -344,8 +363,7 @@ export class AccessStore {
     const nowIso = this.now().toISOString();
     return this.database.read((sql) => {
       const accountRows = sql.all<AccountRow>(
-        "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at " +
-          "FROM accounts WHERE revoked_at IS NULL ORDER BY CASE WHEN id = 'owner' THEN 0 ELSE 1 END, created_at ASC",
+        `${SELECT_ACCOUNTS} WHERE revoked_at IS NULL ORDER BY CASE WHEN id = 'owner' THEN 0 ELSE 1 END, created_at ASC`,
       );
 
       const credentialRows = sql.all<CredentialRow>(
@@ -363,80 +381,74 @@ export class AccessStore {
         return {
           accounts: accountRows.map((row) =>
             toPublicAccountEntry(
-              {
-                id: row.id,
-                kind: row.kind,
-                label: row.label,
-                avatarRevision: row.avatar_revision,
-                credentials: credentialsByAccount.get(row.id) ?? [],
-              },
+              { ...toAccountSummary(row), credentials: credentialsByAccount.get(row.id) ?? [] },
               options.selfAccountId,
             ),
           ),
         };
       }
 
-      const accounts: AccessAccountEntry[] = accountRows.map((row) => ({
-        id: row.id,
-        kind: row.kind,
-        label: row.label,
-        avatarRevision: row.avatar_revision,
-        permissions: resolveAccountPermissions(row),
-        createdAt: row.created_at,
-        credentials: credentialsByAccount.get(row.id) ?? [],
-      }));
+      const accounts = accountRows.map((row) =>
+        toManagerEntry(row, {
+          permissions: resolveAccountPermissions(row),
+          metadata: parseMetadataJson(row.metadata_json),
+          credentials: credentialsByAccount.get(row.id) ?? [],
+        }),
+      );
 
       const invitations = this.listPendingInvitationsInTx(sql, nowIso);
       return { accounts, invitations };
     });
   }
 
-  updateAccount(input: {
-    targetAccountId: string;
-    label?: string;
-    permissions?: readonly DaemonPermission[];
-  }): { account: AccessAccountEntry; permissionsChanged: boolean } {
+  updateAccount(
+    targetAccountId: string,
+    patch: AccountPatch,
+  ): { account: AccessAccountEntry; permissionsChanged: boolean } {
     return this.database.write((sql) => {
-      const existing = sql.get<AccountRow>(
-        "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
-        input.targetAccountId,
-      );
+      const existing = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, targetAccountId);
       if (!existing) {
         throw new AccessError("account_not_found", "Account not found");
       }
       if (existing.revoked_at !== null) {
         throw new AccessError("account_revoked", "Account is revoked");
       }
-      if (existing.id === "owner" && input.permissions !== undefined) {
+      if (existing.id === "owner" && patch.permissions !== undefined) {
         throw new AccessError(
           "invalid_input",
           "Built-in owner account permissions cannot be changed",
         );
       }
 
-      const nextLabel = input.label !== undefined ? input.label.trim() : existing.label;
+      const nextLabel = patch.label !== undefined ? patch.label.trim() : existing.label;
       if (nextLabel.length === 0) {
         throw new AccessError("invalid_input", "Account label cannot be empty");
       }
       let nextPermissions: DaemonPermission[];
       if (existing.id === "owner") {
         nextPermissions = [...OWNER_PERMISSIONS];
-      } else if (input.permissions !== undefined) {
-        nextPermissions = [...new Set(input.permissions)];
+      } else if (patch.permissions !== undefined) {
+        nextPermissions = [...new Set(patch.permissions)];
       } else {
         nextPermissions = resolveAccountPermissions(existing);
       }
 
       const previousPermissions = resolveAccountPermissions(existing);
       const permissionsChanged =
-        input.permissions !== undefined &&
+        patch.permissions !== undefined &&
         (previousPermissions.length !== nextPermissions.length ||
           previousPermissions.some((perm, idx) => perm !== nextPermissions[idx]));
 
+      const nextMetadata = applyRecordPatch<JsonValue>(
+        parseMetadataJson(existing.metadata_json),
+        patch.metadata ?? {},
+      );
+
       sql.run(
-        "UPDATE accounts SET label = ?, permissions_json = ? WHERE id = ?",
+        "UPDATE accounts SET label = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
         nextLabel,
         JSON.stringify(nextPermissions),
+        JSON.stringify(nextMetadata),
         existing.id,
       );
 
@@ -449,15 +461,10 @@ export class AccessStore {
         .map(toCredentialSummary);
 
       return {
-        account: {
-          id: existing.id,
-          kind: existing.kind,
-          label: nextLabel,
-          avatarRevision: existing.avatar_revision,
-          permissions: nextPermissions,
-          createdAt: existing.created_at,
-          credentials,
-        },
+        account: toManagerEntry(
+          { ...existing, label: nextLabel },
+          { permissions: nextPermissions, metadata: nextMetadata, credentials },
+        ),
         permissionsChanged,
       };
     });
@@ -566,7 +573,7 @@ export class AccessStore {
           );
         }
         const targetAccount = sql.get<AccountRow>(
-          "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
+          `${SELECT_ACCOUNTS} WHERE id = ?`,
           input.targetAccountId,
         );
         if (!targetAccount) {
@@ -675,11 +682,7 @@ export class AccessStore {
         publicKeyB64,
       );
       if (!credRow) return null;
-      const accountRow = sql.get<AccountRow>(
-        "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at " +
-          "FROM accounts WHERE id = ?",
-        credRow.account_id,
-      );
+      const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
       if (!accountRow) return null;
       if (credRow.revoked_at === null && accountRow.revoked_at === null) {
         sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
@@ -700,9 +703,7 @@ export class AccessStore {
   }): { account: ResolvedAccountRecord; credential: AccessCredentialSummary } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
-      const ownerRow = sql.get<AccountRow>(
-        "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = 'owner'",
-      );
+      const ownerRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = 'owner'`);
       if (!ownerRow || ownerRow.revoked_at !== null) {
         throw new AccessError("account_revoked", "Owner account is unavailable");
       }
@@ -760,7 +761,7 @@ export class AccessStore {
         }
 
         const issuer = sql.get<AccountRow>(
-          "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
+          `${SELECT_ACCOUNTS} WHERE id = ?`,
           invitation.created_by_account_id,
         );
 
@@ -770,7 +771,7 @@ export class AccessStore {
             throw new InviteRollbackError("invalid_invite", "Invitation target account is missing");
           }
           accountRow = sql.get<AccountRow>(
-            "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
+            `${SELECT_ACCOUNTS} WHERE id = ?`,
             invitation.target_account_id,
           );
           if (!accountRow) {
@@ -789,16 +790,13 @@ export class AccessStore {
           }
           requireIssuerMayGrant(issuer, permissions);
           sql.run(
-            "INSERT INTO accounts (id, kind, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, 'user', ?, NULL, ?, ?, NULL)",
+            "INSERT INTO accounts (id, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, NULL, ?, ?, NULL)",
             newAccountId,
             label,
             JSON.stringify(permissions),
             nowIso,
           );
-          accountRow = sql.get<AccountRow>(
-            "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
-            newAccountId,
-          );
+          accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
           if (!accountRow) {
             throw new Error("Failed to read created account");
           }

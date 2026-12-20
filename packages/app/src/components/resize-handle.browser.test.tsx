@@ -1,312 +1,334 @@
-import { act, useCallback, useState } from "react";
-import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
-import { OVERLAY_Z } from "@/lib/overlay-root";
-import { presentBrowserWebview } from "@/desktop/browser/resident-webviews";
-import { ResizeHandle } from "./resize-handle";
+import React, { act, Profiler } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Dimensions, View } from "react-native";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { TreeRail } from "@/components/tree-rail";
+import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { mouse, resizeTo } from "@/test/resize";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import type { SplitNode } from "@/stores/workspace-layout-store";
+import { SplitLayout } from "./split-layout";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const noop = () => {};
-const paneStyle = { width: 300, flex: "none" } as const;
-const dockContentStyle = { flex: 1, height: 300 } as const;
-const dockWrapperStyle = {
-  position: "absolute",
-  left: 0,
-  top: 0,
-  bottom: 0,
-  zIndex: 2,
-  display: "flex",
-  flexDirection: "row",
-} as const;
-function dockStyle(dockWidth: number) {
-  return {
-    width: dockWidth,
-    flex: "none",
-    display: "flex",
-    position: "relative",
-    height: 300,
-  } as const;
-}
-const baseProps = {
-  direction: "horizontal" as const,
-  readContainerSize: () => 800,
-  onPreviewResizeSplit: noop,
-  onResizeSplit: noop,
+
+// The test theme's colours, as the browser reports them.
+const FOREGROUND = "rgb(17, 17, 17)";
+const BORDER = "rgb(228, 228, 231)";
+const HIGHLIGHT_DELAY_MS = 100;
+
+const FILL = { flex: 1 };
+const ROW = { flexDirection: "row", height: 300 } as const;
+const COLUMNS: SplitNode = {
+  kind: "group",
+  group: {
+    id: "columns",
+    direction: "horizontal",
+    sizes: [0.5, 0.5],
+    children: ["left", "right"].map((id) => ({
+      kind: "pane",
+      pane: { id, tabIds: [], focusedTabId: null, hidden: false },
+    })),
+  },
+};
+const EXPLORER_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: false,
+  leadingPreferredWidth: 320,
+  trailingWantedOpen: true,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: false,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: true,
 };
 
-function renderRow(row: HTMLElement, hitAreaAlignment?: "center" | "end") {
-  const root = createRoot(row);
-  act(() =>
-    root.render(
-      <>
-        <div data-testid="pane" style={paneStyle} />
-        <ResizeHandle
-          {...baseProps}
-          groupId="group-a"
-          index={0}
-          hitAreaAlignment={hitAreaAlignment}
-          sizes={[0.5, 0.5]}
-        />
-      </>,
-    ),
-  );
-  const bands = document.querySelectorAll('#overlay-root [role="separator"]');
-  return bands[bands.length - 1] as HTMLElement;
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(async () => {
+  vi.stubGlobal("React", React);
+  await page.viewport(1200, 600);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+  useWorkspaceLayoutStore.setState({ explorerSidebarWidthByWorkspace: {} });
+  host = document.createElement("div");
+  host.style.cssText = "position: fixed; top: 0; left: 0; width: 1200px; height: 300px;";
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await userEvent.unhover(document.body);
+  act(() => root.unmount());
+  host.remove();
+});
+
+function ignore() {}
+
+function renderPane(paneId: string) {
+  return <div data-testid={`pane-${paneId}`}>{paneId}</div>;
 }
 
-it("keeps the split divider draggable over browser page content", async () => {
-  const page = document.createElement("div");
-  page.style.cssText = "position:fixed;left:200px;top:0;width:500px;height:400px";
-  const row = document.createElement("div");
-  row.style.cssText = "position:fixed;left:300px;top:40px;width:800px;height:300px;display:flex";
-  document.body.append(page, row);
-  presentBrowserWebview("b1", document.createElement("div"), page, page, { mode: "responsive" });
+const SPLIT = (
+  <View style={ROW}>
+    <SplitLayout
+      root={COLUMNS}
+      savedSizes={undefined}
+      maximizedPaneId={null}
+      windowChromeCorners="none"
+      availableWidth={1200}
+      renderPane={renderPane}
+      onResize={ignore}
+    />
+  </View>
+);
 
-  const hit = renderRow(row);
-  expect(hit, "hit area must live in the overlay plane").toBeTruthy();
-  expect(document.elementFromPoint(598, 200), "hit area must sit over the page").toBe(hit);
+const EXPLORER = (
+  <ViewportProvider>
+    <ShellLayoutProvider intent={EXPLORER_INTENT} reconcileOverlayStore={false}>
+      <MobilePanelsProvider>
+        <View style={ROW}>
+          <View role="main" style={FILL} />
+          <ExplorerFrame isWorkspaceActive persistenceKey="workspace">
+            <View testID="panel-content" style={FILL} />
+          </ExplorerFrame>
+        </View>
+      </MobilePanelsProvider>
+    </ShellLayoutProvider>
+  </ViewportProvider>
+);
 
-  // A pane resizes without resizing the 1px line (its flex is an animated style), so the hit
-  // area has to follow the divider without another React render.
-  const pane = row.querySelector('[data-testid="pane"]') as HTMLElement;
-  await act(async () => {
-    pane.style.width = "200px";
+const TREE_RAIL = (
+  <View style={ROW}>
+    <TreeRail testID="rail" width={220} onWidthChange={ignore}>
+      <View style={FILL} />
+      <View testID="panel-content" style={FILL} />
+    </TreeRail>
+  </View>
+);
+
+interface Surface {
+  name: string;
+  node: React.ReactElement;
+  handle: string;
+  highlight: string;
+}
+
+const SURFACES: Surface[] = [
+  {
+    name: "split divider",
+    node: SPLIT,
+    // The split divider's web hit area lives in the overlay plane, named after the divider.
+    handle: "workspace-split-resize-handle-separator",
+    highlight: "workspace-split-resize-handle-highlight",
+  },
+  {
+    name: "Explorer sidebar",
+    node: EXPLORER,
+    handle: "workspace-explorer-sidebar-resize-handle",
+    highlight: "workspace-explorer-sidebar-resize-handle-highlight",
+  },
+  {
+    name: "diff tree rail",
+    node: TREE_RAIL,
+    handle: "rail-resize-handle",
+    highlight: "rail-resize-handle-highlight",
+  },
+];
+
+async function mount(node: React.ReactElement) {
+  await act(async () => root.render(node));
+}
+
+function find(testId: string): HTMLElement {
+  // Web pointer strips render in the overlay plane, above browser surfaces, so look past the host.
+  const element = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  if (!element) throw new Error(`Nothing rendered as ${testId}`);
+  return element;
+}
+
+describe.each(SURFACES)("$name resize handle", ({ node, handle, highlight }) => {
+  afterEach(() => {
+    vi.useRealTimers();
   });
-  await expect.poll(() => document.elementFromPoint(498, 200), { timeout: 2_000 }).toBe(hit);
-  expect(Number(getComputedStyle(hit).zIndex)).toBeLessThan(OVERLAY_Z.floating);
+
+  const opacity = () => getComputedStyle(find(highlight)).opacity;
+  const elapse = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+  it("shows a 1px foreground line once the pointer has rested on it", async () => {
+    await mount(node);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    expect(opacity()).toBe("0");
+
+    await act(() => userEvent.hover(find(handle)));
+    await elapse(HIGHLIGHT_DELAY_MS - 1);
+    expect(opacity()).toBe("0");
+    await elapse(1);
+    expect(opacity()).toBe("0.25");
+
+    const line = find(highlight);
+    expect(getComputedStyle(line).backgroundColor).toBe(FOREGROUND);
+    expect(line.getBoundingClientRect().width).toBe(1);
+
+    await act(() => userEvent.unhover(find(handle)));
+    expect(opacity()).toBe("0");
+  });
+
+  it("stays unlit when the pointer only crosses it", async () => {
+    await mount(node);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    await act(() => userEvent.hover(find(handle)));
+    await elapse(HIGHLIGHT_DELAY_MS / 2);
+    await act(() => userEvent.unhover(find(handle)));
+    await elapse(HIGHLIGHT_DELAY_MS);
+
+    expect(opacity()).toBe("0");
+  });
+
+  it("lights up and goes out without adding or removing views", async () => {
+    await mount(node);
+    const atRest = find(highlight);
+    const childListChanges: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => childListChanges.push(...records));
+    observer.observe(host, { childList: true, subtree: true });
+
+    await act(() => userEvent.hover(find(handle)));
+    await expect.poll(opacity).toBe("0.25");
+    await act(() => userEvent.unhover(find(handle)));
+    await expect.poll(opacity).toBe("0");
+
+    observer.disconnect();
+    expect(childListChanges).toEqual([]);
+    expect(find(highlight)).toBe(atRest);
+  });
 });
 
-it("keeps an end-aligned hit area on the divider's trailing edge", () => {
-  const row = document.createElement("div");
-  row.style.cssText = "position:fixed;left:100px;top:20px;width:400px;height:200px;display:flex";
-  document.body.append(row);
-  const hit = renderRow(row, "end");
-  expect(hit, "end-aligned hit area must live in the overlay plane").toBeTruthy();
-  expect(
-    Math.round(hit.getBoundingClientRect().left),
-    "end alignment must keep the band on the divider's trailing edge",
-  ).toBe(400);
+describe.each([
+  {
+    name: "Explorer sidebar",
+    node: EXPLORER,
+    handle: "workspace-explorer-sidebar-resize-handle",
+    width: 320,
+  },
+  { name: "diff tree rail", node: TREE_RAIL, handle: "rail-resize-handle", width: 220 },
+])("docked $name", ({ node, handle, width }) => {
+  it("draws a 1px idle divider over its edge and keeps the content at full width", async () => {
+    await mount(node);
+
+    const content = find("panel-content").getBoundingClientRect();
+    const divider = find("dock-divider-left");
+    const line = divider.getBoundingClientRect();
+    expect(getComputedStyle(divider).backgroundColor).toBe(BORDER);
+    expect({ x: line.x, width: line.width }).toEqual({ x: content.x, width: 1 });
+    expect(content.width).toBe(width);
+  });
+
+  it("takes a press at its grip and highlights beside the divider", async () => {
+    await mount(node);
+
+    const grip = find(handle).getBoundingClientRect();
+    const hit = document.elementFromPoint(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    expect(hit?.closest('[role="separator"]')).toBe(find(handle));
+    const line = find("dock-divider-left").getBoundingClientRect();
+    expect(find(`${handle}-highlight`).getBoundingClientRect().x).toBe(line.x + 1);
+  });
 });
 
-it("keeps the portaled hit area draggable after its dock moves", async () => {
-  const onPreview = vi.fn();
-  const onResize = vi.fn();
-  const host = document.createElement("div");
-  host.style.cssText =
-    "position:fixed;left:0;top:0;width:1200px;height:300px;display:flex;justify-content:flex-end";
-  document.body.append(host);
-  const root = createRoot(host);
-  const renderDock = (dockWidth: number) =>
-    act(() =>
-      root.render(
-        <div style={dockStyle(dockWidth)}>
-          <div data-testid="dock-content" style={dockContentStyle} />
-          <div style={dockWrapperStyle}>
-            <ResizeHandle
-              {...baseProps}
-              testID="explorer-dock-handle"
-              groupId="explorer-dock"
-              index={0}
-              hitAreaAlignment="end"
-              sizes={[dockWidth / 1200, 1 - dockWidth / 1200]}
-              onPreviewResizeSplit={onPreview}
-              onResizeSplit={onResize}
-            />
-          </div>
-        </div>,
-      ),
-    );
-  try {
-    await renderDock(480);
-    const hit =
-      document.querySelector<HTMLElement>('[data-testid="explorer-dock-handle-separator"]') ??
-      (document.querySelectorAll('#overlay-root [role="separator"]')[
-        document.querySelectorAll('#overlay-root [role="separator"]').length - 1
-      ] as HTMLElement | undefined);
-    expect(hit, "hit area must live in the overlay plane").toBeTruthy();
-    expect(
-      hit!.getBoundingClientRect().height,
-      "hit area must span the dock height",
-    ).toBeGreaterThan(0);
-    expect(document.elementFromPoint(725, 150), "first press must hit the divider").toBe(hit);
+/** The cursor the surface under a point shows, and whether that point is clear of the handle. */
+function surfaceAt(x: number, y: number, handle: string) {
+  const surface = document.elementFromPoint(x, y);
+  if (!surface) throw new Error(`Nothing is at ${x},${y}`);
+  const strip = find(handle).getBoundingClientRect();
+  return {
+    cursor: getComputedStyle(surface).cursor,
+    offHandle: x < strip.left || x > strip.right,
+  };
+}
 
-    // The dock widens without the handle or its window changing size: only an ancestor moves.
-    // Assert in the same frame the render commits: a later frame can remeasure for unrelated
-    // reasons (an observer on the document), which would hide a stale hit area.
-    await renderDock(560);
-    expect(
-      Math.round(hit!.getBoundingClientRect().left),
-      "hit area must follow the divider when its dock moves",
-    ).toBe(640);
-    expect(
-      document.elementFromPoint(645, 150),
-      "second press at the moved divider must hit the divider",
-    ).toBe(hit);
+// Each drags far enough past a width limit that the handle stops and the pointer carries on.
+describe.each(SURFACES)("dragging the $name", ({ name, node, handle }) => {
+  const pastTheLimit = name === "Explorer sidebar" ? 1190 : 10;
 
-    // A second real press at the visible divider must start a drag. A synthetic press has no
-    // active pointer for the browser to capture, so stand in for capture on this element.
-    hit!.setPointerCapture = () => {};
-    hit!.releasePointerCapture = () => {};
-    hit!.hasPointerCapture = () => false;
-    act(() => {
-      hit!.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          bubbles: true,
-          cancelable: true,
-          clientX: 645,
-          clientY: 150,
-          button: 0,
-        }),
-      );
-    });
-    act(() => {
-      window.dispatchEvent(
-        new PointerEvent("pointermove", {
-          pointerId: 7,
-          bubbles: true,
-          cancelable: true,
-          clientX: 565,
-          clientY: 150,
-        }),
-      );
-    });
-    expect(onPreview, "second press at the moved divider must start a drag").toHaveBeenCalled();
-    act(() => {
-      window.dispatchEvent(
-        new PointerEvent("pointerup", {
-          pointerId: 7,
-          bubbles: true,
-          cancelable: true,
-          clientX: 565,
-          clientY: 150,
-        }),
-      );
-    });
-  } finally {
-    act(() => root.unmount());
-    host.remove();
-  }
+  it("shows the resize cursor wherever the pointer goes, until release", async () => {
+    await mount(node);
+    const grip = find(handle).getBoundingClientRect();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    const atRest = surfaceAt(pastTheLimit, y, handle).cursor;
+    expect(atRest).not.toBe("col-resize");
+
+    await mouse("mouseMoved", x, y, 0);
+    await mouse("mousePressed", x, y);
+    await mouse("mouseMoved", x + Math.sign(pastTheLimit - x) * 10, y);
+    await mouse("mouseMoved", pastTheLimit, y);
+    await expect
+      .poll(() => surfaceAt(pastTheLimit, y, handle))
+      .toEqual({ cursor: "col-resize", offHandle: true });
+    await mouse("mouseReleased", pastTheLimit, y);
+
+    await expect.poll(() => surfaceAt(pastTheLimit, y, handle).cursor).toBe(atRest);
+  });
 });
 
-it("repositions the portaled hit area at the visible divider after a real drag", async () => {
-  const onPreview = vi.fn();
-  const onResize = vi.fn();
-  let capturedWidth = 480;
-  function StatefulDock() {
-    const [width, setWidth] = useState(480);
-    capturedWidth = width;
-    const nextWidth = useCallback((_groupId: string, sizes: number[]) => {
-      onPreview(sizes);
-      setWidth(Math.round(sizes[0] * 1200));
-    }, []);
-    const commitWidth = useCallback((_groupId: string, sizes: number[]) => {
-      onResize(sizes);
-      setWidth(Math.round(sizes[0] * 1200));
-    }, []);
-    return (
-      <div style={dockStyle(width)}>
-        <div data-testid="dock-content" style={dockContentStyle} />
-        <div style={dockWrapperStyle}>
-          <ResizeHandle
-            {...baseProps}
-            testID="explorer-drag-handle"
-            groupId="explorer-drag"
-            index={0}
-            hitAreaAlignment="end"
-            sizes={[width / 1200, 1 - width / 1200]}
-            onPreviewResizeSplit={nextWidth}
-            onResizeSplit={commitWidth}
-          />
-        </div>
-      </div>
-    );
-  }
-  const host = document.createElement("div");
-  host.style.cssText =
-    "position:fixed;left:0;top:0;width:1200px;height:300px;display:flex;justify-content:flex-end";
-  document.body.append(host);
-  const root = createRoot(host);
-  try {
-    await act(async () => {
-      root.render(<StatefulDock />);
-    });
-    const hit = document.querySelector<HTMLElement>(
-      '[data-testid="explorer-drag-handle-separator"]',
-    );
-    expect(hit, "hit area must live in the overlay plane").toBeTruthy();
-    expect(document.elementFromPoint(725, 150), "first press must hit the divider").toBe(hit);
+describe.each([
+  // The tree's scrollbar runs along the rail's edge, so its strip leaves half of it uncovered.
+  { name: "diff tree rail", node: TREE_RAIL, handle: "rail-resize-handle", width: 5 },
+  {
+    name: "Explorer sidebar",
+    node: EXPLORER,
+    handle: "workspace-explorer-sidebar-resize-handle",
+    width: 10,
+  },
+])("$name grab strip", ({ node, handle, width }) => {
+  it(`is ${width}px wide`, async () => {
+    await mount(node);
 
-    // A synthetic press has no active pointer for the browser to capture, so stand in for
-    // capture on this element, as a real browser press would do.
-    hit!.setPointerCapture = () => {};
-    hit!.releasePointerCapture = () => {};
-    hit!.hasPointerCapture = () => false;
-    const press = (x: number) => {
-      act(() => {
-        hit!.dispatchEvent(
-          new PointerEvent("pointerdown", {
-            pointerId: 9,
-            bubbles: true,
-            cancelable: true,
-            clientX: x,
-            clientY: 150,
-            button: 0,
-          }),
-        );
-      });
-    };
-    const move = (x: number) => {
-      act(() => {
-        window.dispatchEvent(
-          new PointerEvent("pointermove", {
-            pointerId: 9,
-            bubbles: true,
-            cancelable: true,
-            clientX: x,
-            clientY: 150,
-          }),
-        );
-      });
-    };
-    const release = (x: number) => {
-      act(() => {
-        window.dispatchEvent(
-          new PointerEvent("pointerup", {
-            pointerId: 9,
-            bubbles: true,
-            cancelable: true,
-            clientX: x,
-            clientY: 150,
-          }),
-        );
-      });
-    };
-    press(725);
-    move(845);
-    // 120px on an 800px container is a 0.15 ratio: 480px + 0.15 * 1200 = 660px.
-    expect(capturedWidth, "the drag must move the dock").toBe(660);
-    release(845);
-    expect(onResize, "the drag must commit on release").toHaveBeenCalled();
-    expect(capturedWidth, "the dock must stay at the dragged width").toBe(660);
+    expect(find(handle).getBoundingClientRect().width).toBe(width);
+  });
+});
 
-    // The visible divider for a 660px dock in a 1200px host ends at x=540. After release the
-    // hit area must have been remeasured there (the drag gate reset), so a fresh press at the
-    // visible line hits the divider and starts another drag.
-    expect(
-      document.elementFromPoint(545, 150),
-      "after release a press at the visible divider must hit the divider",
-    ).toBe(hit);
-    onPreview.mockClear();
-    press(545);
-    move(595);
-    expect(
-      onPreview,
-      "a press at the visible divider after release must start a drag",
-    ).toHaveBeenCalled();
-    release(595);
-  } finally {
-    act(() => root.unmount());
-    host.remove();
-  }
+describe("split divider", () => {
+  it("is a 1px line in the border colour at rest", async () => {
+    await mount(SPLIT);
+
+    const divider = find("workspace-split-resize-handle");
+    expect(divider.getBoundingClientRect().width).toBe(1);
+    expect(getComputedStyle(divider).backgroundColor).toBe(BORDER);
+  });
+});
+
+describe("diff tree rail inside a resizing pane", () => {
+  it("does not commit React while its width is not the one that has to give", async () => {
+    const onCommit = vi.fn();
+    await mount(
+      <Profiler id="rail" onRender={onCommit}>
+        {TREE_RAIL}
+      </Profiler>,
+    );
+    const rail = find("rail-tree");
+    await act(() => resizeTo(host, 1200));
+    onCommit.mockClear();
+
+    // A neighbouring sidebar drag narrows the pane a few pixels at a time.
+    for (const width of [1100, 1000, 900, 800, 700, 600]) {
+      await act(() => resizeTo(host, width));
+    }
+    expect(rail.getBoundingClientRect().width).toBe(220);
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Once the content would fall under its minimum the rail gives way.
+    host.style.width = "420px";
+    await expect.poll(() => rail.getBoundingClientRect().width).toBe(180);
+    host.style.width = "900px";
+    await expect.poll(() => rail.getBoundingClientRect().width).toBe(220);
+  });
 });

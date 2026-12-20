@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
@@ -10,7 +10,7 @@ import {
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
 import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
-import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
+import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRef } from "@/workspace/context";
@@ -61,8 +61,6 @@ export interface WorkspaceGateProps {
   gate: WorkspaceGateState;
   isFocused: boolean;
   switchDestination: SwitchDestination | null;
-  /** Where the workspace content's sheets mount. */
-  sheetPaneHost: SheetPaneHost;
   children: ReactNode;
 }
 
@@ -74,11 +72,15 @@ export function WorkspaceGate({
   gate,
   isFocused,
   switchDestination,
-  sheetPaneHost,
   children,
 }: WorkspaceGateProps) {
   const { serverId } = useWorkspaceRef();
-  const { cover, isHoldingHandoff } = gate;
+  const { cover, isHoldingHandoff, isPaneRouteFocused } = gate;
+  // What the content's sheets need from this workspace.
+  const sheetPaneHost = useMemo(
+    () => ({ isWorkspaceFocused: isPaneRouteFocused }),
+    [isPaneRouteFocused],
+  );
   useSwitchDestinationReport(switchDestination, resolveGateSwitchReport(cover));
   const handleLayout = useSwitchLaidOutReport({
     destination: switchDestination,

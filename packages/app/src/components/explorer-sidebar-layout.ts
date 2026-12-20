@@ -21,16 +21,3 @@ export function resolveExplorerSidebarWidth(input: {
   const clampedMinWidth = Math.min(maximumVisibleWidth, effectiveMinWidth);
   return Math.max(clampedMinWidth, Math.min(maximumVisibleWidth, requestedWidth));
 }
-
-export function resolveExplorerSidebarDockSizes(input: {
-  requestedWidth?: number;
-  containerWidth: number;
-  minWidth?: number;
-}): number[] {
-  if (input.containerWidth <= 0) {
-    return [1, 0];
-  }
-  const width = resolveExplorerSidebarWidth(input);
-  const ratio = width / input.containerWidth;
-  return [1 - ratio, ratio];
-}

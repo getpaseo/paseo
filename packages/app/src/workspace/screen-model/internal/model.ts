@@ -6,6 +6,7 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
 import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
+import { createMainPaneHistory } from "./main-pane-history";
 import { createMountedTabs, type MountedTabs } from "./mounted-tabs";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
 import { createTabMeasurements, type TabMeasurements } from "./tab-measurements";
@@ -40,7 +41,13 @@ export function createWorkspaceScreenModel(
 ): WorkspaceScreenModel {
   let screenLive: WorkspaceScreenLive | null = null;
   const live = () => screenLive;
-  const { commands, terminals, dispose } = createWorkspaceCommands(workspace, host, live);
+  const mainPanes = createMainPaneHistory(workspace.key, host.layout);
+  const { commands, terminals, dispose } = createWorkspaceCommands(
+    workspace,
+    host,
+    live,
+    mainPanes,
+  );
   const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
   const mountedTabs = createMountedTabs();
@@ -82,7 +89,9 @@ export function createWorkspaceScreenModel(
     tabMeasurements: { read: tabMeasurements.read, record: tabMeasurements.record },
     bindScreen(next) {
       screenLive = next;
+      const unfollowPanes = mainPanes.follow();
       return () => {
+        unfollowPanes();
         if (screenLive === next) {
           screenLive = null;
         }
