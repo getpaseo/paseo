@@ -104,7 +104,7 @@ export class TerminalStreamRouter {
     // directly (one event for chunked opcodes, three for Restore); no
     // builder needs the identity, so the spread needs no assertion and
     // `deliver` receives a checked TerminalStreamEvent.
-    const dispatch = (events: Iterable<EventBody>) => {
+    const dispatch = (events: readonly EventBody[]) => {
       for (const registration of state.registrations) {
         const identity = {
           subscriptionId: registration.subscriptionId,
@@ -127,7 +127,7 @@ export class TerminalStreamRouter {
       // The three legacy events are decided once and delivered through the
       // shared dispatch loop, so older daemons cannot drift in identity or
       // ordering from the chunked path.
-      const legacyReplay: EventBody[] = [
+      const legacyReplay: readonly EventBody[] = [
         { type: "replay", replay: { type: "begin" } },
         { type: "replay", replay: { type: "data", data: frame.payload } },
         { type: "replay", replay: { type: "end" } },
