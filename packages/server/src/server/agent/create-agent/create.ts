@@ -371,6 +371,13 @@ async function resolveMcpCreateAgent(
       resolvedProviderOptions: resolvedCreateConfig.providerOptions,
     }),
     createOptions: {
+      projectResourceAccess:
+        intent.parentAgentId && parentAgent?.workspaceId && !parentAgent.internal
+          ? {
+              kind: "parent",
+              parent: { workspaceId: parentAgent.workspaceId, cwd: parentAgent.cwd },
+            }
+          : { kind: "none" },
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,

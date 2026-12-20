@@ -4,12 +4,18 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
+import {
+  createTestAgentClient,
+  createTestAgentClients,
+} from "../../test-utils/fake-agent-client.js";
 import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
+import { createWorkspaceProjectResourceApproval } from "../../workspace-automation-gate.js";
+import { createPersistedWorkspaceRecord } from "../../workspace-registry.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
-import { createAgentCommand } from "./create.js";
+import { createAgentCommand, type CreateAgentFromMcpInput } from "./create.js";
+import { ensureAgentLoaded } from "../agent-loading.js";
 import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { ManagedAgent } from "../agent-manager.js";
 
@@ -301,6 +307,114 @@ test("session create stamps the requested workspaceId when no worktree setup run
 
     const stored = await storage.get(snapshot.id);
     expect(stored?.workspaceId).toBe("ws-source");
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+  }
+});
+
+test("MCP children launch with project resources only within a trusted project", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "create-agent-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  function workspace(workspaceId: string, projectId: string) {
+    const cwd = join(workdir, workspaceId);
+    mkdirSync(cwd);
+    return createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId,
+      cwd,
+      kind: "worktree",
+      displayName: workspaceId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+  }
+
+  const source = workspace("source", "project");
+  const sibling = workspace("sibling", "project");
+  const other = workspace("other", "unrelated");
+  const workspaces = [source, sibling, other];
+  const pi = createTestAgentClient("pi");
+  const launch = vi.spyOn(pi, "createSession");
+  const resumeLaunch = vi.spyOn(pi, "resumeSession");
+  const agentManager = new AgentManager({
+    clients: { ...createTestAgentClients(), pi },
+    registry: storage,
+    resolveWorkspaceProjectResourceApproval: createWorkspaceProjectResourceApproval({
+      get: async (id) => workspaces.find((item) => item.workspaceId === id) ?? null,
+    }),
+    logger,
+  });
+  const deps = {
+    agentManager,
+    agentStorage: storage,
+    logger,
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+
+  try {
+    const parent = await agentManager.createAgent(
+      { provider: "codex", cwd: source.cwd },
+      undefined,
+      {
+        workspaceId: source.workspaceId,
+        approveProjectResources: true,
+      },
+    );
+    async function createChild(overrides: Partial<CreateAgentFromMcpInput>) {
+      launch.mockClear();
+      const { snapshot } = await createAgentCommand(deps, {
+        kind: "mcp",
+        callerAgentId: parent.id,
+        provider: "pi",
+        title: "child",
+        subscribe: false,
+        ...overrides,
+      });
+      expect(launch).toHaveBeenCalledOnce();
+      return {
+        id: snapshot.id,
+        approval: launch.mock.lastCall?.[1]?.approveProjectResources,
+      };
+    }
+    async function resumeApproval(agentId: string) {
+      await agentManager.closeAgent(agentId);
+      resumeLaunch.mockClear();
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage: storage, logger });
+      expect(resumeLaunch).toHaveBeenCalledOnce();
+      return resumeLaunch.mock.lastCall?.[2]?.approveProjectResources;
+    }
+    async function approval(overrides: Partial<CreateAgentFromMcpInput>) {
+      return (await createChild(overrides)).approval;
+    }
+
+    const target = { workspaceId: sibling.workspaceId, cwd: sibling.cwd };
+    const attachedSibling = await createChild(target);
+    expect(attachedSibling.approval).toBe(true);
+    expect(await approval({})).toBe(true);
+    const attachedOther = await createChild({ workspaceId: other.workspaceId, cwd: other.cwd });
+    expect(attachedOther.approval).toBeUndefined();
+    const detached = await createChild({ ...target, detached: true });
+    expect(detached.approval).toBeUndefined();
+    const parentless = await createChild({ ...target, callerAgentId: undefined });
+    expect(parentless.approval).toBeUndefined();
+    expect(await approval({ ...target, cwd: other.cwd })).toBeUndefined();
+    expect(await approval({ ...target, internal: true })).toBeUndefined();
+
+    expect(await resumeApproval(attachedSibling.id)).toBe(true);
+    expect(await resumeApproval(attachedOther.id)).toBeUndefined();
+    expect(await resumeApproval(detached.id)).toBeUndefined();
+    expect(await resumeApproval(parentless.id)).toBeUndefined();
+
+    sibling.untrustedSource = {
+      kind: "change_request",
+      forge: "github",
+      number: 1,
+      headRepository: "fork/project",
+    };
+    expect(await approval(target)).toBeUndefined();
+    source.untrustedSource = sibling.untrustedSource;
+    delete sibling.untrustedSource;
+    expect(await approval(target)).toBeUndefined();
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
   }

@@ -88,6 +88,16 @@ const STORED_AGENT_SLASH_COMMAND_SCHEMA: z.ZodType<AgentSlashCommand> = z.object
 
 const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().optional();
 
+const PROJECT_RESOURCE_ACCESS_SCHEMA = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("parent"),
+    parent: z.object({ workspaceId: z.string(), cwd: z.string() }),
+  }),
+  z.object({ kind: z.literal("none") }),
+]);
+
+export type ProjectResourceAccess = z.infer<typeof PROJECT_RESOURCE_ACCESS_SCHEMA>;
+
 const RAW_STORED_AGENT_SCHEMA = z.object({
   id: z.string(),
   provider: z.string(),
@@ -131,6 +141,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   attentionTimestamp: z.string().nullable().optional(),
   internal: z.boolean().optional(),
   background: z.boolean().optional(),
+  projectResourceAccess: PROJECT_RESOURCE_ACCESS_SCHEMA.optional(),
   archivedAt: z.string().nullable().optional(),
   /** Queued message IDs cleared by an archive whose durable store removal is not yet confirmed. */
   archivedQueueIds: z.array(z.string().min(1)).optional(),
@@ -248,6 +259,15 @@ function preserveSameProviderSessionTruth(
   }
 }
 
+function preserveExistingProjectResourceAccess(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null | undefined,
+): void {
+  if (record.projectResourceAccess === undefined && existing?.projectResourceAccess) {
+    record.projectResourceAccess = existing.projectResourceAccess;
+  }
+}
+
 function mergeStoredAgentSnapshot(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,
@@ -273,6 +293,7 @@ function mergeStoredAgentSnapshot(
   if (existing?.background) {
     record.background = true;
   }
+  preserveExistingProjectResourceAccess(record, existing);
   if (!record.lastSettledTurnId && existing?.lastSettledTurnId) {
     record.lastSettledTurnId = existing.lastSettledTurnId;
   }

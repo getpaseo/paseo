@@ -173,6 +173,7 @@ export function toStoredAgentRecord(
       : null,
     internal: options?.internal,
     ...(agent.background ? { background: true } : {}),
+    ...(agent.projectResourceAccess ? { projectResourceAccess: agent.projectResourceAccess } : {}),
     owner: agent.owner,
   } satisfies StoredAgentRecord;
 }

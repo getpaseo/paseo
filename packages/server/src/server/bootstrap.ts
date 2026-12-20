@@ -1,4 +1,3 @@
-import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
@@ -221,6 +220,7 @@ import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js
 import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
+  createWorkspaceProjectResourceApproval,
   isCheckoutUntrusted,
 } from "./workspace-automation-gate.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
@@ -1292,15 +1292,8 @@ async function assemblePaseoDaemon({
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
-    resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
-      const workspace = await workspaceRegistry.get(workspaceId);
-      return (
-        workspace !== null &&
-        workspace.archivedAt === null &&
-        workspace.untrustedSource === undefined &&
-        createRealpathAwarePathMatcher(workspace.cwd)(cwd)
-      );
-    },
+    resolveWorkspaceProjectResourceApproval:
+      createWorkspaceProjectResourceApproval(workspaceRegistry),
     logger,
   });
   const agentProjector = new AgentProjector({
