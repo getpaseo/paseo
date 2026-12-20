@@ -16,7 +16,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { PluginService } from "./index.js";
+import { PluginService, type PluginRpcCaller } from "./index.js";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import {
   bindTestSessionHost,
   createPluginTestService as createService,
@@ -33,18 +34,39 @@ import {
 import { runGitCommand } from "../../utils/run-git-command.js";
 
 const roots: string[] = [];
+const testOwnerCaller: PluginRpcCaller = {
+  account: {
+    id: "owner",
+    service: false,
+    label: "Owner",
+    permissions: OWNER_PERMISSIONS,
+    metadata: {},
+  },
+  origin: { transport: "local_ipc" },
+  scopedSession: {
+    principalId: "owner",
+    accountId: "owner",
+    authMethod: "local_credential",
+    transport: "local_ipc",
+  },
+};
 type TestPluginRuntime = NonNullable<ConstructorParameters<typeof PluginService>[3]["runtime"]>;
 
 const emptyUsageRuntime = {
   getUsageSourceRegistrations: () => [],
   fetchUsage: async () => undefined,
   discoverUsage: async () => [],
+  invokeWithPermissions: async () => ({ output: undefined, requiredPermissions: [] }),
   startSubscription: () => {
     throw new Error("No subscriptions in this test");
   },
 } satisfies Pick<
   TestPluginRuntime,
-  "getUsageSourceRegistrations" | "fetchUsage" | "discoverUsage" | "startSubscription"
+  | "getUsageSourceRegistrations"
+  | "fetchUsage"
+  | "discoverUsage"
+  | "invokeWithPermissions"
+  | "startSubscription"
 >;
 
 async function createPlugin(
@@ -86,7 +108,6 @@ function createPausedRuntime() {
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-    invoke: async () => undefined,
     getLogs: () => [],
     clearLogs: () => undefined,
     startPlugin: async (pluginId, _path, canPublish) => {
@@ -119,7 +140,6 @@ function createPluginSelectivePausedRuntime(pausedPluginId: string) {
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-    invoke: async () => undefined,
     getLogs: () => [],
     clearLogs: () => undefined,
     startPlugin: async (pluginId, _path, canPublish) => {
@@ -155,7 +175,6 @@ function createGatedRuntime(providers: Record<string, readonly PluginProviderMet
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-    invoke: async () => undefined,
     getLogs: () => [],
     clearLogs: () => undefined,
     getProviderRegistrations: (pluginId) =>
@@ -539,6 +558,36 @@ describe("PluginService", () => {
     await service.stopAllPlugins();
   });
 
+  it("fails a plugin whose provider declares instance hooks without a command", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const directory = await createPlugin(
+      "provider-instance-without-command",
+      `export default function contribute(server) {
+  server.registerProvider({
+    id: "plugin-agent",
+    label: "Plugin agent",
+    instance: { resolveInstance: () => ({ env: { A: "1" } }) },
+    async connect() { throw new Error("not opened by this test"); },
+  });
+  return () => {};
+}`,
+    );
+    const service = createService(home);
+
+    await service.start();
+    await service.installDirectory({ path: directory }).catch(() => undefined);
+
+    expect(service.getProviderRegistrations()).toEqual([]);
+    expect(await service.listPlugins()).toMatchObject([
+      {
+        status: "failed",
+        error: "Plugin provider plugin-agent declares instance hooks and so requires a command",
+      },
+    ]);
+    await service.stopAllPlugins();
+  });
+
   it("carries a provider's launch-wrap declaration from the plugin process to its definition", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
@@ -609,7 +658,6 @@ export default function contribute(server) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [],
-      invoke: async () => undefined,
       getLogs: () => entries,
       clearLogs: (pluginId) => {
         cleared.push(pluginId);
@@ -1207,7 +1255,10 @@ export default function contribute(server: PluginServerContext) {
           await service.disablePlugin(id);
           await service.enablePlugin(id);
           expect(await service.reloadPlugin(id)).toMatchObject({ status: "running" });
-          expect(await service.invokePluginRpc(id, "settings.preferences.read", {})).toMatchObject({
+          expect(
+            (await service.invokePluginRpc(id, "settings.preferences.read", {}, testOwnerCaller))
+              .output,
+          ).toMatchObject({
             status: "ready",
             values: { message: "keep my settings" },
           });
@@ -1343,7 +1394,6 @@ export default function contribute(server: PluginServerContext) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       validatePlugin: async (directory) => {
@@ -1427,7 +1477,6 @@ export default function contribute(server: PluginServerContext) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       validatePlugin: async () => undefined,
@@ -1501,7 +1550,6 @@ export default function contribute(server: PluginServerContext) {
             for (const id of running) entries.push({ id, clientBundle: "bundle" });
             return entries;
           },
-          invoke: async () => undefined,
           getLogs: () => [],
           clearLogs: () => undefined,
           validatePlugin: async () => undefined,
@@ -1612,9 +1660,9 @@ export default function contribute(plugin: unknown) {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async (pluginId) => {
+      invokeWithPermissions: async (pluginId) => {
         if (!running.has(pluginId)) throw new Error(`Plugin is not available: ${pluginId}`);
-        return pluginId;
+        return { output: pluginId, requiredPermissions: [] };
       },
       getLogs: () => [],
       clearLogs: () => undefined,
@@ -1643,9 +1691,9 @@ export default function contribute(plugin: unknown) {
       await store.patch({ pluginsEnabled: false });
 
       expect(service.catalog()).toEqual([]);
-      await expect(service.invokePluginRpc("second", "anything", {})).rejects.toThrow(
-        "Plugin is not available",
-      );
+      await expect(
+        service.invokePluginRpc("second", "anything", {}, testOwnerCaller),
+      ).rejects.toThrow("Plugin is not available");
       await store.patch({ pluginsEnabled: true });
       expect(service.catalog()).toEqual([]);
       finishCleanup();
@@ -2305,7 +2353,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2399,7 +2446,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2461,7 +2507,6 @@ describe("PluginService required plugin concurrency", () => {
       const runtime: TestPluginRuntime = {
         ...emptyUsageRuntime,
         catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-        invoke: async () => undefined,
         getLogs: () => [],
         clearLogs: () => undefined,
         startPlugin: async (pluginId, _path, canPublish) => {
@@ -2524,7 +2569,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2622,7 +2666,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       validatePlugin: async () => undefined,
@@ -2734,7 +2777,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async (pluginId, _path, canPublish) => {
@@ -2786,7 +2828,6 @@ describe("PluginService required plugin concurrency", () => {
     const runtime: TestPluginRuntime = {
       ...emptyUsageRuntime,
       catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
       getLogs: () => [],
       clearLogs: () => undefined,
       startPlugin: async () => {

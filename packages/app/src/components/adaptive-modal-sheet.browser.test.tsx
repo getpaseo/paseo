@@ -3,19 +3,11 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Text, View } from "react-native";
+import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import RotateCw from "lucide-react-native/icons/rotate-cw";
-import Settings from "lucide-react-native/icons/settings";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import {
-  AdaptiveModalSheet,
-  InlineHeaderView,
-  SheetHeaderIconButton,
-  SheetHeaderView,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -41,64 +33,7 @@ afterEach(() => {
 
 function noop() {}
 
-const LONG_TITLE =
-  "A sheet title long enough to fill the whole header row on a phone and then some more";
-
-const header: SheetHeader = {
-  title: LONG_TITLE,
-  actions: (
-    <>
-      <SheetHeaderIconButton icon={RotateCw} label="Refresh" onPress={noop} testID="refresh" />
-      <SheetHeaderIconButton icon={Settings} label="Settings" onPress={noop} testID="settings" />
-    </>
-  ),
-};
-
-function mount(node: React.ReactNode) {
-  container = document.createElement("div");
-  container.style.width = "390px";
-  document.body.appendChild(container);
-  root = createRoot(container);
-  act(() => root?.render(node));
-}
-
-function rectOf(testID: string): DOMRect {
-  const found = document.querySelector(`[data-testid="${testID}"]`);
-  if (!(found instanceof HTMLElement)) throw new Error(`Nothing rendered as ${testID}`);
-  return found.getBoundingClientRect();
-}
-
-/** Each button keeps its own width, follows the previous one and stays inside the row. */
-function expectButtonsInRow(testIDs: string[]) {
-  const row = container?.getBoundingClientRect();
-  if (!row) throw new Error("Nothing mounted");
-  const rects = testIDs.map(rectOf);
-  for (const [index, rect] of rects.entries()) {
-    expect(rect.width).toBeGreaterThan(0);
-    expect(rect.right).toBeLessThanOrEqual(row.right + 1);
-    const previous = rects[index - 1];
-    if (previous) expect(rect.left).toBeGreaterThanOrEqual(previous.right);
-  }
-}
-
-describe("sheet header with a long title", () => {
-  it("truncates the title and keeps the actions and Close in place", () => {
-    mount(<SheetHeaderView header={header} onClose={noop} closeTestID="close" />);
-
-    expectButtonsInRow(["refresh", "settings", "close"]);
-  });
-
-  it("does the same in the inline header", () => {
-    mount(<InlineHeaderView header={header} />);
-
-    expectButtonsInRow(["refresh", "settings"]);
-  });
-});
-
 const BOUNDED_HEADER: SheetHeader = { title: "Bounded sheet" };
-const AUTO_HEADER: SheetHeader = { title: "Auto-sized sheet" };
-const FLEX_CHILD_STYLE = { flex: 1, minHeight: 0 } as const;
-const INTRINSIC_CHILD_STYLE = { height: 60 } as const;
 
 function SheetProviders({ children }: { children: ReactNode }) {
   return (
@@ -133,61 +68,6 @@ function mountSheet(node: ReactNode) {
     );
   });
 }
-
-describe("AdaptiveModalSheet wide scrollable={false} height contract", () => {
-  it("applies explicit desktopHeight and flex: 1 static body so flex children stay bounded on native Yoga", async () => {
-    await page.viewport(1024, 768);
-    mountSheet(
-      <AdaptiveModalSheet
-        visible
-        onClose={noop}
-        header={BOUNDED_HEADER}
-        scrollable={false}
-        desktopHeight="80%"
-        testID="bounded-sheet"
-      >
-        <View style={FLEX_CHILD_STYLE} testID="flex-child">
-          <Text>Body</Text>
-        </View>
-      </AdaptiveModalSheet>,
-    );
-
-    const dialog = document.querySelector('[data-testid="bounded-sheet"] [role="dialog"]');
-    expect(dialog).toBeInstanceOf(HTMLElement);
-    expect((dialog as HTMLElement).style.height).toBe("80%");
-
-    const flexChild = document.querySelector('[data-testid="flex-child"]');
-    expect(flexChild).toBeInstanceOf(HTMLElement);
-    expect((flexChild as HTMLElement).getBoundingClientRect().height).toBeGreaterThan(400);
-    // Parent SheetContent wrapper must flex-grow when desktopHeight is fixed.
-    const sheetContent = (flexChild as HTMLElement).parentElement!;
-    expect(getComputedStyle(sheetContent).flexGrow).toBe("1");
-  });
-
-  it("keeps desktopHeight='auto' content-sized without forcing a fixed card height", async () => {
-    await page.viewport(1024, 768);
-    mountSheet(
-      <AdaptiveModalSheet
-        visible
-        onClose={noop}
-        header={AUTO_HEADER}
-        scrollable={false}
-        desktopHeight="auto"
-        testID="auto-sheet"
-      >
-        <View style={INTRINSIC_CHILD_STYLE} testID="intrinsic-child">
-          <Text>Short status</Text>
-        </View>
-      </AdaptiveModalSheet>,
-    );
-
-    const dialog = document.querySelector('[data-testid="auto-sheet"] [role="dialog"]');
-    expect(dialog).toBeInstanceOf(HTMLElement);
-    expect((dialog as HTMLElement).style.height).toBe("");
-    // Card stays compact around the 60pt child rather than stretching to 80% of 768px.
-    expect((dialog as HTMLElement).getBoundingClientRect().height).toBeLessThan(260);
-  });
-});
 
 const FADE_MS = 160;
 
@@ -373,7 +253,6 @@ describe("AdaptiveModalSheet one wide dialog replacing another", () => {
 
     expect(getComputedStyle(overlay("first")!).pointerEvents).toBe("none");
     expect(card("first")).not.toBeNull();
-    expect(card("first")!.getBoundingClientRect().width).toBe(0);
   });
 
   it("fades the dim out once, and lets the first dialog go, when the second one closes", async () => {

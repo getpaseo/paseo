@@ -27,7 +27,7 @@ import {
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
 import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
-import { SheetBackdrop } from "./sheet-backdrop";
+import { SheetBackdrop, type SheetBackdropPress } from "./sheet-backdrop";
 
 // Gorhom animates every open, close and snap with `animationConfigs`, so zero duration removes the
 // travel. `animateOnMount` stays on: a sheet that skips its open animation starts already at the
@@ -73,6 +73,11 @@ type IsolatedBottomSheetModalProps = Omit<
    * would have to reach around it.
    */
   children?: ReactNode;
+  /**
+   * False makes the backdrop inert and nothing else: the owner also turns off
+   * `enablePanDownToClose` and consumes Back. Default true.
+   */
+  backdropDismissible?: boolean;
   presentation?: "push" | "replace";
   /**
    * `none` keeps the sheet in the app-wide stack but never moves it: it appears in place and
@@ -98,6 +103,14 @@ type IsolatedBottomSheetModalProps = Omit<
    */
   onClosed?: () => void;
 };
+
+function backdropPressBehavior(
+  backdropDismissible: boolean,
+  enableDismissOnClose: boolean,
+): SheetBackdropPress {
+  if (!backdropDismissible) return "none";
+  return enableDismissOnClose ? "dismiss" : "close";
+}
 
 export type IsolatedBottomSheetModalRef = GorhomBottomSheetModalMethods;
 
@@ -128,6 +141,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     motion = "slide",
     contextBridge,
     backdropOpacity,
+    backdropDismissible = true,
     enableDismissOnClose = true,
     onClosed,
     waitFor,
@@ -160,10 +174,10 @@ export const IsolatedBottomSheetModal = forwardRef<
       <SheetBackdrop
         {...backdropProps}
         opacity={backdropOpacity}
-        pressBehavior={enableDismissOnClose ? "dismiss" : "close"}
+        pressBehavior={backdropPressBehavior(backdropDismissible, enableDismissOnClose)}
       />
     ),
-    [backdropOpacity, enableDismissOnClose],
+    [backdropOpacity, backdropDismissible, enableDismissOnClose],
   );
   const modal = (
     <GorhomBottomSheetModal
