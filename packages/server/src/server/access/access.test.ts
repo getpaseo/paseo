@@ -1271,6 +1271,13 @@ describe("AccessService", () => {
 
     // Credentials and invitations still hold their foreign keys on the accounts they named.
     expect(database.read((sql) => sql.all("PRAGMA foreign_key_check"))).toEqual([]);
+    expect(database.read((sql) => sql.all("PRAGMA foreign_key_list(pairing_invitations)"))).toEqual(
+      expect.arrayContaining(
+        ["target_account_id", "created_by_account_id"].map((from) =>
+          expect.objectContaining({ from, table: "accounts", to: "id" }),
+        ),
+      ),
+    );
     const deleteAlex = (sql: WriteSql) => sql.run("DELETE FROM accounts WHERE id = 'acc_user'");
     expect(() => database.write(deleteAlex)).toThrow(/FOREIGN KEY/);
     database.close();

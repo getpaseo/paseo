@@ -135,18 +135,16 @@ function toAccountSummary(row: AccountRow): AccessAccountSummary {
   };
 }
 
-/** The directory entry an account manager sees. The only place metadata is decoded. */
+/** The directory entry an account manager sees. */
 function toManagerEntry(
   row: AccountRow,
-  credentials: AccessCredentialSummary[],
+  details: {
+    permissions: DaemonPermission[];
+    metadata: Record<string, JsonValue>;
+    credentials: AccessCredentialSummary[];
+  },
 ): AccessAccountEntry {
-  return {
-    ...toAccountSummary(row),
-    permissions: resolveAccountPermissions(row),
-    metadata: parseMetadataJson(row.metadata_json),
-    createdAt: row.created_at,
-    credentials,
-  };
+  return { ...toAccountSummary(row), ...details, createdAt: row.created_at };
 }
 
 /**
@@ -384,7 +382,11 @@ export class AccessStore {
       }
 
       const accounts = accountRows.map((row) =>
-        toManagerEntry(row, credentialsByAccount.get(row.id) ?? []),
+        toManagerEntry(row, {
+          permissions: resolveAccountPermissions(row),
+          metadata: parseMetadataJson(row.metadata_json),
+          credentials: credentialsByAccount.get(row.id) ?? [],
+        }),
       );
 
       const invitations = this.listPendingInvitationsInTx(sql, nowIso);
@@ -440,18 +442,12 @@ export class AccessStore {
         input.metadata ?? {},
       );
 
-      const updated: AccountRow = {
-        ...existing,
-        label: nextLabel,
-        permissions_json: JSON.stringify(nextPermissions),
-        metadata_json: JSON.stringify(nextMetadata),
-      };
       sql.run(
         "UPDATE accounts SET label = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
-        updated.label,
-        updated.permissions_json,
-        updated.metadata_json,
-        updated.id,
+        nextLabel,
+        JSON.stringify(nextPermissions),
+        JSON.stringify(nextMetadata),
+        existing.id,
       );
 
       const credentials = sql
@@ -462,7 +458,13 @@ export class AccessStore {
         )
         .map(toCredentialSummary);
 
-      return { account: toManagerEntry(updated, credentials), permissionsChanged };
+      return {
+        account: toManagerEntry(
+          { ...existing, label: nextLabel },
+          { permissions: nextPermissions, metadata: nextMetadata, credentials },
+        ),
+        permissionsChanged,
+      };
     });
   }
 
