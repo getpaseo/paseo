@@ -1,6 +1,7 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { SettingsSelect } from "@/components/settings";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -357,6 +358,39 @@ describe("scrollable menu surface on window resize", () => {
 
   beforeEach(async () => {
     await page.viewport(1280, 720);
+  });
+
+  it("can select the last option of a long settings dropdown", async () => {
+    const options = Array.from({ length: ITEM_COUNT }, (_, index) => ({
+      label: `Language ${index + 1}`,
+      value: String(index),
+    }));
+    const last = options[ITEM_COUNT - 1]!;
+    const onValueChange = vi.fn();
+    mount(
+      <View style={AWAY_FROM_EDGE}>
+        <SettingsSelect
+          label="Listening language"
+          value="0"
+          options={options}
+          onValueChange={onValueChange}
+        />
+      </View>,
+    );
+    await page.getByRole("button", { name: "Listening language: Language 1" }).click();
+    const lastOption = page.getByText(last.label, { exact: true });
+    await expect.poll(() => document.activeElement?.textContent?.trim()).toBe("Language 1");
+    const row = lastOption.element();
+    const panel = row.closest<HTMLElement>("[data-menu-surface]");
+    if (!panel) throw new Error("The settings dropdown did not open");
+    await expect.poll(() => scrollerInside(panel).clientHeight).toBeGreaterThan(0);
+    const viewport = scrollerInside(panel);
+    await page.getByText("Language 10", { exact: true }).wheel({ delta: { y: 2_000 } });
+    await expect
+      .poll(() => Math.ceil(row.getBoundingClientRect().bottom))
+      .toBeLessThanOrEqual(Math.ceil(viewport.getBoundingClientRect().bottom));
+    await lastOption.click();
+    expect(onValueChange).toHaveBeenCalledExactlyOnceWith(last.value);
   });
 
   it("stays inside the window when shrunk and scrolls to the last item", async () => {
