@@ -77,6 +77,7 @@ function BotMemoryForm({
     : `${botName} · ${t("botEnhancements.memory.botMemory")}`;
   const header = useBotSheetHeader(t("botEnhancements.memory.title"), title);
   const handleSave = useCallback(() => void save(), [save]);
+  const errorMessage = state.errorCode ? t(`botEnhancements.memory.${state.errorCode}Error`) : null;
   const footer = useMemo(
     () => (
       <BotModalFooter
@@ -117,7 +118,7 @@ function BotMemoryForm({
         {state.status === "success" && state.updatedAt ? (
           <Text style={styles.success}>{t("botEnhancements.memory.saved")}</Text>
         ) : null}
-        {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+        {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
       </BotModalBody>
     </AdaptiveModalSheet>
   );

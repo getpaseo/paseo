@@ -176,10 +176,10 @@ export function BotSidebarTree({
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <Text style={styles.title}>{t("sidebar.view.bots.title", "Bots")}</Text>
+        <Text style={styles.title}>{t("sidebar.view.bots.title")}</Text>
         <View style={styles.headerActions}>
           <IconAction
-            label={t("sidebar.view.bots.newBot", "New Bot")}
+            label={t("sidebar.view.bots.newBot")}
             icon={Plus}
             testID="sidebar-bot-new"
             onPress={onNewBotManual}
@@ -191,7 +191,7 @@ export function BotSidebarTree({
             onPress={onImportBot}
           />
           <IconAction
-            label={t("sidebar.view.bots.createWithBuilder", "Bot Builder")}
+            label={t("sidebar.view.bots.createWithBuilder")}
             icon={Sparkles}
             testID="sidebar-bot-builder"
             onPress={onNewBotWithBuilder}
@@ -277,9 +277,7 @@ function BotSection({
           ))
         : null}
       {expanded && bot.projects.length === 0 ? (
-        <Text style={styles.emptyText}>
-          {t("sidebar.view.bots.emptySessions", "No sessions yet")}
-        </Text>
+        <Text style={styles.emptyText}>{t("sidebar.view.bots.emptySessions")}</Text>
       ) : null}
     </View>
   );
@@ -449,7 +447,7 @@ function BotStartAction({
       <DropdownMenuTrigger
         style={styles.iconButton}
         accessibilityRole="button"
-        accessibilityLabel={t("sidebar.view.bots.newSession", "New session")}
+        accessibilityLabel={t("sidebar.view.bots.newSession")}
         testID={`sidebar-bot-start-${botId}`}
       >
         <DensityIcon icon={Plus} size="xs" color="foregroundMuted" />
@@ -458,13 +456,13 @@ function BotStartAction({
         align="end"
         side="bottom"
         width={240}
-        sheetTitle={t("sidebar.view.bots.newSession", "New session")}
+        sheetTitle={t("sidebar.view.bots.newSession")}
       >
         <DropdownMenuItem leading={plusMenuItemIcon} onSelect={handleStartInBot}>
-          {t("sidebar.view.bots.startInBot", "Start in this Bot")}
+          {t("sidebar.view.bots.startInBot")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>{t("sidebar.view.bots.projects", "Projects")}</DropdownMenuLabel>
+        <DropdownMenuLabel>{t("sidebar.view.bots.projects")}</DropdownMenuLabel>
         {projects.map((project) => (
           <BotProjectStartItem
             key={project.viewKey}
@@ -474,7 +472,7 @@ function BotStartAction({
           />
         ))}
         <DropdownMenuItem leading={folderMenuItemIcon} onSelect={handleNoProject}>
-          {t("sidebar.view.bots.noProjectGroup", "No project")}
+          {t("sidebar.view.bots.noProjectGroup")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -514,11 +512,7 @@ function BotConfigAction({
   const handlePress = useCallback(() => onEdit(bot.bot), [bot.bot, onEdit]);
   return (
     <IconAction
-      label={
-        bot.locked
-          ? t("sidebar.view.bots.viewSpec", "View spec")
-          : t("sidebar.view.bots.configureBot", "Configure Bot")
-      }
+      label={bot.locked ? t("sidebar.view.bots.viewSpec") : t("sidebar.view.bots.configureBot")}
       icon={bot.locked ? Eye : Settings2}
       testID={`sidebar-bot-config-${bot.id}`}
       onPress={handlePress}
@@ -676,9 +670,7 @@ function ProjectRowToggle({ botId, project, expanded }: ProjectRowToggleProps) {
     >
       <ThemedFolder size={ICON_SIZE.sm} uniProps={mutedMapping} />
       <Text numberOfLines={1} style={styles.projectName}>
-        {project.kind === "no-project"
-          ? t("sidebar.view.bots.noProjectGroup", "No project")
-          : project.name}
+        {project.kind === "no-project" ? t("sidebar.view.bots.noProjectGroup") : project.name}
       </Text>
     </PressHighlight>
   );
@@ -703,7 +695,7 @@ function ProjectStartAction({
   }, [botId, onStartNewSession, project.kind, project.projectId]);
   return (
     <IconAction
-      label={t("sidebar.view.bots.newProjectSession", "New session in project")}
+      label={t("sidebar.view.bots.newProjectSession")}
       icon={Plus}
       testID={`sidebar-bot-project-start-${botId}-${project.key}`}
       onPress={handlePress}
@@ -792,14 +784,14 @@ function AgentRowToggle({ agent, active, onBeforeNavigate }: AgentRowToggleProps
       highlightStyle={styles.rowPressed}
       onPress={handlePress}
       accessibilityRole="button"
-      accessibilityLabel={agent.title ?? t("sidebar.view.bots.agent", "Agent")}
+      accessibilityLabel={agent.title ?? t("sidebar.view.bots.agent")}
       accessibilityState={active ? ACTIVE_STATE : INACTIVE_STATE}
       aria-selected={active}
       testID={`sidebar-bot-agent-${agent.agentId}`}
     >
       <StatusDot bucket={agent.statusBucket} />
       <Text numberOfLines={1} style={styles.agentTitle}>
-        {agent.title || t("sidebar.view.bots.agent", "Agent")}
+        {agent.title || t("sidebar.view.bots.agent")}
       </Text>
     </PressHighlight>
   );
@@ -820,9 +812,7 @@ function AgentDisclosureAction({
       onPress={onToggle}
       accessibilityRole="button"
       accessibilityLabel={
-        expanded
-          ? t("sidebar.view.bots.collapseSubagents", "Collapse subagents")
-          : t("sidebar.view.bots.expandSubagents", "Expand subagents")
+        expanded ? t("sidebar.view.bots.collapseSubagents") : t("sidebar.view.bots.expandSubagents")
       }
     >
       <DensityIcon icon={expanded ? ChevronDown : ChevronRight} size="xs" color="foregroundMuted" />
@@ -873,7 +863,7 @@ function SubagentRow({
         {subagent.title ||
           subagent.description ||
           subagent.subtitle ||
-          t("sidebar.view.bots.subagent", "Subagent")}
+          t("sidebar.view.bots.subagent")}
       </Text>
     </PressHighlight>
   );

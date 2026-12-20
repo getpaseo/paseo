@@ -186,6 +186,7 @@ describe("Bot operation models", () => {
       status: "error",
       dismissed: false,
       error: "rejected",
+      errorCode: "apply",
     });
     shouldFail = false;
     expect(await controller.apply()).toBe(true);
@@ -236,7 +237,17 @@ describe("Bot operation models", () => {
       },
     });
     expect(await model.importText("bad json")).toBeNull();
-    expect(model.getState().status).toBe("error");
+    expect(model.getState()).toMatchObject({
+      status: "error",
+      error: "The file is not valid JSON",
+      errorCode: "invalidJson",
+    });
+    model.setInvalidFile();
+    expect(model.getState()).toMatchObject({
+      status: "error",
+      error: "Choose a valid .paseo-bot.json file",
+      errorCode: "invalidFile",
+    });
     const parsed = await model.importText(
       JSON.stringify({ format: "paseo-bot", version: 1, bot: BOT }),
     );

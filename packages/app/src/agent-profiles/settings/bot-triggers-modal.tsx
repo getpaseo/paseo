@@ -171,6 +171,9 @@ function BotTriggersContent({
   }, [model]);
   const pending = state.status === "pending";
   const editing = state.editing;
+  const errorMessage = state.errorCode
+    ? t(`botEnhancements.triggers.${state.errorCode}Error`)
+    : null;
   const header = useBotSheetHeader(t("botEnhancements.triggers.title"), bot.name);
   const schedule = useCallback(() => onSchedule(bot), [bot, onSchedule]);
   const footer = useMemo(
@@ -197,7 +200,7 @@ function BotTriggersContent({
     >
       <BotModalBody>
         {pending ? <ThemedLoadingSpinner size="small" uniProps={mutedIconColorMapping} /> : null}
-        {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+        {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
         {editing ? (
           <TriggerEditor editing={editing} pending={pending} model={model} />
         ) : (

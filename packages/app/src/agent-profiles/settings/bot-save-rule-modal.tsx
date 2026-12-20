@@ -113,7 +113,9 @@ function BotSaveRuleForm({
             />
           </Field>
         ) : null}
-        {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+        {state.errorCode ? (
+          <Text style={styles.error}>{t("botEnhancements.sop.saveError")}</Text>
+        ) : null}
       </BotModalBody>
     </AdaptiveModalSheet>
   );

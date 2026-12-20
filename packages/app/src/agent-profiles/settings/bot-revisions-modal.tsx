@@ -8,8 +8,7 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useBotApi } from "../internal/bot-api";
-import { diffBotProfiles } from "../internal/bot-workshop";
-import { toErrorMessage } from "@/utils/error-messages";
+import { botDiffFieldKey, botRevisionSourceKey, diffBotProfiles } from "../internal/bot-workshop";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { BotModalBody, useBotSheetHeader } from "./bot-modal-chrome";
 
@@ -34,12 +33,19 @@ function RevisionRow({
     () => onRestore(revision.revisionId),
     [onRestore, revision.revisionId],
   );
-  const hint = `${revision.source}${revision.summary ? ` · ${revision.summary}` : ""}`;
+  const source = t(
+    `botEnhancements.workshop.revisionSources.${botRevisionSourceKey(revision.source)}`,
+  );
+  const hint = `${source}${revision.summary ? ` · ${revision.summary}` : ""}`;
   const diff =
     changes.length === 0
       ? t("botEnhancements.workshop.noChanges")
       : t("botEnhancements.workshop.changedFields", {
-          fields: changes.map((change) => change.field).join(", "),
+          fields: changes
+            .map((change) =>
+              t(`botEnhancements.workshop.diffFields.${botDiffFieldKey(change.field)}`),
+            )
+            .join(", "),
         });
   return (
     <SettingsCard>
@@ -92,12 +98,12 @@ export function BotRevisionsModal({
       const result = await api.revisions.list(bot.id);
       if (result.error) throw new Error(result.error);
       setRevisions(result.revisions);
-    } catch (reason) {
-      setError(toErrorMessage(reason));
+    } catch {
+      setError(t("botEnhancements.workshop.revisionsError"));
     } finally {
       setPending(false);
     }
-  }, [api, bot.id]);
+  }, [api, bot.id, t]);
 
   useEffect(() => {
     if (visible) void load();
@@ -111,12 +117,14 @@ export function BotRevisionsModal({
       setNotice(null);
       try {
         const result = await api.revisions.rollback(bot.id, revisionId);
-        if (result.error || !result.bot) throw new Error(result.error ?? "Restore failed");
+        if (result.error || !result.bot) {
+          throw new Error(result.error ?? t("botEnhancements.workshop.restoreError"));
+        }
         await onRestored(result.bot);
         setNotice(t("botEnhancements.workshop.restored"));
         await load();
-      } catch (reason) {
-        setError(toErrorMessage(reason));
+      } catch {
+        setError(t("botEnhancements.workshop.restoreError"));
       } finally {
         setRestoringId(null);
       }

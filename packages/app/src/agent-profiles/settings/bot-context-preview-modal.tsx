@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useBotApi } from "../internal/bot-api";
-import { toErrorMessage } from "@/utils/error-messages";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { BotModalBody, useBotSheetHeader } from "./bot-modal-chrome";
 
@@ -81,8 +80,8 @@ export function BotContextPreviewModal({
         if (!active) return;
         if (result.error) throw new Error(result.error);
         setPreview(result);
-      } catch (reason) {
-        if (active) setError(toErrorMessage(reason));
+      } catch {
+        if (active) setError(t("botEnhancements.workshop.loadError"));
       } finally {
         if (active) setPending(false);
       }
@@ -91,7 +90,7 @@ export function BotContextPreviewModal({
     return () => {
       active = false;
     };
-  }, [api, bot, projectId, projectPath, revision, visible]);
+  }, [api, bot, projectId, projectPath, revision, t, visible]);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const header = useBotSheetHeader(t("botEnhancements.workshop.contextPreview"));

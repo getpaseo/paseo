@@ -164,7 +164,9 @@ function BotHandoffForm({
             numberOfLines={3}
           />
         </Field>
-        {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+        {state.errorCode ? (
+          <Text style={styles.error}>{t("botEnhancements.handoff.error")}</Text>
+        ) : null}
       </BotModalBody>
     </AdaptiveModalSheet>
   );

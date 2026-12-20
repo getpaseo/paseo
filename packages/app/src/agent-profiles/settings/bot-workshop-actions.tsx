@@ -6,7 +6,6 @@ import type { AgentProfile } from "@getpaseo/client";
 import { Button } from "@/components/ui/button";
 import { useHostFeature } from "@/runtime/host-features";
 import { useToast } from "@/contexts/toast-context";
-import { toErrorMessage } from "@/utils/error-messages";
 import { exportBotText } from "../internal/bot-file-transfer";
 import { botExportFilename, serializeBotFile } from "../internal/bot-workshop";
 import { BotContextPreviewModal } from "./bot-context-preview-modal";
@@ -42,16 +41,16 @@ export function BotWorkshopActions({
   const router = useRouter();
   const [modal, setModal] = useState<WorkshopModal | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportFailed, setExportFailed] = useState(false);
 
   const exportBot = useCallback(async () => {
     setExporting(true);
-    setExportError(null);
+    setExportFailed(false);
     try {
       await exportBotText(botExportFilename(bot), serializeBotFile(bot));
       toast.show(t("botEnhancements.workshop.exportSuccess"), { variant: "success" });
-    } catch (error) {
-      setExportError(toErrorMessage(error));
+    } catch {
+      setExportFailed(true);
     } finally {
       setExporting(false);
     }
@@ -111,7 +110,9 @@ export function BotWorkshopActions({
           {t("botEnhancements.workshop.import")}
         </Button>
       </View>
-      {exportError ? <Text style={styles.error}>{exportError}</Text> : null}
+      {exportFailed ? (
+        <Text style={styles.error}>{t("botEnhancements.workshop.exportError")}</Text>
+      ) : null}
       {modal === "context" ? (
         <BotContextPreviewModal
           serverId={serverId}

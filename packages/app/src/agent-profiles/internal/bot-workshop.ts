@@ -5,7 +5,7 @@ export const BOT_FILE_EXTENSION = ".paseo-bot.json";
 export const BOT_FILE_FORMAT = "paseo-bot";
 export const BOT_FILE_VERSION = 1;
 
-const DIFF_FIELDS = [
+export const DIFF_FIELDS = [
   "name",
   "provider",
   "model",
@@ -26,8 +26,66 @@ const DIFF_FIELDS = [
   "projectMemoryEnabled",
 ] as const;
 
+export type BotDiffField = (typeof DIFF_FIELDS)[number];
+export type BotDiffFieldKey = BotDiffField | "unknown";
+
+export function botDiffFieldKey(field: string): BotDiffFieldKey {
+  return (DIFF_FIELDS as readonly string[]).includes(field) ? (field as BotDiffField) : "unknown";
+}
+
+const REVISION_SOURCES = [
+  "manual",
+  "builder",
+  "sop",
+  "sop_proposal",
+  "rollback",
+  "initial",
+  "import",
+] as const;
+
+export type BotRevisionSourceKey = (typeof REVISION_SOURCES)[number] | "unknown";
+
+export function botRevisionSourceKey(source: string): BotRevisionSourceKey {
+  return (REVISION_SOURCES as readonly string[]).includes(source)
+    ? (source as Exclude<BotRevisionSourceKey, "unknown">)
+    : "unknown";
+}
+
+export const BOT_FILE_PARSE_ERROR_MESSAGES = {
+  invalidJson: "The file is not valid JSON",
+  invalidShape: "The Bot file must contain an object",
+  invalidFormat: "The file is not a Paseo Bot export",
+  unsupportedVersion: "The Bot file version is not supported",
+  invalidFields: "The Bot file has invalid fields",
+  missingIdentity: "The Bot needs an id, name, and provider",
+} as const;
+
+export type BotFileParseErrorCode = keyof typeof BOT_FILE_PARSE_ERROR_MESSAGES;
+
+export class BotFileParseError extends Error {
+  readonly code: BotFileParseErrorCode;
+
+  constructor(code: BotFileParseErrorCode) {
+    super(BOT_FILE_PARSE_ERROR_MESSAGES[code]);
+    this.name = "BotFileParseError";
+    this.code = code;
+  }
+}
+
+export function botFileParseErrorCode(error: unknown): BotFileParseErrorCode | null {
+  return error instanceof BotFileParseError ? error.code : null;
+}
+
+export type BotImportErrorCode = BotFileParseErrorCode | "invalidFile" | "import";
+
+export function botImportErrorKey(code: BotImportErrorCode): string {
+  if (code === "invalidFile") return "botEnhancements.workshop.invalidFile";
+  if (code === "import") return "botEnhancements.workshop.importError";
+  return `botEnhancements.workshop.parseErrors.${code}`;
+}
+
 export interface BotFieldDiff {
-  field: string;
+  field: BotDiffField;
   before: unknown;
   after: unknown;
 }
@@ -70,26 +128,26 @@ export function parseBotFile(
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Error("The file is not valid JSON");
+    throw new BotFileParseError("invalidJson");
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("The Bot file must contain an object");
+    throw new BotFileParseError("invalidShape");
   }
   const envelope = value as Record<string, unknown>;
   const rawBot = envelope.format === BOT_FILE_FORMAT ? envelope.bot : envelope;
   if (envelope.format !== undefined && envelope.format !== BOT_FILE_FORMAT) {
-    throw new Error("The file is not a Paseo Bot export");
+    throw new BotFileParseError("invalidFormat");
   }
   if (envelope.version !== undefined && envelope.version !== BOT_FILE_VERSION) {
-    throw new Error("The Bot file version is not supported");
+    throw new BotFileParseError("unsupportedVersion");
   }
   const parsed = AgentProfileSchema.safeParse(rawBot);
   if (!parsed.success) {
-    throw new Error("The Bot file has invalid fields");
+    throw new BotFileParseError("invalidFields");
   }
   const bot = parsed.data;
   if (!bot.id.trim() || !bot.name.trim() || !bot.provider.trim()) {
-    throw new Error("The Bot needs an id, name, and provider");
+    throw new BotFileParseError("missingIdentity");
   }
   const idChanged = existingBots.some((existing) => existing.id === bot.id);
   return {

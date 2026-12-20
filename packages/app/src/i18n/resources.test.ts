@@ -11,6 +11,7 @@ import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
 import { ru } from "./resources/ru";
 import { zhCN } from "./resources/zh-CN";
+import { botEnhancements } from "./resources/bot-enhancements";
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) {
@@ -170,6 +171,34 @@ function findUntranslatedConnectionErrors(): string[] {
 }
 
 describe("translation resources", () => {
+  it("keeps Simplified Chinese Bot enhancements complete and translated", () => {
+    const english = flattenStrings(botEnhancements.en);
+    const chinese = flattenStrings(botEnhancements.zhCN);
+    expect(Object.keys(chinese).sort()).toEqual(Object.keys(english).sort());
+    expect(zhCN.botEnhancements).toBe(botEnhancements.zhCN);
+
+    const translatable = Object.entries(english).filter(
+      ([key]) =>
+        !key.endsWith("manualSkillPathPlaceholder") &&
+        !key.endsWith("mcpServersPlaceholder") &&
+        !key.endsWith("revisionSources.builder") &&
+        !key.endsWith("diffFields.provider") &&
+        !key.endsWith("diffFields.model") &&
+        !key.endsWith("scheduleForm.host") &&
+        !key.endsWith("scheduleForm.model") &&
+        !key.endsWith("scheduleForm.thinking"),
+    );
+    for (const [key, value] of translatable) {
+      const expected = [...value.matchAll(/\{\{[^}]+\}\}/g)].map((match) => match[0]).sort();
+      const actual = [...(chinese[key] ?? "").matchAll(/\{\{[^}]+\}\}/g)]
+        .map((match) => match[0])
+        .sort();
+      expect(actual, key).toEqual(expected);
+      expect(chinese[key], key).not.toBe(value);
+      expect(chinese[key], key).toMatch(/[\u3400-\u9fff]/);
+    }
+  });
+
   it("keeps all supported language keys in sync with English", () => {
     const englishKeys = canonicalKeys(en);
     expect(canonicalKeys(ar)).toEqual(englishKeys);

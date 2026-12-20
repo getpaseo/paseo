@@ -2,6 +2,13 @@ import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { isWeb } from "@/constants/platform";
 
+export class BotExportError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BotExportError";
+  }
+}
+
 export async function exportBotText(fileName: string, contents: string): Promise<void> {
   const bytes = new TextEncoder().encode(contents);
   if (isWeb) {
@@ -17,7 +24,7 @@ export async function exportBotText(fileName: string, contents: string): Promise
     return;
   }
   const directory = Paths.cache ?? Paths.document;
-  if (!directory) throw new Error("No export directory is available");
+  if (!directory) throw new BotExportError("No export directory is available");
   const file = new File(directory, fileName);
   file.create({ overwrite: true });
   file.write(bytes);

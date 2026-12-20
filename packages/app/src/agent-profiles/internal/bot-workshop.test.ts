@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { AgentProfile } from "@getpaseo/client";
 import {
   appendRule,
+  BotFileParseError,
+  botDiffFieldKey,
+  botFileParseErrorCode,
+  botImportErrorKey,
+  botRevisionSourceKey,
   botExportFilename,
+  DIFF_FIELDS,
   diffBotProfiles,
   parseBotFile,
   parseSopProposal,
@@ -50,14 +56,53 @@ describe("Bot workshop helpers", () => {
   });
 
   it("rejects malformed and unsupported Bot files", () => {
-    expect(() => parseBotFile("not json", [], unusedId)).toThrow("not valid JSON");
-    expect(() => parseBotFile(JSON.stringify({ format: "other", bot: BOT }), [], unusedId)).toThrow(
-      "not a Paseo Bot export",
+    const cases = [
+      ["not json", "invalidJson", "The file is not valid JSON"],
+      ["[]", "invalidShape", "The Bot file must contain an object"],
+      [
+        JSON.stringify({ format: "other", bot: BOT }),
+        "invalidFormat",
+        "The file is not a Paseo Bot export",
+      ],
+      [
+        JSON.stringify({ format: "paseo-bot", version: 2, bot: BOT }),
+        "unsupportedVersion",
+        "The Bot file version is not supported",
+      ],
+      [JSON.stringify({ id: "x" }), "invalidFields", "The Bot file has invalid fields"],
+      [
+        JSON.stringify({ id: "", name: "", provider: "" }),
+        "missingIdentity",
+        "The Bot needs an id, name, and provider",
+      ],
+    ] as const;
+    for (const [text, code, message] of cases) {
+      try {
+        parseBotFile(text, [], unusedId);
+        throw new Error("Expected parsing to fail");
+      } catch (error) {
+        expect(error).toBeInstanceOf(BotFileParseError);
+        expect(error).toMatchObject({ code, message });
+        expect(botFileParseErrorCode(error)).toBe(code);
+      }
+    }
+    expect(botFileParseErrorCode(new Error("server error"))).toBeNull();
+    expect(botImportErrorKey("invalidJson")).toBe(
+      "botEnhancements.workshop.parseErrors.invalidJson",
     );
-    expect(() =>
-      parseBotFile(JSON.stringify({ format: "paseo-bot", version: 2, bot: BOT }), [], unusedId),
-    ).toThrow("version is not supported");
-    expect(() => parseBotFile(JSON.stringify({ id: "x" }), [], unusedId)).toThrow("invalid fields");
+    expect(botImportErrorKey("invalidFile")).toBe("botEnhancements.workshop.invalidFile");
+    expect(botImportErrorKey("import")).toBe("botEnhancements.workshop.importError");
+  });
+
+  it("maps revision sources and diff fields to complete translation keys", () => {
+    expect(
+      ["manual", "builder", "sop", "sop_proposal", "rollback", "initial", "import"].map(
+        botRevisionSourceKey,
+      ),
+    ).toEqual(["manual", "builder", "sop", "sop_proposal", "rollback", "initial", "import"]);
+    expect(botRevisionSourceKey("future_source")).toBe("unknown");
+    expect(DIFF_FIELDS.map(botDiffFieldKey)).toEqual(DIFF_FIELDS);
+    expect(botDiffFieldKey("futureField")).toBe("unknown");
   });
 
   it("reads the coordinated SOP result contract and builds an apply input", () => {

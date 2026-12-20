@@ -6,7 +6,14 @@ import type {
   BotTriggerInput,
   PaseoBotActions,
 } from "@getpaseo/client";
-import { appendRule, parseBotFile, sopApplyInput, type SopProposal } from "./bot-workshop";
+import {
+  appendRule,
+  botFileParseErrorCode,
+  parseBotFile,
+  sopApplyInput,
+  type BotImportErrorCode,
+  type SopProposal,
+} from "./bot-workshop";
 
 type Listener = () => void;
 type OperationStatus = "idle" | "pending" | "success" | "error";
@@ -42,6 +49,7 @@ export interface BotMemoryFormState {
   content: string;
   status: OperationStatus;
   error: string | null;
+  errorCode: "load" | "save" | null;
   updatedAt: string | null;
   canSubmit: boolean;
   loadRevision: number;
@@ -63,19 +71,31 @@ export function openBotMemoryForm(input: {
     content: "",
     status: "idle",
     error: null,
+    errorCode: null,
     updatedAt: null,
     canSubmit: false,
     loadRevision: 0,
   });
   const setContent = (content: string) =>
-    store.publish((current) => ({ ...current, content, canSubmit: true, status: "idle" }));
+    store.publish((current) => ({
+      ...current,
+      content,
+      canSubmit: true,
+      status: "idle",
+      errorCode: null,
+    }));
   return {
     getState: store.getState,
     subscribe: store.subscribe,
     close: store.close,
     setContent,
     async load() {
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         const result = await input.api.memory.get(input.botId, {
           projectId: input.projectId,
@@ -85,6 +105,7 @@ export function openBotMemoryForm(input: {
           content: result.content,
           status: "success",
           error: null,
+          errorCode: null,
           updatedAt: result.updatedAt,
           canSubmit: true,
           loadRevision: current.loadRevision + 1,
@@ -94,12 +115,18 @@ export function openBotMemoryForm(input: {
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "load",
         }));
       }
     },
     async save() {
       const content = store.getState().content;
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         const request: BotProjectMemorySetInput = {
           botId: input.botId,
@@ -112,6 +139,7 @@ export function openBotMemoryForm(input: {
           ...current,
           status: "success",
           updatedAt: result.updatedAt,
+          errorCode: null,
         }));
         return true;
       } catch (error) {
@@ -119,6 +147,7 @@ export function openBotMemoryForm(input: {
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "save",
         }));
         return false;
       }
@@ -134,6 +163,7 @@ export interface BotHandoffFormState {
   artifactPathsText: string;
   status: OperationStatus;
   error: string | null;
+  errorCode: "submit" | null;
   canSubmit: boolean;
 }
 
@@ -162,6 +192,7 @@ export function openBotHandoffForm(input: {
     artifactPathsText: "",
     status: "idle",
     error: null,
+    errorCode: null,
     canSubmit: Boolean(initialTargetBotId),
   });
   const patch = (value: Partial<BotHandoffFormState>) =>
@@ -170,6 +201,7 @@ export function openBotHandoffForm(input: {
       ...value,
       status: "idle",
       error: null,
+      errorCode: null,
       canSubmit: Boolean(value.targetBotId ?? current.targetBotId),
     }));
   return {
@@ -184,7 +216,12 @@ export function openBotHandoffForm(input: {
     async submit() {
       const state = store.getState();
       if (!state.targetBotId || state.status === "pending") return null;
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       const artifactPaths = state.artifactPathsText
         .split(/\n/)
         .map((path) => path.trim())
@@ -202,13 +239,14 @@ export function openBotHandoffForm(input: {
         if (result.error || !result.agentId) {
           throw new Error(result.error ?? "The handoff did not create an agent");
         }
-        store.publish((current) => ({ ...current, status: "success" }));
+        store.publish((current) => ({ ...current, status: "success", errorCode: null }));
         return { agentId: result.agentId, workspaceId: result.workspaceId };
       } catch (error) {
         store.publish((current) => ({
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "submit",
         }));
         return null;
       }
@@ -221,6 +259,7 @@ export interface SaveRuleFormState {
   destination: "bot" | "project";
   status: OperationStatus;
   error: string | null;
+  errorCode: "save" | null;
   canSubmit: boolean;
 }
 
@@ -243,6 +282,7 @@ export function openSaveRuleForm(input: {
     destination: "bot",
     status: "idle",
     error: null,
+    errorCode: null,
     canSubmit: Boolean(initialRule.trim()),
   });
   return {
@@ -255,13 +295,20 @@ export function openSaveRuleForm(input: {
         rule,
         canSubmit: Boolean(rule.trim()),
         status: "idle",
+        errorCode: null,
       })),
-    setDestination: (destination) => store.publish((current) => ({ ...current, destination })),
+    setDestination: (destination) =>
+      store.publish((current) => ({ ...current, destination, errorCode: null })),
     async save() {
       const state = store.getState();
       const rule = state.rule.trim();
       if (!rule || state.status === "pending") return false;
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         if (state.destination === "project") {
           const current = await input.api.memory.get(input.bot.id, {
@@ -282,13 +329,14 @@ export function openSaveRuleForm(input: {
           });
           if (result.error || !result.bot) throw new Error(result.error ?? "Save failed");
         }
-        store.publish((current) => ({ ...current, status: "success" }));
+        store.publish((current) => ({ ...current, status: "success", errorCode: null }));
         return true;
       } catch (error) {
         store.publish((current) => ({
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "save",
         }));
         return false;
       }
@@ -300,6 +348,7 @@ export interface SopProposalState {
   status: OperationStatus;
   dismissed: boolean;
   error: string | null;
+  errorCode: "apply" | null;
 }
 
 export function createSopProposalController(input: {
@@ -311,28 +360,30 @@ export function createSopProposalController(input: {
     status: "idle",
     dismissed: false,
     error: null,
+    errorCode: null,
   });
   return {
     getState: store.getState,
     subscribe: store.subscribe,
     close: store.close,
     dismiss() {
-      store.publish({ status: "success", dismissed: true, error: null });
+      store.publish({ status: "success", dismissed: true, error: null, errorCode: null });
     },
     async apply() {
       if (store.getState().status === "pending") return false;
-      store.publish({ status: "pending", dismissed: false, error: null });
+      store.publish({ status: "pending", dismissed: false, error: null, errorCode: null });
       try {
         const result = await input.api.sop.apply(sopApplyInput(input.proposal));
         if (result.error || !result.bot) throw new Error(result.error ?? "Apply failed");
         input.onApplied?.(result.bot);
-        store.publish({ status: "success", dismissed: false, error: null });
+        store.publish({ status: "success", dismissed: false, error: null, errorCode: null });
         return true;
       } catch (error) {
         store.publish({
           status: "error",
           dismissed: false,
           error: errorMessage(error),
+          errorCode: "apply",
         });
         return false;
       }
@@ -345,6 +396,7 @@ export interface TriggerFormState {
   editing: BotTriggerInput | null;
   status: OperationStatus;
   error: string | null;
+  errorCode: "load" | "save" | "delete" | null;
 }
 
 export function openBotTriggersModel(input: {
@@ -357,6 +409,7 @@ export function openBotTriggersModel(input: {
     editing: null,
     status: "idle",
     error: null,
+    errorCode: null,
   });
   const blank = (): BotTriggerInput => ({
     botId: input.botId,
@@ -373,7 +426,7 @@ export function openBotTriggersModel(input: {
     close: store.close,
     blank,
     startCreate() {
-      store.publish((current) => ({ ...current, editing: blank(), error: null }));
+      store.publish((current) => ({ ...current, editing: blank(), error: null, errorCode: null }));
     },
     startEdit(trigger: BotTrigger) {
       store.publish((current) => ({
@@ -389,19 +442,26 @@ export function openBotTriggersModel(input: {
           enabled: trigger.enabled,
         },
         error: null,
+        errorCode: null,
       }));
     },
     cancelEdit() {
-      store.publish((current) => ({ ...current, editing: null }));
+      store.publish((current) => ({ ...current, editing: null, errorCode: null }));
     },
     updateEditing(patch: Partial<BotTriggerInput>) {
       store.publish((current) => ({
         ...current,
         editing: current.editing ? { ...current.editing, ...patch } : null,
+        errorCode: null,
       }));
     },
     async load() {
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         const result = await input.api.triggers.list({ botId: input.botId });
         if (result.error) throw new Error(result.error);
@@ -409,19 +469,26 @@ export function openBotTriggersModel(input: {
           ...current,
           triggers: result.triggers,
           status: "success",
+          errorCode: null,
         }));
       } catch (error) {
         store.publish((current) => ({
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "load",
         }));
       }
     },
     async save() {
       const editing = store.getState().editing;
       if (!editing?.watchPath.trim() || !editing.promptTemplate.trim()) return false;
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         const result = await input.api.triggers.upsert({
           ...editing,
@@ -438,6 +505,7 @@ export function openBotTriggersModel(input: {
           ],
           editing: null,
           status: "success",
+          errorCode: null,
         }));
         return true;
       } catch (error) {
@@ -445,12 +513,18 @@ export function openBotTriggersModel(input: {
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "save",
         }));
         return false;
       }
     },
     async remove(triggerId: string) {
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         const result = await input.api.triggers.delete(triggerId);
         if (result.error || !result.deleted) throw new Error(result.error ?? "Delete failed");
@@ -458,6 +532,7 @@ export function openBotTriggersModel(input: {
           ...current,
           triggers: current.triggers.filter((trigger) => trigger.id !== triggerId),
           status: "success",
+          errorCode: null,
         }));
         return true;
       } catch (error) {
@@ -465,6 +540,7 @@ export function openBotTriggersModel(input: {
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: "delete",
         }));
         return false;
       }
@@ -481,33 +557,49 @@ export function createBotImportModel(input: {
     json: "",
     status: "idle",
     error: null,
+    errorCode: null,
   });
   return {
     getState: store.getState,
     subscribe: store.subscribe,
     close: store.close,
     setJson(json: string) {
-      store.publish({ json, status: "idle", error: null });
+      store.publish({ json, status: "idle", error: null, errorCode: null });
     },
     setError(error: unknown) {
       store.publish((current) => ({
         ...current,
         status: "error",
         error: errorMessage(error),
+        errorCode: "import",
+      }));
+    },
+    setInvalidFile() {
+      store.publish((current) => ({
+        ...current,
+        status: "error",
+        error: "Choose a valid .paseo-bot.json file",
+        errorCode: "invalidFile",
       }));
     },
     async importText(text = store.getState().json) {
-      store.publish((current) => ({ ...current, status: "pending", error: null }));
+      store.publish((current) => ({
+        ...current,
+        status: "pending",
+        error: null,
+        errorCode: null,
+      }));
       try {
         const parsed = parseBotFile(text, input.existingBots, input.createId);
         await input.onImport(parsed.bot);
-        store.publish({ json: "", status: "success", error: null });
+        store.publish({ json: "", status: "success", error: null, errorCode: null });
         return parsed;
       } catch (error) {
         store.publish((current) => ({
           ...current,
           status: "error",
           error: errorMessage(error),
+          errorCode: botFileParseErrorCode(error) ?? "import",
         }));
         return null;
       }
@@ -519,4 +611,5 @@ export interface BotImportFormState {
   json: string;
   status: OperationStatus;
   error: string | null;
+  errorCode: BotImportErrorCode | null;
 }

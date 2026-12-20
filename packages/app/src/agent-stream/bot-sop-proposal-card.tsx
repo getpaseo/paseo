@@ -66,7 +66,9 @@ export function BotSopProposalCard({
         {state.status === "success" ? (
           <Text style={styles.success}>{t("botEnhancements.sop.applied")}</Text>
         ) : null}
-        {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+        {state.errorCode ? (
+          <Text style={styles.error}>{t("botEnhancements.sop.error")}</Text>
+        ) : null}
         <View style={styles.actions}>
           <Button variant="secondary" disabled={pending} onPress={model.dismiss}>
             {t("botEnhancements.sop.dismiss")}

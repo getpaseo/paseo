@@ -9,7 +9,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { decodeUtf8 } from "@/utils/decode-utf8";
 import { generateAgentProfileId } from "../internal/profile-id";
-import { BOT_FILE_EXTENSION } from "../internal/bot-workshop";
+import { BOT_FILE_EXTENSION, botImportErrorKey } from "../internal/bot-workshop";
 import { createBotImportModel, type BotImportFormState } from "../internal/bot-operation-models";
 import { useBotOperationModel } from "../internal/use-bot-operation-model";
 import { BotModalBody, BotModalFooter, useBotSheetHeader } from "./bot-modal-chrome";
@@ -77,7 +77,8 @@ function BotImportForm({
       const file = (await pickFiles())?.[0];
       if (!file) return;
       if (!file.fileName.endsWith(BOT_FILE_EXTENSION)) {
-        throw new Error(t("botEnhancements.workshop.invalidFile"));
+        model.setInvalidFile();
+        return;
       }
       const text = decodeUtf8(await file.readBytes());
       model.setJson(text);
@@ -87,7 +88,7 @@ function BotImportForm({
     } catch (error) {
       model.setError(error);
     }
-  }, [finishImport, model, pickFiles, t]);
+  }, [finishImport, model, pickFiles]);
   const handleChooseFile = useCallback(() => void chooseFile(), [chooseFile]);
   const handleJsonChange = useCallback(
     (value: string) => {
@@ -96,6 +97,7 @@ function BotImportForm({
     },
     [model],
   );
+  const errorMessage = state.errorCode ? t(botImportErrorKey(state.errorCode)) : null;
   const footer = useMemo(
     () => (
       <BotModalFooter
@@ -137,7 +139,7 @@ function BotImportForm({
         {conflict ? (
           <Text style={styles.notice}>{t("botEnhancements.workshop.idConflict")}</Text>
         ) : null}
-        {state.error ? <Text style={styles.error}>{state.error}</Text> : null}
+        {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
       </BotModalBody>
     </AdaptiveModalSheet>
   );

@@ -20,7 +20,6 @@ import { Switch } from "@/components/ui/switch";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
-import { toErrorMessage } from "@/utils/error-messages";
 import { getBotApi } from "../internal/bot-api";
 import type {
   AgentProfileFormModel,
@@ -339,7 +338,7 @@ export function BotEnhancementFormFields({
   const supported = useHostFeature(serverId, "botEnhancements");
   const disabled = state.isSubmitting || state.locked;
   const skillsQuery = useDiscoveredSkills(serverId, supported && !state.locked);
-  const [skillError, setSkillError] = useState<string | null>(null);
+  const [skillError, setSkillError] = useState(false);
   const discovered = skillsQuery.data ?? [];
   const panelOptions = useMemo<SelectFieldOption<BotDefaultPanel>[]>(
     () =>
@@ -369,16 +368,16 @@ export function BotEnhancementFormFields({
   );
 
   useEffect(() => {
-    if (skillsQuery.error) setSkillError(toErrorMessage(skillsQuery.error));
+    if (skillsQuery.error) setSkillError(true);
   }, [skillsQuery.error]);
 
   const handleDiscover = useCallback(async () => {
-    setSkillError(null);
+    setSkillError(false);
     try {
       const result = await skillsQuery.refetch();
       if (result.error) throw result.error;
-    } catch (error) {
-      setSkillError(toErrorMessage(error));
+    } catch {
+      setSkillError(true);
     }
   }, [skillsQuery]);
   const discover = useCallback(() => void handleDiscover(), [handleDiscover]);
@@ -424,7 +423,9 @@ export function BotEnhancementFormFields({
               ? t("botEnhancements.form.discoveringSkills")
               : t("botEnhancements.form.discoverSkills")}
           </Button>
-          {skillError ? <Text style={styles.error}>{skillError}</Text> : null}
+          {skillError ? (
+            <Text style={styles.error}>{t("botEnhancements.form.skillsError")}</Text>
+          ) : null}
           <SettingsCard>
             {discovered.length === 0 ? (
               <SettingsRow label={t("botEnhancements.form.noDiscoveredSkills")} />
