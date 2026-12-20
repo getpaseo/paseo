@@ -29,6 +29,7 @@ import {
   copyPluginExample,
   pluginRequirements,
   trackReleasedSubscriptions,
+  withInstalledDirectoryPlugins,
 } from "../support/helpers/plugin-fixture";
 import {
   BOTS_PLUGIN_ID,
@@ -1538,160 +1539,150 @@ test("panels render Lucide, SVG, and component icons and update or reset tab tit
   page,
 }) => {
   test.setTimeout(180_000);
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-icons-titles-e2e-"));
   const workspace = await seedMockAgentWorkspace({
     repoPrefix: "plugin-icons-titles-",
     title: "Tab Title Agent",
     repo: { files: [{ path: "notes.txt", content: "Sample notes\n" }] },
   });
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previousConfig = await client.getDaemonConfig();
-
-  await writeFile(
-    path.join(directory, "paseo-plugin.json"),
-    JSON.stringify({ id: ICONS_AND_TITLE_PLUGIN_ID, requirements: pluginRequirements }),
-  );
-  await writeFile(path.join(directory, "index.client.tsx"), ICONS_AND_TITLE_SOURCE);
-
   try {
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(directory);
-    await page.setViewportSize(WIDE);
-    await openAgentRoute(page, {
-      workspaceId: workspace.workspaceId,
-      agentId: workspace.agentId,
-    });
-    await approveClientPluginsInUi(page, [ICONS_AND_TITLE_PLUGIN_ID]);
+    await withInstalledDirectoryPlugins(
+      [{ id: ICONS_AND_TITLE_PLUGIN_ID, source: ICONS_AND_TITLE_SOURCE }],
+      async ({ removePlugin }) => {
+        await page.setViewportSize(WIDE);
+        await openAgentRoute(page, {
+          workspaceId: workspace.workspaceId,
+          agentId: workspace.agentId,
+        });
+        await approveClientPluginsInUi(page, [ICONS_AND_TITLE_PLUGIN_ID]);
 
-    await test.step("Command Center rows and workspace panel tabs draw Lucide, SVG, and component icons", async () => {
-      const panel = await openCommandCenter(page);
-      await panel.getByTestId("command-center-input").fill("icon panel");
-      for (const title of ["Lucide icon panel", "SVG icon panel", "Component icon panel"]) {
-        await expect(
-          panel.getByRole("button", { name: `Open ${title}`, exact: true }),
-        ).toBeVisible();
-      }
-      await expect(
-        panel
-          .getByRole("button", { name: "Open SVG icon panel", exact: true })
-          .locator(`path[d="${SVG_PATH}"]`),
-      ).toBeVisible();
-      await expect(
-        panel
-          .getByRole("button", { name: "Open Component icon panel", exact: true })
-          .getByTestId("plugin-component-icon"),
-      ).toBeVisible();
-      await page.keyboard.press("Escape");
+        await test.step("Command Center rows and workspace panel tabs draw Lucide, SVG, and component icons", async () => {
+          const panel = await openCommandCenter(page);
+          await panel.getByTestId("command-center-input").fill("icon panel");
+          for (const title of ["Lucide icon panel", "SVG icon panel", "Component icon panel"]) {
+            await expect(
+              panel.getByRole("button", { name: `Open ${title}`, exact: true }),
+            ).toBeVisible();
+          }
+          await expect(
+            panel
+              .getByRole("button", { name: "Open SVG icon panel", exact: true })
+              .locator(`path[d="${SVG_PATH}"]`),
+          ).toBeVisible();
+          await expect(
+            panel
+              .getByRole("button", { name: "Open Component icon panel", exact: true })
+              .getByTestId("plugin-component-icon"),
+          ).toBeVisible();
+          await page.keyboard.press("Escape");
 
-      await runCommand(page, "Open Lucide icon panel");
-      await runCommand(page, "Open SVG icon panel");
-      await runCommand(page, "Open Component icon panel");
-      await expect(
-        paneTab(mainPanes(page).first(), "Lucide icon panel").locator("svg"),
-      ).toBeVisible();
-      await expect(
-        paneTab(mainPanes(page).first(), "SVG icon panel").locator(`path[d="${SVG_PATH}"]`),
-      ).toBeVisible();
-      await expect(
-        paneTab(mainPanes(page).first(), "Component icon panel").getByTestId(
-          "plugin-component-icon",
-        ),
-      ).toBeVisible();
-    });
+          await runCommand(page, "Open Lucide icon panel");
+          await runCommand(page, "Open SVG icon panel");
+          await runCommand(page, "Open Component icon panel");
+          await expect(
+            paneTab(mainPanes(page).first(), "Lucide icon panel").locator("svg"),
+          ).toBeVisible();
+          await expect(
+            paneTab(mainPanes(page).first(), "SVG icon panel").locator(`path[d="${SVG_PATH}"]`),
+          ).toBeVisible();
+          await expect(
+            paneTab(mainPanes(page).first(), "Component icon panel").getByTestId(
+              "plugin-component-icon",
+            ),
+          ).toBeVisible();
+        });
 
-    await test.step("main pane workspace panel sets, trims, clears, and resets title and tooltip", async () => {
-      await runCommand(page, "Open status panel");
-      const statusTab = paneTab(mainPanes(page).first(), "Status");
-      const renamedStatusTab = paneTab(mainPanes(page).first(), "Status (3)");
-      await expect(statusTab).toContainText("Status");
-      await expect(statusTab).toHaveAttribute("aria-label", "Status");
+        await test.step("main pane workspace panel sets, trims, clears, and resets title and tooltip", async () => {
+          await runCommand(page, "Open status panel");
+          const statusTab = paneTab(mainPanes(page).first(), "Status");
+          const renamedStatusTab = paneTab(mainPanes(page).first(), "Status (3)");
+          await expect(statusTab).toContainText("Status");
+          await expect(statusTab).toHaveAttribute("aria-label", "Status");
 
-      await page.getByRole("button", { name: "Set status title", exact: true }).click();
-      await expect(renamedStatusTab).toContainText("Status (3)");
-      await expect(renamedStatusTab).toHaveAttribute("aria-label", "Status (3)");
-      await expectPageTitle(page, "Status (3)");
-      await renamedStatusTab.hover();
-      await expect(page.getByText("Status (3)").last()).toBeVisible();
+          await page.getByRole("button", { name: "Set status title", exact: true }).click();
+          await expect(renamedStatusTab).toContainText("Status (3)");
+          await expect(renamedStatusTab).toHaveAttribute("aria-label", "Status (3)");
+          await expectPageTitle(page, "Status (3)");
+          await renamedStatusTab.hover();
+          await expect(page.getByText("Status (3)").last()).toBeVisible();
 
-      await page.getByRole("button", { name: "Whitespace status title", exact: true }).click();
-      await expect(statusTab).toContainText("Status");
-      await expect(statusTab).toHaveAttribute("aria-label", "Status");
+          await page.getByRole("button", { name: "Whitespace status title", exact: true }).click();
+          await expect(statusTab).toContainText("Status");
+          await expect(statusTab).toHaveAttribute("aria-label", "Status");
 
-      await page.getByRole("button", { name: "Set status title", exact: true }).click();
-      await expect(renamedStatusTab).toContainText("Status (3)");
+          await page.getByRole("button", { name: "Set status title", exact: true }).click();
+          await expect(renamedStatusTab).toContainText("Status (3)");
 
-      await page.getByRole("button", { name: "Reset status title", exact: true }).click();
-      await expect(statusTab).toContainText("Status");
-      await expectPageTitle(page, "Status");
-    });
+          await page.getByRole("button", { name: "Reset status title", exact: true }).click();
+          await expect(statusTab).toContainText("Status");
+          await expectPageTitle(page, "Status");
+        });
 
-    await test.step("Explorer workspace panel sets and resets title", async () => {
-      await runCommand(page, "Open explorer status panel");
-      const explorerTab = paneTab(explorer(page), "Explorer status");
-      const renamedExplorerTab = paneTab(explorer(page), "Explorer (7)");
-      await expect(explorerTab).toContainText("Explorer status");
-      await expect(explorerTab).toHaveAttribute("aria-label", "Explorer status");
+        await test.step("Explorer workspace panel sets and resets title", async () => {
+          await runCommand(page, "Open explorer status panel");
+          const explorerTab = paneTab(explorer(page), "Explorer status");
+          const renamedExplorerTab = paneTab(explorer(page), "Explorer (7)");
+          await expect(explorerTab).toContainText("Explorer status");
+          await expect(explorerTab).toHaveAttribute("aria-label", "Explorer status");
 
-      await page.getByRole("button", { name: "Set explorer title", exact: true }).click();
-      await expect(renamedExplorerTab).toContainText("Explorer (7)");
-      await expect(renamedExplorerTab).toHaveAttribute("aria-label", "Explorer (7)");
+          await page.getByRole("button", { name: "Set explorer title", exact: true }).click();
+          await expect(renamedExplorerTab).toContainText("Explorer (7)");
+          await expect(renamedExplorerTab).toHaveAttribute("aria-label", "Explorer (7)");
 
-      await page.getByRole("button", { name: "Reset explorer title", exact: true }).click();
-      await expect(explorerTab).toContainText("Explorer status");
-      await expect(explorerTab).toHaveAttribute("aria-label", "Explorer status");
-    });
+          await page.getByRole("button", { name: "Reset explorer title", exact: true }).click();
+          await expect(explorerTab).toContainText("Explorer status");
+          await expect(explorerTab).toHaveAttribute("aria-label", "Explorer status");
+        });
 
-    await test.step("agent panel and file panel set and reset titles", async () => {
-      await mainPanes(page).first().getByTestId(`workspace-tab-agent_${workspace.agentId}`).click();
-      await runCommand(page, "Open inspector panel");
-      const agentTab = paneTab(mainPanes(page).first(), "Inspector");
-      const renamedAgentTab = paneTab(mainPanes(page).first(), "Inspector: live");
-      await expect(agentTab).toContainText("Inspector");
-      await page.getByRole("button", { name: "Set agent title", exact: true }).click();
-      await expect(renamedAgentTab).toContainText("Inspector: live");
-      await page.getByRole("button", { name: "Reset agent title", exact: true }).click();
-      await expect(agentTab).toContainText("Inspector");
+        await test.step("agent panel and file panel set and reset titles", async () => {
+          await mainPanes(page)
+            .first()
+            .getByTestId(`workspace-tab-agent_${workspace.agentId}`)
+            .click();
+          await runCommand(page, "Open inspector panel");
+          const agentTab = paneTab(mainPanes(page).first(), "Inspector");
+          const renamedAgentTab = paneTab(mainPanes(page).first(), "Inspector: live");
+          await expect(agentTab).toContainText("Inspector");
+          await page.getByRole("button", { name: "Set agent title", exact: true }).click();
+          await expect(renamedAgentTab).toContainText("Inspector: live");
+          await page.getByRole("button", { name: "Reset agent title", exact: true }).click();
+          await expect(agentTab).toContainText("Inspector");
 
-      await openFileExplorer(page);
-      await openFileFromExplorer(page, "notes.txt");
-      await expect(page.getByText("Open .txt files with", { exact: true })).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(page.getByText("Open .txt files with", { exact: true })).toBeHidden();
+          await openFileExplorer(page);
+          await openFileFromExplorer(page, "notes.txt");
+          await expect(page.getByText("Open .txt files with", { exact: true })).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(page.getByText("Open .txt files with", { exact: true })).toBeHidden();
 
-      const fileTab = mainPanes(page).first().getByTestId("workspace-tab-file_notes.txt");
-      await expect(fileTab).toContainText("notes.txt");
-      await page.getByRole("button", { name: "Set file title", exact: true }).click();
-      await expect(fileTab).toContainText("Readout");
-      await expect(fileTab).toHaveAttribute("aria-label", "Readout");
-      await page.getByRole("button", { name: "Reset file title", exact: true }).click();
-      await expect(fileTab).toContainText("notes.txt");
-      await expect(fileTab).toHaveAttribute("aria-label", "notes.txt");
-    });
+          const fileTab = mainPanes(page).first().getByTestId("workspace-tab-file_notes.txt");
+          await expect(fileTab).toContainText("notes.txt");
+          await page.getByRole("button", { name: "Set file title", exact: true }).click();
+          await expect(fileTab).toContainText("Readout");
+          await expect(fileTab).toHaveAttribute("aria-label", "Readout");
+          await page.getByRole("button", { name: "Reset file title", exact: true }).click();
+          await expect(fileTab).toContainText("notes.txt");
+          await expect(fileTab).toHaveAttribute("aria-label", "notes.txt");
+        });
 
-    await test.step("removing the plugin clears active title override to Plugin unavailable", async () => {
-      await paneTab(mainPanes(page).first(), "Status").click();
-      await page.getByRole("button", { name: "Set status title", exact: true }).click();
-      await expect(paneTab(mainPanes(page).first(), "Status (3)")).toContainText("Status (3)");
+        await test.step("removing the plugin clears active title override to Plugin unavailable", async () => {
+          await paneTab(mainPanes(page).first(), "Status").click();
+          await page.getByRole("button", { name: "Set status title", exact: true }).click();
+          await expect(paneTab(mainPanes(page).first(), "Status (3)")).toContainText("Status (3)");
 
-      await client.removePlugin(ICONS_AND_TITLE_PLUGIN_ID);
-      const unavailableTab = paneTab(
-        mainPanes(page).first(),
-        "This plugin panel is unavailable",
-      ).and(mainPanes(page).first().locator('[aria-selected="true"]'));
-      await expect(unavailableTab).toContainText("Plugin unavailable", { timeout: 30_000 });
-      await expect(unavailableTab).toHaveAttribute(
-        "aria-label",
-        "This plugin panel is unavailable",
-      );
-    });
+          await removePlugin(ICONS_AND_TITLE_PLUGIN_ID);
+          const unavailableTab = paneTab(
+            mainPanes(page).first(),
+            "This plugin panel is unavailable",
+          ).and(mainPanes(page).first().locator('[aria-selected="true"]'));
+          await expect(unavailableTab).toContainText("Plugin unavailable", { timeout: 30_000 });
+          await expect(unavailableTab).toHaveAttribute(
+            "aria-label",
+            "This plugin panel is unavailable",
+          );
+        });
+      },
+    );
   } finally {
-    await client.removePlugin(ICONS_AND_TITLE_PLUGIN_ID).catch(() => undefined);
-    await client
-      .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
     await workspace.cleanup().catch(() => undefined);
-    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -2111,72 +2102,62 @@ test("workspace row badges show, hide quietly, and follow Show toggle on desktop
 }) => {
   test.setTimeout(120_000);
   const workspace = await seedWorkspace({ repoPrefix: "row-badges-", title: BADGE_TITLE });
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  for (const name of ["ui", "qa"]) {
-    await workspace.client.setWorkspaceLabel({
-      workspaceId: workspace.workspaceId,
-      label: { name, color: "red" },
-      assigned: true,
-    });
-  }
-  const config = await client.getDaemonConfig();
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-row-badges-"));
   try {
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id: ROW_BADGES_PLUGIN_ID, requirements: pluginRequirements }),
+    for (const name of ["ui", "qa"]) {
+      await workspace.client.setWorkspaceLabel({
+        workspaceId: workspace.workspaceId,
+        label: { name, color: "red" },
+        assigned: true,
+      });
+    }
+    await withInstalledDirectoryPlugins(
+      [{ id: ROW_BADGES_PLUGIN_ID, source: ROW_BADGES_SOURCE }],
+      async () => {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [ROW_BADGES_PLUGIN_ID]);
+
+        await test.step("badges render with accessible labels while null and throwing items draw nothing", async () => {
+          await expect(visibleRowBadge(page, "In review")).toBeVisible();
+          await expect(visibleRowBadge(page, "In review")).toContainText("In review");
+          await expect(badgeLine(page, "In review")).toHaveText("uiqaIn reviewDocs");
+          await expect(visibleRowBadge(page, "Icon state")).toBeVisible();
+          await expect(visibleRowBadge(page, "Empty label state")).toBeVisible();
+          await expect(page.getByText(BADGE_TITLE).first()).toBeVisible();
+        });
+
+        await test.step("toggling Branch preserves clean concatenation with plugin badges", async () => {
+          await toggleShowItem(page, "Branch", false);
+          await expect(page.getByTestId("sidebar-workspace-branch")).toBeVisible();
+          await expect(badgeLine(page, "In review")).toHaveText("mainuiqaIn reviewDocs");
+          await toggleShowItem(page, "Branch", false);
+          await expect(page.getByTestId("sidebar-workspace-branch")).toHaveCount(0);
+        });
+
+        await test.step("every item has a Show toggle that hides only its badge on desktop and compact", async () => {
+          await openSidebarDisplayPage(page, "sidebar-display-show");
+          for (const label of ["Review state", "Quiet state", "Broken state", "Docs state"]) {
+            await expect(page.getByRole("menuitem", { name: label, exact: true })).toBeVisible();
+          }
+          await expect(page.getByTestId("sidebar-plugin-row-badge-items-separator")).toBeVisible();
+          await page.getByRole("menuitem", { name: "Review state", exact: true }).click();
+          await closeSidebarDisplayPreferences(page);
+          await expect(visibleRowBadge(page, "In review")).toHaveCount(0);
+          await expect(badgeLine(page, "Docs")).toHaveText("uiqaDocs");
+          await toggleShowItem(page, "Review state", false);
+          await expect(visibleRowBadge(page, "In review")).toBeVisible();
+
+          await page.setViewportSize({ width: 390, height: 844 });
+          await openMobileAgentSidebar(page);
+          await expect(visibleRowBadge(page, "In review")).toBeVisible();
+          await toggleShowItem(page, "Review state", true);
+          await expect(visibleRowBadge(page, "In review")).toHaveCount(0);
+          await toggleShowItem(page, "Review state", true);
+          await expect(visibleRowBadge(page, "In review")).toBeVisible();
+        });
+      },
     );
-    await writeFile(path.join(directory, "index.client.tsx"), ROW_BADGES_SOURCE);
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(directory);
-
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [ROW_BADGES_PLUGIN_ID]);
-
-    await test.step("badges render with accessible labels while null and throwing items draw nothing", async () => {
-      await expect(visibleRowBadge(page, "In review")).toBeVisible();
-      await expect(visibleRowBadge(page, "In review")).toContainText("In review");
-      await expect(badgeLine(page, "In review")).toHaveText("uiqaIn reviewDocs");
-      await expect(visibleRowBadge(page, "Icon state")).toBeVisible();
-      await expect(visibleRowBadge(page, "Empty label state")).toBeVisible();
-      await expect(page.getByText(BADGE_TITLE).first()).toBeVisible();
-    });
-
-    await test.step("toggling Branch preserves clean concatenation with plugin badges", async () => {
-      await toggleShowItem(page, "Branch", false);
-      await expect(page.getByTestId("sidebar-workspace-branch")).toBeVisible();
-      await expect(badgeLine(page, "In review")).toHaveText("mainuiqaIn reviewDocs");
-      await toggleShowItem(page, "Branch", false);
-      await expect(page.getByTestId("sidebar-workspace-branch")).toHaveCount(0);
-    });
-
-    await test.step("every item has a Show toggle that hides only its badge on desktop and compact", async () => {
-      await openSidebarDisplayPage(page, "sidebar-display-show");
-      for (const label of ["Review state", "Quiet state", "Broken state", "Docs state"]) {
-        await expect(page.getByRole("menuitem", { name: label, exact: true })).toBeVisible();
-      }
-      await expect(page.getByTestId("sidebar-plugin-row-badge-items-separator")).toBeVisible();
-      await page.getByRole("menuitem", { name: "Review state", exact: true }).click();
-      await closeSidebarDisplayPreferences(page);
-      await expect(visibleRowBadge(page, "In review")).toHaveCount(0);
-      await expect(badgeLine(page, "Docs")).toHaveText("uiqaDocs");
-      await toggleShowItem(page, "Review state", false);
-      await expect(visibleRowBadge(page, "In review")).toBeVisible();
-
-      await page.setViewportSize({ width: 390, height: 844 });
-      await openMobileAgentSidebar(page);
-      await expect(visibleRowBadge(page, "In review")).toBeVisible();
-      await toggleShowItem(page, "Review state", true);
-      await expect(visibleRowBadge(page, "In review")).toHaveCount(0);
-      await toggleShowItem(page, "Review state", true);
-      await expect(visibleRowBadge(page, "In review")).toBeVisible();
-    });
   } finally {
-    await client.removePlugin(ROW_BADGES_PLUGIN_ID).catch(() => undefined);
-    await client.patchDaemonConfig({ pluginsEnabled: config.config.pluginsEnabled });
-    await client.close();
-    await rm(directory, { recursive: true, force: true });
-    await workspace.cleanup();
+    await workspace.cleanup().catch(() => undefined);
   }
 });

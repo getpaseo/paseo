@@ -1,6 +1,3 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { Locator, Page } from "@playwright/test";
@@ -27,7 +24,6 @@ import {
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
-import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { withButtonAuthorExample } from "../support/helpers/plugin-button-example";
 import { withButtonShowcase } from "../support/helpers/plugin-buttons";
 import {
@@ -50,7 +46,10 @@ import {
   withPluginWritingToAnotherWorkspace,
 } from "../support/helpers/plugin-composers-by-reference";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
-import { copyPluginExample, pluginRequirements } from "../support/helpers/plugin-fixture";
+import {
+  copyPluginExample,
+  withInstalledDirectoryPlugins,
+} from "../support/helpers/plugin-fixture";
 import {
   ASSISTANT_TEXT,
   POPOVER_PLUGIN_ID,
@@ -634,9 +633,6 @@ async function withFocusEmbeds(
   run: (scenario: FocusScenario) => Promise<void>,
 ): Promise<void> {
   const agents: MockAgentWorkspace[] = [];
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previous = await client.getDaemonConfig();
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-agent-chat-focus-"));
   try {
     for (const agent of input.agents) {
       agents.push(
@@ -648,37 +644,31 @@ async function withFocusEmbeds(
         }),
       );
     }
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id: FOCUS_PLUGIN_ID, requirements: pluginRequirements }),
+    await withInstalledDirectoryPlugins(
+      [
+        {
+          id: FOCUS_PLUGIN_ID,
+          source: focusPluginSource({
+            agentIds: agents.map((agent) => agent.agentId),
+            composer: input.composer,
+          }),
+        },
+      ],
+      async () => {
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [FOCUS_PLUGIN_ID]);
+        await page.getByRole("button", { name: FOCUS_SCREEN_TITLE, exact: true }).click();
+        const embed = (agentId: string) => page.getByTestId(`embed-${agentId}`);
+        for (const agent of agents) {
+          await expect(embed(agent.agentId).getByTestId("user-message").first()).toBeVisible({
+            timeout: 30_000,
+          });
+        }
+        await run({ agents, embed });
+      },
     );
-    await writeFile(
-      path.join(directory, "index.client.tsx"),
-      focusPluginSource({
-        agentIds: agents.map((agent) => agent.agentId),
-        composer: input.composer,
-      }),
-    );
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(directory);
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [FOCUS_PLUGIN_ID]);
-    await page.getByRole("button", { name: FOCUS_SCREEN_TITLE, exact: true }).click();
-    const embed = (agentId: string) => page.getByTestId(`embed-${agentId}`);
-    for (const agent of agents) {
-      await expect(embed(agent.agentId).getByTestId("user-message").first()).toBeVisible({
-        timeout: 30_000,
-      });
-    }
-    await run({ agents, embed });
   } finally {
-    await client.removePlugin(FOCUS_PLUGIN_ID).catch(() => undefined);
-    await client
-      .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
-    await rm(directory, { recursive: true, force: true });
-    for (const agent of agents) await agent.cleanup();
+    for (const agent of agents) await agent.cleanup().catch(() => undefined);
   }
 }
 
@@ -700,12 +690,16 @@ async function pickCurrentMode(page: Page, embed: Locator): Promise<void> {
   await expect(page.getByTestId("combobox-desktop-container")).toHaveCount(0);
 }
 
-async function scrollToBottom(scroll: Locator) {
-  await expect
-    .poll(() =>
-      scroll.evaluate((node) => node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1),
-    )
-    .toBe(true);
+async function scrollToBottom(scroll: Locator, { waitForOverflow = true } = {}) {
+  if (waitForOverflow) {
+    await expect
+      .poll(() =>
+        scroll.evaluate(
+          (node) => node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1,
+        ),
+      )
+      .toBe(true);
+  }
   await scroll.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
   });
@@ -743,231 +737,218 @@ test("declarative and imperative composer pills handle actions, popovers, menus,
 }) => {
   test.setTimeout(180_000);
   const workspace = await seedWorkspace({ repoPrefix: "composer-pill-items-" });
-  const agent = await workspace.client.createAgent({
-    provider: "mock",
-    cwd: workspace.repoPath,
-    workspaceId: workspace.workspaceId,
-    title: "Declarative composer pills",
-    model: "e2e-fast-stream",
-    modeId: "load-test",
-  });
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const config = await client.getDaemonConfig();
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-pill-items-"));
   try {
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id: PILL_PLUGIN_ID, requirements: pluginRequirements }),
+    const agent = await workspace.client.createAgent({
+      provider: "mock",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Declarative composer pills",
+      model: "e2e-fast-stream",
+      modeId: "load-test",
+    });
+    await withInstalledDirectoryPlugins(
+      [{ id: PILL_PLUGIN_ID, source: pillPluginSource(workspace.workspaceId, agent.id) }],
+      async () => {
+        await page.setViewportSize(WIDE);
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [PILL_PLUGIN_ID]);
+        await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
+
+        const actionPill = page.getByRole("button", { name: "Run check action", exact: true });
+        const inboxPill = page.getByRole("button", { name: "2 decisions", exact: true });
+        await expect(actionPill).toBeVisible();
+        await expect(inboxPill).toBeVisible();
+
+        await test.step("null items render no pill button", async () => {
+          await expect(page.getByRole("button", { name: "Quiet", exact: true })).toHaveCount(0);
+        });
+
+        await test.step("ComposerPill shows error toast on rejection, enters pending busy state, and recovers", async () => {
+          await actionPill.click();
+          await expect(page.getByText("Action check failed", { exact: true })).toBeVisible();
+          await expect(actionPill).toBeEnabled();
+
+          await actionPill.click();
+          await expect(actionPill).toBeDisabled();
+          await expect(actionPill).toHaveAttribute("aria-busy", "true");
+
+          await runCommand(page, "Finish check action");
+          await expect(actionPill).toBeEnabled();
+          await expect(actionPill).toContainText("Checks · 1");
+        });
+
+        await test.step("openPopover anchors above the pill on desktop, dismisses cleanly, and openScreen navigates", async () => {
+          await inboxPill.click();
+          const popoverTitle = page.getByText("Inbox decisions", { exact: true });
+          await expect(popoverTitle).toBeInViewport();
+          await expect(page.getByText("Presentation: wide", { exact: true })).toBeVisible();
+          await expect(
+            page.getByText(`Pill IDs: ${workspace.workspaceId} / ${agent.id}`, { exact: true }),
+          ).toBeVisible();
+
+          const pillBox = (await inboxPill.boundingBox())!;
+          const popoverBox = (await page
+            .getByTestId(`plugin-composer-pill-${PILL_PLUGIN_ID}-inbox-popover`)
+            .boundingBox())!;
+          expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(pillBox.y + 1);
+
+          await page.keyboard.press("Escape");
+          await expect(popoverTitle).toHaveCount(0);
+
+          await inboxPill.click();
+          await expect(popoverTitle).toBeVisible();
+          await page.getByRole("button", { name: "Open inbox screen", exact: true }).click();
+          await expect(popoverTitle).toHaveCount(0);
+          await expect(
+            page.getByText(`Inbox screen for ${agent.id}`, { exact: true }),
+          ).toBeVisible();
+          await page.getByTestId("plugin-surface-close").click();
+          await expect(inboxPill).toBeVisible();
+        });
+
+        await test.step("imperative PluginButtonStore keeps same-Content popover open on update and supports dynamic menu IDs", async () => {
+          const livePill = page.getByRole("button", { name: "Live popover", exact: true });
+          await livePill.click();
+          await expect(page.getByText("Live popover content", { exact: true })).toBeVisible();
+
+          await page.getByRole("button", { name: "Trigger live update", exact: true }).click();
+          await expect(livePill).toContainText("Live · 2");
+          await expect(page.getByText("Live popover content", { exact: true })).toBeVisible();
+          await page.getByRole("button", { name: "Close live popover", exact: true }).click();
+          await expect(page.getByText("Live popover content", { exact: true })).toHaveCount(0);
+
+          const menuPill = page.getByRole("button", { name: "Dynamic menu", exact: true });
+          await menuPill.click();
+          await page.getByRole("menuitem", { name: "Decision D42", exact: true }).click();
+          await expect(menuPill).toContainText("Picked D42");
+        });
+
+        await test.step("on compact layouts openPopover renders a bottom sheet and dismisses cleanly", async () => {
+          await page.setViewportSize(COMPACT);
+          await expect(inboxPill).toBeVisible();
+          await inboxPill.click();
+          const compactLabel = page.getByText("Presentation: compact", { exact: true });
+          await expect(compactLabel).toBeInViewport();
+          const sheetBox = (await compactLabel.boundingBox())!;
+          expect(sheetBox.y).toBeGreaterThan(COMPACT.height / 2);
+          await page.getByRole("button", { name: "Close inbox popover", exact: true }).click();
+          await expect(compactLabel).toHaveCount(0);
+        });
+
+        await test.step("tall scrollable popover pins header and footer while scrolling body on desktop and compact", async () => {
+          const tallPill = page.getByRole("button", { name: "All decisions", exact: true });
+          const header = page.getByTestId("tall-popover-header");
+          const footer = page.getByTestId("tall-popover-footer");
+          const scroll = page.getByTestId("tall-popover-scroll");
+
+          await page.setViewportSize(WIDE);
+          await expect(tallPill).toBeVisible();
+          await tallPill.click();
+          await expect(header).toBeVisible();
+          await expect(footer).toBeVisible();
+          await scrollToEndAndExpectPinned({
+            page,
+            header,
+            footer,
+            scroll,
+            bottomItemLabel: "Decision item 23",
+          });
+          await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
+          await expect(header).toHaveCount(0);
+
+          await page.setViewportSize(COMPACT);
+          await tallPill.click();
+          await expect(
+            page.getByTestId(`plugin-composer-pill-${PILL_PLUGIN_ID}-tall-popover-content`),
+          ).toBeVisible();
+          await expect(footer).toBeInViewport();
+          await scrollToEndAndExpectPinned({
+            page,
+            header,
+            footer,
+            scroll,
+            bottomItemLabel: "Decision item 23",
+          });
+          await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
+          await expect(header).toHaveCount(0);
+        });
+
+        await test.step("compact sheet preserves plugin state when revealing a ScrollView", async () => {
+          await page.setViewportSize(COMPACT);
+          const revealPill = page.getByRole("button", { name: "Lazy results", exact: true });
+          await expect(revealPill).toBeVisible();
+          await revealPill.click();
+
+          const sheetContent = page.getByTestId(
+            `plugin-composer-pill-${PILL_PLUGIN_ID}-reveal-popover-content`,
+          );
+          await expect(sheetContent).toBeVisible();
+          await expect(
+            page.getByRole("button", { name: "Reveal count: 0", exact: true }),
+          ).toBeInViewport();
+
+          await page.getByRole("button", { name: "Reveal count: 0", exact: true }).click();
+          await expect(
+            page.getByRole("button", { name: "Reveal count: 1", exact: true }),
+          ).toBeVisible();
+          await page.getByRole("button", { name: "Show results", exact: true }).click();
+
+          const scroll = page.getByTestId("reveal-popover-scroll");
+          await expect(scroll).toBeVisible();
+          await expect(
+            page.getByRole("button", { name: "Reveal count: 1", exact: true }),
+          ).toBeVisible();
+          await scrollToBottom(scroll, { waitForOverflow: false });
+          // Revealing a ScrollView after a compact sheet opens keeps the initial compact detent on web,
+          // so Result item 23 remains outside the viewport even after scrolling; fixing sheet re-sizing
+          // lives in MenuSheetCanvasBody (out of scope for this test-only PR).
+          await expect(page.getByText("Result item 23", { exact: true })).toBeVisible();
+
+          await page.getByRole("button", { name: "Close reveal popover", exact: true }).click();
+          await expect(scroll).toHaveCount(0);
+        });
+
+        await test.step("compact fixed-scroll sheet supports shrinking, footer additions, filtering, and expand/collapse", async () => {
+          await page.setViewportSize(COMPACT);
+          const fixedPill = page.getByRole("button", { name: "Fixed scroll", exact: true });
+          await expect(fixedPill).toBeVisible();
+          await fixedPill.click();
+
+          const scroll = page.getByTestId("fixed-scroll-body");
+          await expect(scroll).toBeVisible();
+          await page.getByRole("button", { name: "Shrink fixed viewport", exact: true }).click();
+          await expect(page.getByTestId("fixed-scroll-footer")).toBeInViewport();
+
+          await scrollToBottom(scroll);
+          await expect(page.getByText("Fixed row 15", { exact: true })).toBeInViewport();
+
+          await page.getByRole("button", { name: "Add footer action", exact: true }).click();
+          await expect(page.getByTestId("fixed-scroll-extra-action")).toBeInViewport({ ratio: 1 });
+          await page.getByRole("button", { name: "Add footer action", exact: true }).click();
+          await expect(page.getByTestId("fixed-scroll-extra-action")).toHaveCount(0);
+
+          await page.getByRole("button", { name: "Filter fixed rows", exact: true }).click();
+          await expect(page.getByText("Fixed row 15", { exact: true })).toHaveCount(0);
+          await page.getByRole("button", { name: "Filter fixed rows", exact: true }).click();
+          await scrollToBottom(scroll);
+          await expect(page.getByText("Fixed row 15", { exact: true })).toBeInViewport();
+
+          const expandButton = page.getByRole("button", {
+            name: "Expand fixed viewport",
+            exact: true,
+          });
+          await expandButton.click();
+          await expect(expandButton).toHaveText("Collapse fixed");
+          await expandButton.click();
+          await expect(expandButton).toHaveText("Expand fixed");
+
+          await page.getByRole("button", { name: "Close fixed viewport", exact: true }).click();
+          await expect(scroll).toHaveCount(0);
+        });
+      },
     );
-    await writeFile(
-      path.join(directory, "index.client.tsx"),
-      pillPluginSource(workspace.workspaceId, agent.id),
-    );
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(directory);
-
-    await page.setViewportSize(WIDE);
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [PILL_PLUGIN_ID]);
-    await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
-
-    const actionPill = page.getByRole("button", { name: "Run check action", exact: true });
-    const inboxPill = page.getByRole("button", { name: "2 decisions", exact: true });
-    await expect(actionPill).toBeVisible();
-    await expect(inboxPill).toBeVisible();
-
-    await test.step("null items render no pill button", async () => {
-      await expect(page.getByRole("button", { name: "Quiet", exact: true })).toHaveCount(0);
-    });
-
-    await test.step("ComposerPill shows error toast on rejection, enters pending busy state, and recovers", async () => {
-      await actionPill.click();
-      await expect(page.getByText("Action check failed", { exact: true })).toBeVisible();
-      await expect(actionPill).toBeEnabled();
-
-      await actionPill.click();
-      await expect(actionPill).toBeDisabled();
-      await expect(actionPill).toHaveAttribute("aria-busy", "true");
-
-      await runCommand(page, "Finish check action");
-      await expect(actionPill).toBeEnabled();
-      await expect(actionPill).toContainText("Checks · 1");
-    });
-
-    await test.step("openPopover anchors above the pill on desktop, dismisses cleanly, and openScreen navigates", async () => {
-      await inboxPill.click();
-      const popoverTitle = page.getByText("Inbox decisions", { exact: true });
-      await expect(popoverTitle).toBeInViewport();
-      await expect(page.getByText("Presentation: wide", { exact: true })).toBeVisible();
-      await expect(
-        page.getByText(`Pill IDs: ${workspace.workspaceId} / ${agent.id}`, { exact: true }),
-      ).toBeVisible();
-
-      const pillBox = (await inboxPill.boundingBox())!;
-      const popoverBox = (await page
-        .getByTestId(`plugin-composer-pill-${PILL_PLUGIN_ID}-inbox-popover`)
-        .boundingBox())!;
-      expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(pillBox.y + 1);
-
-      await page.keyboard.press("Escape");
-      await expect(popoverTitle).toHaveCount(0);
-
-      await inboxPill.click();
-      await expect(popoverTitle).toBeVisible();
-      await page.getByRole("button", { name: "Open inbox screen", exact: true }).click();
-      await expect(popoverTitle).toHaveCount(0);
-      await expect(page.getByText(`Inbox screen for ${agent.id}`, { exact: true })).toBeVisible();
-      await page.getByTestId("plugin-surface-close").click();
-      await expect(inboxPill).toBeVisible();
-    });
-
-    await test.step("imperative PluginButtonStore keeps same-Content popover open on update and supports dynamic menu IDs", async () => {
-      const livePill = page.getByRole("button", { name: "Live popover", exact: true });
-      await livePill.click();
-      await expect(page.getByText("Live popover content", { exact: true })).toBeVisible();
-
-      await page.getByRole("button", { name: "Trigger live update", exact: true }).click();
-      await expect(livePill).toContainText("Live · 2");
-      await expect(page.getByText("Live popover content", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "Close live popover", exact: true }).click();
-      await expect(page.getByText("Live popover content", { exact: true })).toHaveCount(0);
-
-      const menuPill = page.getByRole("button", { name: "Dynamic menu", exact: true });
-      await menuPill.click();
-      await page.getByRole("menuitem", { name: "Decision D42", exact: true }).click();
-      await expect(menuPill).toContainText("Picked D42");
-    });
-
-    await test.step("on compact layouts openPopover renders a bottom sheet and dismisses cleanly", async () => {
-      await page.setViewportSize(COMPACT);
-      await expect(inboxPill).toBeVisible();
-      await inboxPill.click();
-      const compactLabel = page.getByText("Presentation: compact", { exact: true });
-      await expect(compactLabel).toBeInViewport();
-      const sheetBox = (await compactLabel.boundingBox())!;
-      expect(sheetBox.y).toBeGreaterThan(COMPACT.height / 2);
-      await page.getByRole("button", { name: "Close inbox popover", exact: true }).click();
-      await expect(compactLabel).toHaveCount(0);
-    });
-
-    await test.step("tall scrollable popover pins header and footer while scrolling body on desktop and compact", async () => {
-      const tallPill = page.getByRole("button", { name: "All decisions", exact: true });
-      const header = page.getByTestId("tall-popover-header");
-      const footer = page.getByTestId("tall-popover-footer");
-      const scroll = page.getByTestId("tall-popover-scroll");
-
-      await page.setViewportSize(WIDE);
-      await expect(tallPill).toBeVisible();
-      await tallPill.click();
-      await expect(header).toBeVisible();
-      await expect(footer).toBeVisible();
-      await scrollToEndAndExpectPinned({
-        page,
-        header,
-        footer,
-        scroll,
-        bottomItemLabel: "Decision item 23",
-      });
-      await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
-      await expect(header).toHaveCount(0);
-
-      await page.setViewportSize(COMPACT);
-      await tallPill.click();
-      await expect(
-        page.getByTestId(`plugin-composer-pill-${PILL_PLUGIN_ID}-tall-popover-content`),
-      ).toBeVisible();
-      await expect(footer).toBeInViewport();
-      await scrollToEndAndExpectPinned({
-        page,
-        header,
-        footer,
-        scroll,
-        bottomItemLabel: "Decision item 23",
-      });
-      await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
-      await expect(header).toHaveCount(0);
-    });
-
-    await test.step("compact sheet preserves plugin state when revealing a ScrollView", async () => {
-      await page.setViewportSize(COMPACT);
-      const revealPill = page.getByRole("button", { name: "Lazy results", exact: true });
-      await expect(revealPill).toBeVisible();
-      await revealPill.click();
-
-      const sheetContent = page.getByTestId(
-        `plugin-composer-pill-${PILL_PLUGIN_ID}-reveal-popover-content`,
-      );
-      await expect(sheetContent).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Reveal count: 0", exact: true }),
-      ).toBeInViewport();
-
-      await page.getByRole("button", { name: "Reveal count: 0", exact: true }).click();
-      await expect(
-        page.getByRole("button", { name: "Reveal count: 1", exact: true }),
-      ).toBeVisible();
-      await page.getByRole("button", { name: "Show results", exact: true }).click();
-
-      const scroll = page.getByTestId("reveal-popover-scroll");
-      await expect(scroll).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Reveal count: 1", exact: true }),
-      ).toBeVisible();
-      await scroll.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
-      });
-      // Revealing a ScrollView after a compact sheet opens keeps the initial compact detent on web,
-      // so Result item 23 remains outside the viewport even after scrolling; fixing sheet re-sizing
-      // lives in MenuSheetCanvasBody (out of scope for this test-only PR).
-      await expect(page.getByText("Result item 23", { exact: true })).toBeVisible();
-
-      await page.getByRole("button", { name: "Close reveal popover", exact: true }).click();
-      await expect(scroll).toHaveCount(0);
-    });
-
-    await test.step("compact fixed-scroll sheet supports shrinking, footer additions, filtering, and expand/collapse", async () => {
-      await page.setViewportSize(COMPACT);
-      const fixedPill = page.getByRole("button", { name: "Fixed scroll", exact: true });
-      await expect(fixedPill).toBeVisible();
-      await fixedPill.click();
-
-      const scroll = page.getByTestId("fixed-scroll-body");
-      await expect(scroll).toBeVisible();
-      await page.getByRole("button", { name: "Shrink fixed viewport", exact: true }).click();
-      await expect(page.getByTestId("fixed-scroll-footer")).toBeInViewport();
-
-      await scrollToBottom(scroll);
-      await expect(page.getByText("Fixed row 15", { exact: true })).toBeInViewport();
-
-      await page.getByRole("button", { name: "Add footer action", exact: true }).click();
-      await expect(page.getByTestId("fixed-scroll-extra-action")).toBeInViewport({ ratio: 1 });
-      await page.getByRole("button", { name: "Add footer action", exact: true }).click();
-      await expect(page.getByTestId("fixed-scroll-extra-action")).toHaveCount(0);
-
-      await page.getByRole("button", { name: "Filter fixed rows", exact: true }).click();
-      await expect(page.getByText("Fixed row 15", { exact: true })).toHaveCount(0);
-      await page.getByRole("button", { name: "Filter fixed rows", exact: true }).click();
-      await scrollToBottom(scroll);
-      await expect(page.getByText("Fixed row 15", { exact: true })).toBeInViewport();
-
-      const expandButton = page.getByRole("button", {
-        name: "Expand fixed viewport",
-        exact: true,
-      });
-      await expandButton.click();
-      await expect(expandButton).toHaveText("Collapse fixed");
-      await expandButton.click();
-      await expect(expandButton).toHaveText("Expand fixed");
-
-      await page.getByRole("button", { name: "Close fixed viewport", exact: true }).click();
-      await expect(scroll).toHaveCount(0);
-    });
   } finally {
-    await client.removePlugin(PILL_PLUGIN_ID).catch(() => undefined);
-    await client.patchDaemonConfig({ pluginsEnabled: config.config.pluginsEnabled });
-    await client.close();
-    await rm(directory, { recursive: true, force: true });
-    await workspace.cleanup();
+    await workspace.cleanup().catch(() => undefined);
   }
 });
 

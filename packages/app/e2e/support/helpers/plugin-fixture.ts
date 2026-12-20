@@ -22,7 +22,7 @@ export async function withInstalledDirectoryPlugins(
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previousConfig = await client.getDaemonConfig();
   const directories: string[] = [];
-  const installedIds: string[] = [];
+  const installedIds = new Set<string>();
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
     for (const plugin of plugins) {
@@ -34,11 +34,12 @@ export async function withInstalledDirectoryPlugins(
       );
       await writeFile(path.join(directory, plugin.entryFile ?? "index.client.tsx"), plugin.source);
       await client.installDirectoryPlugin(directory);
-      installedIds.push(plugin.id);
+      installedIds.add(plugin.id);
     }
     await run({
       removePlugin: async (id) => {
         await client.removePlugin(id);
+        installedIds.delete(id);
       },
     });
   } finally {
