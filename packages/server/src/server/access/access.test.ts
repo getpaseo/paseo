@@ -1189,6 +1189,7 @@ describe("AccessService", () => {
     const inviteToken = "paseo_inv_from_version_one";
 
     const before = openDaemonDatabase({ path: file, modules: [versionOne], logger });
+    cleanups.push(() => before.close());
     before.write((sql) => {
       const insertAccount =
         "INSERT INTO accounts (id, kind, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)";

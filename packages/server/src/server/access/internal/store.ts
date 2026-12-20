@@ -1,6 +1,7 @@
 import type {
   AccessAccountEntry,
   AccessAccountSummary,
+  AccessAccountUpdateRequest,
   AccessCredentialSummary,
   AccessInvitationSummary,
   AccessInvitationTargetKind,
@@ -60,6 +61,9 @@ interface InvitationRow {
 
 const SELECT_ACCOUNTS =
   "SELECT id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at FROM accounts";
+
+/** The editable fields of an account, as the protocol defines them. */
+export type AccountPatch = Omit<AccessAccountUpdateRequest, "type" | "requestId" | "accountId">;
 
 export interface ResolvedAccountRecord extends AccessAccountSummary {
   permissions: DaemonPermission[];
@@ -394,52 +398,47 @@ export class AccessStore {
     });
   }
 
-  updateAccount(input: {
-    targetAccountId: string;
-    label?: string;
-    permissions?: readonly DaemonPermission[];
-    metadata?: Record<string, JsonValue>;
-  }): { account: AccessAccountEntry; permissionsChanged: boolean } {
+  updateAccount(
+    targetAccountId: string,
+    patch: AccountPatch,
+  ): { account: AccessAccountEntry; permissionsChanged: boolean } {
     return this.database.write((sql) => {
-      const existing = sql.get<AccountRow>(
-        `${SELECT_ACCOUNTS} WHERE id = ?`,
-        input.targetAccountId,
-      );
+      const existing = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, targetAccountId);
       if (!existing) {
         throw new AccessError("account_not_found", "Account not found");
       }
       if (existing.revoked_at !== null) {
         throw new AccessError("account_revoked", "Account is revoked");
       }
-      if (existing.id === "owner" && input.permissions !== undefined) {
+      if (existing.id === "owner" && patch.permissions !== undefined) {
         throw new AccessError(
           "invalid_input",
           "Built-in owner account permissions cannot be changed",
         );
       }
 
-      const nextLabel = input.label !== undefined ? input.label.trim() : existing.label;
+      const nextLabel = patch.label !== undefined ? patch.label.trim() : existing.label;
       if (nextLabel.length === 0) {
         throw new AccessError("invalid_input", "Account label cannot be empty");
       }
       let nextPermissions: DaemonPermission[];
       if (existing.id === "owner") {
         nextPermissions = [...OWNER_PERMISSIONS];
-      } else if (input.permissions !== undefined) {
-        nextPermissions = [...new Set(input.permissions)];
+      } else if (patch.permissions !== undefined) {
+        nextPermissions = [...new Set(patch.permissions)];
       } else {
         nextPermissions = resolveAccountPermissions(existing);
       }
 
       const previousPermissions = resolveAccountPermissions(existing);
       const permissionsChanged =
-        input.permissions !== undefined &&
+        patch.permissions !== undefined &&
         (previousPermissions.length !== nextPermissions.length ||
           previousPermissions.some((perm, idx) => perm !== nextPermissions[idx]));
 
       const nextMetadata = applyRecordPatch<JsonValue>(
         parseMetadataJson(existing.metadata_json),
-        input.metadata ?? {},
+        patch.metadata ?? {},
       );
 
       sql.run(

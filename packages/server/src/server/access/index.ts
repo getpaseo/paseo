@@ -13,8 +13,8 @@ import type {
   DaemonPermission,
   KnownHelloRejectedReason,
   WSHelloMessage,
+  AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
@@ -678,42 +678,31 @@ export class AccessService {
 
   updateAccount(
     caller: AccessCallerContext,
-    input: {
-      accountId?: string;
-      label?: string;
-      permissions?: readonly DaemonPermission[];
-      /** Top-level keys replace; null removes the key. */
-      metadata?: Record<string, JsonValue>;
-    },
+    { accountId, ...patch }: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
   ): { account: AccessAccountEntry; permissionsChanged: boolean } {
-    const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
-    if (input.permissions !== undefined) {
+    const targetAccountId = this.authorizeAccountEdit(caller, accountId);
+    if (patch.permissions !== undefined) {
       if (!caller.permissions.includes("access.manage")) {
         throw new AccessError(
           "permission_denied",
           "Updating account permissions requires access.manage permission",
         );
       }
-      this.enforcePermissionCeiling(caller.permissions, input.permissions);
+      this.enforcePermissionCeiling(caller.permissions, patch.permissions);
     }
     // Plugins read metadata to decide how an account is treated, so editing your own takes it too.
-    if (input.metadata !== undefined) {
+    if (patch.metadata !== undefined) {
       this.requireManagePermission(caller);
     }
 
-    const result = this.store.updateAccount({
-      targetAccountId,
-      label: input.label,
-      permissions: input.permissions,
-      metadata: input.metadata,
-    });
+    const result = this.store.updateAccount(targetAccountId, patch);
     const account = caller.permissions.includes("access.manage")
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
-      labelChanged: input.label !== undefined,
+      labelChanged: patch.label !== undefined,
       permissionsChanged: result.permissionsChanged,
     });
     this.emit({ kind: "accounts_changed" });
