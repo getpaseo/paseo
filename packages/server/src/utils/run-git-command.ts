@@ -17,7 +17,7 @@ import {
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
-import { spawnProcess, waitForSpawnedPid } from "./spawn.js";
+import { spawnProcess } from "./spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
   GitProcessScheduler,
@@ -471,12 +471,8 @@ function executeGitCommand<Output>(
         });
         spawnGitCommandTrace(commandTrace, child.pid);
         if (commandTrace && child.pid === undefined) {
-          void waitForSpawnedPid(child).then((pid) => {
-            if (pid !== null) {
-              spawnGitCommandTrace(commandTrace, pid);
-            }
-            return undefined;
-          });
+          // A proxied child can close before a promise continuation runs, so listen for spawn.
+          child.once("spawn", () => spawnGitCommandTrace(commandTrace, child.pid));
         }
       } catch (error) {
         rejectSpawnFailure(error);

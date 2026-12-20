@@ -583,7 +583,12 @@ describe("ScheduleService", () => {
     },
   );
 
-  test("completes an interrupted final slot during restart recovery", async () => {
+  test.each([
+    { maxRuns: 1, status: "completed", nextRunAt: null },
+    { maxRuns: 2, status: "active", nextRunAt: "2026-01-19T06:00:00.000Z" },
+    { maxRuns: null, status: "active", nextRunAt: "2026-01-19T06:00:00.000Z" },
+    { maxRuns: 3, status: "active", nextRunAt: "2026-01-12T06:02:00.000Z", interval: true },
+  ])("recovers an interrupted final slot ($maxRuns)", async ({ interval, ...expected }) => {
     const service = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -603,6 +608,8 @@ describe("ScheduleService", () => {
     const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
     await store.update(created.id, (schedule) => ({
       ...schedule,
+      cadence: interval ? { type: "every", everyMs: 60_000 } : schedule.cadence,
+      maxRuns: expected.maxRuns,
       nextRunAt: null,
       runs: [
         {
@@ -617,7 +624,8 @@ describe("ScheduleService", () => {
         },
       ],
     }));
-    now = new Date("2026-01-05T06:01:00.000Z");
+    // Restart after the following Monday's slot has also passed.
+    now = new Date("2026-01-12T06:01:30.000Z");
     const restartedService = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -630,8 +638,7 @@ describe("ScheduleService", () => {
     await restartedService.start();
     try {
       const result = await restartedService.inspect(created.id);
-      expect(result.status).toBe("completed");
-      expect(result.nextRunAt).toBeNull();
+      expect(result).toMatchObject(expected);
       expect(result.runs).toHaveLength(1);
       expect(result.runs[0].status).toBe("failed");
     } finally {

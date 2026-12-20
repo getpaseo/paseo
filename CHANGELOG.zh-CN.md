@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.22.1 - 2026-12-19
+
+### 修复
+
+- 修复恢复包含嵌套子 Agent 的 Antigravity 会话时，Antigravity Provider 连接被关闭并中断所有 Antigravity Agent 的问题 ([#14026](https://github.com/getpaseo/paseo/pull/14026))
+- 修复子 Agent 在其自身的子 Agent 仍在被发现时被关闭，导致 Antigravity Provider 连接被关闭的问题 ([#14063](https://github.com/getpaseo/paseo/pull/14063))
+- 修复 iOS 和 Android 聊天消息中的 Markdown 文本在首次出现时短暂显示空白的问题 ([#13974](https://github.com/getpaseo/paseo/pull/13974))
+- 修复 iOS 和 Android 切换到落后的缓存聊天时视口闪现空白的问题 ([#14005](https://github.com/getpaseo/paseo/pull/14005))
+- 修复切换到落后超过一页的缓存聊天时，会先跳转到较早的轮次再显示最新消息的问题 ([#14005](https://github.com/getpaseo/paseo/pull/14005))
+- 修复使用 `@getpaseo/plugin` 或 `@getpaseo/protocol` 0.22.0 的插件在类型检查时出现 `Cannot find module 'zod-aot'` 错误的问题 ([#14061](https://github.com/getpaseo/paseo/pull/14061))
+
 ## 0.22.0 - 2026-12-18
 
 - **无项目工作区**：无需选择代码仓库即可启动任务，并可在侧边栏的 **无项目** 分组中查找、置顶、归档或恢复独立工作区。([#12887](https://github.com/getpaseo/paseo/pull/12887), [#13327](https://github.com/getpaseo/paseo/pull/13327), [#13340](https://github.com/getpaseo/paseo/pull/13340))

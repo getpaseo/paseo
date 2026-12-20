@@ -2148,3 +2148,78 @@ describe("authentication SDK boundary (Phase 1B)", () => {
     ).toEqual([]);
   });
 });
+
+describe("provider instance SDK boundary", () => {
+  it("lets an author declare settings and resolve an instance", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type {
+        ProviderConfigField,
+        ProviderInstanceContext,
+        ProviderInstanceHooks,
+        ResolvedProviderInstance,
+      } from "@getpaseo/plugin/server/provider";
+
+      const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
+      type Settings = z.infer<typeof settings>;
+
+      const fields: ProviderConfigField[] = [
+        { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
+        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
+        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
+        { type: "toggle", key: "share", label: "Share", default: false },
+        // @ts-expect-error options belong to select fields
+        { type: "text", key: "bad", label: "Bad", options: [] },
+      ];
+
+      const hooks: ProviderInstanceHooks<Settings> = {
+        instanceSettings: { fields, schema: settings },
+        resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
+          const dir: string | undefined = ctx.instanceDir;
+          const key: string | undefined = ctx.secrets.apiKey;
+          // @ts-expect-error a secret may be missing
+          const unchecked: string = ctx.secrets.apiKey;
+          void unchecked;
+          // @ts-expect-error contexts are read-only
+          ctx.id = "other";
+          return {
+            env: { TOOL_HOME: dir ?? "", TOOL_KEY: key ?? "" },
+            unsetEnv: ["TOOL_TOKEN"],
+            args: ["--home", dir ?? ""],
+            credentialBindingKey: dir,
+          };
+        },
+        async prepareInstance() {},
+        async cleanupInstance(_ctx, resolved: ResolvedProviderInstance) {
+          void resolved.env;
+        },
+        signInCommand: (ctx) => (ctx.instanceDir ? ["tool", "login"] : undefined),
+      };
+
+      export default function contribute(server: PluginServerContext) {
+        server.registerProvider({
+          id: "tool",
+          label: "Tool",
+          command: ["tool"],
+          instance: hooks,
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        // @ts-expect-error instances add arguments to the provider's command, so it needs one
+        server.registerProvider({
+          id: "no-command",
+          label: "No command",
+          instance: hooks,
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});

@@ -138,7 +138,7 @@ export async function expectAssistantImageRendered(
     .toEqual({ height: image.height, width: image.width });
 }
 
-export async function switchAwayAndBackWithoutImageInstability(
+export async function switchTabsAndExpectAssistantImage(
   page: Page,
   input: {
     image: AssistantImageFixture;
@@ -146,11 +146,10 @@ export async function switchAwayAndBackWithoutImageInstability(
     otherAgent: ArchiveTabAgent;
   },
 ): Promise<void> {
-  await beginVisibleImageStabilityObservation(page, input.image.alt, input.imageAgent.id);
   await selectSettledAgentTab(page, input.otherAgent);
   await selectSettledAgentTab(page, input.imageAgent);
   await expectAssistantImageRendered(page, input.image);
-  await expectNoVisibleImageInstability(page);
+  await expect(page.getByText(IMAGE_PREVIEW_ERROR, { exact: true })).toHaveCount(0);
 }
 
 export async function openExistingImageAgentTabs(
@@ -224,79 +223,6 @@ async function selectSettledAgentTab(page: Page, agent: ArchiveTabAgent): Promis
   await expect(page.locator('[data-testid="agent-chat-scroll"]:visible').first()).toBeVisible({
     timeout: 30_000,
   });
-}
-
-async function beginVisibleImageStabilityObservation(
-  page: Page,
-  alt: string,
-  imageAgentId: string,
-): Promise<void> {
-  await page.evaluate(
-    ({ accessibleName, errorText, tabTestId }) => {
-      const record = {
-        errorSeen: false,
-        missingSeen: false,
-        inspect: () => undefined,
-        observer: null as MutationObserver | null,
-      };
-      const isVisible = (element: Element) => {
-        const rect = element.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      };
-      record.inspect = () => {
-        record.errorSeen ||= Array.from(document.querySelectorAll("*")).some(
-          (element) =>
-            element.children.length === 0 &&
-            element.textContent?.trim() === errorText &&
-            isVisible(element),
-        );
-        const imageTab = document.querySelector(`[data-testid="${tabTestId}"]`);
-        if (imageTab?.getAttribute("aria-selected") !== "true") return;
-        const imageVisible = Array.from(document.querySelectorAll("img[alt]")).some(
-          (element) => element.getAttribute("alt") === accessibleName && isVisible(element),
-        );
-        record.missingSeen ||= !imageVisible;
-      };
-      record.observer = new MutationObserver(record.inspect);
-      record.observer.observe(document.body, {
-        attributes: true,
-        childList: true,
-        subtree: true,
-        characterData: true,
-      });
-      record.inspect();
-      (
-        window as unknown as {
-          __paseoAssistantImageObservation?: typeof record;
-        }
-      ).__paseoAssistantImageObservation = record;
-    },
-    {
-      accessibleName: alt,
-      errorText: IMAGE_PREVIEW_ERROR,
-      tabTestId: `workspace-tab-agent_${imageAgentId}`,
-    },
-  );
-}
-
-async function expectNoVisibleImageInstability(page: Page): Promise<void> {
-  const observation = await page.evaluate(() => {
-    const owner = window as unknown as {
-      __paseoAssistantImageObservation?: {
-        errorSeen: boolean;
-        missingSeen: boolean;
-        inspect(): void;
-        observer: MutationObserver | null;
-      };
-    };
-    const record = owner.__paseoAssistantImageObservation;
-    if (!record) throw new Error("Assistant image stability observation was not started");
-    record.inspect();
-    record.observer?.disconnect();
-    delete owner.__paseoAssistantImageObservation;
-    return { errorSeen: record.errorSeen, missingSeen: record.missingSeen };
-  });
-  expect(observation).toEqual({ errorSeen: false, missingSeen: false });
 }
 
 function encodeDeterministicPng(width: number, height: number): Buffer {

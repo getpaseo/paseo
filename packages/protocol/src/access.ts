@@ -4,12 +4,10 @@ import {
   DaemonPermissionSchema,
   type DaemonPermission,
 } from "./daemon-permissions.js";
+import { EntityMetadataSchema } from "./entity-metadata.js";
 
 export const AccessModeSchema = z.enum(["open", "protected"]);
 export type AccessMode = z.infer<typeof AccessModeSchema>;
-
-export const AccessAccountKindSchema = z.enum(["owner", "user", "service"]);
-export type AccessAccountKind = z.infer<typeof AccessAccountKindSchema>;
 
 export const AccessPolicySchema = z.object({
   mode: AccessModeSchema,
@@ -20,7 +18,8 @@ export type AccessPolicy = z.infer<typeof AccessPolicySchema>;
 
 export const AccessAccountSummarySchema = z.object({
   id: z.string(),
-  kind: AccessAccountKindSchema,
+  /** Software rather than a person. What an account may do comes only from its permissions. */
+  service: z.boolean(),
   label: z.string(),
   avatarRevision: z.string().nullable(),
 });
@@ -39,12 +38,10 @@ export const AccessCredentialSummarySchema = z.object({
 });
 export type AccessCredentialSummary = z.infer<typeof AccessCredentialSummarySchema>;
 
-export const AccessAccountEntrySchema = z.object({
-  id: z.string(),
-  kind: AccessAccountKindSchema,
-  label: z.string(),
-  avatarRevision: z.string().nullable(),
+export const AccessAccountEntrySchema = AccessAccountSummarySchema.extend({
   permissions: z.array(DaemonPermissionSchema).optional(),
+  /** Only an account manager receives it. */
+  metadata: EntityMetadataSchema.optional(),
   createdAt: z.string().optional(),
   credentials: z.array(AccessCredentialSummarySchema).optional(),
 });
@@ -154,6 +151,8 @@ export const AccessAccountUpdateRequestSchema = z.object({
   accountId: z.string().min(1).optional(),
   label: z.string().trim().min(1).max(128).optional(),
   permissions: z.array(DaemonPermissionSchema).min(1).max(32).optional(),
+  // Top-level keys replace; null removes the key.
+  metadata: EntityMetadataSchema.optional(),
 });
 
 export const AccessAccountUpdateResponseSchema = z.object({

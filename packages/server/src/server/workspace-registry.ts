@@ -8,6 +8,7 @@ import { writeJsonFileAtomic } from "./atomic-file.js";
 import {
   existsWorkspaceRegistryOnDisk,
   loadWorkspaceRecords,
+  readRegistryRecordsFile,
 } from "./workspace-registry-storage.js";
 import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
@@ -320,20 +321,14 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   }
 
   /**
-   * The records on disk when the registry first loads. A subclass whose file needs stricter
-   * handling than "log and start empty" overrides this.
+   * The records on disk when the registry first loads. A missing file loads empty, but any
+   * other read, parse, or schema failure throws instead of loading empty, because the next
+   * write would replace what is on disk. A subclass whose file needs different handling
+   * (e.g. the legacy workspace migration) overrides this.
    */
   protected async readStoredRecords(): Promise<TRecord[]> {
-    try {
-      const raw = await fs.readFile(this.filePath, "utf8");
-      return z.array(this.schema).parse(JSON.parse(raw));
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") {
-        this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
-      }
-      return [];
-    }
+    const stored = await readRegistryRecordsFile(this.filePath, this.schema);
+    return stored.found ? stored.records : [];
   }
 
   private async load(): Promise<void> {

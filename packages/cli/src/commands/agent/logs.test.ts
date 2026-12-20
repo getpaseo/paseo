@@ -20,6 +20,9 @@ import {
   runLogsCommand,
 } from "./logs.js";
 
+// Two in a row still fit inside Vitest's 5 s test timeout, so a stall reports the unmet expectation.
+const FOLLOW_WAIT = { timeout: 2_000 };
+
 // Only the one-shot `runLogsCommand` cases below need a mocked daemon connection.
 vi.mock("../../utils/client.js", async (importOriginal: () => Promise<unknown>) => ({
   ...((await importOriginal()) as Record<string, unknown>),
@@ -806,7 +809,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     stopController.abort();
 
@@ -832,7 +835,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.emitConnectionState({ status: "disconnected", reason: "Connection lost" });
 
     let caught: unknown;
@@ -861,7 +864,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.rejectReady(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
 
     let caught: unknown;
@@ -889,11 +892,11 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     await vi.waitFor(() => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Following logs"));
-    });
+    }, FOLLOW_WAIT);
 
     harness.emitConnectionState({
       status: "disconnected",
@@ -961,11 +964,11 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     await vi.waitFor(() => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Following logs"));
-    });
+    }, FOLLOW_WAIT);
 
     stopController.abort();
     await expect(runPromise).resolves.toBeUndefined();

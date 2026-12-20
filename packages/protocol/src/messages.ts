@@ -155,12 +155,15 @@ import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import {
+  JsonWireValueSchema,
   PROVIDER_ID_PATTERN,
+  ProviderInstanceSettingsSnapshotSchema,
   ProviderOverrideSchema,
   ProviderProfileModelSchema,
 } from "./provider-config.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
+import { EntityMetadataSchema } from "./entity-metadata.js";
 import {
   ChatCreateRequestSchema,
   ChatListRequestSchema,
@@ -458,15 +461,7 @@ import type {
   ToolCallDetail,
   ToolCallTimelineItem,
   AgentUsage,
-  JsonValue,
 } from "./agent-types.js";
-
-// WebSocket payloads have already crossed JSON serialization. Keeping this as
-// unknown avoids zod-aot's recursive z.json() object-codegen regression.
-const JsonWireValueSchema = z.unknown() as z.ZodType<JsonValue>;
-
-/** Plugin-owned data on an agent or workspace. Paseo stores it and never reads a key. */
-const EntityMetadataSchema = z.record(z.string(), JsonWireValueSchema);
 
 export const AgentStatusSchema = z.enum(AGENT_LIFECYCLE_STATUSES);
 
@@ -593,6 +588,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   defaultModeId: z.string().nullable().optional(),
   launchWrap: z.boolean().optional(),
   shownModels: z.array(z.string()).optional(),
+  instanceSettings: ProviderInstanceSettingsSnapshotSchema.optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -2334,6 +2330,15 @@ export const ProviderInstallationUpdateRequestMessageSchema = z.object({
 export const ProviderInstallationUpdateSubscribeRequestMessageSchema = z.object({
   type: z.literal("provider.installation.update.subscribe.request"),
   provider: AgentProviderSchema,
+  requestId: z.string(),
+});
+
+export const ProviderInstanceSecretsSetRequestMessageSchema = z.object({
+  type: z.literal("provider.instance.secrets.set.request"),
+  /** The provider instance ID. */
+  provider: AgentProviderSchema,
+  /** A string stores the secret for that field; null clears it. Keys left out are unchanged. */
+  secrets: z.record(z.string(), z.string().nullable()),
   requestId: z.string(),
 });
 
@@ -4363,6 +4368,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationCheckUpdatesRequestMessageSchema,
   ProviderInstallationUpdateRequestMessageSchema,
   ProviderInstallationUpdateSubscribeRequestMessageSchema,
+  ProviderInstanceSecretsSetRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
@@ -4777,6 +4783,8 @@ export const ServerInfoStatusPayloadSchema = z
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: z.boolean().optional(),
+        // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove gate after 2027-06-18.
+        pushNotificationHidePreviews: z.boolean().optional(),
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: z.boolean().optional(),
         // COMPAT(pluginManagement): added in v0.4.0, remove gate after 2027-08-14.
@@ -8005,6 +8013,17 @@ export const ProviderInstallationUpdateSubscribeResponseMessageSchema = z.object
   }),
 });
 
+export const ProviderInstanceSecretsSetResponseMessageSchema = z.object({
+  type: z.literal("provider.instance.secrets.set.response"),
+  payload: z.object({
+    provider: AgentProviderSchema,
+    /** Whether each secret field has a stored value. Never a value. Null when `error` is set. */
+    secretStatus: z.record(z.string(), z.boolean()).nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
 /**
  * Sent to `provider.installation.update.subscribe` owners when an update starts, reports output
  * or finishes. `output` holds only the entries new since the previous progress for `operation.id`.
@@ -9058,6 +9077,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationCheckUpdatesResponseMessageSchema,
   ProviderInstallationUpdateResponseMessageSchema,
   ProviderInstallationUpdateSubscribeResponseMessageSchema,
+  ProviderInstanceSecretsSetResponseMessageSchema,
   ProviderInstallationUpdateProgressMessageSchema,
   ProviderInstallationUpdateClearedMessageSchema,
   ProviderUsageListResponseMessageSchema,
@@ -9263,6 +9283,12 @@ export type ProviderDiagnosticResponseMessage = z.infer<
   typeof ProviderDiagnosticResponseMessageSchema
 >;
 export type ProviderInstallation = z.infer<typeof ProviderInstallationSchema>;
+export type ProviderInstanceSecretsSetRequestMessage = z.infer<
+  typeof ProviderInstanceSecretsSetRequestMessageSchema
+>;
+export type ProviderInstanceSecretsSetResponseMessage = z.infer<
+  typeof ProviderInstanceSecretsSetResponseMessageSchema
+>;
 export type ProviderInstallationInspection = z.infer<typeof ProviderInstallationInspectionSchema>;
 export type ProviderInstallationInspectResponseMessage = z.infer<
   typeof ProviderInstallationInspectResponseMessageSchema
