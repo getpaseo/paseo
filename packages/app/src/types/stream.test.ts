@@ -3158,7 +3158,7 @@ describe("batched tool-call history hydration", () => {
         type: "timeline",
         provider: "claude",
         turnId: "b",
-        item: { type: "assistant_message", messageId: "occupied", text: "three" },
+        item: { type: "assistant_message", messageId: "client", text: "three" },
       },
       {
         type: "timeline",
