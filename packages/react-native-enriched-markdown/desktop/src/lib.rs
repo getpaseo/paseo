@@ -432,7 +432,7 @@ impl ComponentRenderer for MarkdownRenderer {
         };
         match self
             .interaction
-            .context_menu_action(node.tag, &doc, trigger.position)
+            .context_menu_action(node.tag, &doc, trigger.local, trigger.position)
         {
             ContextMenuAction::Link {
                 url,
@@ -451,7 +451,7 @@ impl ComponentRenderer for MarkdownRenderer {
                 );
                 return Propagation::Stop;
             }
-            ContextMenuAction::Ignore => return Propagation::Continue,
+            ContextMenuAction::Bubble => return Propagation::Continue,
             ContextMenuAction::Selection => {}
         }
         let tag = node.tag;

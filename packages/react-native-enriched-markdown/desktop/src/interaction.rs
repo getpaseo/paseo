@@ -9,7 +9,6 @@ use react_native_gpui::extensions::input::{
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
 use std::sync::Mutex;
 
 struct ScrollEntry {
@@ -17,12 +16,7 @@ struct ScrollEntry {
     generation: u64,
 }
 
-/// Where a mounted view's content was last painted, in window coordinates. The
-/// view owns it, so it goes away with that view and never with a replacement's.
-pub type PaintedOrigin = Rc<Cell<Point<Pixels>>>;
-
 thread_local! {
-    static ORIGINS: RefCell<HashMap<i32, Weak<Cell<Point<Pixels>>>>> = RefCell::new(HashMap::new());
     static NEXT_SCROLL_GENERATION: Cell<u64> = const { Cell::new(1) };
     static SCROLLS: RefCell<HashMap<(i32, usize), ScrollEntry>> = RefCell::new(HashMap::new());
 }
@@ -39,17 +33,6 @@ pub fn release_scroll(tag: i32, item_idx: usize, generation: u64) {
         {
             map.remove(&(tag, item_idx));
         }
-    });
-}
-
-/// Makes `origin` the one that places clicks on `tag`.
-pub fn publish_origin(tag: i32, origin: &PaintedOrigin) {
-    ORIGINS.with(|origins| {
-        let mut origins = origins.borrow_mut();
-        if !origins.contains_key(&tag) {
-            origins.retain(|_, origin| origin.strong_count() > 0);
-        }
-        origins.insert(tag, Rc::downgrade(origin));
     });
 }
 
@@ -95,7 +78,7 @@ pub enum ContextMenuAction {
     },
     /// The native Copy and Select All menu.
     Selection,
-    Ignore,
+    Bubble,
 }
 
 #[derive(Default)]
@@ -239,25 +222,17 @@ impl InteractionState {
         }
     }
 
-    /// Where `tag`'s content was last painted, in window coordinates.
-    pub fn content_origin(&self, tag: i32) -> Option<Point<Pixels>> {
-        ORIGINS.with(|origins| Some(origins.borrow().get(&tag)?.upgrade()?.get()))
-    }
-
-    /// The pointer is placed against the painted origin. The trigger's own local
-    /// position is measured from the frame in the parent, so it is off for any
-    /// view that is nested.
+    /// `local` is the pointer in the view's own box, which the links are laid out
+    /// in; `position` is the same pointer in the window, where a menu opens.
     pub fn context_menu_action(
         &self,
         tag: i32,
         doc: &LaidOutDocument,
+        local: Point<Pixels>,
         position: Point<Pixels>,
     ) -> ContextMenuAction {
-        let link = self.content_origin(tag).and_then(|origin| {
-            let local = position - origin;
-            hit_test_link_with_scroll(doc, f32::from(local.x), f32::from(local.y), |item| {
-                self.scroll_x(tag, item)
-            })
+        let link = hit_test_link_with_scroll(doc, f32::from(local.x), f32::from(local.y), |item| {
+            self.scroll_x(tag, item)
         });
         match link {
             Some(link) => ContextMenuAction::Link {
@@ -267,7 +242,7 @@ impl InteractionState {
                 page_y: f32::from(position.y),
             },
             None if doc.selectable => ContextMenuAction::Selection,
-            None => ContextMenuAction::Ignore,
+            None => ContextMenuAction::Bubble,
         }
     }
 
@@ -405,11 +380,7 @@ impl InteractionState {
 mod tests {
     use super::*;
     use crate::layout::LaidOutTable;
-    use crate::render::render_document;
-    use gpui::{
-        div, point, px, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-        Window,
-    };
+    use gpui::{point, px};
 
     #[test]
     fn hit_test_matches_link_only_inside_bounds() {
@@ -497,44 +468,38 @@ mod tests {
         }
     }
 
-    /// A message painted well inside the window, as one in a chat timeline is.
-    fn painted(tag: i32) -> (InteractionState, PaintedOrigin) {
-        let origin = PaintedOrigin::default();
-        origin.set(point(px(340.0), px(500.0)));
-        publish_origin(tag, &origin);
-        (InteractionState::default(), origin)
-    }
-
     #[test]
     fn right_click_on_a_link_asks_javascript_for_its_menu() {
-        let (state, _view) = painted(1);
-        let on_link = point(px(400.0), px(520.0));
-        let expected = ContextMenuAction::Link {
-            url: "https://example.com".to_string(),
-            source_type: "markdown".to_string(),
-            page_x: 400.0,
-            page_y: 520.0,
-        };
+        let state = InteractionState::default();
+        // The view is nested and scrolled, so the two points are unrelated.
+        let local = point(px(60.0), px(20.0));
+        let position = point(px(400.0), px(101.0));
 
         for selectable in [true, false] {
-            let doc = linked_document(selectable);
-            assert_eq!(state.context_menu_action(1, &doc, on_link), expected);
+            assert_eq!(
+                state.context_menu_action(1, &linked_document(selectable), local, position),
+                ContextMenuAction::Link {
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    page_x: 400.0,
+                    page_y: 101.0,
+                }
+            );
         }
     }
 
     #[test]
-    fn right_click_off_a_link_keeps_the_selection_menu() {
-        let (state, _view) = painted(2);
-        let off_link = point(px(350.0), px(560.0));
+    fn right_click_off_a_link_selects_or_bubbles_to_an_ancestor() {
+        let state = InteractionState::default();
+        let local = point(px(10.0), px(60.0));
+        // Over the link in window coordinates, which must not count.
+        let position = point(px(60.0), px(20.0));
+        let action = |selectable| {
+            state.context_menu_action(2, &linked_document(selectable), local, position)
+        };
 
-        assert_eq!(
-            state.context_menu_action(2, &linked_document(true), off_link),
-            ContextMenuAction::Selection
-        );
-        assert_eq!(
-            state.context_menu_action(2, &linked_document(false), off_link),
-            ContextMenuAction::Ignore
-        );
+        assert_eq!(action(true), ContextMenuAction::Selection);
+        assert_eq!(action(false), ContextMenuAction::Bubble);
     }
 
     /// A table 160 wide whose only link starts off its right edge.
@@ -560,7 +525,7 @@ mod tests {
 
     #[test]
     fn right_click_finds_a_link_scrolled_into_view_in_a_table() {
-        let (state, _view) = painted(4);
+        let state = InteractionState::default();
         let (scroll, generation) = state.acquire_scroll(4, 0);
         scroll.set_offset(point(px(-100.0), px(0.0)));
 
@@ -568,6 +533,7 @@ mod tests {
             state.context_menu_action(
                 4,
                 &table_document("src/app.ts"),
+                point(px(150.0), px(30.0)),
                 point(px(490.0), px(530.0))
             ),
             ContextMenuAction::Link {
@@ -590,69 +556,6 @@ mod tests {
             links: Vec::new(),
             ..linked_document(false)
         }));
-    }
-
-    struct Timeline {
-        interaction: Rc<InteractionState>,
-        doc: LaidOutDocument,
-    }
-
-    impl Render for Timeline {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let message = render_document(&self.doc, 9, &self.interaction, &Default::default());
-            div().pl(px(340.0)).pt(px(500.0)).child(message)
-        }
-    }
-
-    #[gpui::test]
-    fn painting_records_where_a_message_is_in_the_window(cx: &mut gpui::TestAppContext) {
-        let interaction = Rc::new(InteractionState::default());
-        let (_, cx) = cx.add_window_view(|_, _| Timeline {
-            interaction: interaction.clone(),
-            doc: linked_document(false),
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            interaction.content_origin(9),
-            Some(point(px(340.0), px(500.0)))
-        );
-    }
-
-    struct MovingMessage {
-        interaction: Rc<InteractionState>,
-        parent: Option<&'static str>,
-    }
-
-    impl Render for MovingMessage {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let doc = linked_document(false);
-            div().pl(px(340.0)).children(self.parent.map(|parent| {
-                let message = render_document(&doc, 11, &self.interaction, &Default::default());
-                div().id(parent).child(message)
-            }))
-        }
-    }
-
-    #[gpui::test]
-    fn a_remounted_message_keeps_its_position_until_it_unmounts(cx: &mut gpui::TestAppContext) {
-        let interaction = Rc::new(InteractionState::default());
-        let (view, cx) = cx.add_window_view(|_, _| MovingMessage {
-            interaction: interaction.clone(),
-            parent: Some("first"),
-        });
-        cx.run_until_parked();
-        let mut move_to = |parent| {
-            view.update(cx, |message, cx| {
-                message.parent = parent;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            interaction.content_origin(11)
-        };
-
-        assert_eq!(move_to(Some("second")), Some(point(px(340.0), px(0.0))));
-        assert_eq!(move_to(None), None);
     }
 
     #[test]

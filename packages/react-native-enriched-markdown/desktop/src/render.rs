@@ -1,10 +1,10 @@
-use crate::interaction::{publish_origin, release_scroll, InteractionState, PaintedOrigin};
+use crate::interaction::{release_scroll, InteractionState};
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
-    div, px, AnyElement, App, Bounds, CursorStyle, Edges, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Position,
+    div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
     StatefulInteractiveElement, Style, Styled, StyledImage, Window,
 };
 use react_native_gpui::host_component::{
@@ -55,8 +55,7 @@ pub fn render_document(
     let mut root = div()
         .relative()
         .w(px(doc.width.max(0.0)))
-        .h(px(doc.height.max(0.0)))
-        .child(OriginProbe { tag: node_tag });
+        .h(px(doc.height.max(0.0)));
 
     for (idx, item) in doc.items.iter().enumerate() {
         let element = match item {
@@ -368,83 +367,6 @@ fn horizontal_scroller(
             item_idx,
             generation,
         })
-}
-
-/// Sits at the content's top left and records where that lands in the window,
-/// which is what places a right click inside the document.
-struct OriginProbe {
-    tag: i32,
-}
-
-impl IntoElement for OriginProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for OriginProbe {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        Some(("md-origin", self.tag as u64).into())
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let style = Style {
-            position: Position::Absolute,
-            inset: Edges {
-                top: px(0.0).into(),
-                left: px(0.0).into(),
-                ..Edges::auto()
-            },
-            ..Default::default()
-        };
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        _cx: &mut App,
-    ) -> Self::PrepaintState {
-        if let Some(global_id) = id {
-            window.with_element_state::<PaintedOrigin, _>(global_id, |prev, _| {
-                let origin = prev.unwrap_or_default();
-                origin.set(bounds.origin);
-                publish_origin(self.tag, &origin);
-                ((), origin)
-            });
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) {
-    }
 }
 
 struct ScrollGuard {
