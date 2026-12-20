@@ -21675,3 +21675,79 @@ test("activity reads drop a closed parent while a later batch is pending", async
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
   }
 });
+
+test("a foreground prompt admitted before a non-forced archive cannot start a run while the archive is in progress", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-archive-admission-race-"));
+  const session = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const promptEntered = deferred<void>();
+    const releasePrompt = deferred<void>();
+    let promptSettled = false;
+    const promptOutcome = sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "hello",
+      beforeDispatch: async () => {
+        promptEntered.resolve();
+        await releasePrompt.promise;
+      },
+      logger,
+    }).then(
+      () => {
+        promptSettled = true;
+        return "resolved";
+      },
+      (error: unknown) => {
+        promptSettled = true;
+        return `rejected: ${error instanceof Error ? error.message : String(error)}`;
+      },
+    );
+    await promptEntered.promise;
+
+    const archiveEnteredStorage = deferred<void>();
+    const releaseArchiveStorage = deferred<void>();
+    const applySnapshot = storage.applySnapshot.bind(storage);
+    let gateArchiveSnapshot = true;
+    storage.applySnapshot = async (snapshot, options) => {
+      if (gateArchiveSnapshot && options && "internal" in options) {
+        gateArchiveSnapshot = false;
+        archiveEnteredStorage.resolve();
+        await releaseArchiveStorage.promise;
+      }
+      return applySnapshot(snapshot, options);
+    };
+
+    const archiveRun = manager.archiveAgentForClient(agent.id, { refuseIfRunning: true });
+    await archiveEnteredStorage.promise;
+    releasePrompt.resolve();
+    await vi.waitFor(() => expect(promptSettled).toBe(true));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const startedBeforeArchiveFinished = [...session.startPrompts];
+    const outcomeBeforeArchiveFinished = await promptOutcome;
+    releaseArchiveStorage.resolve();
+    const archived = await archiveRun;
+
+    expect(archived.archivedAt).toBeTruthy();
+    expect(
+      startedBeforeArchiveFinished,
+      "a prompt admitted before the archive must not start a run while it is archiving",
+    ).toEqual([]);
+    expect(outcomeBeforeArchiveFinished).toBe(`rejected: Agent is being archived: ${agent.id}`);
+    expect(session.interruptCount).toBe(0);
+  } finally {
+    await manager.closeAgent(agent.id).catch(() => undefined);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

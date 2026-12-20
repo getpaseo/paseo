@@ -3366,6 +3366,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceArchiveWarnings: true,
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: true,
+        // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
+        archiveAgentRefuseIfRunning: true,
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: true,
         ...(this.accessService ? { daemonAccounts: true } : {}),

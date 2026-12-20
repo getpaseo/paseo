@@ -1282,8 +1282,9 @@ export const DeleteAgentRequestMessageSchema = z.object({
 export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
-  // Checked inside the archive lifecycle mutation. Old daemons ignore the field and keep
-  // interrupting in-flight runs, so the CLI still checks the snapshot before sending.
+  // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
+  // Clients gate this option on server_info.features.archiveAgentRefuseIfRunning, so older
+  // daemons never receive it; the daemon also repeats the CLI's snapshot check atomically.
   refuseIfRunning: z.boolean().optional(),
   requestId: z.string(),
 });
@@ -4989,6 +4990,8 @@ export const ServerInfoStatusPayloadSchema = z
         projectCustomIcon: z.boolean().optional(),
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: z.boolean().optional(),
+        // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
+        archiveAgentRefuseIfRunning: z.boolean().optional(),
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.

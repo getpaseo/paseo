@@ -12807,6 +12807,100 @@ test("unarchiveAgent gates on serverInfo.features.unarchiveAgent, sends request,
   await expect(pendingErr).rejects.toThrow("Agent not found: missing-agent");
 });
 
+test("archiveAgent gates refuseIfRunning on serverInfo.features.archiveAgentRefuseIfRunning", async () => {
+  const mockUnsupported = createMockTransport();
+  const oldClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_old_archive_refuse",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mockUnsupported.transport,
+  });
+  clients.push(oldClient);
+  const oldConnecting = oldClient.connect();
+  mockUnsupported.triggerOpen({ features: {} });
+  await oldConnecting;
+
+  const sentBeforeRefusal = mockUnsupported.sent.length;
+  const refusalOutcome = oldClient.archiveAgent("agent-1", { refuseIfRunning: true }).then(
+    () => "resolved",
+    (error: unknown) => `rejected: ${error instanceof Error ? error.message : String(error)}`,
+  );
+  await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  if (mockUnsupported.sent.length > sentBeforeRefusal) {
+    const frame = parseSentFrame(mockUnsupported.sent[sentBeforeRefusal]) as { requestId: string };
+    mockUnsupported.triggerMessage(
+      wrapSessionMessage({
+        type: "agent_archived",
+        payload: {
+          agentId: "agent-1",
+          archivedAt: "2026-05-10T10:00:00.000Z",
+          requestId: frame.requestId,
+        },
+      }),
+    );
+  }
+  expect(
+    mockUnsupported.sent.length,
+    "refuseIfRunning request must not be sent to a host without the capability",
+  ).toBe(sentBeforeRefusal);
+  expect(await refusalOutcome).toBe("rejected: Update the host to archive only idle agents.");
+
+  const sentBeforeUnguarded = mockUnsupported.sent.length;
+  const pendingUnguarded = oldClient.archiveAgent("agent-1");
+  await vi.waitFor(() => expect(mockUnsupported.sent.length).toBeGreaterThan(sentBeforeUnguarded));
+  const unguardedFrame = parseSentFrame(mockUnsupported.sent[sentBeforeUnguarded]) as {
+    requestId: string;
+  };
+  expect(unguardedFrame).toMatchObject({ type: "archive_agent_request", agentId: "agent-1" });
+  expect(unguardedFrame).not.toHaveProperty("refuseIfRunning");
+  mockUnsupported.triggerMessage(
+    wrapSessionMessage({
+      type: "agent_archived",
+      payload: {
+        agentId: "agent-1",
+        archivedAt: "2026-05-10T10:00:00.000Z",
+        requestId: unguardedFrame.requestId,
+      },
+    }),
+  );
+  await expect(pendingUnguarded).resolves.toEqual({ archivedAt: "2026-05-10T10:00:00.000Z" });
+
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_archive_refuse",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { archiveAgentRefuseIfRunning: true } });
+  await connecting;
+
+  const sentBefore = mock.sent.length;
+  const pendingOk = client.archiveAgent("agent-2", { refuseIfRunning: true });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBefore));
+  const frame = parseSentFrame(mock.sent[sentBefore]) as { requestId: string };
+  expect(frame).toMatchObject({
+    type: "archive_agent_request",
+    agentId: "agent-2",
+    refuseIfRunning: true,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent_archived",
+      payload: {
+        agentId: "agent-2",
+        archivedAt: "2026-05-10T10:00:00.000Z",
+        requestId: frame.requestId,
+      },
+    }),
+  );
+  await expect(pendingOk).resolves.toEqual({ archivedAt: "2026-05-10T10:00:00.000Z" });
+});
+
 test("listProviderSubagents passes includeArchived and archiveProviderSubagents gates on feature", async () => {
   const mockUnsupported = createMockTransport();
   const oldClient = new DaemonClient({

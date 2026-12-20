@@ -176,3 +176,27 @@ test("a non-forced archive refuses a run that started after the status check", a
     rmSync(cwd, { force: true, recursive: true });
   }
 });
+
+test("the daemon advertises archiveAgentRefuseIfRunning in server_info", async () => {
+  const artifactRoot = path.resolve(".artifacts");
+  mkdirSync(artifactRoot, { recursive: true });
+  const cwd = mkdtempSync(path.join(artifactRoot, "archive-refuse-feature-"));
+  let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+  const clients: DaemonClient[] = [];
+  try {
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: path.join(cwd, "home"),
+      workDir: path.join(cwd, "static"),
+      pluginsEnabled: false,
+      agentClients: { codex: createTestAgentClient("codex") },
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    clients.push(client);
+    await client.connect();
+    expect(client.getLastServerInfoMessage()?.features?.archiveAgentRefuseIfRunning).toBe(true);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await daemon?.close();
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});

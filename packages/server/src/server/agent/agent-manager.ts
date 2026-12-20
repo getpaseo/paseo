@@ -1450,6 +1450,8 @@ export class AgentManager {
     { readonly openedAt: number }
   >();
   private readonly collectingRuntimes = new Set<string>();
+  /** Non-forced archives in progress: foreground-run admission is blocked until they finish. */
+  private readonly archiveAdmissions = new Set<string>();
   private readonly activeProviderSwitches = new Map<
     string,
     Set<{ handedOff: boolean; waitPromise: Promise<void>; resolveWait: () => void }>
@@ -4130,26 +4132,48 @@ export class AgentManager {
       agentId,
       undefined,
       async () => {
-        if (refuseIfRunning && this.hasInFlightRun(agentId)) {
-          throw new AgentArchiveRunningError(agentId);
-        }
-        const preClosure = this.capturePreClosureActiveState(agentId);
-        const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+        // A non-forced archive must not interrupt a run admitted while it runs. Hold
+        // foreground-run admission for the whole archive instead of checking once in the
+        // lifecycle lane: a prompt past ensureAgentLoaded() can still reach streamAgent()
+        // while the archive awaits storage, and closing the runtime would cancel that run.
+        const releaseArchiveAdmission = refuseIfRunning
+          ? this.reserveArchiveAdmission(agentId)
+          : undefined;
         try {
-          if (this.getAgent(agentId)) {
-            if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-            await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+          if (refuseIfRunning && this.hasInFlightRun(agentId)) {
+            throw new AgentArchiveRunningError(agentId);
           }
-          return await this.archiveAgentUnlocked(agentId, undefined, {
-            ...(options?.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
-            preClosure,
-          });
+          const preClosure = this.capturePreClosureActiveState(agentId);
+          const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+          try {
+            if (this.getAgent(agentId)) {
+              if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+              await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+            }
+            return await this.archiveAgentUnlocked(agentId, undefined, {
+              ...(options?.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
+              preClosure,
+            });
+          } finally {
+            releaseArchiveGuard?.();
+          }
         } finally {
-          releaseArchiveGuard?.();
+          releaseArchiveAdmission?.();
         }
       },
       refuseIfRunning,
     );
+  }
+
+  /** Blocks foreground-run admission until the returned release runs. */
+  private reserveArchiveAdmission(agentId: string): () => void {
+    this.archiveAdmissions.add(agentId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.archiveAdmissions.delete(agentId);
+    };
   }
 
   private async runAgentArchive(
@@ -5680,6 +5704,9 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
+    if (this.archiveAdmissions.has(agentId)) {
+      throw new Error(`Agent is being archived: ${agentId}`);
+    }
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);

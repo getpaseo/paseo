@@ -4299,6 +4299,13 @@ export class DaemonClientCore {
     agentId: string,
     options?: { refuseIfRunning?: boolean },
   ): Promise<{ archivedAt: string }> {
+    // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
+    if (
+      options?.refuseIfRunning &&
+      this.lastServerInfoMessage?.features?.archiveAgentRefuseIfRunning !== true
+    ) {
+      throw new Error("Update the host to archive only idle agents.");
+    }
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "archive_agent_request",
