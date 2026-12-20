@@ -4,8 +4,6 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
-import { openSubscriptionObservation } from "../agent-subscriptions/internal/observation-stream.js";
-import { createReportTracker } from "../agent-subscriptions/internal/report-tracker.js";
 import {
   createHostObservationResolver,
   createHostResolver,
@@ -1501,14 +1499,19 @@ function buildTimelineResponse(
   msg: Record<string, unknown>,
   agent: ReturnType<typeof makeCompatAgentRecord>,
   allEntries: FetchAgentTimelinePayload["entries"],
+  pageLimit?: number,
 ) {
   const cursor = msg.cursor as { epoch: string; seq: number } | undefined;
   const eligible =
     msg.direction === "before" && cursor
       ? allEntries.filter((entry) => entry.seqEnd < cursor.seq)
       : allEntries;
-  const limit = typeof msg.limit === "number" && msg.limit > 0 ? msg.limit : 0;
-  const start = limit > 0 ? Math.max(0, eligible.length - limit) : 0;
+  const requestedLimit = typeof msg.limit === "number" && msg.limit > 0 ? msg.limit : 0;
+  let effectiveLimit = requestedLimit;
+  if (pageLimit && pageLimit > 0) {
+    effectiveLimit = requestedLimit > 0 ? Math.min(requestedLimit, pageLimit) : pageLimit;
+  }
+  const start = effectiveLimit > 0 ? Math.max(0, eligible.length - effectiveLimit) : 0;
   const pageEntries = eligible.slice(start);
   const first = pageEntries[0];
   const last = pageEntries.at(-1);
@@ -1550,6 +1553,7 @@ function remoteObservationHarness(
     };
     timedOutWaitForFinish?: boolean;
     timelineEntries?: FetchAgentTimelinePayload["entries"];
+    pageLimit?: number;
   } = {},
 ) {
   const holdTimelineSubscription = options.holdTimelineSubscription ?? false;
@@ -1645,7 +1649,7 @@ function remoteObservationHarness(
             } else if (msg.type === "fetch_agent_timeline_request") {
               const gate = options.holdTimelineFetch?.();
               const sendReply = () =>
-                reply(buildTimelineResponse(msg, currentAgent, timelineEntries));
+                reply(buildTimelineResponse(msg, currentAgent, timelineEntries, options.pageLimit));
               if (gate) void gate.then(sendReply);
               else sendReply();
             } else if (msg.type === "wait_for_finish_request") {
@@ -1714,6 +1718,7 @@ async function runRemoteObservation(
   h: ReturnType<typeof remoteObservationHarness>,
   onFrame: Parameters<HostObservation["observe"]>[1],
   action: (awaitOrFail: <T>(promise: Promise<T>) => Promise<T>) => Promise<void>,
+  onStreamEvent?: Parameters<HostObservation["observe"]>[4],
 ): Promise<void> {
   const lifetime = new AbortController();
   let rejectOnFailure!: (error: unknown) => void;
@@ -1725,8 +1730,12 @@ async function runRemoteObservation(
   await h.resolver.use(
     "srv_remote",
     async (host) => {
-      const release = await host.observe("ag_remote_1", onFrame, lifetime.signal, (error) =>
-        rejectOnFailure(error),
+      const release = await host.observe(
+        "ag_remote_1",
+        onFrame,
+        lifetime.signal,
+        (error) => rejectOnFailure(error),
+        onStreamEvent,
       );
       try {
         await action((promise) => Promise.race([promise, failed]));
@@ -1905,7 +1914,7 @@ test("remote observation pages back for a delayed turn_completed across a page b
     ),
     makeTimelineEntry(26, { type: "assistant_message", text: "Turn 3 reply" }, "turn-3"),
   ];
-  const h = remoteObservationHarness({ timelineEntries });
+  const h = remoteObservationHarness({ timelineEntries, pageLimit: 5 });
   const deliveredByTurn = new Map<string, string | null | undefined>();
   const allSeen = Promise.withResolvers<void>();
 
@@ -1996,7 +2005,7 @@ test("remote observation does not emit stale closed snapshot at bootstrap", asyn
   expect(observed).toEqual([]);
 });
 
-test("delayed turn 1 completion does not consume turn 2 direct report while timeline lookup is held", async () => {
+test("remote observation captures arrival attribution synchronously and carries it onto each delayed terminal frame", async () => {
   const turn1TimelineRequested = Promise.withResolvers<void>();
   const releaseTurn1Timeline = Promise.withResolvers<void>();
   let timelineFetches = 0;
@@ -2014,85 +2023,85 @@ test("delayed turn 1 completion does not consume turn 2 direct report while time
       makeTimelineEntry(2, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
     ],
   });
-  const tracker = createReportTracker({ remote: true });
-  const controller = new AbortController();
-  const observation = await openSubscriptionObservation({
-    resolver: h.resolver,
-    record: {
-      id: "watch-overlap",
-      subscriberAgentId: "parent",
-      targetAgentId: "ag_remote_1",
-      targetServerId: "srv_remote",
-      boundToParent: true,
-      lastNotifiedTurnId: null,
-      createdAt: "2026-05-01T00:00:00.000Z",
-      updatedAt: "2026-05-01T00:00:00.000Z",
+  const arrivalLog: string[] = [];
+  const delivered: Array<{
+    turnId: string | undefined;
+    lastMessage: string | null | undefined;
+    capturedReport: boolean | undefined;
+  }> = [];
+  const bothDelivered = Promise.withResolvers<void>();
+
+  await runRemoteObservation(
+    h,
+    (_snapshot, event, lastMessage, capturedReport) => {
+      if (event?.type === "turn_completed") {
+        delivered.push({ turnId: event.turnId, lastMessage, capturedReport });
+        if (delivered.length === 2) bothDelivered.resolve();
+      }
     },
-    signal: controller.signal,
-    reportTracker: tracker,
-  });
+    async (awaitOrFail) => {
+      h.push({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "sub_timeline_1",
+          agentId: "ag_remote_1",
+          event: { type: "turn_completed", provider: "claude", turnId: "turn-1" },
+          timestamp: "2026-05-01T00:00:02.000Z",
+        },
+      });
+      await awaitOrFail(turn1TimelineRequested.promise);
+      expect(arrivalLog).toEqual(["turn_completed:turn-1"]);
+      expect(delivered).toEqual([]);
 
-  try {
-    // Consume initial idle baseline before Turn 1 starts.
-    expect(await observation.next()).toMatchObject({ kind: "outcome", fromInitial: true });
+      // While Turn 1's timeline lookup is still held, Turn 2 arrives and completes with a different attribution.
+      h.setTimelineEntries([
+        makeTimelineEntry(1, { type: "user_message", text: "Task 1" }, "turn-1"),
+        makeTimelineEntry(2, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
+        makeTimelineEntry(3, { type: "user_message", text: "Task 2" }, "turn-2"),
+        makeTimelineEntry(4, { type: "assistant_message", text: "Turn 2 reply" }, "turn-2"),
+      ]);
+      h.push({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "sub_timeline_1",
+          agentId: "ag_remote_1",
+          event: { type: "turn_started", provider: "claude", turnId: "turn-2" },
+          timestamp: "2026-05-01T00:00:03.000Z",
+        },
+      });
+      h.push({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "sub_timeline_1",
+          agentId: "ag_remote_1",
+          event: { type: "turn_completed", provider: "claude", turnId: "turn-2" },
+          timestamp: "2026-05-01T00:00:04.000Z",
+        },
+      });
 
-    // Turn 1 completes without reporting; its timeline lookup stays held in flight.
-    h.push({
-      type: "agent_stream",
-      payload: {
-        subscriptionId: "sub_timeline_1",
-        agentId: "ag_remote_1",
-        event: { type: "turn_completed", provider: "claude", turnId: "turn-1" },
-        timestamp: "2026-05-01T00:00:02.000Z",
-      },
-    });
-    await turn1TimelineRequested.promise;
+      releaseTurn1Timeline.resolve();
+      await awaitOrFail(bothDelivered.promise);
+    },
+    (event) => {
+      if (event.type === "turn_started") {
+        arrivalLog.push(`turn_started:${event.turnId ?? ""}`);
+        return undefined;
+      }
+      if (event.type === "turn_completed") {
+        arrivalLog.push(`turn_completed:${event.turnId ?? ""}`);
+        return event.turnId === "turn-2";
+      }
+      return undefined;
+    },
+  );
 
-    // While Turn 1's timeline lookup is still in flight, Turn 2 starts, reports directly, and finishes.
-    h.push({
-      type: "agent_stream",
-      payload: {
-        subscriptionId: "sub_timeline_1",
-        agentId: "ag_remote_1",
-        event: { type: "turn_started", provider: "claude", turnId: "turn-2" },
-        timestamp: "2026-05-01T00:00:03.000Z",
-      },
-    });
-    tracker.markReported();
-    h.setTimelineEntries([
-      makeTimelineEntry(1, { type: "user_message", text: "Task 1" }, "turn-1"),
-      makeTimelineEntry(2, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
-      makeTimelineEntry(3, { type: "user_message", text: "Task 2" }, "turn-2"),
-      makeTimelineEntry(4, { type: "assistant_message", text: "Turn 2 reply" }, "turn-2"),
-    ]);
-    h.push({
-      type: "agent_stream",
-      payload: {
-        subscriptionId: "sub_timeline_1",
-        agentId: "ag_remote_1",
-        event: { type: "turn_completed", provider: "claude", turnId: "turn-2" },
-        timestamp: "2026-05-01T00:00:04.000Z",
-      },
-    });
-
-    releaseTurn1Timeline.resolve();
-
-    expect(await observation.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      turnId: "turn-1",
-      lastMessage: "Turn 1 reply",
-      reportedToCaller: false,
-    });
-    expect(await observation.next()).toMatchObject({ kind: "activity", turnId: "turn-2" });
-    expect(await observation.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      turnId: "turn-2",
-      lastMessage: "Turn 2 reply",
-      reportedToCaller: true,
-    });
-  } finally {
-    await observation.close();
-  }
+  expect(arrivalLog).toEqual([
+    "turn_completed:turn-1",
+    "turn_started:turn-2",
+    "turn_completed:turn-2",
+  ]);
+  expect(delivered).toEqual([
+    { turnId: "turn-1", lastMessage: "Turn 1 reply", capturedReport: false },
+    { turnId: "turn-2", lastMessage: "Turn 2 reply", capturedReport: true },
+  ]);
 });

@@ -100,11 +100,16 @@ export interface HostObservation {
       snapshot: AgentSnapshotPayload | null,
       event?: AgentStreamEvent,
       lastMessage?: string | null,
+      /** Turn-end report attribution captured synchronously at stream arrival for this frame. */
+      capturedReport?: boolean,
     ) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
-    /** Invoked synchronously on live stream arrival before async snapshot/message reads. */
-    onStreamEvent?: (event: AgentStreamEvent) => void,
+    /**
+     * Invoked synchronously on live stream arrival before async snapshot/message reads.
+     * Returns turn-end report attribution to carry with the corresponding terminal frame.
+     */
+    onStreamEvent?: (event: AgentStreamEvent) => boolean | undefined,
   ): Promise<() => Promise<void>>;
 }
 export interface ToolHosts {
@@ -831,7 +836,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
           handler(snapshot, undefined, null);
         }
       };
-      const refresh = async (event?: AgentStreamEvent) => {
+      const refresh = async (event?: AgentStreamEvent, capturedReport?: boolean) => {
         let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
         let lastMessage: string | null = null;
         if (
@@ -851,7 +856,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
           lastMessage = resolved.lastMessage;
         }
         lastAgentSnapshot = snapshot;
-        handler(snapshot, event, lastMessage);
+        handler(snapshot, event, lastMessage, capturedReport);
       };
       let updates = Promise.resolve();
       const unsubscribeAgentUpdates = client.on("agent_update", (message) => {
@@ -892,8 +897,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
             event.item.type === "tool_call" &&
             !event.item.agentMessage
           ) {
-            if (onStreamEvent) onStreamEvent(event);
-            else handler(null, event);
+            onStreamEvent?.(event);
             return;
           }
           if (event.type === "turn_started") {
@@ -911,8 +915,9 @@ function remoteObservation(client: DaemonClient): HostObservation {
             event.type === "turn_canceled" ||
             event.type === "turn_failed"
           ) {
-            if (event.type !== "permission_requested") onStreamEvent?.(event);
-            updates = updates.then(() => refresh(event)).catch(onError);
+            const capturedReport =
+              event.type === "permission_requested" ? undefined : onStreamEvent?.(event);
+            updates = updates.then(() => refresh(event, capturedReport)).catch(onError);
           }
         },
         error: onError,

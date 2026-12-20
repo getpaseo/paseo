@@ -60,25 +60,18 @@ function observeTurnTerminalFrame(input: {
   snapshot: AgentSnapshotPayload;
   event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" | "turn_failed" }>;
   lastMessage: string | null;
-  reportTracker?: ObservationReportTracker;
-  consumeSnapshottedReport?: () => boolean | undefined;
+  capturedReport?: boolean;
 }): void {
-  const { buffer, snapshot, event, lastMessage, reportTracker, consumeSnapshottedReport } = input;
-  const snapshottedReport = consumeSnapshottedReport?.();
+  const { buffer, snapshot, event, lastMessage, capturedReport } = input;
   const handingOffToNextTurn =
     (event.type === "turn_completed" || event.type === "turn_canceled") &&
     (event.nextTurnPending || snapshot.status === "running" || snapshot.status === "initializing");
   if (handingOffToNextTurn) {
-    if (snapshottedReport === undefined) reportTracker?.onActivity({ type: "turn_completed" });
     buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
     return;
   }
   const cleanCompletion = snapshot.status === "idle" && event.type === "turn_completed";
-  const reportedToCaller =
-    reportTracker && cleanCompletion
-      ? (snapshottedReport ?? reportTracker.isReported())
-      : undefined;
-  if (snapshottedReport === undefined) reportTracker?.onActivity({ type: "turn_completed" });
+  const reportedToCaller = cleanCompletion ? capturedReport : undefined;
   const status = event.type === "turn_failed" || snapshot.status === "error" ? "error" : "idle";
   buffer.push({
     kind: "outcome",
@@ -148,23 +141,11 @@ function observeFrame(input: {
   lastMessage: string | null;
   reportTracker?: ObservationReportTracker;
   isRemote: boolean;
-  preTrackedStreamEvents?: boolean;
-  consumeSnapshottedReport?: () => boolean | undefined;
+  capturedReport?: boolean;
 }): void {
-  const {
-    buffer,
-    snapshot,
-    event,
-    lastMessage,
-    reportTracker,
-    isRemote,
-    preTrackedStreamEvents,
-    consumeSnapshottedReport,
-  } = input;
-  if (recordToolActivity(event, preTrackedStreamEvents ? undefined : reportTracker)) return;
+  const { buffer, snapshot, event, lastMessage, reportTracker, isRemote, capturedReport } = input;
 
   if (event?.type === "turn_started") {
-    if (!preTrackedStreamEvents) reportTracker?.onActivity({ type: "turn_started" });
     buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
     return;
   }
@@ -199,8 +180,7 @@ function observeFrame(input: {
       snapshot,
       event,
       lastMessage,
-      reportTracker,
-      consumeSnapshottedReport,
+      capturedReport,
     });
     return;
   }
@@ -234,23 +214,22 @@ export async function openSubscriptionObservation(input: {
     .use(
       record.targetServerId ?? undefined,
       async (host) => {
-        const pendingTurnReports: boolean[] = [];
-        let preTrackedStreamEvents = false;
-        const onStreamEvent = (event: AgentStreamEvent) => {
-          preTrackedStreamEvents = true;
-          if (recordToolActivity(event, reportTracker)) return;
+        const onStreamEvent = (event: AgentStreamEvent): boolean | undefined => {
+          if (recordToolActivity(event, reportTracker)) return undefined;
           if (event.type === "turn_started") {
             reportTracker?.onActivity({ type: "turn_started" });
-            return;
+            return undefined;
           }
           if (isTerminalTurnEvent(event) && reportTracker) {
-            pendingTurnReports.push(reportTracker.isReported());
+            const reported = reportTracker.isReported();
             reportTracker.onActivity({ type: "turn_completed" });
+            return reported;
           }
+          return undefined;
         };
         const release = await host.observe(
           record.targetAgentId,
-          (snapshot, event, lastMessage = null) =>
+          (snapshot, event, lastMessage = null, capturedReport) =>
             observeFrame({
               buffer,
               snapshot,
@@ -258,9 +237,7 @@ export async function openSubscriptionObservation(input: {
               lastMessage,
               reportTracker,
               isRemote,
-              preTrackedStreamEvents,
-              consumeSnapshottedReport: () =>
-                pendingTurnReports.length > 0 ? pendingTurnReports.shift() : undefined,
+              capturedReport,
             }),
           lifetime,
           (error) => buffer.fail(error),

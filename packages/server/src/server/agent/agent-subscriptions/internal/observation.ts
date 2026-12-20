@@ -81,10 +81,19 @@ export function createSubscriptionObservation(input: {
         await input.waitForResume(agentId, signal);
         const stored = await agentStorage.get(agentId);
         let updates = Promise.resolve();
-        const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
+        const publish = (
+          snapshot: AgentSnapshotPayload | null,
+          event?: AgentStreamEvent,
+          capturedReport?: boolean,
+        ) => {
           updates = updates
             .then(async () =>
-              handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
+              handler(
+                snapshot,
+                event,
+                await agentManager.getLastAssistantMessage(agentId),
+                capturedReport,
+              ),
             )
             .catch(onError);
         };
@@ -102,8 +111,7 @@ export function createSubscriptionObservation(input: {
             !streamEvent.item.agentMessage
           ) {
             // Forward tool calls synchronously so they cannot reorder behind async message reads.
-            if (onStreamEvent) onStreamEvent(streamEvent);
-            else handler(null, streamEvent);
+            onStreamEvent?.(streamEvent);
             return;
           }
           if (streamEvent.type === "turn_started") {
@@ -126,10 +134,10 @@ export function createSubscriptionObservation(input: {
             current.lastSettledTurnId
               ? { ...streamEvent, turnId: current.lastSettledTurnId }
               : streamEvent;
-          if (isTerminalTurnStreamEvent(enrichedEvent)) {
-            onStreamEvent?.(enrichedEvent);
-          }
-          publish(snapshotWithWaiting(current), enrichedEvent);
+          const capturedReport = isTerminalTurnStreamEvent(enrichedEvent)
+            ? onStreamEvent?.(enrichedEvent)
+            : undefined;
+          publish(snapshotWithWaiting(current), enrichedEvent, capturedReport);
         };
         signal.throwIfAborted();
         const unsubscribe = agentManager.subscribe(
@@ -138,14 +146,19 @@ export function createSubscriptionObservation(input: {
               if (event.agent.lifecycle === "running" || event.agent.lifecycle === "initializing") {
                 publish(snapshotWithWaiting(event.agent));
               } else if (event.agent.lifecycle === "error") {
-                publish(snapshotWithWaiting(event.agent), {
+                const syntheticFailure: AgentStreamEvent = {
                   type: "turn_failed",
                   provider: event.agent.provider,
                   error: event.agent.lastError ?? "",
                   ...(event.agent.lastSettledTurnId
                     ? { turnId: event.agent.lastSettledTurnId }
                     : {}),
-                });
+                };
+                publish(
+                  snapshotWithWaiting(event.agent),
+                  syntheticFailure,
+                  onStreamEvent?.(syntheticFailure),
+                );
               }
               return;
             }
