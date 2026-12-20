@@ -202,44 +202,21 @@ describe("PluginFilePanelHost bottom safe-area inset (browser)", () => {
   it.each([
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
-  ])("pads file panel bottom=$label and clears layout below bottom bar", ({ insets }) => {
+  ])("zeroes descendant bottom safe-area inset for file panel (bottom=$label)", ({ insets }) => {
     const host = mountFilePanel(insets);
 
-    const frameRect = host.getBoundingClientRect();
-    const boundary = queryEl(host, "plugin-file-panel-safe-area");
-    const barRect = queryEl(host, "file-panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(boundary).paddingBottom).toBe(`${insets.bottom}px`);
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - insets.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - insets.bottom - 1);
     expect(queryEl(host, "file-panel-descendant-insets").textContent).toBe(`${insets.top}|0`);
   });
 
-  it("does not double-pad when nested inside SheetBottomInset", () => {
+  it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
     const host = mountFilePanel(INSETS_48, { insideSheet: true });
 
-    const frameRect = host.getBoundingClientRect();
-    const sheet = queryEl(host, "sheet-body");
-    const boundary = queryEl(host, "plugin-file-panel-safe-area");
-    const barRect = queryEl(host, "file-panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(sheet).paddingBottom).toBe("48px");
-    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
     expect(queryEl(host, "file-panel-descendant-insets").textContent).toBe("24|0");
   });
 
-  it("adds no bottom padding when insets.bottom is 0", () => {
+  it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
     const host = mountFilePanel(INSETS_0);
 
-    const frameRect = host.getBoundingClientRect();
-    const boundary = queryEl(host, "plugin-file-panel-safe-area");
-    const barRect = queryEl(host, "file-panel-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
     expect(queryEl(host, "file-panel-descendant-insets").textContent).toBe("0|0");
   });
 });

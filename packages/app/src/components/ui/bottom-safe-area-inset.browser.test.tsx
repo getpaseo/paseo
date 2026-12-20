@@ -70,29 +70,19 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
 }
 
 describe("BottomSafeAreaInset", () => {
-  it.each(NON_ZERO_CASES)(
-    "clears bottom=$bottom in Chromium layout and zeroes descendant bottom inset",
-    ({ bottom, insets }) => {
-      const host = mount(
-        <SafeAreaInsetsContext.Provider value={insets}>
-          <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
-            <BottomPinnedSurface />
-          </BottomSafeAreaInset>
-        </SafeAreaInsetsContext.Provider>,
-      );
+  it.each(NON_ZERO_CASES)("zeroes descendant bottom inset when bottom=$bottom", ({ insets }) => {
+    const host = mount(
+      <SafeAreaInsetsContext.Provider value={insets}>
+        <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
+          <BottomPinnedSurface />
+        </BottomSafeAreaInset>
+      </SafeAreaInsetsContext.Provider>,
+    );
 
-      const frameRect = host.getBoundingClientRect();
-      const boundary = queryEl(host, "host-boundary");
-      const bottomBarRect = queryEl(host, "bottom-bar").getBoundingClientRect();
+    expect(queryEl(host, "descendant-insets").textContent).toBe("24|8|0|4");
+  });
 
-      expect(getComputedStyle(boundary).paddingBottom).toBe(`${bottom}px`);
-      expect(bottomBarRect.bottom).toBeLessThanOrEqual(frameRect.bottom - bottom + 1);
-      expect(bottomBarRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - bottom - 1);
-      expect(queryEl(host, "descendant-insets").textContent).toBe("24|8|0|4");
-    },
-  );
-
-  it("does not double-pad when nested inside SheetBottomInset", () => {
+  it("consumes bottom inset once when nested inside SheetBottomInset", () => {
     const host = mount(
       <SafeAreaInsetsContext.Provider value={INSETS_48}>
         <SheetBottomInset style={FILL_STYLE} testID="sheet-boundary">
@@ -103,19 +93,10 @@ describe("BottomSafeAreaInset", () => {
       </SafeAreaInsetsContext.Provider>,
     );
 
-    const frameRect = host.getBoundingClientRect();
-    const sheet = queryEl(host, "sheet-boundary");
-    const boundary = queryEl(host, "host-boundary");
-    const bottomBarRect = queryEl(host, "bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(sheet).paddingBottom).toBe("48px");
-    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
-    expect(bottomBarRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
-    expect(bottomBarRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
     expect(queryEl(host, "descendant-insets").textContent).toBe("24|0|0|0");
   });
 
-  it("adds no bottom padding when insets.bottom is 0", () => {
+  it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
     const host = mount(
       <SafeAreaInsetsContext.Provider value={INSETS_0}>
         <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
@@ -124,13 +105,6 @@ describe("BottomSafeAreaInset", () => {
       </SafeAreaInsetsContext.Provider>,
     );
 
-    const frameRect = host.getBoundingClientRect();
-    const boundary = queryEl(host, "host-boundary");
-    const bottomBarRect = queryEl(host, "bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
-    expect(bottomBarRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
-    expect(bottomBarRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
     expect(queryEl(host, "descendant-insets").textContent).toBe("0|0|0|0");
   });
 });

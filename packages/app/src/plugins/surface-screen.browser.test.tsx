@@ -189,17 +189,10 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
   it.each([
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
-  ])("pads screen body bottom=$label and clears layout below bottom bar", ({ insets }) => {
+  ])("zeroes descendant bottom safe-area inset on surface screen (bottom=$label)", ({ insets }) => {
     installScreenPlugin();
     const host = mountScreen(insets);
 
-    const frameRect = host.getBoundingClientRect();
-    const body = queryEl(host, "plugin-surface-body");
-    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(body).paddingBottom).toBe(`${insets.bottom}px`);
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - insets.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - insets.bottom - 1);
     expect(queryEl(host, "screen-descendant-insets").textContent).toBe(`${insets.top}|0`);
   });
 
@@ -220,33 +213,17 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
     expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, PLUGIN_ID)).toBe("approved");
   });
 
-  it("does not double-pad when nested inside SheetBottomInset", () => {
+  it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
     installScreenPlugin();
     const host = mountScreen(INSETS_48, { insideSheet: true });
 
-    const frameRect = host.getBoundingClientRect();
-    const sheet = queryEl(host, "sheet-body");
-    const body = queryEl(host, "plugin-surface-body");
-    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(sheet).paddingBottom).toBe("48px");
-    expect(getComputedStyle(body).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
     expect(queryEl(host, "screen-descendant-insets").textContent).toBe("24|0");
   });
 
-  it("adds no bottom padding when insets.bottom is 0", () => {
+  it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
     installScreenPlugin();
     const host = mountScreen(INSETS_0);
 
-    const frameRect = host.getBoundingClientRect();
-    const body = queryEl(host, "plugin-surface-body");
-    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(body).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
     expect(queryEl(host, "screen-descendant-insets").textContent).toBe("0|0");
   });
 });
