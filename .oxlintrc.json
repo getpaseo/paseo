@@ -471,7 +471,6 @@
               ],
               "server/agent/providers/pi/extensions/index.test.ts": ["mkdtemp", "rm"],
               "server/agent/providers/pi/extensions/pi-subagents/index.test.ts": ["mkdtemp", "rm"],
-              "server/agent/providers/pi/host-tools.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/providers/pi/session-descriptor.test.ts": ["mkdtemp", "rm"],
               "server/agent/providers/provider-availability.posix.test.ts": [
                 "mkdtempSync",
