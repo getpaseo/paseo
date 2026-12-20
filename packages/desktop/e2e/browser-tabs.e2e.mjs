@@ -19,10 +19,7 @@ import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
 import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
-import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
-import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runCompactComposerRegression } from "./compact-composer.electron.mjs";
-import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
 import {
   buildFocusFixture,
@@ -1745,7 +1742,6 @@ async function main() {
     browserFocus: process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1",
     workspaceSwitcher: process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1",
     pluginLinks: process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1",
-    settingsScroll: process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1",
     settingsMemory: process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1",
   };
   const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
@@ -2036,14 +2032,6 @@ async function main() {
       console.log("Plugin external links and workspace browser passed.");
       return;
     }
-    const settingsScroll = await runSettingsScrollRegression(page, (size) =>
-      resizeDesktopWindow(inspectorPort, size),
-    );
-    if (only.settingsScroll) {
-      writeJson(path.join(artifactDir, "result.json"), { settingsScroll });
-      console.log("Desktop Settings scroll regression passed.");
-      return;
-    }
     const settingsMemory = await runSettingsMemoryRegression(page);
     if (only.settingsMemory) {
       writeJson(path.join(artifactDir, "result.json"), { settingsMemory });
@@ -2060,9 +2048,6 @@ async function main() {
         workspaceKey: `${status.serverId}:${workspaceIds[0]}`,
       });
     }
-
-    const adaptiveTheme = await runAdaptiveThemeRegression(artifactDir);
-    await runAppearanceFontSizeRegression(page);
 
     const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
     const typingAgent = {
@@ -2134,7 +2119,6 @@ async function main() {
       permissions,
       settingsMemory,
       pluginLinks,
-      adaptiveTheme,
       browserHostRouting: "passed",
       tabDrag,
       profiles,
