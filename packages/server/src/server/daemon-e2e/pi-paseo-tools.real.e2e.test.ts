@@ -43,44 +43,14 @@ interface PiInitialDeclaredTools {
   systemSections: Record<string, string>;
 }
 
-async function readInitialDeclaredToolsFromSession(
-  sessionFile: string,
-): Promise<PiInitialDeclaredTools> {
+async function readPiSessionData(sessionFile: string): Promise<{
+  initialDeclared: PiInitialDeclaredTools;
+  codemodeOutputs: string[];
+}> {
   const raw = await readFile(sessionFile, "utf8");
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const entry = JSON.parse(trimmed) as {
-      type?: string;
-      message?: {
-        role?: string;
-        toolsAdded?: Array<{ name?: string; [key: string]: unknown }>;
-        sections?: Record<string, string>;
-      };
-    };
-    if (entry.type === "message" && entry.message?.role === "system") {
-      const toolsAdded = entry.message.toolsAdded ?? [];
-      return {
-        toolNames: toolsAdded
-          .map((tool) => tool.name)
-          .filter((name): name is string => typeof name === "string"),
-        declaredToolsJsonBytes: Buffer.byteLength(JSON.stringify(toolsAdded), "utf8"),
-        systemSections: entry.message.sections ?? {},
-      };
-    }
-  }
-  throw new Error(`No initial system message found in Pi session file: ${sessionFile}`);
-}
+  let initialDeclared: PiInitialDeclaredTools | null = null;
+  const codemodeOutputs: string[] = [];
 
-interface RealPiHarnessOptions {
-  piSettings?: Record<string, unknown>;
-  extraPiArgs?: string[];
-  agentProfiles?: AgentProfile[];
-}
-
-async function readCodemodeToolResultsFromSession(sessionFile: string): Promise<string[]> {
-  const raw = await readFile(sessionFile, "utf8");
-  const results: string[] = [];
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -89,22 +59,42 @@ async function readCodemodeToolResultsFromSession(sessionFile: string): Promise<
       message?: {
         role?: string;
         toolName?: string;
+        toolsAdded?: Array<{ name?: string; [key: string]: unknown }>;
+        sections?: Record<string, string>;
         content?: Array<{ type?: string; text?: string }>;
       };
     };
-    if (
-      entry.type === "message" &&
-      entry.message?.role === "toolResult" &&
-      entry.message.toolName === "codemode"
-    ) {
+    if (entry.type !== "message") continue;
+    if (initialDeclared === null && entry.message?.role === "system") {
+      const toolsAdded = entry.message.toolsAdded ?? [];
+      initialDeclared = {
+        toolNames: toolsAdded
+          .map((tool) => tool.name)
+          .filter((name): name is string => typeof name === "string"),
+        declaredToolsJsonBytes: Buffer.byteLength(JSON.stringify(toolsAdded), "utf8"),
+        systemSections: entry.message.sections ?? {},
+      };
+      continue;
+    }
+    if (entry.message?.role === "toolResult" && entry.message.toolName === "codemode") {
       const text = (entry.message.content ?? [])
         .filter((part) => part.type === "text" && typeof part.text === "string")
         .map((part) => part.text ?? "")
         .join("\n");
-      results.push(text);
+      codemodeOutputs.push(text);
     }
   }
-  return results;
+
+  if (!initialDeclared) {
+    throw new Error(`No initial system message found in Pi session file: ${sessionFile}`);
+  }
+  return { initialDeclared, codemodeOutputs };
+}
+
+interface RealPiHarnessOptions {
+  piSettings?: Record<string, unknown>;
+  extraPiArgs?: string[];
+  agentProfiles?: AgentProfile[];
 }
 
 async function runRealPiScenario(
@@ -117,6 +107,7 @@ async function runRealPiScenario(
     status: string;
     mcp?: { server: string; tool: string };
   }>;
+  codemodeOutputs: string[];
 }> {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-home-"));
   const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-cwd-"));
@@ -184,8 +175,7 @@ async function runRealPiScenario(
     if (!sessionFile) {
       throw new Error("Expected persisted Pi session handle");
     }
-    const initialDeclared = await readInitialDeclaredToolsFromSession(sessionFile);
-    const codemodeOutputs = await readCodemodeToolResultsFromSession(sessionFile);
+    const { initialDeclared, codemodeOutputs } = await readPiSessionData(sessionFile);
     const timeline = await client.fetchAgentTimeline(agent.id, {
       direction: "tail",
       limit: 0,
@@ -293,12 +283,12 @@ test("Scenario C: Pi with codemode active calls Paseo tools as structured object
       "} catch (err) {",
       "  failedError = err instanceof Error ? err.message : String(err);",
       "}",
-      "return {",
+      'return "PASEO_CODEMODE_RESULT=" + JSON.stringify({',
       '  isObject: typeof res === "object" && res !== null,',
       "  isProfilesArray: Array.isArray(res?.profiles),",
       "  profileNames: (res?.profiles ?? []).map((p) => p.name),",
       '  failedCaught: typeof failedError === "string" && failedError.length > 0,',
-      "};",
+      "});",
       "Reply DONE afterward.",
     ].join("\n"),
   );
@@ -333,14 +323,14 @@ test("Scenario C: Pi with codemode active calls Paseo tools as structured object
     ),
   ).toBe(true);
 
+  const codemodeResultPrefix = "PASEO_CODEMODE_RESULT=";
   const combinedCodemodeOutput = codemodeOutputs.join("\n");
-  expect(combinedCodemodeOutput).toContain("Script completed");
-  const jsonLine = combinedCodemodeOutput
+  const resultLine = combinedCodemodeOutput
     .split("\n")
     .map((line) => line.trim())
-    .find((line) => line.startsWith("{"));
-  expect(jsonLine, combinedCodemodeOutput).toBeDefined();
-  expect(JSON.parse(jsonLine!)).toEqual({
+    .find((line) => line.startsWith(codemodeResultPrefix));
+  expect(resultLine, combinedCodemodeOutput).toBeDefined();
+  expect(JSON.parse(resultLine!.slice(codemodeResultPrefix.length))).toEqual({
     isObject: true,
     isProfilesArray: true,
     profileNames: ["Codemode Reviewer"],
