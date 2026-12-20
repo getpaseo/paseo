@@ -82,17 +82,24 @@ interface PendingServerMessageHold {
   keepHolding?: boolean;
 }
 
-function readSessionMessage(text: string | null): ClientRequest | null {
+function decodeSessionMessage(
+  text: string | null,
+): { envelope: { type?: unknown; message?: ClientRequest }; message: ClientRequest } | null {
   if (text === null) return null;
   try {
     const envelope = JSON.parse(text) as {
       type?: unknown;
       message?: ClientRequest;
     };
-    return envelope.message ?? envelope;
+    const message = (envelope.message ?? envelope) as ClientRequest;
+    return { envelope, message };
   } catch {
     return null;
   }
+}
+
+function readSessionMessage(text: string | null): ClientRequest | null {
+  return decodeSessionMessage(text)?.message ?? null;
 }
 
 function readClientRequest(text: string | null): ClientRequest | null {
@@ -455,6 +462,28 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     };
   };
   let heldSingleRequestRoute: InternalClientRequestRouteHandle | null = null;
+  let dropConnectionServerMessageType: string | null = null;
+  let onDroppedConnectionServerMessage: (() => void) | null = null;
+  const maybeDropConnectionOnServerMessage = (
+    ws: WebSocketRoute,
+    server: WebSocketRoute,
+    serverMessage: ClientRequest | null,
+  ): boolean => {
+    if (
+      dropConnectionServerMessageType === null ||
+      serverMessage?.type !== dropConnectionServerMessageType
+    ) {
+      return false;
+    }
+    dropConnectionServerMessageType = null;
+    onDroppedConnectionServerMessage?.();
+    onDroppedConnectionServerMessage = null;
+    activeSockets.delete(ws);
+    void ws.close().catch(() => undefined);
+    void server.close().catch(() => undefined);
+    return true;
+  };
+  let serverMessageTransformer: ((message: ClientRequest) => boolean) | null = null;
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
@@ -621,7 +650,28 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     const shouldForceTimelineReset = forceTimelineEpochReset && isTimelineResponse;
     apply(forceTimelineReset(current, shouldForceTimelineReset));
     if (shouldForceTimelineReset) forceTimelineEpochReset = false;
+    if (serverMessageTransformer) {
+      const target = decodeSessionMessage(current);
+      if (target && serverMessageTransformer(target.message)) {
+        apply(JSON.stringify(target.envelope));
+      }
+    }
     return mutated ? current : null;
+  };
+
+  const resolveOutboundServerMessage = (
+    assembled: { text: string | null; frames: Array<string | Buffer> },
+    serverMessage: ClientRequest | null,
+  ) => {
+    const rewrittenText = rewriteServerText(assembled.text, serverMessage);
+    if (rewrittenText === null) {
+      return { text: assembled.text, frames: assembled.frames, message: serverMessage };
+    }
+    return {
+      text: rewrittenText,
+      frames: [rewrittenText],
+      message: decodeSessionMessage(rewrittenText)?.message ?? null,
+    };
   };
 
   const routePattern =
@@ -677,18 +727,17 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (!acceptingConnections) return;
       const assembled = assembleServer(raw);
       if (!assembled) return;
-      const serverMessage = readSessionMessage(assembled.text);
-      const fileMessage = serverMessage as ServerMessage | null;
+      const serverMessage = decodeSessionMessage(assembled.text)?.message ?? null;
+      if (maybeDropConnectionOnServerMessage(ws, server, serverMessage)) return;
+      const outbound = resolveOutboundServerMessage(assembled, serverMessage);
+      const fileMessage = outbound.message as ServerMessage | null;
       observeFileMessage(fileMessage);
-      const rewrittenText = rewriteServerText(assembled.text, serverMessage);
-      const currentText = rewrittenText ?? assembled.text;
-      const outboundFrames = rewrittenText !== null ? [rewrittenText] : assembled.frames;
-      const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
-      recordServerMessage(serverMessage);
+      const isTimelineResponse = outbound.message?.type === "fetch_agent_timeline_response";
+      recordServerMessage(outbound.message);
       if (isTimelineResponse && holdingTimelineAgentId) {
-        const payload = (serverMessage as { payload?: { agentId?: unknown } } | null)?.payload;
+        const payload = (outbound.message as { payload?: { agentId?: unknown } } | null)?.payload;
         if (payload?.agentId === holdingTimelineAgentId) {
-          heldTimelineResponses.push(() => sendWsFrames(ws, outboundFrames));
+          heldTimelineResponses.push(() => sendWsFrames(ws, outbound.frames));
           for (const resolve of heldTimelineResponseWaiters) resolve();
           heldTimelineResponseWaiters.clear();
           return;
@@ -697,16 +746,16 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (
         holdServerMessage({
           browser: ws,
-          frames: outboundFrames,
-          text: currentText,
-          parsed: serverMessage,
+          frames: outbound.frames,
+          text: outbound.text,
+          parsed: outbound.message,
         })
       )
         return;
-      if (holdReadyFileUpdate(ws, outboundFrames, fileMessage)) return;
+      if (holdReadyFileUpdate(ws, outbound.frames, fileMessage)) return;
       try {
-        sendWsFrames(ws, outboundFrames);
-        recordResponseRequestId(serverMessage);
+        sendWsFrames(ws, outbound.frames);
+        recordResponseRequestId(outbound.message);
       } catch {
         activeSockets.delete(ws);
       }
@@ -1033,6 +1082,17 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     },
     forceNextTimelineEpochReset(): void {
       forceTimelineEpochReset = true;
+    },
+    dropConnectionOnNextServerMessage(type: string): () => boolean {
+      let dropped = false;
+      dropConnectionServerMessageType = type;
+      onDroppedConnectionServerMessage = () => {
+        dropped = true;
+      };
+      return () => dropped;
+    },
+    setServerMessageTransformer(transformer: ((message: ClientRequest) => boolean) | null): void {
+      serverMessageTransformer = transformer;
     },
     getDirectoryRequestStartCounts(): DirectoryRequestStartCounts {
       return {
