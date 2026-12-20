@@ -13,7 +13,7 @@ export interface DirectoryRequestStartCounts {
   total: DirectoryBootstrapCounts;
 }
 
-interface ClientRequest {
+export interface ClientRequest {
   type?: unknown;
   requestId?: unknown;
   query?: unknown;
@@ -33,10 +33,20 @@ interface ClientRequest {
 
 export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
 
+export interface ClientRequestRouteHandle {
+  /** Releases held requests onto the server and returns their non-null request IDs. */
+  release(): string[];
+  /** Resolves once at least one held request carrying a `requestId` is buffered. */
+  waitForHeldRequest(): Promise<void>;
+  /** Resolves once the server reply for `requestId` has been forwarded to the browser socket. */
+  waitForResponse(requestId: string): Promise<void>;
+}
+
 interface ClientRequestRouteRule {
   decide: (request: ClientRequest) => ClientRequestRouteDecision | null;
   error: string;
   held: Array<{ requestId: string | null; send: () => void }>;
+  heldWaiters: Set<() => void>;
 }
 
 interface ServerMessage {
@@ -334,8 +344,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       const decision = rule.decide(request);
       if (!decision || decision === "answer") continue;
       if (decision === "hold") {
+        const requestId = typeof request.requestId === "string" ? request.requestId : null;
         rule.held.push({
-          requestId: typeof request.requestId === "string" ? request.requestId : null,
+          requestId,
           send: () => {
             try {
               sendWsFrames(server, frames);
@@ -344,6 +355,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
             }
           },
         });
+        if (requestId !== null) {
+          for (const resolve of rule.heldWaiters) resolve();
+          rule.heldWaiters.clear();
+        }
         return true;
       }
       try {
@@ -1020,8 +1035,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     routeClientRequests(
       decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
       error: string,
-    ): { release(): string[]; waitForResponse(requestId: string): Promise<void> } {
-      const rule: ClientRequestRouteRule = { decide, error, held: [] };
+    ): ClientRequestRouteHandle {
+      const rule: ClientRequestRouteRule = { decide, error, held: [], heldWaiters: new Set() };
       clientRequestRoutes.push(rule);
       return {
         release(): string[] {
@@ -1031,6 +1046,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
             entry.send();
           }
           return requestIds;
+        },
+        async waitForHeldRequest(): Promise<void> {
+          while (!rule.held.some((entry) => entry.requestId !== null)) {
+            await new Promise<void>((resolve) => rule.heldWaiters.add(resolve));
+          }
         },
         async waitForResponse(requestId: string): Promise<void> {
           if (answeredRequestIds.has(requestId)) return;
@@ -1046,4 +1066,17 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       };
     },
   };
+}
+
+export type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
+
+const sharedDefaultGates = new WeakMap<Page, Promise<DaemonWebSocketGate>>();
+
+/** Returns the shared default-port WebSocket gate for `page`, installing it once on demand. */
+export function getOrInstallDaemonWebSocketGate(page: Page): Promise<DaemonWebSocketGate> {
+  const existing = sharedDefaultGates.get(page);
+  if (existing) return existing;
+  const created = installDaemonWebSocketGate(page);
+  sharedDefaultGates.set(page, created);
+  return created;
 }

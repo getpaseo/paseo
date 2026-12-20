@@ -4,7 +4,11 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
-import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import {
+  getOrInstallDaemonWebSocketGate,
+  installDaemonWebSocketGate,
+  type DaemonWebSocketGate,
+} from "../support/helpers/daemon-websocket-gate";
 import { addConnectedHostsAndReload } from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
@@ -33,7 +37,6 @@ import {
   openMobileAgentSidebar,
   openWorkspaceSidebarKebab,
   pinWorkspaceFromSidebar,
-  routeHostRequests,
   scrollWorkspaceList,
   selectSidebarGrouping,
   selectSidebarStatusGrouping,
@@ -293,8 +296,6 @@ async function chooseRenameFromKebab(page: Page, workspaceId: string): Promise<v
   await renameItem.click();
 }
 
-type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
-
 async function renameFromAnotherClient(
   page: Page,
   gate: DaemonWebSocketGate,
@@ -438,21 +439,17 @@ async function installPinRpcGate(
   options: { rejectFirst?: number } = {},
 ): Promise<{ sentCount(): number }> {
   const rejectFirst = options.rejectFirst ?? 0;
-  let sent = 0;
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  gate.routeClientRequests((request) => {
+    if (request.type !== "workspace.pin.set.request" || typeof request.requestId !== "string") {
+      return null;
+    }
+    return gate.getClientRequestCount("workspace.pin.set.request") <= rejectFirst
+      ? "refuse"
+      : "answer";
+  }, PIN_REJECTION_MESSAGE);
 
-  await routeHostRequests(
-    page,
-    (request) => {
-      if (request.type !== "workspace.pin.set.request" || typeof request.requestId !== "string") {
-        return null;
-      }
-      sent += 1;
-      return sent <= rejectFirst ? "refuse" : "answer";
-    },
-    PIN_REJECTION_MESSAGE,
-  );
-
-  return { sentCount: () => sent };
+  return { sentCount: () => gate.getClientRequestCount("workspace.pin.set.request") };
 }
 
 async function expectArchived(

@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { routeHostRequests, type HostRequest } from "./sidebar";
+import { getOrInstallDaemonWebSocketGate, type ClientRequest } from "./daemon-websocket-gate";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -48,10 +48,11 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
 /** The host answers everything except the requests `fails` picks, which get `error`. */
 async function failHostRequests(
   page: Page,
-  fails: (request: HostRequest) => boolean,
+  fails: (request: ClientRequest) => boolean,
   error: string,
 ): Promise<void> {
-  await routeHostRequests(page, (request) => (fails(request) ? "refuse" : "answer"), error);
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  gate.routeClientRequests((request) => (fails(request) ? "refuse" : "answer"), error);
 }
 
 export async function failArchiveSearch(page: Page, query: string): Promise<void> {
@@ -78,16 +79,13 @@ export async function failArchiveLookup(page: Page, workspaceId: string): Promis
  */
 export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() => void> {
   let unarchives = 0;
-  const route = await routeHostRequests(
-    page,
-    (request) => {
-      if (request.type !== "workspace.recovery.restore.request") return "answer";
-      unarchives += 1;
-      if (unarchives === 1) return "refuse";
-      return unarchives === 2 ? "hold" : "answer";
-    },
-    "Test unarchive failure.",
-  );
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  const route = gate.routeClientRequests((request) => {
+    if (request.type !== "workspace.recovery.restore.request") return "answer";
+    unarchives += 1;
+    if (unarchives === 1) return "refuse";
+    return unarchives === 2 ? "hold" : "answer";
+  }, "Test unarchive failure.");
   return () => {
     route.release();
   };
@@ -98,7 +96,7 @@ export interface HeldArchiveAnswers {
   hold(): void;
   /** Sends the held requests on, and answers the rest at once again. */
   release(): void;
-  /** Releases held requests and waits until the host replies reach the browser client. */
+  /** Waits for at least one held request, releases it, and awaits all matching replies. */
   releaseAndWait(): Promise<void>;
 }
 
@@ -112,7 +110,7 @@ export async function holdArchivedListAnswers(
   list: "archived-agents" | "archived-workspaces",
 ): Promise<HeldArchiveAnswers> {
   let holding = false;
-  const asks = (request: HostRequest) =>
+  const asks = (request: ClientRequest) =>
     list === "archived-agents"
       ? request.type === "agent.archive.sync.request" ||
         (request.type === "fetch_agent_history_request" && request.filter?.archivedOnly === true)
@@ -120,8 +118,8 @@ export async function holdArchivedListAnswers(
         (request.type === "workspace.archive.list.request" &&
           !request.query &&
           !request.workspaceId);
-  const route = await routeHostRequests(
-    page,
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  const route = gate.routeClientRequests(
     (request) => (holding && asks(request) ? "hold" : "answer"),
     "Held archive list answers do not fail.",
   );
@@ -134,6 +132,7 @@ export async function holdArchivedListAnswers(
       route.release();
     },
     releaseAndWait: async () => {
+      await route.waitForHeldRequest();
       holding = false;
       const requestIds = route.release();
       for (const requestId of requestIds) {

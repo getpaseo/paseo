@@ -1,57 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import {
-  installDaemonWebSocketGate,
-  type ClientRequestRouteDecision,
-} from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
 
 export function workspaceRowTestId(workspaceId: string, serverId = getServerId()): string {
   return `sidebar-workspace-row-${serverId}:${workspaceId}`;
-}
-
-export interface HostRequest {
-  type?: unknown;
-  requestId?: unknown;
-  query?: unknown;
-  workspaceId?: unknown;
-  filter?: { archivedOnly?: unknown };
-}
-
-export type HostAnswer = ClientRequestRouteDecision;
-
-export interface HostRequestRouteHandle {
-  release(): string[];
-  waitForResponse(requestId: string): Promise<void>;
-}
-
-const sharedGates = new WeakMap<
-  Page,
-  Promise<Awaited<ReturnType<typeof installDaemonWebSocketGate>>>
->();
-
-function getOrInstallSharedDaemonGate(
-  page: Page,
-): Promise<Awaited<ReturnType<typeof installDaemonWebSocketGate>>> {
-  const existing = sharedGates.get(page);
-  if (existing) return existing;
-  const created = installDaemonWebSocketGate(page);
-  sharedGates.set(page, created);
-  return created;
-}
-
-/**
- * Installs or appends a rule answering host requests via the shared daemon WebSocket gate
- * (`null` / `"answer"` passes through, `"refuse"` replies with `error`, `"hold"` buffers
- * until `release`).
- */
-export async function routeHostRequests(
-  page: Page,
-  decide: (request: HostRequest) => HostAnswer | null,
-  error: string,
-): Promise<HostRequestRouteHandle> {
-  const gate = await getOrInstallSharedDaemonGate(page);
-  return gate.routeClientRequests(decide, error);
 }
 
 interface ContextMenuAnchor {
