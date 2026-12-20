@@ -665,7 +665,10 @@ export interface WebSocketLike {
 
 interface SessionConnectionBase {
   hubExecutionAgents?: HubExecutionAgents;
+  /** Effective ceiling across caller `sessionPermissions` and any plugin-imposed ceiling. */
   permissionCeiling?: readonly DaemonPermission[];
+  /** Plugin-imposed ceiling retained monotonically across reconnect resumes. */
+  pluginPermissionCeiling?: readonly DaemonPermission[];
   expiresAt?: number;
   expiryTimer?: ReturnType<typeof setTimeout> | null;
   sessionMetadata?: Record<string, JsonValue>;
@@ -2855,7 +2858,7 @@ export class VoiceAssistantWebSocketServer {
       admission: finalAdmitted,
       identity: pending.identity,
     });
-    this.applyInitialSessionPolicy(connection, finalAdmitted, pluginRegistration);
+    this.applyInitialSessionPolicy(connection, finalAdmitted, pluginRegistration, message);
     connection.session.setRouted(message.routed === true);
     this.assignHostSource(
       connection,
@@ -2895,11 +2898,15 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     admission: SessionAdmission,
     pluginRegistration: PluginSocketRegistration | undefined,
+    message: WSHelloMessage,
   ): void {
-    connection.permissionCeiling =
-      pluginRegistration?.kind === "caller"
-        ? pluginRegistration.permissionCeiling
-        : admission.permissionCeiling;
+    const isCallerScopedPlugin = pluginRegistration?.kind === "caller";
+    connection.pluginPermissionCeiling = isCallerScopedPlugin
+      ? undefined
+      : admission.permissionCeiling;
+    connection.permissionCeiling = isCallerScopedPlugin
+      ? pluginRegistration.permissionCeiling
+      : intersectOptionalCeilings(message.sessionPermissions, connection.pluginPermissionCeiling);
     connection.session.setPermissions(
       intersectPermissions(admission.permissions, connection.permissionCeiling),
     );
@@ -3467,7 +3474,7 @@ export class VoiceAssistantWebSocketServer {
     const admission = pending.admission!;
     const merged = mergeAdmissionLimits(
       {
-        permissionCeiling: existing.permissionCeiling,
+        permissionCeiling: existing.pluginPermissionCeiling,
         expiresAt: existing.expiresAt,
         sessionMetadata: existing.sessionMetadata,
       },
@@ -3477,7 +3484,11 @@ export class VoiceAssistantWebSocketServer {
         sessionMetadata: admission.sessionMetadata,
       },
     );
-    existing.permissionCeiling = merged.permissionCeiling;
+    existing.pluginPermissionCeiling = merged.permissionCeiling;
+    existing.permissionCeiling = intersectOptionalCeilings(
+      message.sessionPermissions,
+      existing.pluginPermissionCeiling,
+    );
     existing.expiresAt = merged.expiresAt;
     existing.sessionMetadata = merged.sessionMetadata;
     existing.session.setPermissions(
@@ -5804,14 +5815,9 @@ function applySessionPermissionCeiling(
 ): SessionAdmission {
   if (!admission) throw new Error("Admitted hello has no session admission");
   if (!sessionPermissions) return admission;
-  const permissionCeiling = intersectOptionalCeilings(
-    admission.permissionCeiling,
-    sessionPermissions,
-  );
   return {
     ...admission,
     permissions: intersectPermissions(admission.permissions, sessionPermissions),
-    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
   };
 }
 
