@@ -180,30 +180,32 @@ function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
   // Child layout effects run before the strip's. Collect their descriptions until
   // the strip commits. Between strip commits a child must publish synchronously.
   const pending = useRef<Map<string, WorkspaceTabPresentation> | null>(new Map());
-  const handlePresentation = useCallback((key: string, value: WorkspaceTabPresentation) => {
-    if (pending.current) {
-      pending.current.set(key, value);
-      return;
-    }
-    setPresentations((current) =>
-      current.get(key) === value ? current : new Map(current).set(key, value),
-    );
+  const publish = useCallback((entries: Iterable<[string, WorkspaceTabPresentation]>) => {
+    setPresentations((current) => {
+      let next = current;
+      for (const [key, value] of entries) {
+        if (next.get(key) === value) continue;
+        if (next === current) next = new Map(current);
+        next.set(key, value);
+      }
+      return next;
+    });
   }, []);
+  const handlePresentation = useCallback(
+    (key: string, value: WorkspaceTabPresentation) => {
+      if (pending.current) {
+        pending.current.set(key, value);
+        return;
+      }
+      publish([[key, value]]);
+    },
+    [publish],
+  );
 
   function flushPresentations() {
     const batch = pending.current;
     pending.current = null;
-    if (batch?.size) {
-      setPresentations((current) => {
-        let next = current;
-        for (const [key, value] of batch) {
-          if (current.get(key) === value) continue;
-          if (next === current) next = new Map(current);
-          next.set(key, value);
-        }
-        return next;
-      });
-    }
+    if (batch?.size) publish(batch);
     return () => {
       // Layout cleanup precedes the next commit's child layout effects.
       pending.current = new Map();
