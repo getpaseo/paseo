@@ -5,7 +5,10 @@ import { expect, test, type Page } from "../support/fixtures";
 import { expectNearBottom } from "../support/helpers/agent-bottom-anchor";
 import { gateNextAgentMessage } from "../support/helpers/agent-message-gate";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
-import { appendSettledTimelineTurns } from "../support/helpers/assistant-images";
+import {
+  appendSettledTimelineTurns,
+  createSettledMockAgent,
+} from "../support/helpers/assistant-images";
 import {
   attachComposerTestImage,
   attachFileFromMenu,
@@ -1031,25 +1034,12 @@ test.describe("Composer queue", () => {
     test.setTimeout(120_000);
     const workspace = await seedWorkspace({ repoPrefix: "queue-handoff-" });
     try {
-      const created = await workspace.client.createAgent({
-        provider: "mock",
-        model: "one-minute-stream",
-        modeId: "load-test",
-        cwd: workspace.repoPath,
-        workspaceId: workspace.workspaceId,
-        title: "Queue handoff",
-      });
-      await workspace.client.waitForAgentUpsert(
-        created.id,
-        (snapshot) => snapshot.status === "idle",
-        30_000,
+      const agent = await createSettledMockAgent(
+        workspace,
+        "Queue handoff",
+        undefined,
+        "one-minute-stream",
       );
-      const agent = {
-        id: created.id,
-        title: "Queue handoff",
-        cwd: workspace.repoPath,
-        workspaceId: workspace.workspaceId,
-      };
       await appendSettledTimelineTurns(workspace.client, agent, 10);
       await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.id });
       await expectComposerVisible(page);
@@ -1072,6 +1062,9 @@ test.describe("Composer queue", () => {
 
       await sendQueuedMessageNow(page, scrolledPrompt);
       await expectDeliveredOnce(page, scrolledPrompt);
+      await expect(
+        page.getByTestId("user-message").filter({ hasText: scrolledPrompt }),
+      ).toBeInViewport();
       await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
       await expectNearBottom(page);
       await cancelAgent(page);
@@ -1302,6 +1295,7 @@ test.describe("Composer diff stat and review feedback", () => {
       });
 
       await test.step("pending feedback blocks repeat submission and preserves edits and additions", async () => {
+        const requestsBeforeStep = gate.requestCount();
         await sendFeedback(page, 1);
         const pending = await gate.waitForNext();
         expect(pending.request.agentId).toBe(workspace.agentId);
@@ -1326,7 +1320,7 @@ test.describe("Composer diff stat and review feedback", () => {
         await saveReviewComment(page, "Edited during send");
         await addSavedReview(page, "Added during send");
         await expectFeedbackPending(page);
-        expect(gate.requestCount()).toBe(3);
+        expect(gate.requestCount()).toBe(requestsBeforeStep + 1);
 
         pending.accept();
         await expectFeedbackSent(page, "Composer diff stat");
