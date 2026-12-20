@@ -28,21 +28,17 @@ void rn_gpui_markdown_set_measure_fn(RnGpuiMarkdownMeasureFn fn);
 namespace rngpui::markdown {
 
 std::string serializePropsJson(
-    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
-    bool isMarkdownContainer);
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props);
 
 std::string serializePropsJson(
-    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
-    bool isMarkdownContainer);
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props);
 
 facebook::react::Size measureMarkdown(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
-    bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints);
 
 facebook::react::Size measureMarkdown(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
-    bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints);
 
 } // namespace rngpui::markdown

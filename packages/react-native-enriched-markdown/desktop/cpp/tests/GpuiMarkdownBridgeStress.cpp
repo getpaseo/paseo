@@ -25,6 +25,7 @@ using namespace facebook::react;
 namespace {
 
 std::atomic<long> measurements{0};
+std::atomic<long> mounts{0};
 std::atomic<long> mismatches{0};
 
 // Each message links to a URL only it contains, so the snapshot the measure callback receives says
@@ -32,6 +33,7 @@ std::atomic<long> mismatches{0};
 // from the bridge, so a stale cache entry for a props block whose address was reused is caught
 // even when the bridge would agree with itself.
 thread_local std::string expectedUrl;
+thread_local std::string lastSnapshot;
 
 std::string urlFor(int seed) {
   return "https://example.com/" + std::to_string(seed) + "\"";
@@ -62,6 +64,7 @@ void measureFn(
     float* outWidth,
     float* outHeight) {
   measurements.fetch_add(1, std::memory_order_relaxed);
+  lastSnapshot = snapshotJson;
   if (!snapshotHasUrl(snapshotJson, expectedUrl)) {
     mismatches.fetch_add(1, std::memory_order_relaxed);
   }
@@ -110,8 +113,29 @@ int main() {
   {
     auto message = fixture.makeMessage(0);
     measure(message, 400);
-    if (mismatches.load() != 0) {
-      std::fprintf(stderr, "measure() saw a snapshot for other props\n");
+    if (measurements.load() != 1 || mismatches.load() != 0) {
+      std::fprintf(stderr, "measure() did not reach the callback with this message's snapshot\n");
+      return 1;
+    }
+  }
+
+  // The container component renders as GFM whatever its props say. Measuring it and mounting it
+  // must hand the renderer the same snapshot.
+  {
+    auto props = std::shared_ptr<EnrichedMarkdownProps>(new EnrichedMarkdownProps());
+    props->markdown = markdownFor(7);
+    props->isGFM = false;
+    EnrichedMarkdownComponentDescriptor descriptor{
+        ComponentDescriptorParameters{EventDispatcher::Weak{}, fixture.contextContainer, nullptr}};
+    auto family = descriptor.createFamily(ShadowNodeFamilyFragment{9999, SurfaceId{1}, nullptr});
+    auto node = descriptor.createShadowNode(ShadowNodeFragment{.props = props}, family);
+    expectedUrl = urlFor(7);
+    static_cast<const EnrichedMarkdownShadowNode&>(*node).measureContent(
+        LayoutContext{}, LayoutConstraints{{0, 0}, {400, 1000}});
+    std::shared_ptr<const EnrichedMarkdownProps> mounted = props;
+    if (lastSnapshot != rngpui::markdown::serializePropsJson(mounted) ||
+        lastSnapshot.find("\"isGFM\":true") == std::string::npos) {
+      std::fprintf(stderr, "a container measures and mounts with different snapshots\n");
       return 1;
     }
   }
@@ -125,6 +149,24 @@ int main() {
   std::atomic<bool> stop{false};
   std::vector<std::thread> threads;
 
+  std::thread mounter([&] {
+    int seed = 0;
+    while (!stop.load(std::memory_order_relaxed)) {
+      auto props = std::shared_ptr<EnrichedMarkdownTextProps>(new EnrichedMarkdownTextProps());
+      const int linkSeed = seed++ % 64;
+      props->markdown = markdownFor(linkSeed);
+      std::shared_ptr<const EnrichedMarkdownTextProps> mounted = props;
+      auto json = rngpui::markdown::serializePropsJson(mounted);
+      if (!snapshotHasUrl(json.c_str(), urlFor(linkSeed))) {
+        mismatches.fetch_add(1, std::memory_order_relaxed);
+      }
+      mounts.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+  while (mounts.load() == 0) {
+    std::this_thread::yield();
+  }
+
   for (int t = 0; t < layoutThreads; ++t) {
     threads.emplace_back([&, t] {
       for (int i = 0; i < rounds; ++i) {
@@ -135,27 +177,22 @@ int main() {
     });
   }
 
-  std::thread mounter([&] {
-    int seed = 0;
-    while (!stop.load(std::memory_order_relaxed)) {
-      auto props = std::shared_ptr<EnrichedMarkdownTextProps>(new EnrichedMarkdownTextProps());
-      const int linkSeed = seed++ % 64;
-      props->markdown = markdownFor(linkSeed);
-      std::shared_ptr<const EnrichedMarkdownTextProps> mounted = props;
-      auto json = rngpui::markdown::serializePropsJson(mounted, false);
-      if (!snapshotHasUrl(json.c_str(), urlFor(linkSeed))) {
-        mismatches.fetch_add(1, std::memory_order_relaxed);
-      }
-    }
-  });
-
   for (auto& thread : threads) {
     thread.join();
   }
   stop.store(true);
   mounter.join();
 
+  // Every worker iteration measures twice, after the single measure above and the container's.
+  const long expectedMeasurements = 2 + static_cast<long>(layoutThreads) * rounds * 2;
   std::printf(
-      "measurements=%ld mismatches=%ld\n", measurements.load(), mismatches.load());
+      "measurements=%ld mounts=%ld mismatches=%ld\n",
+      measurements.load(),
+      mounts.load(),
+      mismatches.load());
+  if (measurements.load() != expectedMeasurements || mounts.load() == 0) {
+    std::fprintf(stderr, "the measure and mount paths did not both run\n");
+    return 1;
+  }
   return mismatches.load() == 0 ? 0 : 1;
 }

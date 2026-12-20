@@ -27,6 +27,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -834,15 +835,19 @@ SharedSnapshot encodeSnapshot(
   return encoded;
 }
 
+/// The container component renders as GFM whatever its props say, so the props type alone decides
+/// the mode. Measuring and mounting reach the bridge separately and must agree on it.
 template <typename PropsT>
-SharedSnapshot snapshotFor(
-    const std::shared_ptr<const PropsT>& props,
-    bool isMarkdownContainer) {
+constexpr bool kIsMarkdownContainer =
+    std::is_same_v<PropsT, facebook::react::EnrichedMarkdownProps>;
+
+template <typename PropsT>
+SharedSnapshot snapshotFor(const std::shared_ptr<const PropsT>& props) {
   auto cached = propsCache().get(props.get());
   if (cached && cached->props.lock() == props) {
     return cached->snapshot;
   }
-  auto snapshot = encodeSnapshot(*props, isMarkdownContainer);
+  auto snapshot = encodeSnapshot(*props, kIsMarkdownContainer<PropsT>);
   propsCache().put(props.get(), PropsSnapshot{props, snapshot});
   return snapshot;
 }
@@ -850,13 +855,12 @@ SharedSnapshot snapshotFor(
 template <typename PropsT>
 facebook::react::Size measureMarkdownImpl(
     const std::shared_ptr<const PropsT>& props,
-    bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints) {
   auto fn = gMeasureFn.load(std::memory_order_acquire);
   if (!fn) {
     return layoutConstraints.clamp({0.0f, 0.0f});
   }
-  auto snapshot = snapshotFor(props, isMarkdownContainer);
+  auto snapshot = snapshotFor(props);
   float minW = layoutConstraints.minimumSize.width;
   float minH = layoutConstraints.minimumSize.height;
   float maxW = std::isfinite(layoutConstraints.maximumSize.width)
@@ -953,29 +957,25 @@ extern "C" void rn_gpui_markdown_bench_free(char* ptr) {
 namespace rngpui::markdown {
 
 std::string serializePropsJson(
-    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
-    bool isMarkdownContainer) {
-  return snapshotFor(props, isMarkdownContainer)->json;
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props) {
+  return snapshotFor(props)->json;
 }
 
 std::string serializePropsJson(
-    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
-    bool isMarkdownContainer) {
-  return snapshotFor(props, isMarkdownContainer)->json;
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props) {
+  return snapshotFor(props)->json;
 }
 
 facebook::react::Size measureMarkdown(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
-    bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints) {
-  return measureMarkdownImpl(props, isMarkdownContainer, layoutConstraints);
+  return measureMarkdownImpl(props, layoutConstraints);
 }
 
 facebook::react::Size measureMarkdown(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
-    bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints) {
-  return measureMarkdownImpl(props, isMarkdownContainer, layoutConstraints);
+  return measureMarkdownImpl(props, layoutConstraints);
 }
 
 } // namespace rngpui::markdown
