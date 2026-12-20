@@ -710,6 +710,26 @@ function shouldForwardRemoteUpsert(
 function remoteObservation(client: DaemonClient): HostObservation {
   return {
     async observe(agentId, handler, signal, onError) {
+      let ready = false;
+      let disconnectError: DaemonConnectionError | null = null;
+      let rejectBootstrap!: (error: DaemonConnectionError) => void;
+      const disconnected = new Promise<never>((_resolve, reject) => {
+        rejectBootstrap = reject;
+      });
+      void disconnected.catch(() => undefined);
+      // Routed clients disable reconnect, so OwnedSubscriptions.disconnected() clears
+      // remote IDs without calling observer.error() or rejecting pending ready promises.
+      const unsubscribeConnectionStatus = client.subscribeConnectionStatus((state) => {
+        if (signal.aborted || disconnectError) return;
+        if (state.status !== "disconnected" && state.status !== "disposed") return;
+        const reason =
+          state.status === "disconnected"
+            ? (state.reason ?? "Remote host observation connection closed")
+            : "Remote host observation client disposed";
+        disconnectError = new DaemonConnectionError(reason, "DAEMON_CONNECTION_LOST");
+        rejectBootstrap(disconnectError);
+        if (ready) onError(disconnectError);
+      });
       const observation = client.observeTimeline([agentId], { signal });
       const agentsObservation = client.observeAgents({
         ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
@@ -802,15 +822,22 @@ function remoteObservation(client: DaemonClient): HostObservation {
         error: onError,
       });
       try {
-        await Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]);
-        await refresh();
+        await Promise.race([
+          Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]),
+          disconnected,
+        ]);
+        if (!disconnectError) await Promise.race([refresh(), disconnected]);
+        if (disconnectError) throw disconnectError;
+        ready = true;
       } catch (error) {
+        unsubscribeConnectionStatus();
         unsubscribe();
         unsubscribeAgentUpdates();
         await Promise.allSettled([observation.release(), agentsObservation.release()]);
         throw error;
       }
       return async () => {
+        unsubscribeConnectionStatus();
         unsubscribe();
         unsubscribeAgentUpdates();
         await Promise.allSettled([observation.release(), agentsObservation.release()]);

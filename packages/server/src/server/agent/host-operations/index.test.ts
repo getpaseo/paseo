@@ -1,7 +1,14 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
-import { createHostResolver, createToolHosts, type HostOperations } from "./index.js";
+import {
+  createHostObservationResolver,
+  createHostResolver,
+  createToolHosts,
+  HostObservationError,
+  type HostObservation,
+  type HostOperations,
+} from "./index.js";
 
 type Handler = ((event?: unknown) => void) | null;
 
@@ -1460,3 +1467,212 @@ test.each([
     expect(guidance).not.toContain(forbidden);
   },
 );
+
+function remoteObservationHarness(holdTimelineSubscription = false) {
+  let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
+  let dropRoute: () => void = () => {};
+  const timelineRequested = Promise.withResolvers<void>();
+  const agent = makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
+
+  const toolHosts = createToolHosts(
+    {
+      list: async () => ({
+        self: { serverId: "origin", label: "Origin" },
+        hosts: hostStatus === "removed" ? [] : [{ serverId: "srv_remote", status: hostStatus }],
+      }),
+      openRoute: async ({ frame, ended }) => {
+        let closed = false;
+        const reply = (message: object) => {
+          if (!closed) void frame(JSON.stringify({ type: "session", message }));
+        };
+        dropRoute = () => {
+          if (closed) return;
+          closed = true;
+          ended("host_offline", "Host srv_remote disconnected");
+        };
+        return {
+          send(data: string | Uint8Array) {
+            if (closed) return;
+            const envelope = JSON.parse(
+              typeof data === "string" ? data : new TextDecoder().decode(data),
+            ) as { type: string; message?: Record<string, unknown> };
+            if (envelope.type === "hello") {
+              reply({
+                type: "status",
+                payload: {
+                  status: "server_info",
+                  serverId: "srv_remote",
+                  hostname: null,
+                  version: null,
+                  features: { ownedSubscriptions: true, backgroundWorkspaces: true },
+                },
+              });
+              return;
+            }
+            const msg = envelope.message;
+            if (!msg) return;
+            if (msg.type === "agent.timeline.set_subscription.request") {
+              timelineRequested.resolve();
+              if (!holdTimelineSubscription) {
+                reply({
+                  type: "agent.timeline.set_subscription.response",
+                  payload: {
+                    requestId: msg.requestId,
+                    subscriptionId: "sub_timeline_1",
+                    agentIds: msg.agentIds,
+                  },
+                });
+              }
+            } else if (msg.type === "fetch_agents_request") {
+              reply({
+                type: "fetch_agents_response",
+                payload: {
+                  requestId: msg.requestId,
+                  subscriptionId: "sub_agents_1",
+                  entries: [],
+                  pageInfo: emptyPage,
+                },
+              });
+            } else if (msg.type === "fetch_agent_request") {
+              reply({
+                type: "fetch_agent_response",
+                payload: { requestId: msg.requestId, agent, project: null, error: null },
+              });
+            } else if (msg.type === "wait_for_finish_request") {
+              reply({
+                type: "wait_for_finish_response",
+                payload: {
+                  requestId: msg.requestId,
+                  status: "idle",
+                  final: agent,
+                  error: null,
+                  lastMessage: "Initial idle",
+                },
+              });
+            } else if (msg.type === "subscription.release.request") {
+              reply({
+                type: "subscription.release.response",
+                payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
+              });
+            }
+          },
+          close() {
+            closed = true;
+          },
+        };
+      },
+    } as never,
+    [],
+  );
+
+  return {
+    resolver: createHostObservationResolver({
+      serverId: "origin",
+      local: {} as HostObservation,
+      hosts: () => toolHosts,
+    }),
+    timelineRequested: timelineRequested.promise,
+    setHostStatus: (next: typeof hostStatus) => {
+      hostStatus = next;
+    },
+    dropRoute: () => dropRoute(),
+  };
+}
+
+test.each([
+  { status: "offline", reason: "unreachable" },
+  { status: "connecting", reason: "connecting" },
+  { status: "removed", reason: "removed" },
+] as const)(
+  "remote observation reports HostObservationError ($reason) when the routed connection drops after setup",
+  async ({ status, reason }) => {
+    const h = remoteObservationHarness();
+    const lifetime = new AbortController();
+    const errors: unknown[] = [];
+    const firstError = Promise.withResolvers<unknown>();
+
+    const error = await h.resolver.use(
+      "srv_remote",
+      async (host) => {
+        const release = await host.observe(
+          "ag_remote_1",
+          () => {},
+          lifetime.signal,
+          (observed) => {
+            errors.push(observed);
+            firstError.resolve(observed);
+          },
+        );
+        expect((await host.wait("ag_remote_1", lifetime.signal)).status).toBe("idle");
+        h.setHostStatus(status);
+        h.dropRoute();
+        const result = await Promise.race([
+          firstError.promise,
+          new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 1000)),
+        ]);
+        await release();
+        return result;
+      },
+      lifetime.signal,
+    );
+
+    expect(error).toBeInstanceOf(HostObservationError);
+    expect(error).toMatchObject({ reason });
+    expect(errors).toHaveLength(1);
+  },
+);
+
+test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
+  const h = remoteObservationHarness(true);
+  const lifetime = new AbortController();
+
+  const outcome = await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const observing = host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        () => {},
+      );
+      await h.timelineRequested;
+      h.setHostStatus("offline");
+      h.dropRoute();
+      return Promise.race([
+        observing.then(
+          () => "resolved",
+          (error: unknown) => error,
+        ),
+        new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 1000)),
+      ]);
+    },
+    lifetime.signal,
+  );
+
+  expect(outcome).toBeInstanceOf(HostObservationError);
+  expect(outcome).toMatchObject({ reason: "unreachable" });
+});
+
+test("remote observation does not report an error when aborted cleanly", async () => {
+  const h = remoteObservationHarness();
+  const lifetime = new AbortController();
+  const errors: unknown[] = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        (error) => errors.push(error),
+      );
+      lifetime.abort();
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(errors).toEqual([]);
+});

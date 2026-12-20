@@ -2645,6 +2645,129 @@ test.each(["removed", "disabled"] as const)(
 );
 
 test(
+  "durable remote subscription recovers after physical link drop once initial turn has settled",
+  { timeout: 30000 },
+  async () => {
+    const parentPrompts: string[] = [];
+    const a = await daemon({
+      mcpEnabled: true,
+      logger: completionLogger(),
+      agentClients: createTestAgentClients({
+        onStartTurn: (prompt) => {
+          if (String(prompt).includes('kind="agent-notification"'))
+            parentPrompts.push(String(prompt));
+        },
+      }),
+    });
+    const b = await daemon({ agentClients: createTestAgentClients() });
+    const wire = await hostWire(b);
+    const origin = await api(a);
+    const destination = await api(b);
+    const saved = await origin.paseo.hosts.add({ connection: wire.connection, label: "Remote B" });
+    const directory = await online(origin.paseo);
+    const serverId = directory.hosts[0]!.serverId!;
+    const workspace = await origin.paseo.workspaces.create({
+      source: { kind: "directory", path: a.workDir },
+    });
+    const remoteWorkspace = await destination.paseo.workspaces.create({
+      source: { kind: "directory", path: b.workDir },
+    });
+    const parent = await workspace.agents.create({
+      config: { provider: "claude/claude-test", modeId: "full-access" },
+      title: "Parent",
+    });
+    const mcp = new Client({ name: "reconnect-parent", version: "1" });
+    cleanup.push(() => mcp.close());
+    await mcp.connect(mcpTransport(a, parent.id));
+
+    const created = await mcp.callTool({
+      name: "create_agent",
+      arguments: {
+        serverId,
+        workspaceId: remoteWorkspace.id,
+        provider: "claude/claude-test",
+        title: "Remote Child",
+        initialPrompt: "Respond with exactly: TURN_ONE_MARKER",
+        settings: { modeId: "full-access" },
+      },
+    });
+    expect(created.isError).not.toBe(true);
+    const childId = (created.structuredContent as { agentId: string }).agentId;
+
+    // Wait for Turn 1 to settle so the initial wait_for_finish RPC has resolved.
+    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
+    expect(parentPrompts[0]).toContain('event="finished"');
+    expect(parentPrompts[0]).toContain("TURN_ONE_MARKER");
+    let turn1Token: string | null | undefined;
+    await expect
+      .poll(
+        async () => {
+          turn1Token = (await readSavedSubscriptions(a.paseoHome))[0]?.lastNotifiedTurnId;
+          return turn1Token;
+        },
+        { timeout: 10000 },
+      )
+      .toBeTruthy();
+
+    // 1. Drop the physical link while the durable subscription is idle, wait for reconnect,
+    // and run Turn 2 without re-subscribing.
+    const connectionsBeforeDrop = wire.connections();
+    wire.drop();
+    await expect
+      .poll(() => wire.connections(), { timeout: 15000 })
+      .toBeGreaterThan(connectionsBeforeDrop);
+    await online(origin.paseo);
+
+    const turn2 = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        serverId,
+        agentId: childId,
+        prompt: "Respond with exactly: TURN_TWO_AFTER_LINK_DROP",
+      },
+    });
+    expect(turn2.isError).not.toBe(true);
+    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(2);
+    expect(parentPrompts[1]).toContain('event="finished"');
+    expect(parentPrompts[1]).toContain("TURN_TWO_AFTER_LINK_DROP");
+    await expect
+      .poll(async () => (await readSavedSubscriptions(a.paseoHome))[0]?.lastNotifiedTurnId, {
+        timeout: 10000,
+      })
+      .not.toBe(turn1Token);
+
+    // 2. Disable the host while Turn 3 starts and finishes completely offline, then re-enable;
+    // the reconnected watch must catch up the missed Turn 3 completion via fromInitial.
+    await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
+    await destination.client.sendMessage(childId, "Respond with exactly: TURN_THREE_DURING_OUTAGE");
+    const completedOffline = await destination.client.waitForFinish(childId, 10000);
+    expect(completedOffline.final?.status).toBe("idle");
+    expect(parentPrompts).toHaveLength(2);
+
+    await origin.paseo.hosts.update(saved.registrationId, { enabled: true });
+    await online(origin.paseo);
+    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(3);
+    expect(parentPrompts[2]).toContain('event="finished"');
+    expect(parentPrompts[2]).toContain("TURN_THREE_DURING_OUTAGE");
+
+    // 3. Subsequent live turn on the recovered observation session delivers normally.
+    const turn4 = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        serverId,
+        agentId: childId,
+        prompt: "Respond with exactly: TURN_FOUR_LIVE_AFTER_RECONNECT",
+      },
+    });
+    expect(turn4.isError).not.toBe(true);
+    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(4);
+    expect(parentPrompts[3]).toContain('event="finished"');
+    expect(parentPrompts[3]).toContain("TURN_FOUR_LIVE_AFTER_RECONNECT");
+    expect(await readSavedSubscriptions(a.paseoHome)).toHaveLength(1);
+  },
+);
+
+test(
   "a 50 MiB timeline crosses a routed host without dropping content or the route",
   { timeout: 30000 },
   async () => {
