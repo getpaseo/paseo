@@ -15,7 +15,12 @@ import invariant from "tiny-invariant";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
-import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import {
+  usePaneContext,
+  usePaneFocus,
+  usePaneTarget,
+  usePanelRevision,
+} from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -165,7 +170,9 @@ function ValidatedPluginPanel({
 }
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
-  const { workspace, target, panelRevision } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
+  const panelRevision = usePanelRevision();
   const { serverId, workspaceId } = workspace;
   const { isInteractive } = usePaneFocus();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");

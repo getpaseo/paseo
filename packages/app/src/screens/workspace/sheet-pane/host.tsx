@@ -6,8 +6,6 @@ import { useForgeShorthandBridge } from "@/git/forge-shorthand";
 import { useComposerEditingEnvironmentBridge } from "@/composer/editing-session";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
-import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   useWorkspaceRef,
   useWorkspaceScreenModel,
@@ -18,11 +16,6 @@ import {
 /** What a sheet pane needs from the workspace it shows a tab of. */
 export interface SheetPaneHost {
   isWorkspaceFocused: boolean;
-  /** The pane content for a sheet's tab. Closing the tab from inside it runs `closeCurrentTab`. */
-  buildContent: (
-    tab: WorkspaceTabDescriptor,
-    closeCurrentTab: () => void,
-  ) => WorkspacePaneContentModel;
 }
 
 const SheetPaneHostContext = createContext<SheetPaneHost | null>(null);

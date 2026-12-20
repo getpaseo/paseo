@@ -13,7 +13,6 @@ import {
   createPaneFocusContextValue,
   PaneFocusProvider,
   PaneProvider,
-  type PaneContextValue,
 } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -29,6 +28,7 @@ import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layo
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
 import { pluginPanelRegistration } from "./panel";
+import { testPane } from "@/test/pane";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -183,22 +183,14 @@ function installPanelPlugin(context: "workspace" | "agent") {
   return plugin;
 }
 
-function buildPaneValue(tab: ReturnType<typeof collectAllTabs>[number]): PaneContextValue {
-  return {
+function buildPane(tab: ReturnType<typeof collectAllTabs>[number]) {
+  return testPane({
     workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
-    host: "main",
     tabId: tab.tabId,
     target: tab.target,
     state: tab.state,
     panelRevision: 1,
-    openTab: noop,
-    openPreferredTarget: noop,
-    closeCurrentTab: noop,
-    retargetCurrentTab: noop,
-    setCurrentTabState: noop,
-    openFileInWorkspace: noop,
-    openImportSheet: noop,
-  };
+  });
 }
 
 function mountPanel(tabId: string, insets: EdgeInsets, options?: { insideSheet?: boolean }) {
@@ -206,7 +198,7 @@ function mountPanel(tabId: string, insets: EdgeInsets, options?: { insideSheet?:
   const tab = layout ? collectAllTabs(layout.root).find((c) => c.tabId === tabId) : undefined;
   if (!tab) throw new Error(`Missing tab ${tabId}`);
   const PanelComponent = pluginPanelRegistration.component;
-  const paneValue = buildPaneValue(tab);
+  const pane = buildPane(tab);
 
   container = document.createElement("div");
   container.style.width = "390px";
@@ -218,7 +210,7 @@ function mountPanel(tabId: string, insets: EdgeInsets, options?: { insideSheet?:
 
   const panelNode = (
     <CoreRegistriesProvider>
-      <PaneProvider value={paneValue}>
+      <PaneProvider {...pane}>
         <PaneFocusProvider
           value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
         >

@@ -18,6 +18,7 @@ import {
   useSheetPaneHost,
   useSheetPaneHostIfAny,
 } from "@/screens/workspace/sheet-pane";
+import { useTabPanelRevision } from "@/screens/workspace/workspace-pane-content";
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 
@@ -91,6 +92,7 @@ function PresentedSheetTab({
   onClose,
 }: SheetTabSheetProps & { isOnScreen: boolean }) {
   const { tab } = sheet;
+  const panelRevision = useTabPanelRevision(useWorkspaceRef().key, tab.tabId);
   const sheetRef = useRef<IsolatedBottomSheetModalRef>(null);
   const contextBridge = useSheetPaneBridge();
 
@@ -163,7 +165,7 @@ function PresentedSheetTab({
       onClosed={requestClose}
       accessible={false}
     >
-      <SheetPane sheet={sheet} onClose={close} isTop={isTop} />
+      <SheetPane sheet={sheet} panelRevision={panelRevision} onClose={close} isTop={isTop} />
     </IsolatedBottomSheetModal>
   );
 }

@@ -7,8 +7,6 @@ import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface"
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { WorkspaceTabs } from "@/screens/workspace/tabs";
-import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { SplitPane } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { controlSizingForLayout, ICON_BUTTON_SIZES } from "@/components/ui/control-geometry";
@@ -24,10 +22,6 @@ interface ExplorerSidebarDockProps {
   workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   paneFocusSuspended: boolean;
-  buildPaneContentModel: (input: {
-    paneId: string;
-    tab: WorkspaceTabDescriptor;
-  }) => WorkspacePaneContentModel;
   headerAction?: ReactNode;
 }
 
@@ -38,7 +32,6 @@ export function ExplorerSidebarDock({
   workspace,
   isWorkspaceFocused,
   paneFocusSuspended,
-  buildPaneContentModel,
   headerAction,
 }: ExplorerSidebarDockProps) {
   const { activeDragTabId, tabDropPreview, externalDndContext } = useWorkspaceTabDrag();
@@ -86,7 +79,7 @@ export function ExplorerSidebarDock({
               workspace={workspace}
               isWorkspaceFocused={isWorkspaceFocused}
               isPaneFocused={!paneFocusSuspended}
-              buildPaneContentModel={buildPaneContentModel}
+              host="explorer"
             />
           </View>
         </View>

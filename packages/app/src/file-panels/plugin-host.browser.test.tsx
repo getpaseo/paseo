@@ -17,13 +17,13 @@ import {
   createPaneFocusContextValue,
   PaneFocusProvider,
   PaneProvider,
-  type PaneContextValue,
 } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { InstalledPlugin } from "@/plugins/types";
 import { workspaceRef } from "@/workspace/ref";
 import type { PluginFilePanel } from "./panels";
 import { PluginFilePanelHost } from "./plugin-host";
+import { testPane } from "@/test/pane";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -60,20 +60,12 @@ const fakeFile: PluginFilePanelProps["file"] = {
   subscribe: () => noop,
 } as unknown as PluginFilePanelProps["file"];
 
-const PANE_CONTEXT_VALUE: PaneContextValue = {
+const PANE = testPane({
   workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
-  host: "main",
   tabId: "file-tab-1",
   target: { kind: "file", path: "/repo/notes.md" },
   state: null,
-  openTab: noop,
-  openPreferredTarget: noop,
-  closeCurrentTab: noop,
-  retargetCurrentTab: noop,
-  setCurrentTabState: noop,
-  openFileInWorkspace: noop,
-  openImportSheet: noop,
-};
+});
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -167,7 +159,7 @@ function mountFilePanel(insets: EdgeInsets, options?: { insideSheet?: boolean })
 
   const hostNode = (
     <CoreRegistriesProvider>
-      <PaneProvider value={PANE_CONTEXT_VALUE}>
+      <PaneProvider {...PANE}>
         <PaneFocusProvider
           value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
         >
