@@ -2124,6 +2124,12 @@ export class HostRuntimeController {
 }
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+const DESKTOP_MANAGED_CONNECTION_STORAGE_KEY = "@paseo:desktop-managed-connection";
+
+function desktopManagedConnectionStorageKey(serverId: string): string {
+  return `${DESKTOP_MANAGED_CONNECTION_STORAGE_KEY}:${serverId}`;
+}
+
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
@@ -2861,6 +2867,26 @@ export class HostRuntimeStore {
     return { profile, serverId: offer.serverId, hostname };
   }
 
+  async getDesktopManagedConnectionId(serverId: string): Promise<string | null> {
+    const normalizedServerId = serverId.trim();
+    if (!normalizedServerId) return null;
+    const stored = await this.storage.getItem(
+      desktopManagedConnectionStorageKey(normalizedServerId),
+    );
+    const connectionId = stored?.trim() ?? "";
+    return connectionId.length > 0 ? connectionId : null;
+  }
+
+  async setDesktopManagedConnectionId(serverId: string, connectionId: string): Promise<void> {
+    const normalizedServerId = serverId.trim();
+    const normalizedConnectionId = connectionId.trim();
+    if (!normalizedServerId || !normalizedConnectionId) return;
+    await this.storage.setItem(
+      desktopManagedConnectionStorageKey(normalizedServerId),
+      normalizedConnectionId,
+    );
+  }
+
   async upsertConnectionFromListen(input: {
     listenAddress: string;
     serverId: string;
@@ -3011,6 +3037,7 @@ export class HostRuntimeStore {
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    await this.storage.removeItem(desktopManagedConnectionStorageKey(serverId));
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {

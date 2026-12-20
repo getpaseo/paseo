@@ -3,7 +3,7 @@ import { DaemonStartService, upsertDesktopDaemonConnection } from "./daemon-star
 import { HostRuntimeStore } from "./host-runtime";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
 import { defaultHostAppearance } from "@/hosts/appearance";
-import type { HostProfile } from "@/types/host-connection";
+import type { HostConnection, HostProfile } from "@/types/host-connection";
 
 interface RecordedUpsert {
   listenAddress: string;
@@ -14,12 +14,24 @@ interface RecordedUpsert {
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
-  store: Pick<HostRuntimeStore, "getHosts" | "upsertConnectionFromListen">;
+  store: Pick<
+    HostRuntimeStore,
+    | "getHosts"
+    | "upsertConnectionFromListen"
+    | "getDesktopManagedConnectionId"
+    | "setDesktopManagedConnectionId"
+  >;
   upserts: RecordedUpsert[];
 } {
   const upserts: RecordedUpsert[] = [];
+  const managedConnectionIds = new Map<string, string>();
   const store = {
     getHosts: () => hosts,
+    getDesktopManagedConnectionId: async (serverId: string) =>
+      managedConnectionIds.get(serverId) ?? null,
+    setDesktopManagedConnectionId: async (serverId: string, connectionId: string) => {
+      managedConnectionIds.set(serverId, connectionId);
+    },
     upsertConnectionFromListen: async (input: RecordedUpsert) => {
       upserts.push(input);
       return {} as Awaited<ReturnType<HostRuntimeStore["upsertConnectionFromListen"]>>;
@@ -71,6 +83,25 @@ function makeDesktopDirectHost(): HostProfile {
     connections: [{ id: "direct:localhost:6767", type: "directTcp", endpoint: "localhost:6767" }],
     preferredConnectionId: "direct:localhost:6767",
   };
+}
+
+function createTestHostStore(values: Map<string, string>): HostRuntimeStore {
+  return new HostRuntimeStore({
+    storage: {
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => void values.set(key, value),
+      removeItem: async (key) => void values.delete(key),
+    },
+    deps: {
+      createClient: () => {
+        throw new Error("unused");
+      },
+      connectToDaemon: async () => {
+        throw new Error("unused");
+      },
+      getClientId: async () => "cid_test",
+    },
+  });
 }
 describe("DaemonStartService", () => {
   it("reports a daemon that stops during startup without registering an incomplete host", async () => {
@@ -423,24 +454,108 @@ describe("upsertDesktopDaemonConnection", () => {
       ["@paseo:daemon-registry", JSON.stringify([makeDesktopDirectHost()])],
       ["@paseo:e2e", "1"],
     ]);
-    const store = new HostRuntimeStore({
-      storage: {
-        getItem: async (key) => values.get(key) ?? null,
-        setItem: async (key, value) => void values.set(key, value),
-        removeItem: async (key) => void values.delete(key),
-      },
-      deps: {
-        createClient: () => {
-          throw new Error("unused");
-        },
-        connectToDaemon: async () => {
-          throw new Error("unused");
-        },
-        getClientId: async () => "cid_test",
-      },
-    });
+    const store = createTestHostStore(values);
     await store.boot();
     await upsertDesktopDaemonConnection(store, makeStatus({ listen: "192.168.1.20:6767" }));
+    const host = store.getHosts().find((candidate) => candidate.serverId === "srv_desktop");
+    expect(host?.connections.map((c) => c.id)).toEqual(["direct:192.168.1.20:6767"]);
+    expect(host?.preferredConnectionId).toBe("direct:192.168.1.20:6767");
+  });
+
+  it("keeps a user-managed LAN connection when the desktop refreshes the same listen address", async () => {
+    const localhostConnection: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const lanConnection: HostConnection = {
+      id: "direct:192.168.1.20:6767",
+      type: "directTcp",
+      endpoint: "192.168.1.20:6767",
+    };
+    const initialHost: HostProfile = {
+      ...makeDesktopDirectHost(),
+      connections: [localhostConnection, lanConnection],
+      preferredConnectionId: localhostConnection.id,
+    };
+    const values = new Map([
+      ["@paseo:daemon-registry", JSON.stringify([initialHost])],
+      ["@paseo:e2e", "1"],
+    ]);
+    const store = createTestHostStore(values);
+    await store.boot();
+    await store.removeConnection("srv_desktop", localhostConnection.id);
+    await upsertDesktopDaemonConnection(store, makeStatus({ listen: "localhost:6767" }));
+    const host = store.getHosts().find((candidate) => candidate.serverId === "srv_desktop");
+    expect(host?.connections.map((c) => c.id)).toEqual(["direct:192.168.1.20:6767"]);
+    expect(host?.preferredConnectionId).toBe("direct:192.168.1.20:6767");
+  });
+
+  it("keeps following listen changes for the recorded desktop-managed connection", async () => {
+    const values = new Map([
+      ["@paseo:daemon-registry", JSON.stringify([makeDesktopDirectHost()])],
+      ["@paseo:e2e", "1"],
+    ]);
+    const store = createTestHostStore(values);
+    await store.boot();
+    await upsertDesktopDaemonConnection(store, makeStatus({ listen: "192.168.1.20:6767" }));
+    await upsertDesktopDaemonConnection(store, makeStatus({ listen: "192.168.1.30:6767" }));
+    const host = store.getHosts().find((candidate) => candidate.serverId === "srv_desktop");
+    expect(host?.connections.map((c) => c.id)).toEqual(["direct:192.168.1.30:6767"]);
+    expect(host?.preferredConnectionId).toBe("direct:192.168.1.30:6767");
+  });
+
+  it("replaces only the recorded desktop-managed connection while a user LAN route stays preferred", async () => {
+    const managedConnection: HostConnection = {
+      id: "direct:192.168.1.20:6767",
+      type: "directTcp",
+      endpoint: "192.168.1.20:6767",
+    };
+    const lanConnection: HostConnection = {
+      id: "direct:10.0.0.5:6767",
+      type: "directTcp",
+      endpoint: "10.0.0.5:6767",
+    };
+    const initialHost: HostProfile = {
+      ...makeDesktopDirectHost(),
+      connections: [managedConnection, lanConnection],
+      preferredConnectionId: lanConnection.id,
+    };
+    const values = new Map([
+      ["@paseo:daemon-registry", JSON.stringify([initialHost])],
+      ["@paseo:e2e", "1"],
+    ]);
+    const store = createTestHostStore(values);
+    await store.boot();
+    await store.setDesktopManagedConnectionId("srv_desktop", managedConnection.id);
+    await upsertDesktopDaemonConnection(store, makeStatus({ listen: "192.168.1.30:6767" }));
+    const host = store.getHosts().find((candidate) => candidate.serverId === "srv_desktop");
+    expect(host?.connections.map((c) => c.id)).toEqual([
+      "direct:10.0.0.5:6767",
+      "direct:192.168.1.30:6767",
+    ]);
+    expect(host?.preferredConnectionId).toBe("direct:10.0.0.5:6767");
+  });
+
+  it("keeps user connections when the recorded desktop-managed connection was removed", async () => {
+    const lanConnection: HostConnection = {
+      id: "direct:192.168.1.20:6767",
+      type: "directTcp",
+      endpoint: "192.168.1.20:6767",
+    };
+    const initialHost: HostProfile = {
+      ...makeDesktopDirectHost(),
+      connections: [lanConnection],
+      preferredConnectionId: lanConnection.id,
+    };
+    const values = new Map([
+      ["@paseo:daemon-registry", JSON.stringify([initialHost])],
+      ["@paseo:e2e", "1"],
+    ]);
+    const store = createTestHostStore(values);
+    await store.boot();
+    await store.setDesktopManagedConnectionId("srv_desktop", "direct:localhost:6767");
+    await upsertDesktopDaemonConnection(store, makeStatus({ listen: "localhost:6767" }));
     const host = store.getHosts().find((candidate) => candidate.serverId === "srv_desktop");
     expect(host?.connections.map((c) => c.id)).toEqual(["direct:192.168.1.20:6767"]);
     expect(host?.preferredConnectionId).toBe("direct:192.168.1.20:6767");
