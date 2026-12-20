@@ -903,14 +903,19 @@ function resolveAgentSubscriptionSnapshotIds(
 interface WorkspaceSyncPageCursor {
   mode: "workspace_sync_page";
   afterSeq: number;
+  // Sync head the first page reported, pinned for the whole page walk.
+  highWaterSeq: number;
 }
 
-function encodeWorkspaceSyncPageCursor(afterSeq: number): string {
-  const payload: WorkspaceSyncPageCursor = { mode: "workspace_sync_page", afterSeq };
+function encodeWorkspaceSyncPageCursor(afterSeq: number, highWaterSeq: number): string {
+  const payload: WorkspaceSyncPageCursor = { mode: "workspace_sync_page", afterSeq, highWaterSeq };
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
-function decodeWorkspaceSyncPageCursor(token: string): number {
+function decodeWorkspaceSyncPageCursor(token: string): {
+  afterSeq: number;
+  highWaterSeq: number;
+} {
   const invalid = new CursorError("Invalid fetch_workspaces cursor");
   let parsed: unknown;
   try {
@@ -926,11 +931,51 @@ function decodeWorkspaceSyncPageCursor(token: string): number {
     candidate.mode !== "workspace_sync_page" ||
     typeof candidate.afterSeq !== "number" ||
     !Number.isInteger(candidate.afterSeq) ||
-    candidate.afterSeq < 0
+    candidate.afterSeq < 0 ||
+    typeof candidate.highWaterSeq !== "number" ||
+    !Number.isInteger(candidate.highWaterSeq) ||
+    candidate.highWaterSeq < candidate.afterSeq
   ) {
     throw invalid;
   }
-  return candidate.afterSeq;
+  return { afterSeq: candidate.afterSeq, highWaterSeq: candidate.highWaterSeq };
+}
+
+interface WorkspaceSyncPageSelection {
+  entries: WorkspaceDescriptorPayload[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  headSeq: number;
+}
+
+// Continuation pages stay under the head the first page reported. Workspaces that change
+// mid-walk get a larger `syncSeq` and leave the remaining set instead of re-entering it,
+// and the reported head does not advance past entries or removals this walk has not
+// delivered yet.
+function selectWorkspaceSyncPage(
+  visibleEntries: WorkspaceDescriptorPayload[],
+  limit: number,
+  pageCursor: { afterSeq: number; highWaterSeq: number } | null,
+  liveHeadSeq: number | undefined,
+): WorkspaceSyncPageSelection {
+  const headSeq = pageCursor?.highWaterSeq ?? liveHeadSeq ?? Number.MAX_SAFE_INTEGER;
+  const walkEntries = visibleEntries.filter(
+    (entry) => entry.syncSeq === undefined || entry.syncSeq <= headSeq,
+  );
+  const remaining =
+    pageCursor === null
+      ? walkEntries
+      : walkEntries.filter(
+          (entry) => entry.syncSeq !== undefined && entry.syncSeq > pageCursor.afterSeq,
+        );
+  const entries = remaining.slice(0, limit);
+  const hasMore = remaining.length > entries.length;
+  const lastEntry = entries.at(-1);
+  const nextCursor =
+    hasMore && lastEntry?.syncSeq !== undefined
+      ? encodeWorkspaceSyncPageCursor(lastEntry.syncSeq, headSeq)
+      : null;
+  return { entries, hasMore, nextCursor, headSeq };
 }
 
 // Connections on one daemon share refreshes; independent managers own independent agents.
@@ -9084,10 +9129,10 @@ export class Session {
         "invalid_request",
         "Sequenced workspace directory reads do not support filters.",
       );
-    let pageAfterSeq: number | null = null;
+    let pageCursor: { afterSeq: number; highWaterSeq: number } | null = null;
     if (request.page?.cursor) {
       try {
-        pageAfterSeq = decodeWorkspaceSyncPageCursor(request.page.cursor);
+        pageCursor = decodeWorkspaceSyncPageCursor(request.page.cursor);
       } catch (error) {
         if (error instanceof CursorError) {
           throw new SessionRequestError("invalid_cursor", error.message);
@@ -9104,35 +9149,29 @@ export class Session {
     const matchesVisibility = (workspace: WorkspaceDescriptorPayload) =>
       request.includeBackground || !workspace.background;
     const visibleEntries = result.entries.filter(matchesVisibility);
-    const limit = request.page?.limit ?? 200;
-    const remaining =
-      pageAfterSeq === null
-        ? visibleEntries
-        : visibleEntries.filter(
-            (entry) => entry.syncSeq !== undefined && entry.syncSeq > pageAfterSeq,
-          );
-    const entries = remaining.slice(0, limit);
-    const hasMore = remaining.length > entries.length;
-    const lastEntry = entries.at(-1);
-    const nextCursor =
-      hasMore && lastEntry?.syncSeq !== undefined
-        ? encodeWorkspaceSyncPageCursor(lastEntry.syncSeq)
-        : null;
+    const page = selectWorkspaceSyncPage(
+      visibleEntries,
+      request.page?.limit ?? 200,
+      pageCursor,
+      result.sync?.headSeq,
+    );
     return {
       payload: {
         ...result,
-        entries,
+        entries: page.entries,
         pageInfo: {
-          nextCursor,
+          nextCursor: page.nextCursor,
           prevCursor: request.page?.cursor ?? null,
-          hasMore,
+          hasMore: page.hasMore,
           totalCount: visibleEntries.length,
         },
         ...(result.sync
           ? {
               sync: {
                 ...result.sync,
-                removals: request.page?.cursor ? [] : result.sync.removals,
+                headSeq: page.headSeq,
+                // Removals up to the pinned head were already delivered with the first page.
+                removals: pageCursor ? [] : result.sync.removals,
               },
             }
           : {}),

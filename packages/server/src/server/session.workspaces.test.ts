@@ -12270,6 +12270,192 @@ test("sequenced workspace sync honors page limits and cursors", async () => {
   }
 });
 
+test("sequenced workspace page cursors stay on one fixed sync head", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const root = path.join(tmpdir(), "paseo-sequenced-workspace-anchor");
+  const nowIso = new Date().toISOString();
+  const anchorA = createPersistedWorkspaceRecord({
+    workspaceId: "ws-anchor-a",
+    projectId: "proj-anchor",
+    cwd: path.join(root, "a"),
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const anchorB = createPersistedWorkspaceRecord({
+    workspaceId: "ws-anchor-b",
+    projectId: "proj-anchor",
+    cwd: path.join(root, "b"),
+    kind: "local_checkout",
+    displayName: "feature",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const records = [anchorA, anchorB];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records.filter((record) => !record.archivedAt),
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "anchor-page-1",
+      page: { limit: 1 },
+      sync: {},
+    });
+    const page1 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(page1.entries.map((entry) => entry.id)).toEqual(["ws-anchor-a"]);
+    expect(page1.pageInfo).toMatchObject({ hasMore: true });
+    expect(page1.sync).toMatchObject({ mode: "snapshot", headSeq: 2 });
+
+    records[0] = {
+      ...anchorA,
+      displayName: "main renamed",
+      updatedAt: new Date().toISOString(),
+    };
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "anchor-page-2",
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+      sync: {},
+    });
+    const page2 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(page2.entries.map((entry) => entry.id)).toEqual(["ws-anchor-b"]);
+    expect(page2.pageInfo).toMatchObject({ hasMore: false, nextCursor: null });
+    expect(page2.sync).toMatchObject({ mode: "snapshot", headSeq: 2 });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "anchor-changes",
+      page: { limit: 10 },
+      sync: { generation: page1.sync!.generation, afterSeq: page2.sync!.headSeq },
+    });
+    const changes = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(changes.sync).toMatchObject({ mode: "changes", headSeq: 3 });
+    expect(changes.entries.map((entry) => entry.id)).toEqual(["ws-anchor-a"]);
+    expect(changes.entries[0]?.name).toBe("main renamed");
+    expect(changes.pageInfo).toMatchObject({ hasMore: false, totalCount: 1 });
+  } finally {
+    await session.cleanup();
+  }
+});
+
+test("sequenced workspace changes pages keep tombstones created after the first page", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const root = path.join(tmpdir(), "paseo-sequenced-workspace-tombstone");
+  const nowIso = new Date().toISOString();
+  const tombA = createPersistedWorkspaceRecord({
+    workspaceId: "ws-tomb-a",
+    projectId: "proj-tomb",
+    cwd: path.join(root, "a"),
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const tombB = createPersistedWorkspaceRecord({
+    workspaceId: "ws-tomb-b",
+    projectId: "proj-tomb",
+    cwd: path.join(root, "b"),
+    kind: "local_checkout",
+    displayName: "feature",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const tombC = createPersistedWorkspaceRecord({
+    workspaceId: "ws-tomb-c",
+    projectId: "proj-tomb",
+    cwd: path.join(root, "c"),
+    kind: "local_checkout",
+    displayName: "scratch",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+  const records = [tombA, tombB, tombC];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records.filter((record) => !record.archivedAt),
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "tomb-base",
+      page: { limit: 200 },
+      sync: {},
+    });
+    const base = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(base.entries.map((entry) => entry.id)).toEqual(["ws-tomb-a", "ws-tomb-b", "ws-tomb-c"]);
+    expect(base.sync).toMatchObject({ mode: "snapshot", headSeq: 3 });
+    const syncCursor = { generation: base.sync!.generation, afterSeq: base.sync!.headSeq };
+
+    records[0] = { ...tombA, displayName: "renamed a", updatedAt: new Date().toISOString() };
+    records[1] = { ...tombB, displayName: "renamed b", updatedAt: new Date().toISOString() };
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "tomb-page-1",
+      page: { limit: 1 },
+      sync: syncCursor,
+    });
+    const page1 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(page1.entries.map((entry) => entry.id)).toEqual(["ws-tomb-a"]);
+    expect(page1.pageInfo).toMatchObject({ hasMore: true });
+    expect(page1.sync).toMatchObject({ mode: "changes", headSeq: 5, removals: [] });
+
+    records.splice(2, 1);
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "tomb-page-2",
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+      sync: syncCursor,
+    });
+    const page2 = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(page2.entries.map((entry) => entry.id)).toEqual(["ws-tomb-b"]);
+    expect(page2.pageInfo).toMatchObject({ hasMore: false, nextCursor: null });
+    expect(page2.sync).toMatchObject({ mode: "changes", headSeq: 5, removals: [] });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "tomb-after",
+      page: { limit: 200 },
+      sync: { generation: base.sync!.generation, afterSeq: page2.sync!.headSeq },
+    });
+    const after = findByType(emitted, "fetch_workspaces_response").payload!;
+    expect(after.sync).toMatchObject({ mode: "changes", headSeq: 6 });
+    expect(after.sync!.removals).toEqual([{ id: "ws-tomb-c", seq: 6 }]);
+    expect(after.entries).toEqual([]);
+  } finally {
+    await session.cleanup();
+  }
+});
+
 test("interactive RPC reply is not head-of-line blocked by a 200-workspace update burst", async () => {
   const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
   const cwd = path.join(tmpdir(), "paseo-200-ws-burst");
