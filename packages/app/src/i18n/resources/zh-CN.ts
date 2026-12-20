@@ -2595,6 +2595,10 @@ export const zhCN: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "直接呼叫智能体",
+    connecting: "正在连接…",
+    live: "实时语音",
+    hangUp: "结束通话",
     actions: {
       mute: "静音实时语音",
       unmute: "取消静音实时语音",

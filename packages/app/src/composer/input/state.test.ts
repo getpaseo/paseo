@@ -584,6 +584,20 @@ describe("resolveMessageInputEnterAction", () => {
 });
 
 describe("stopRealtimeVoice", () => {
+  it("hangs up a harness call without interrupting delegated work", async () => {
+    const stopVoice = vi.fn().mockResolvedValue(undefined);
+    const cancelAgent = vi.fn();
+    await stopRealtimeVoice({
+      voice: { isHarnessVoice: true, stopVoice },
+      isRealtimeVoiceForCurrentAgent: true,
+      isAgentRunning: true,
+      client: { cancelAgent },
+      voiceAgentId: "agent",
+    });
+    expect(stopVoice).toHaveBeenCalledOnce();
+    expect(cancelAgent).not.toHaveBeenCalled();
+  });
+
   it("keeps voice mode active when the running agent refuses cancellation", async () => {
     const cancellationError = new Error("active run cancellation was not acknowledged");
     const cancelAgent = vi.fn().mockRejectedValue(cancellationError);

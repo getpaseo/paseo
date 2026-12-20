@@ -88,6 +88,119 @@ function createRuntime(options?: {
   return { runtime, engine, deactivateKeepAwake };
 }
 
+describe("harness-managed calls", () => {
+  function fixture() {
+    const engine = createAudioEngineMock();
+    const peer = {
+      offer: vi.fn().mockResolvedValue({ type: "webrtc", sdp: "offer" }),
+      accept: vi.fn().mockResolvedValue(undefined),
+      setMuted: vi.fn(),
+      close: vi.fn(),
+    };
+    const unsubscribe = vi.fn();
+    const client = {
+      on: vi.fn().mockReturnValue(unsubscribe),
+      startHarnessVoice: vi.fn().mockResolvedValue({ type: "webrtc", sdp: "answer" }),
+      stopHarnessVoice: vi.fn().mockResolvedValue(undefined),
+    };
+    const reportVoiceError = vi.fn();
+    const session = { ...createSessionAdapter(), harnessClient: client, reportVoiceError };
+    const runtime = createVoiceRuntime({
+      engine,
+      createVoicePeer: () => peer,
+      getServerInfo: () => null,
+      activateKeepAwake: vi.fn().mockResolvedValue(undefined),
+      deactivateKeepAwake: vi.fn().mockResolvedValue(undefined),
+      loadThinkingCue: loadPreloadedCue,
+    });
+    runtime.registerSession(session);
+    function start() {
+      return runtime.startVoice(session.serverId, "agent", "harness");
+    }
+    return { engine, peer, client, session, runtime, start, unsubscribe };
+  }
+
+  it("uses SDP only, mutes the sender locally, and discards unrelated captions", async () => {
+    const { engine, peer, client, session, runtime, start, unsubscribe } = fixture();
+    await start();
+    expect(runtime.getSnapshot()).toMatchObject({ isHarnessVoice: true, isVoiceMode: true });
+    const { callId } = client.startHarnessVoice.mock.calls[0]![0];
+    expect(client.startHarnessVoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "agent",
+        transport: { type: "webrtc", sdp: "offer" },
+      }),
+    );
+    expect(peer.accept).toHaveBeenCalledWith({ type: "webrtc", sdp: "answer" });
+    const [type, handler] = client.on.mock.calls[0]!;
+    expect(type).toBe("voice.harness.event");
+    const event = {
+      type: "transcript",
+      role: "assistant",
+      text: "Hi",
+      messageId: "1",
+      status: "interim",
+    };
+    handler({ type, payload: { agentId: "agent", callId: "old", event } });
+    expect(runtime.getTelemetrySnapshot().caption).toBe("");
+    handler({ type, payload: { agentId: "agent", callId, event } });
+    expect(runtime.getTelemetrySnapshot().caption).toBe("Hi");
+    runtime.handleCapturePcm(new Uint8Array([1, 2]));
+    runtime.toggleMute();
+    expect(peer.setMuted).toHaveBeenCalledWith(true);
+    expect(runtime.getSnapshot().isMuted).toBe(true);
+    expect(engine.startCapture).not.toHaveBeenCalled();
+    expect(session.sendVoiceAudioChunk).not.toHaveBeenCalled();
+    await runtime.stopVoice();
+    expect(session.setVoiceMode).not.toHaveBeenCalled();
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(client.stopHarnessVoice).toHaveBeenCalledWith({ agentId: "agent", callId });
+    expect(runtime.getTelemetrySnapshot().caption).toBe("");
+  });
+
+  it("cancels a pending answer immediately on disconnect without reconnecting the mic", async () => {
+    const { runtime, session, peer, client, start } = fixture();
+    const { resolve, promise } = Promise.withResolvers<unknown>();
+    client.startHarnessVoice.mockReturnValue(promise);
+    const pending = start();
+    await Promise.resolve();
+    const { signal } = client.startHarnessVoice.mock.calls[0]![0];
+    runtime.updateSessionConnection(session.serverId, false);
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(true);
+    expect(runtime.getSnapshot().isVoiceMode).toBe(false);
+    runtime.updateSessionConnection(session.serverId, true);
+    resolve({ type: "webrtc", sdp: "late" });
+    await pending;
+    expect(peer.accept).not.toHaveBeenCalled();
+    expect(session.setVoiceMode).not.toHaveBeenCalled();
+  });
+
+  it("ends locally on provider failure without issuing a redundant stop", async () => {
+    const { runtime, session, peer, client, start } = fixture();
+    await start();
+    const { callId } = client.startHarnessVoice.mock.calls[0]![0];
+    const [type, handler] = client.on.mock.calls[0]!;
+    handler({
+      type,
+      payload: { agentId: "agent", callId, event: { type: "closed", error: "failed" } },
+    });
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(runtime.getSnapshot().isVoiceMode).toBe(false);
+    expect(session.reportVoiceError).toHaveBeenCalledWith("failed");
+    expect(client.stopHarnessVoice).not.toHaveBeenCalled();
+  });
+
+  it("releases the microphone if the offer is rejected", async () => {
+    const { runtime, peer, client, start } = fixture();
+    client.startHarnessVoice.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(start()).rejects.toThrow("unavailable");
+    expect(runtime.getSnapshot().isVoiceMode).toBe(false);
+    expect(peer.close).toHaveBeenCalledOnce();
+  });
+});
+
 describe("voice runtime", () => {
   beforeEach(() => {
     vi.useFakeTimers();

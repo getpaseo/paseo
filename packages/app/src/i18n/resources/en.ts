@@ -2643,6 +2643,10 @@ export const en = {
     },
   },
   realtimeVoice: {
+    call: "Call agent directly",
+    connecting: "Connecting…",
+    live: "Live voice",
+    hangUp: "End call",
     actions: {
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",

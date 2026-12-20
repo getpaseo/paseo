@@ -537,6 +537,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     forceInterrupt: inner.forceInterrupt?.bind(inner),
     stopBackgroundWork: inner.stopBackgroundWork?.bind(inner),
     close: () => inner.close(),
+    startHarnessVoice: inner.startHarnessVoice?.bind(inner),
     canStopRuntime: inner.canStopRuntime?.bind(inner),
     hasPendingWakeup: inner.hasPendingWakeup?.bind(inner),
     listCommands: inner.listCommands?.bind(inner),

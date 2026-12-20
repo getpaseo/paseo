@@ -2660,6 +2660,10 @@ export const ptBR: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "Ligar diretamente para o agente",
+    connecting: "Conectando…",
+    live: "Voz ao vivo",
+    hangUp: "Encerrar chamada",
     actions: {
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",

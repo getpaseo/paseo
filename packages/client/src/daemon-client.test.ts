@@ -1710,6 +1710,27 @@ test("keeps the transport connected when a session RPC ping times out", async ()
   expect(client.getConnectionState().status).toBe("connected");
 });
 
+test("harness voice never sends signaling to hosts without the capability", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_voice_legacy",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connected;
+  const sent = mock.sent.length;
+  const call = { agentId: "00000000-0000-4000-8000-000000000123", callId: "test" };
+  await expect(
+    client.startHarnessVoice({ ...call, transport: { type: "webrtc", sdp: "offer" } }),
+  ).rejects.toThrow(/update the paseo host/i);
+  await expect(client.stopHarnessVoice(call)).rejects.toThrow(/update the paseo host/i);
+  expect(mock.sent).toHaveLength(sent);
+});
+
 test("waits for the daemon to acknowledge push token revocation", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

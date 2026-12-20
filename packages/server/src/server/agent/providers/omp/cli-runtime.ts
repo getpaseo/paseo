@@ -190,6 +190,22 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     };
   }
 
+  async liveConnect(sdpOffer: string): Promise<string> {
+    const response = await this.request({ type: "live_connect", sdpOffer }, 30_000);
+    return z
+      .object({
+        sdpAnswer: z
+          .string()
+          .min(1)
+          .max(128 * 1024),
+      })
+      .parse(response).sdpAnswer;
+  }
+
+  async liveStop(): Promise<void> {
+    await this.request({ type: "live_stop" }, 5_000);
+  }
+
   async prompt({ message, images, streamingBehavior }: OmpPromptInput): Promise<OmpPromptAck> {
     const { id: requestId, promise } = this.process.startRequest({
       type: "prompt",

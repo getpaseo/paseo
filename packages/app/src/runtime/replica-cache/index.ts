@@ -217,6 +217,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsMcpServers: z.boolean(),
   supportsReasoningStream: z.boolean(),
   supportsToolInvocations: z.boolean(),
+  supportsHarnessVoiceWebRTC: z.boolean().optional(),
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
@@ -775,6 +776,9 @@ function serializeAgentCapabilities(
     supportsMcpServers: capabilities.supportsMcpServers,
     supportsReasoningStream: capabilities.supportsReasoningStream,
     supportsToolInvocations: capabilities.supportsToolInvocations,
+    ...(capabilities.supportsHarnessVoiceWebRTC !== undefined
+      ? { supportsHarnessVoiceWebRTC: capabilities.supportsHarnessVoiceWebRTC }
+      : {}),
     ...(capabilities.supportsRewindConversation !== undefined
       ? { supportsRewindConversation: capabilities.supportsRewindConversation }
       : {}),

@@ -74,6 +74,7 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
 import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
 import Square from "lucide-react-native/icons/square";
+import Phone from "lucide-react-native/icons/phone";
 import AudioLines from "lucide-react-native/icons/audio-lines";
 import ImageIcon from "lucide-react-native/icons/image";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
@@ -117,7 +118,8 @@ import {
   uploadFileAttachments,
   type AttachmentPersister,
 } from "@/composer/actions";
-import { useVoiceOptional } from "@/contexts/voice-context";
+import { supportsVoicePeer } from "@/voice/voice-peer";
+import { useVoiceOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -438,6 +440,7 @@ function resolveErrorMessage(error: unknown): string | null {
 }
 
 interface AttemptStartRealtimeVoiceArgs {
+  source?: "harness";
   voice: ReturnType<typeof useVoiceOptional>;
   isConnected: boolean;
   hasAgent: boolean;
@@ -451,7 +454,7 @@ function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
   if (!voice || !isConnected || !hasAgent) return;
   if (voice.isVoiceSwitching) return;
   if (voice.isVoiceModeForAgent(serverId, agentId)) return;
-  void voice.startVoice(serverId, agentId).catch((error) => {
+  void voice.startVoice(serverId, agentId, args.source).catch((error) => {
     console.error("[Composer] Failed to start voice mode", error);
     const message = resolveErrorMessage(error);
     if (message && message.trim().length > 0) {
@@ -771,6 +774,7 @@ function ComposerCancelButton({
 }
 
 interface ComposerVoiceModeButtonProps {
+  harness?: boolean;
   glyph: ToolbarGlyph;
   handleToggleRealtimeVoice: () => void;
   isConnected: boolean;
@@ -778,7 +782,7 @@ interface ComposerVoiceModeButtonProps {
   realtimeVoiceButtonStyle: (
     state: PressableStateCallbackType & { hovered?: boolean },
   ) => (object | undefined)[];
-  voiceToggleKeys: ReturnType<typeof useShortcutKeys>;
+  voiceToggleKeys?: ReturnType<typeof useShortcutKeys>;
   t: TFunction;
 }
 
@@ -793,6 +797,7 @@ function offersVoiceMode(input: {
 }
 
 function ComposerVoiceModeButton({
+  harness,
   glyph,
   handleToggleRealtimeVoice,
   isConnected,
@@ -801,6 +806,7 @@ function ComposerVoiceModeButton({
   voiceToggleKeys,
   t,
 }: ComposerVoiceModeButtonProps) {
+  const Icon = harness ? ThemedPhone : ThemedAudioLines;
   const shortcutNode = voiceToggleKeys ? <Shortcut chord={voiceToggleKeys} /> : null;
   const renderTriggerContent = useCallback(
     ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => {
@@ -809,27 +815,23 @@ function ComposerVoiceModeButton({
           ? iconForegroundMapping
           : iconForegroundMutedMapping;
       return (
-        <View style={styles.voiceModeDisc}>
+        <View style={harness ? undefined : styles.voiceModeDisc}>
           {isVoiceSwitching ? (
             <LoadingSpinner size="small" color="white" />
           ) : (
-            <ThemedAudioLines
-              size={glyph.size}
-              strokeWidth={glyph.strokeWidth}
-              uniProps={colorMapping}
-            />
+            <Icon size={glyph.size} strokeWidth={glyph.strokeWidth} uniProps={colorMapping} />
           )}
         </View>
       );
     },
-    [glyph, isVoiceSwitching],
+    [Icon, glyph, harness, isVoiceSwitching],
   );
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
         onPress={handleToggleRealtimeVoice}
         disabled={!isConnected || isVoiceSwitching}
-        accessibilityLabel={t("composer.voice.enableVoiceMode")}
+        accessibilityLabel={harness ? t("realtimeVoice.call") : t("composer.voice.enableVoiceMode")}
         accessibilityRole="button"
         style={realtimeVoiceButtonStyle}
       >
@@ -837,7 +839,9 @@ function ComposerVoiceModeButton({
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
         <View style={styles.tooltipRow}>
-          <Text style={styles.tooltipText}>{t("composer.voice.voiceMode")}</Text>
+          <Text style={styles.tooltipText}>
+            {harness ? t("realtimeVoice.call") : t("composer.voice.voiceMode")}
+          </Text>
           {shortcutNode}
         </View>
       </TooltipContent>
@@ -956,6 +960,27 @@ function ComposerContentImpl({
   toastErrorRef.current = toast.error;
   const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
+  const voiceRuntime = useVoiceRuntimeOptional();
+  const supportsHarnessVoice = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    return (
+      supportsVoicePeer &&
+      session?.serverInfo?.features?.harnessVoice === true &&
+      session.agents.get(agentId)?.capabilities?.supportsHarnessVoiceWebRTC === true
+    );
+  });
+  useEffect(
+    () => () => {
+      // Never leave a direct microphone running after its controls disappear.
+      if (
+        voiceRuntime?.getSnapshot().isHarnessVoice &&
+        voiceRuntime.isVoiceModeForAgent(serverId, agentId)
+      ) {
+        void voiceRuntime.stopVoice();
+      }
+    },
+    [voiceRuntime, serverId, agentId],
+  );
   const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
   const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
   const isDictationReady = useIsDictationReady({
@@ -1825,16 +1850,23 @@ function ComposerContentImpl({
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
 
-  const handleToggleRealtimeVoice = useCallback(() => {
-    attemptStartRealtimeVoice({
-      voice,
-      isConnected,
-      hasAgent,
-      serverId,
-      agentId,
-      toastErrorRef,
-    });
-  }, [agentId, hasAgent, isConnected, serverId, voice]);
+  const startRealtimeVoice = useCallback(
+    (source?: "harness") => {
+      attemptStartRealtimeVoice({
+        source,
+        voice,
+        isConnected,
+        hasAgent,
+        serverId,
+        agentId,
+        toastErrorRef,
+      });
+    },
+    [agentId, hasAgent, isConnected, serverId, voice],
+  );
+
+  const startDirectCall = useCallback(() => startRealtimeVoice("harness"), [startRealtimeVoice]);
+  const startPaseoVoice = useCallback(() => startRealtimeVoice(), [startRealtimeVoice]);
 
   const handleRestoreQueuedMessage = useCallback(
     (message: RestoredQueuedMessage) => {
@@ -1929,7 +1961,7 @@ function ComposerContentImpl({
         <View style={styles.rightControls}>
           <ComposerVoiceModeButton
             glyph={toolbarGlyph}
-            handleToggleRealtimeVoice={handleToggleRealtimeVoice}
+            handleToggleRealtimeVoice={startPaseoVoice}
             isConnected={isConnected}
             isVoiceSwitching={isVoiceSwitching}
             realtimeVoiceButtonStyle={realtimeVoiceButtonStyle}
@@ -1940,7 +1972,7 @@ function ComposerContentImpl({
       ) : null,
     [
       toolbarGlyph,
-      handleToggleRealtimeVoice,
+      startPaseoVoice,
       hasAgent,
       isAgentRunning,
       isConnected,
@@ -1954,22 +1986,45 @@ function ComposerContentImpl({
   );
 
   const showsUsage = mode.showUsage;
+  const showDirectCall =
+    supportsHarnessVoice && mode.showVoice && !readOnly && !isVoiceModeForAgent;
   const beforeVoiceContent = useMemo(
-    () =>
-      hasAgent && showsUsage ? (
-        <View style={styles.contextWindowMeterSlot}>
-          <ContextWindowMeter
-            serverId={serverId}
-            agentId={agentId}
-            maxTokens={agentState.contextWindowMaxTokens}
-            usedTokens={agentState.contextWindowUsedTokens}
-            totalCostUsd={agentState.totalCostUsd}
-            sessionMetrics={agentState.sessionMetrics}
-            toolbarRing={TOOLBAR_RINGS[controlSizing]}
+    () => (
+      <>
+        {hasAgent && showsUsage ? (
+          <View style={styles.contextWindowMeterSlot}>
+            <ContextWindowMeter
+              serverId={serverId}
+              agentId={agentId}
+              maxTokens={agentState.contextWindowMaxTokens}
+              usedTokens={agentState.contextWindowUsedTokens}
+              totalCostUsd={agentState.totalCostUsd}
+              sessionMetrics={agentState.sessionMetrics}
+              toolbarRing={TOOLBAR_RINGS[controlSizing]}
+            />
+          </View>
+        ) : null}
+        {showDirectCall && (
+          <ComposerVoiceModeButton
+            harness
+            glyph={toolbarGlyph}
+            handleToggleRealtimeVoice={startDirectCall}
+            isConnected={isConnected}
+            isVoiceSwitching={isVoiceSwitching}
+            realtimeVoiceButtonStyle={realtimeVoiceButtonStyle}
+            t={t}
           />
-        </View>
-      ) : null,
+        )}
+      </>
+    ),
     [
+      showDirectCall,
+      startDirectCall,
+      toolbarGlyph,
+      isConnected,
+      isVoiceSwitching,
+      realtimeVoiceButtonStyle,
+      t,
       hasAgent,
       showsUsage,
       serverId,
@@ -2602,6 +2657,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
 
 const ThemedAttachmentSpinner = withUnistyles(LoadingSpinner);
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
+const ThemedPhone = withUnistyles(Phone);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);

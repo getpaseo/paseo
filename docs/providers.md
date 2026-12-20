@@ -113,6 +113,24 @@ tool without asking (Claude Code's `plan`, `dontAsk` and `auto` modes, Codex wit
   up front when `unmatched` is `deny`.
 - `unmatched: "deny"` is copied onto subagents when they are created and stored with them.
 
+## Harness-managed voice
+
+Implement `AgentSession.startHarnessVoice` when the harness can open a voice channel on the current session. Advertise `supportsHarnessVoiceWebRTC` for direct WebRTC. The client also checks the host's `features.harnessVoice` flag.
+
+1. Subscribe to `voice.harness.event` before calling `startHarnessVoice`. Create a fresh `callId` for each attempt. Filter events on both `agentId` and `callId`.
+2. Send the media offer in `voice.harness.start.request`. The daemon reserves the agent and associates the call with the requesting socket. It can restore an interactive session from history.
+3. Return a call handle immediately. Bind the harness stop operation before sending the offer. Resolve `answer` once the harness acknowledges the request and provides the media answer. Codex sends these separately. Oh My Pi returns both in `live_connect`.
+4. Emit state transitions and whole transcript snapshots. Keep `messageId` stable within the call as interim text changes. Treat `closed` as terminal, including on process exit. Leave permission requests and coding turns on the existing agent path.
+5. End the media locally on hang-up. Send `voice.harness.stop.request` with the original IDs. Disconnect also releases ownership. Hang-up leaves any delegated work running.
+
+The app's media adapter owns offer creation, applying the answer, local mute and teardown. The two current adapters use an Opus audio track and an `oai-events` data channel. The host handles credentials and the provider control connection. Never log SDP or raw voice events.
+
+### ACP integration boundary
+
+The [live voice RFD](https://github.com/agentclientprotocol/agent-client-protocol/pull/2995) proposes JSON-RPC and WebSocket audio. It defers WebRTC signaling. An ACP adapter can map its `voiceId` to the call handle and reuse the socket lifetime, per-message transcript snapshots and state events. Use normal ACP history updates for persisted messages. Keep interim captions out of the agent prompt.
+
+For streamed audio, add a negotiated transport variant with format, duplex mode and turn detection. Implement media delivery and the corresponding `voice/commit` and `voice/interrupt` controls on that channel. Keep message IDs and played offsets together for interruption. A harness-local WebSocket address may be unreachable from a remote client. Such a transport needs a reachable endpoint or a daemon relay. Paseo currently advertises only direct WebRTC for the two built-in providers.
+
 ## Core adapter patterns
 
 ### ACP (Agent Client Protocol) -- recommended

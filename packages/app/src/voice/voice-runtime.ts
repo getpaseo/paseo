@@ -1,3 +1,4 @@
+import { createHarnessCall, type CreateVoicePeer, type HarnessVoiceClient } from "./harness-call";
 import { Buffer } from "buffer";
 import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
@@ -37,6 +38,7 @@ export type VoiceRuntimePhase =
 export interface VoiceRuntimeSnapshot {
   phase: VoiceRuntimePhase;
   isVoiceMode: boolean;
+  isHarnessVoice: boolean;
   isVoiceSwitching: boolean;
   isMuted: boolean;
   activeServerId: string | null;
@@ -44,6 +46,7 @@ export interface VoiceRuntimeSnapshot {
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
+  caption: string;
   volume: number;
   isSpeaking: boolean;
   segmentDuration: number;
@@ -51,6 +54,8 @@ export interface VoiceRuntimeTelemetrySnapshot {
 
 export interface VoiceSessionAdapter {
   serverId: string;
+  harnessClient?: HarnessVoiceClient;
+  reportVoiceError?(error: string): void;
   setVoiceMode(enabled: boolean, agentId?: string): Promise<void>;
   sendVoiceAudioChunk(audioData: string, mimeType: string): Promise<void>;
   audioPlayed(chunkId: string): Promise<void>;
@@ -60,6 +65,7 @@ export interface VoiceSessionAdapter {
 
 export interface VoiceRuntimeDeps {
   engine: AudioEngine;
+  createVoicePeer?: CreateVoicePeer;
   getServerInfo(serverId: string): DaemonServerInfo | null;
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
@@ -123,6 +129,7 @@ interface CueState {
 const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   phase: "disabled",
   isVoiceMode: false,
+  isHarnessVoice: false,
   isVoiceSwitching: false,
   isMuted: false,
   activeServerId: null,
@@ -130,6 +137,7 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
 };
 
 const INITIAL_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
+  caption: "",
   volume: 0,
   isSpeaking: false,
   segmentDuration: 0,
@@ -140,6 +148,7 @@ let nextVoiceRuntimeInstanceId = 1;
 function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot): boolean {
   return (
     left.phase === right.phase &&
+    left.isHarnessVoice === right.isHarnessVoice &&
     left.isVoiceMode === right.isVoiceMode &&
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
@@ -153,6 +162,7 @@ function telemetryEqual(
   right: VoiceRuntimeTelemetrySnapshot,
 ): boolean {
   return (
+    left.caption === right.caption &&
     left.volume === right.volume &&
     left.isSpeaking === right.isSpeaking &&
     left.segmentDuration === right.segmentDuration
@@ -169,7 +179,7 @@ export interface VoiceRuntime {
   handleCapturePcm(chunk: Uint8Array): void;
   handleCaptureVolume(level: number): void;
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
-  startVoice(serverId: string, agentId: string): Promise<void>;
+  startVoice(serverId: string, agentId: string, source?: "harness"): Promise<void>;
   stopVoice(): Promise<void>;
   destroy(): Promise<void>;
   toggleMute(): void;
@@ -577,8 +587,77 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     }
   }
 
+  let harnessCall: ReturnType<typeof createHarnessCall> | null = null;
+
+  function endHarnessCall(): void {
+    const call = harnessCall;
+    if (!call) return;
+    harnessCall = null;
+    call.stop();
+    resetToDisabledState();
+    void deps.deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+  }
+
+  async function startHarnessCall(adapter: VoiceSessionAdapter, agentId: string): Promise<void> {
+    if (!adapter.harnessClient || !deps.createVoicePeer) {
+      throw new Error("This client does not support direct voice calls");
+    }
+    const call = createHarnessCall({
+      client: adapter.harnessClient,
+      createPeer: deps.createVoicePeer,
+      callId: crypto.randomUUID(),
+      agentId,
+      onEvent(event) {
+        if (harnessCall !== call) return;
+        switch (event.type) {
+          case "closed":
+            endHarnessCall();
+            if (event.error) adapter.reportVoiceError?.(event.error);
+            break;
+          case "transcript":
+            patchTelemetry({ caption: event.text });
+            break;
+          case "state": {
+            const phases = {
+              connecting: "starting",
+              listening: "listening",
+              user_speaking: "listening",
+              agent_speaking: "playing",
+              thinking: "waiting",
+              paused: "waiting",
+            } as const;
+            patchSnapshot({ phase: phases[event.state] });
+            break;
+          }
+        }
+      },
+    });
+    harnessCall = call;
+    state.generation++;
+    // Show hang-up and local mute even during the permission prompt and SDP exchange.
+    patchSnapshot({
+      ...INITIAL_SNAPSHOT,
+      phase: "starting",
+      isVoiceMode: true,
+      isHarnessVoice: true,
+      activeServerId: adapter.serverId,
+      activeAgentId: agentId,
+    });
+    try {
+      await call.connect();
+      if (harnessCall === call) {
+        void deps.activateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined);
+      }
+    } catch (error) {
+      if (harnessCall !== call) return;
+      endHarnessCall();
+      throw error;
+    }
+  }
+
   function acceptsVoiceEvents(serverId: string): boolean {
     return (
+      !harnessCall &&
       state.snapshot.isVoiceMode &&
       state.snapshot.activeServerId === serverId &&
       state.snapshot.phase !== "stopping" &&
@@ -616,10 +695,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       });
 
       return () => {
-        const activeServerId = state.snapshot.activeServerId;
+        if (sessions.get(adapter.serverId)?.adapter !== adapter) return;
         sessions.delete(adapter.serverId);
-        if (activeServerId === adapter.serverId) {
-          void performLocalStop();
+        if (state.snapshot.activeServerId === adapter.serverId) {
+          if (harnessCall) endHarnessCall();
+          else void performLocalStop();
         }
       };
     },
@@ -633,6 +713,10 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       if (state.snapshot.activeServerId !== serverId) {
         return;
       }
+      if (harnessCall) {
+        if (!connected) endHarnessCall();
+        return;
+      }
       if (!connected) {
         state.transportReady = false;
         return;
@@ -641,13 +725,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     handleCapturePcm(chunk) {
-      if (!state.snapshot.isVoiceMode || state.snapshot.isMuted) {
+      if (harnessCall || !state.snapshot.isVoiceMode || state.snapshot.isMuted) {
         return;
       }
       uploader.pushPcmChunk(chunk);
     },
 
     handleCaptureVolume(level) {
+      if (harnessCall) return;
       if (state.snapshot.phase === "stopping") return;
       const nowMs = Date.now();
       const displayLevel = state.snapshot.isMuted ? 0 : level;
@@ -670,6 +755,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     handleAudioOutput(serverId, payload) {
+      if (harnessCall) return;
       if (
         serverId !== state.snapshot.activeServerId ||
         !state.snapshot.isVoiceMode ||
@@ -718,7 +804,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       void processPlaybackQueue(serverId);
     },
 
-    async startVoice(serverId, agentId) {
+    async startVoice(serverId, agentId, source) {
       const session = sessions.get(serverId);
       if (!session) {
         throw new Error(`Voice runtime is not ready for host ${serverId}`);
@@ -727,6 +813,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         throw new Error(`Host ${serverId} is not connected`);
       }
 
+      if (harnessCall) endHarnessCall();
+      if (source === "harness") {
+        if (state.snapshot.isVoiceSwitching) throw new Error("Voice mode is switching");
+        if (state.snapshot.isVoiceMode) await api.stopVoice();
+        if (sessions.get(serverId) !== session || !session.connected) {
+          throw new Error("Voice session disconnected");
+        }
+        return startHarnessCall(session.adapter, agentId);
+      }
       const serverInfo = deps.getServerInfo(serverId);
       const unavailableMessage = resolveVoiceUnavailableMessage({
         serverInfo,
@@ -796,6 +891,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     async stopVoice() {
+      if (harnessCall) return endHarnessCall();
       const activeSession = getActiveSession();
       const generation = state.generation + 1;
       state.generation = generation;
@@ -840,6 +936,12 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     toggleMute() {
+      if (harnessCall) {
+        const isMuted = !state.snapshot.isMuted;
+        harnessCall.setMuted(isMuted);
+        patchSnapshot({ isMuted });
+        return;
+      }
       const nextMuted = deps.engine.toggleMute();
       if (nextMuted) {
         uploader.reset();

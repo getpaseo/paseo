@@ -55,6 +55,8 @@ export interface OmpPromptInput {
 }
 
 export interface OmpRuntimeSession {
+  liveConnect?(sdpOffer: string): Promise<string>;
+  liveStop?(): Promise<void>;
   readonly environment: Record<string, string>;
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
   // With streamingBehavior, a busy OMP queues the message instead of rejecting it, and an

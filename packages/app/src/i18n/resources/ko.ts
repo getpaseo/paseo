@@ -2645,6 +2645,10 @@ export const ko: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "에이전트와 직접 통화",
+    connecting: "연결 중…",
+    live: "음성 통화 중",
+    hangUp: "통화 종료",
     actions: {
       mute: "실시간 음성 음소거",
       unmute: "실시간 음성 음소거 해제",
