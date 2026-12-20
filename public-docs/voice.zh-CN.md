@@ -32,8 +32,13 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 | `parakeet-tdt-0.6b-v2-int8` | 仅英语（默认）              |
 | `parakeet-tdt-0.6b-v3-int8` | 25 种欧洲语言，自动检测语种 |
 | `whisper-base`              | 99 种语言                   |
+| `cohere-transcribe-int8`    | 14 种语言，需指定口语语种   |
 
-`language` 字段会同时传递给两种 Provider 的语音转文字会话。本地识别模型目前会自动检测说话语言，设置 `language` 不会扩展模型本身支持的语言范围。听写时留空 `features.dictation.stt.language` 即可自动检测；若省略 `features.voiceMode.stt.language`，Paseo 会优先沿用听写语言，再退回到 `en`。
+要使用 **Cohere Transcribe**，请在 **设置 → 主机 → 语音** 中下载 1.7 GB 的模型，并为听写或聆听设置**语言**。支持的语言代码有 `ar`、`de`、`el`、`en`、`es`、`fr`、`it`、`ja`、`ko`、`nl`、`pl`、`pt`、`vi` 和 `zh`。例如，`es-MX` 会按 `es` 处理。Cohere 在主机上运行，无需 API 密钥，无法自动检测语种。
+
+若将 `features.dictation.stt.language` 留空，Cohere 会使用英语。若省略 `features.voiceMode.stt.language`，Paseo 会优先沿用听写语言，再退回到 `en`。其他多语言本地模型会自动检测语种。
+
+更改语言后，新设置会在下次听写时生效。如果语音模式已开启，请关闭后重新开启，以使用新的聆听语言。
 
 `config.json` 中的默认本地配置示例：
 

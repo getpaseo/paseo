@@ -3,7 +3,11 @@ import type pino from "pino";
 import type { StreamingTranscriptionSession } from "../../speech-provider.js";
 import type { TurnDetectionSession } from "../../turn-detection-provider.js";
 import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } from "./models.js";
-import { getLocalSttEngine, getLocalTtsEngine } from "./sherpa/model-catalog.js";
+import {
+  getLocalSttEngine,
+  getLocalTtsEngine,
+  resolveLocalSttLanguage,
+} from "./sherpa/model-catalog.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa/sherpa-offline-recognizer.js";
 import type { SherpaOnnxNodeModule } from "./sherpa/sherpa-onnx-node-loader.js";
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa/sherpa-parakeet-realtime-session.js";
@@ -131,11 +135,15 @@ export class LocalSpeechWorkerRuntime {
 
     if (message.type === "stt.transcribe") {
       const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
+      const language = resolveLocalSttLanguage(
+        sttModelId(message.config, message.model),
+        message.config.sttLanguages?.[message.model],
+      );
       const result = await this.getSttProvider(
         modelsDir,
         message.config,
         message.model,
-      ).transcribeAudio(workerBytesToBuffer(message.audio), message.format);
+      ).transcribeAudio(workerBytesToBuffer(message.audio), message.format, language);
       this.sendOk(message.requestId, result);
       return;
     }
@@ -299,25 +307,32 @@ export class LocalSpeechWorkerRuntime {
     this.unsubscribeBySessionId.set(sessionId, []);
   }
 
+  private async createDetector(
+    config: LocalSpeechWorkerConfig,
+    confirmMs?: number,
+  ): Promise<TurnDetectionSession> {
+    let modelPath: string | undefined;
+    try {
+      const modelsDir = this.workerPaths.enterModelsDir(config.modelsDir);
+      const provisionedPath = await this.ensureVadModel(modelsDir, this.logger);
+      modelPath = this.workerPaths.resolveRelative(modelsDir, provisionedPath);
+    } catch (err) {
+      this.logger.warn({ err }, "Failed to provision Silero VAD model, falling back to bundled");
+    }
+    const provider = new SherpaSileroTurnDetectionProvider(
+      { modelPath, confirmMs, loadNative: this.loadNative },
+      this.logger,
+    );
+    return provider.createSession({ logger: this.logger });
+  }
+
   private async createSession(
     message: Extract<LocalSpeechWorkerRequest, { type: "session.create" }>,
   ): Promise<{ requiredSampleRate: number }> {
     this.cleanupSession(message.sessionId);
 
     if (message.kind === "vad") {
-      let vadModelPath: string | undefined;
-      try {
-        const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
-        const provisionedPath = await this.ensureVadModel(modelsDir, this.logger);
-        vadModelPath = this.workerPaths.resolveRelative(modelsDir, provisionedPath);
-      } catch (err) {
-        this.logger.warn({ err }, "Failed to provision Silero VAD model, falling back to bundled");
-      }
-      const provider = new SherpaSileroTurnDetectionProvider(
-        { modelPath: vadModelPath, loadNative: this.loadNative },
-        this.logger,
-      );
-      const session = provider.createSession({ logger: this.logger });
+      const session = await this.createDetector(message.config);
       this.trackTurnDetectionSession(message.sessionId, session);
       await session.connect();
       this.sessions.set(message.sessionId, session);
@@ -326,13 +341,28 @@ export class LocalSpeechWorkerRuntime {
 
     const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
     const model = message.kind === "voiceStt" ? "voice" : "dictation";
+    const modelId = sttModelId(message.config, model);
+    // The local provider is rebuilt when settings change. An open WebSocket may still
+    // supply the language from before the change, including after clearing the field.
+    const { sttLanguages } = message.config;
+    const language = resolveLocalSttLanguage(
+      modelId,
+      sttLanguages ? sttLanguages[model] : message.language,
+    );
     const engine = this.getSttEngine(modelsDir, message.config, model);
+    // Cohere invents words on silence and clicks. Dictation only needs to know
+    // whether speech occurred, so skip the extra delay used for voice interruptions.
+    const detector =
+      message.kind === "dictationStt" && getLocalSttEngine(modelId).family === "cohere_transcribe"
+        ? await this.createDetector(message.config, 0)
+        : undefined;
     const session =
       message.kind === "voiceStt"
         ? this.getSttProvider(modelsDir, message.config, "voice").createSession({
             logger: this.logger,
+            language,
           })
-        : new SherpaParakeetRealtimeTranscriptionSession({ engine });
+        : new SherpaParakeetRealtimeTranscriptionSession({ engine, language, detector });
     this.trackTranscriptionSession(message.sessionId, session);
     await session.connect();
     this.sessions.set(message.sessionId, session);

@@ -224,19 +224,21 @@ export class LocalSpeechWorkerClient {
     });
   }
 
-  async createSession(
-    kind: LocalSpeechSessionKind,
-    emitter: EventEmitter,
-  ): Promise<{ sessionId: string; requiredSampleRate: number }> {
+  async createSession(params: {
+    kind: LocalSpeechSessionKind;
+    emitter: EventEmitter;
+    language?: string;
+  }): Promise<{ sessionId: string; requiredSampleRate: number }> {
     const sessionId = randomUUID();
     this.activeSessionIds.add(sessionId);
-    this.sessionEmitters.set(sessionId, emitter);
+    this.sessionEmitters.set(sessionId, params.emitter);
     try {
       const result = await this.sendRequest<LocalSpeechCreateSessionResult>({
         type: "session.create",
         config: this.config,
         sessionId,
-        kind,
+        kind: params.kind,
+        language: params.language,
       });
       return { sessionId, requiredSampleRate: result.requiredSampleRate };
     } catch (err) {
@@ -614,12 +616,12 @@ export class WorkerBackedSpeechToTextProvider implements SpeechToTextProvider {
     private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
   ) {}
 
-  createSession(_params: {
+  createSession(params: {
     logger: pino.Logger;
     language?: string;
     prompt?: string;
   }): StreamingTranscriptionSession {
-    return new WorkerBackedTranscriptionSession(this.client, this.kind);
+    return new WorkerBackedTranscriptionSession(this.client, this.kind, params.language);
   }
 }
 
@@ -644,6 +646,7 @@ class WorkerBackedTranscriptionSession
   constructor(
     private readonly client: LocalSpeechWorkerClient,
     private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
+    private readonly language?: string,
   ) {
     super();
   }
@@ -660,7 +663,11 @@ class WorkerBackedTranscriptionSession
 
   private async connectRemoteSession(): Promise<void> {
     try {
-      const result = await this.client.createSession(this.kind, this);
+      const result = await this.client.createSession({
+        kind: this.kind,
+        emitter: this,
+        language: this.language,
+      });
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
     } finally {
@@ -723,7 +730,7 @@ class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetec
 
   private async connectRemoteSession(): Promise<void> {
     try {
-      const result = await this.client.createSession("vad", this);
+      const result = await this.client.createSession({ kind: "vad", emitter: this });
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
     } finally {

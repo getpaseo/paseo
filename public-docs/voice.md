@@ -34,8 +34,13 @@ Missing models for enabled features download automatically at daemon startup int
 | `parakeet-tdt-0.6b-v2-int8` | English only (default).                    |
 | `parakeet-tdt-0.6b-v3-int8` | 25 European languages, automatic detection |
 | `whisper-base`              | 99 languages                               |
+| `cohere-transcribe-int8`    | 14 languages, set the spoken language      |
 
-The `language` field is passed to speech-to-text sessions for both providers. Local recognizers currently detect the spoken language themselves, so setting `language` does not expand a model's supported languages. Leave `features.dictation.stt.language` unset for automatic detection. When `features.voiceMode.stt.language` is omitted, Paseo uses the dictation language before falling back to `en`.
+For **Cohere Transcribe**, download the 1.7 GB model in **Settings → Host → Voice** and set **Language** for dictation or listening. Use `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, or `zh`. For example, `es-MX` uses `es`. Cohere runs on the host without an API key. It cannot detect the language automatically.
+
+If you leave `features.dictation.stt.language` blank, Cohere uses English. If you omit `features.voiceMode.stt.language`, Paseo uses the dictation language before falling back to `en`. Other multilingual local models detect the spoken language themselves.
+
+Language changes apply to the next dictation. If voice mode is running, turn it off and back on to use the new listening language.
 
 Default local configuration in `config.json`:
 

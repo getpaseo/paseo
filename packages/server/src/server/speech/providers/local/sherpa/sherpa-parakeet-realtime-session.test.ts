@@ -1,8 +1,9 @@
+import { EventEmitter, once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa-parakeet-realtime-session.js";
 import pino from "pino";
-import { SHERPA_ONNX_MODEL_CATALOG } from "./model-catalog.js";
+import { getLocalSttEngine } from "./model-catalog.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
 function pcm16(value: number): Buffer {
@@ -10,11 +11,15 @@ function pcm16(value: number): Buffer {
   return Buffer.from(samples.buffer);
 }
 
-function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
+function createEngine(
+  onDecode = () => {},
+  setOption?: (key: string, value: string) => void,
+): SherpaOfflineRecognizerEngine {
   class OfflineRecognizer {
     createStream() {
       return {
         samples: new Float32Array(0) as Float32Array,
+        setOption,
         acceptWaveform({ samples }: { samples: Float32Array }) {
           this.samples = samples;
         },
@@ -30,7 +35,7 @@ function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
   return new SherpaOfflineRecognizerEngine(
     {
       modelDir: "models",
-      engine: SHERPA_ONNX_MODEL_CATALOG["parakeet-tdt-0.6b-v2-int8"].engine,
+      engine: getLocalSttEngine(setOption ? "cohere-transcribe-int8" : "parakeet-tdt-0.6b-v2-int8"),
       fileExists: () => true,
       loadNative: () => ({ OfflineRecognizer }),
     },
@@ -39,6 +44,46 @@ function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
 }
 
 describe("SherpaParakeetRealtimeTranscriptionSession", () => {
+  it("only decodes Cohere segments containing speech and keeps the language for partials and finals", async () => {
+    const decode = vi.fn();
+    const setOption = vi.fn();
+    const detector = Object.assign(new EventEmitter(), {
+      requiredSampleRate: 16000,
+      connect: async () => {},
+      appendPcm16: vi.fn(),
+      reset: vi.fn(),
+      flush: vi.fn(),
+      close: vi.fn(),
+    });
+    const session = new SherpaParakeetRealtimeTranscriptionSession({
+      engine: createEngine(decode, setOption),
+      language: "es",
+      detector,
+    });
+    await session.connect();
+    const partial = once(session, "transcript");
+    detector.appendPcm16.mockImplementationOnce(() => detector.emit("speech_started"));
+    session.appendPcm16(pcm16(240));
+    expect(await partial).toMatchObject([{ isFinal: false }]);
+    const final = once(session, "transcript");
+    session.commit();
+    expect(await final).toMatchObject([{ isFinal: true }]);
+    expect(setOption.mock.calls).toEqual([
+      ["language", "es"],
+      ["language", "es"],
+    ]);
+
+    const silent = once(session, "transcript");
+    session.appendPcm16(pcm16(1500));
+    session.appendPcm16(Buffer.alloc(64000));
+    session.commit();
+    expect(await silent).toMatchObject([{ transcript: "", isFinal: true }]);
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(detector.reset).toHaveBeenCalledTimes(2);
+    session.close();
+    expect(detector.close).toHaveBeenCalledOnce();
+  });
+
   it("waits a full partial decode interval after a final decode", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

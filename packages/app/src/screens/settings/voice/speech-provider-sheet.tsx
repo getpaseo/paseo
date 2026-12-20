@@ -194,13 +194,16 @@ function ProviderRow({ state, model }: FormProps) {
 
 function LanguageField({ state, model }: FormProps) {
   const { t } = useTranslation();
+  const manualLanguage =
+    state.provider === "local" &&
+    (state.localModel ?? state.savedLocalModel) === "cohere-transcribe-int8";
   return (
     <SettingsInput
       label={t("settings.voice.language")}
       hint={setByHint(t, state.fields.language)}
       initialValue={state.language}
       onChangeText={model.setLanguage}
-      placeholder={t("settings.voice.languagePlaceholder")}
+      placeholder={manualLanguage ? undefined : t("settings.voice.languagePlaceholder")}
       disabled={state.fields.language.readOnly}
     />
   );

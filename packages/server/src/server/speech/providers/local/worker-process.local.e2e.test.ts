@@ -1,5 +1,4 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -8,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 
 import { parsePcm16MonoWav, wordSimilarity } from "../../../test-utils/dictation-e2e.js";
-import { ensureSherpaOnnxModels } from "./sherpa/model-downloader.js";
+import { ensureSherpaOnnxModels, isSherpaOnnxModelInstalled } from "./sherpa/model-downloader.js";
 import { applySherpaLoaderEnv } from "./sherpa/sherpa-runtime-env.js";
 import type {
   LocalSpeechWorkerConfig,
@@ -20,14 +19,6 @@ import { bufferToWorkerBytes } from "./worker-bytes.js";
 const modelsDir =
   process.env.PASEO_LOCAL_MODELS_DIR ?? path.join(homedir(), ".paseo", "models", "local-speech");
 const shouldDownload = process.env.PASEO_SPEECH_E2E_DOWNLOAD === "1";
-const workerSpeechTest = hasParakeetModel(modelsDir) || shouldDownload ? test : test.skip;
-
-function hasParakeetModel(dir: string): boolean {
-  return (
-    existsSync(path.join(dir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "encoder.int8.onnx")) &&
-    existsSync(path.join(dir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "tokens.txt"))
-  );
-}
 
 function fixturePath(fileName: string): string {
   return path.resolve(process.cwd(), "..", "app", "e2e", "support", "fixtures", fileName);
@@ -75,14 +66,12 @@ function forkWorker(): ChildProcess {
   return worker;
 }
 
-workerSpeechTest(
-  "transcribes PCM through the real local speech worker process",
-  async () => {
-    if (!hasParakeetModel(modelsDir)) {
-      await ensureSherpaOnnxModels({
-        modelsDir,
-        modelIds: ["parakeet-tdt-0.6b-v2-int8"],
-      });
+test.for(["parakeet-tdt-0.6b-v2-int8", "cohere-transcribe-int8"] as const)(
+  "transcribes PCM through the real local speech worker process with %s",
+  async (modelId, { skip }) => {
+    if (!(await isSherpaOnnxModelInstalled(modelsDir, modelId))) {
+      if (!shouldDownload) skip();
+      await ensureSherpaOnnxModels({ modelsDir, modelIds: [modelId] });
     }
 
     const worker = forkWorker();
@@ -98,8 +87,8 @@ workerSpeechTest(
 
     const config: LocalSpeechWorkerConfig = {
       modelsDir,
-      voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
-      dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+      voiceSttModel: modelId,
+      dictationSttModel: modelId,
       voiceTtsModel: "kokoro-en-v0_19",
     };
     const sessionId = randomUUID();
@@ -112,6 +101,7 @@ workerSpeechTest(
         config,
         sessionId,
         kind: "dictationStt",
+        language: "en",
       },
       () => stderr,
     );

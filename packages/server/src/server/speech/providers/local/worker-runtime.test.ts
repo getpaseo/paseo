@@ -52,6 +52,101 @@ function collectStrings(value: unknown): string[] {
 }
 
 describe("LocalSpeechWorkerRuntime", () => {
+  it("shares a Cohere recognizer across languages and uses the latest local settings", async () => {
+    const configs: unknown[] = [];
+    const options: string[][] = [];
+    class OfflineRecognizer {
+      constructor(config: unknown) {
+        configs.push(config);
+      }
+      createStream() {
+        return {
+          setOption(key: string, value: string) {
+            options.push([key, value]);
+          },
+          acceptWaveform() {},
+        };
+      }
+      decode() {}
+      getResult() {
+        return { text: "test" };
+      }
+    }
+
+    const runtime = new LocalSpeechWorkerRuntime({
+      logger: pino({ level: "silent" }),
+      sendToParent() {},
+      chdir() {},
+      fileExists: () => true,
+      loadNative: () => ({ OfflineRecognizer }),
+    });
+    const config = {
+      modelsDir: makeRootWithKoreanSegment(),
+      dictationSttModel: "cohere-transcribe-int8",
+      voiceSttModel: "cohere-transcribe-int8",
+      voiceTtsModel: "kokoro-en-v0_19",
+    };
+    const create = {
+      type: "session.create",
+      requestId: "start",
+      config,
+      kind: "voiceStt",
+    } as const;
+    await expect(
+      runtime.handleRequest({
+        ...create,
+        kind: "dictationStt",
+        sessionId: "invalid",
+        language: "ru",
+      }),
+    ).rejects.toThrow(/Cohere Transcribe.*ru/);
+    const configured = { ...config, sttLanguages: { voice: "ko", dictation: "ES-es" } };
+    const audio = new Int16Array([12000, 0]).buffer;
+    await runtime.handleRequest({
+      type: "stt.transcribe",
+      requestId: "direct",
+      config: configured,
+      model: "dictation",
+      format: "audio/pcm;rate=16000",
+      audio,
+    });
+    for (const request of [
+      { ...create, config: configured, sessionId: "updated", language: "en" },
+      { ...create, sessionId: "explicit", language: "pt_BR" },
+      { ...create, sessionId: "default" },
+    ]) {
+      const { sessionId } = request;
+      await runtime.handleRequest(request);
+      await runtime.handleRequest({
+        type: "session.append",
+        requestId: "append",
+        sessionId,
+        audio,
+      });
+      await runtime.handleRequest({ type: "session.commit", requestId: "commit", sessionId });
+    }
+    runtime.dispose();
+
+    const dir = "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01";
+    expect(configs).toMatchObject([
+      {
+        modelConfig: {
+          cohereTranscribe: {
+            encoder: `${dir}/encoder.int8.onnx`,
+            decoder: `${dir}/decoder.int8.onnx`,
+          },
+          tokens: `${dir}/tokens.txt`,
+        },
+      },
+    ]);
+    expect(options).toEqual([
+      ["language", "es"],
+      ["language", "ko"],
+      ["language", "pt"],
+      ["language", "en"],
+    ]);
+  });
+
   it("chdirs into non-ASCII modelsDir and passes pure ASCII relative paths for STT, VAD, and TTS", async () => {
     const parentCwdBefore = process.cwd();
     const root = makeRootWithKoreanSegment();
@@ -151,6 +246,14 @@ describe("LocalSpeechWorkerRuntime", () => {
       config,
       sessionId: "s-stt",
       kind: "dictationStt",
+      language: "es",
+    });
+    // The transducer stream has no language option. Only Cohere should set it.
+    await runtime.handleRequest({
+      type: "session.append",
+      requestId: "append",
+      sessionId: "s-stt",
+      audio: new Int16Array([12000, 0]).buffer,
     });
 
     await runtime.handleRequest({

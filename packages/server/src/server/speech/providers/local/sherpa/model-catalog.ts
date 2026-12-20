@@ -8,6 +8,14 @@ type DefaultModelRole = "stt" | "tts";
 export type SttEngine =
   | { family: "transducer"; encoder: string; decoder: string; joiner: string; tokens: string }
   | { family: "whisper"; encoder: string; decoder: string; tokens: string }
+  | {
+      family: "cohere_transcribe";
+      encoder: string;
+      // ONNX loads these external weights next to the encoder. Check them at install time.
+      encoderData: string;
+      decoder: string;
+      tokens: string;
+    }
   | { family: "sense_voice"; model: string; tokens: string }
   | { family: "dolphin"; model: string; tokens: string }
   | { family: "nemo_ctc"; model: string; tokens: string };
@@ -255,6 +263,23 @@ const DOLPHIN_LANGUAGES = [
   "az",
 ] as const;
 
+const COHERE_TRANSCRIBE_LANGUAGES: readonly string[] = [
+  "ar",
+  "de",
+  "el",
+  "en",
+  "es",
+  "fr",
+  "it",
+  "ja",
+  "ko",
+  "nl",
+  "pl",
+  "pt",
+  "vi",
+  "zh",
+];
+
 export const SHERPA_ONNX_MODEL_CATALOG = {
   "parakeet-tdt-0.6b-v2-int8": {
     kind: "stt-offline",
@@ -316,6 +341,22 @@ export const SHERPA_ONNX_MODEL_CATALOG = {
     sha256: "b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22",
     ...releaseArchive("asr-models", "sherpa-onnx-whisper-turbo"),
     engine: whisperEngine("turbo"),
+  },
+  "cohere-transcribe-int8": {
+    kind: "stt-offline",
+    label: "Cohere Transcribe",
+    description: "Set the spoken language (for example, es for Spanish). No automatic detection.",
+    languages: COHERE_TRANSCRIBE_LANGUAGES,
+    downloadSizeBytes: 1_699_791_751,
+    sha256: "bd582588d50685a795dcd2807ab77e11361b8312d96c53884682def45ab4206d",
+    ...releaseArchive("asr-models", "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01"),
+    engine: {
+      family: "cohere_transcribe",
+      encoder: "encoder.int8.onnx",
+      encoderData: "encoder.int8.onnx.data",
+      decoder: "decoder.int8.onnx",
+      tokens: "tokens.txt",
+    },
   },
   "sense-voice-int8": {
     kind: "stt-offline",
@@ -418,7 +459,6 @@ export const SHERPA_ONNX_MODEL_CATALOG = {
       ruleFsts: ["date-zh.fst", "phone-zh.fst", "number-zh.fst"],
     },
   },
-  // Kitten v0.8 needs a newer sherpa-onnx than we pin; v0.2 loads on 1.12.28.
   "kitten-nano-en-v0_2-fp16": {
     kind: "tts",
     label: "Kitten Nano (English)",
@@ -577,6 +617,20 @@ export function engineFiles(engine: SttEngine | TtsEngine): string[] {
 
 export function getLocalSttEngine(id: LocalSttModelId): SttEngine {
   return SHERPA_ONNX_MODEL_CATALOG[id].engine;
+}
+
+export function resolveLocalSttLanguage(
+  id: LocalSttModelId,
+  language?: string,
+): string | undefined {
+  if (getLocalSttEngine(id).family !== "cohere_transcribe") return undefined;
+  const [code] = (language?.trim() || "en").toLowerCase().split(/[-_]/);
+  if (!COHERE_TRANSCRIBE_LANGUAGES.includes(code)) {
+    throw new Error(
+      `Cohere Transcribe does not support "${language}". Choose one of ${COHERE_TRANSCRIBE_LANGUAGES.join(", ")}.`,
+    );
+  }
+  return code;
 }
 
 export function getLocalTtsEngine(id: LocalTtsModelId): TtsEngine {

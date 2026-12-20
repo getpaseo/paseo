@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 
 import type { StreamingTranscriptionSession } from "../../../speech-provider.js";
 import { pcm16lePeakAbs, pcm16leToFloat32 } from "../../../audio.js";
+import type { TurnDetectionSession } from "../../../turn-detection-provider.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
 export class SherpaParakeetRealtimeTranscriptionSession
@@ -10,6 +11,9 @@ export class SherpaParakeetRealtimeTranscriptionSession
   implements StreamingTranscriptionSession
 {
   private readonly engine: SherpaOfflineRecognizerEngine;
+  private readonly language?: string;
+  private readonly detector?: TurnDetectionSession;
+  private heardSpeech = false;
   private connected = false;
 
   public readonly requiredSampleRate: number;
@@ -23,9 +27,20 @@ export class SherpaParakeetRealtimeTranscriptionSession
   private pendingDecode = false;
   private readonly minDecodeIntervalMs: number;
 
-  constructor(params: { engine: SherpaOfflineRecognizerEngine; minDecodeIntervalMs?: number }) {
+  constructor(params: {
+    engine: SherpaOfflineRecognizerEngine;
+    language?: string;
+    detector?: TurnDetectionSession;
+    minDecodeIntervalMs?: number;
+  }) {
     super();
     this.engine = params.engine;
+    this.language = params.language;
+    this.detector = params.detector;
+    this.detector?.on("speech_started", () => {
+      this.heardSpeech = true;
+    });
+    this.detector?.on("error", (error) => this.emit("error", error));
     this.requiredSampleRate = this.engine.sampleRate;
     this.minDecodeIntervalMs = params.minDecodeIntervalMs ?? 350;
   }
@@ -34,6 +49,7 @@ export class SherpaParakeetRealtimeTranscriptionSession
     if (this.connected) {
       return;
     }
+    if (this.detector) await this.detector.connect();
     this.currentSegmentId = uuidv4();
     this.connected = true;
   }
@@ -46,6 +62,10 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
     try {
       this.pcm16 = this.pcm16.length === 0 ? chunk : Buffer.concat([this.pcm16, chunk]);
+      if (this.detector && !this.heardSpeech) {
+        this.detector.appendPcm16(chunk);
+        if (!this.heardSpeech) return;
+      }
       void this.maybeDecode(false);
     } catch (err) {
       this.emit("error", err instanceof Error ? err : new Error(String(err)));
@@ -60,11 +80,9 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
     const segmentId = this.currentSegmentId;
     const previousSegmentId = this.previousSegmentId;
-    const committedPcm16 = this.pcm16;
+    const committedPcm16 = this.detector && !this.heardSpeech ? Buffer.alloc(0) : this.pcm16;
     this.previousSegmentId = segmentId;
-    this.currentSegmentId = uuidv4();
-    this.lastPartialText = "";
-    this.pcm16 = Buffer.alloc(0);
+    this.clear();
     this.emit("committed", { segmentId, previousSegmentId });
 
     void (async () => {
@@ -81,12 +99,16 @@ export class SherpaParakeetRealtimeTranscriptionSession
     if (!this.connected) {
       return;
     }
+    this.detector?.reset();
+    this.heardSpeech = false;
     this.pcm16 = Buffer.alloc(0);
     this.currentSegmentId = uuidv4();
     this.lastPartialText = "";
   }
 
   close(): void {
+    this.detector?.close();
+    this.heardSpeech = false;
     this.connected = false;
     this.currentSegmentId = null;
     this.pcm16 = Buffer.alloc(0);
@@ -143,7 +165,7 @@ export class SherpaParakeetRealtimeTranscriptionSession
     const gain =
       peakFloat > 0 && peakFloat < targetPeak ? Math.min(maxGain, targetPeak / peakFloat) : 1;
 
-    const stream = this.engine.createStream();
+    const stream = this.engine.createStream(this.language);
     try {
       const floatSamples = pcm16leToFloat32(pcm16, gain);
       this.engine.acceptWaveform(stream, this.engine.sampleRate, floatSamples);

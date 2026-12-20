@@ -216,14 +216,18 @@ describe("LocalSpeechWorkerClient", () => {
   it("forwards STT session audio and transcript events through IPC", async () => {
     const { client, workers } = createClient();
     const provider = new WorkerBackedSpeechToTextProvider(client, "voiceStt");
-    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+    const session = provider.createSession({ logger: pino({ level: "silent" }), language: "es" });
 
     const transcriptPromise = once(session as EventEmitter, "transcript");
     const committedPromise = once(session as EventEmitter, "committed");
 
     const connect = session.connect();
     const createRequest = workers[0].sent[0];
-    expect(createRequest).toMatchObject({ type: "session.create", kind: "voiceStt" });
+    expect(createRequest).toMatchObject({
+      type: "session.create",
+      kind: "voiceStt",
+      language: "es",
+    });
     workers[0].respond(createRequest, { requiredSampleRate: 16000 });
     await connect;
 

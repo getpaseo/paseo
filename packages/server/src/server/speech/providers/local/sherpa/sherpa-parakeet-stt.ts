@@ -77,6 +77,7 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
             const rt = await this.transcribeAudio(
               committedPcm16,
               `audio/pcm;rate=${requiredSampleRate}`,
+              params.language,
             );
             emitter.emit("transcript", {
               segmentId: committedId,
@@ -109,7 +110,11 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
     };
   }
 
-  public async transcribeAudio(audioBuffer: Buffer, format: string): Promise<TranscriptionResult> {
+  public async transcribeAudio(
+    audioBuffer: Buffer,
+    format: string,
+    language?: string,
+  ): Promise<TranscriptionResult> {
     const start = Date.now();
 
     let inputRate: number;
@@ -145,7 +150,7 @@ export class SherpaOnnxParakeetSTT implements SpeechToTextProvider {
     const gain =
       peakFloat > 0 && peakFloat < targetPeak ? Math.min(maxGain, targetPeak / peakFloat) : 1;
 
-    const stream = this.engine.createStream();
+    const stream = this.engine.createStream(language);
     try {
       const floatSamples = pcm16leToFloat32(pcmForModel, gain);
       this.engine.acceptWaveform(stream, inputRate, floatSamples);

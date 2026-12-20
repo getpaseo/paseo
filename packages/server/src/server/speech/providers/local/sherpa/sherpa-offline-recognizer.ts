@@ -27,6 +27,16 @@ function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, u
           task: "transcribe",
         },
       };
+    case "cohere_transcribe":
+      return {
+        cohereTranscribe: {
+          encoder: file(engine.encoder),
+          decoder: file(engine.decoder),
+          language: "en",
+          usePunct: 1,
+          useItn: 1,
+        },
+      };
     case "sense_voice":
       return {
         senseVoice: { model: file(engine.model), language: "", useInverseTextNormalization: 1 },
@@ -61,6 +71,7 @@ interface SherpaOfflineRecognizerNative {
 }
 
 interface SherpaOfflineStreamNative {
+  setOption: (key: string, value: string) => void;
   acceptWaveform: ((arg: { samples: Float32Array; sampleRate: number }) => void) &
     ((sampleRate: number, samples: Float32Array) => void);
   free?: () => void;
@@ -121,8 +132,11 @@ export class SherpaOfflineRecognizerEngine {
     );
   }
 
-  createStream(): SherpaOfflineStreamNative {
-    return this.recognizer.createStream() as SherpaOfflineStreamNative;
+  createStream(language?: string): SherpaOfflineStreamNative {
+    const stream = this.recognizer.createStream() as SherpaOfflineStreamNative;
+    // Dictation and voice mode can share a recognizer but use different languages.
+    if (language) stream.setOption("language", language);
+    return stream;
   }
 
   acceptWaveform(

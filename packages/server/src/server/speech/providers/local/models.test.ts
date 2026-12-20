@@ -36,6 +36,29 @@ function setupModelsDirWithArchive(): { modelsDir: string; modelDir: string; arc
 }
 
 describe("local speech models", () => {
+  test("Cohere Transcribe is incomplete without the encoder's external weights", async () => {
+    const modelsDir = mkdtempSync(path.join(tmpdir(), "paseo-local-models-"));
+    onTestFinished(() => rmSync(modelsDir, { recursive: true, force: true }));
+    const library = new LocalSpeechModelLibrary(modelsDir, logger);
+    const id = "cohere-transcribe-int8";
+    const dir = path.join(modelsDir, "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01");
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, "encoder.int8.onnx"), "encoder");
+    writeFileSync(path.join(dir, "tokens.txt"), "tokens");
+    writeFileSync(path.join(dir, "decoder.int8.onnx"), "decoder");
+    expect(await library.listMissing([id])).toEqual([id]);
+    writeFileSync(path.join(dir, "encoder.int8.onnx.data"), "weights");
+    expect(await library.listMissing([id])).toEqual([]);
+    expect((await library.list()).find((entry) => entry.spec.id === id)).toMatchObject({
+      spec: {
+        kind: "stt-offline",
+        label: "Cohere Transcribe",
+        languages: expect.arrayContaining(["es", "ko"]),
+      },
+      state: { status: "installed" },
+    });
+  });
+
   test("rejects an invalid archive left by an interrupted extraction", async () => {
     // An interrupted extraction leaves the archive in .downloads and a truncated file in place.
     const { modelsDir, modelDir, archive } = setupModelsDirWithArchive();

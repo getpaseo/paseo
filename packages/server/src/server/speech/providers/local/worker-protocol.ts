@@ -4,9 +4,11 @@ import type {
   TranscriptionResult,
 } from "../../speech-provider.js";
 import type { LocalSpeechWorkerBytes } from "./worker-bytes.js";
+import type { LocalSpeechSttLanguageConfig } from "./config.js";
 
 export interface LocalSpeechWorkerConfig {
   modelsDir: string;
+  sttLanguages?: LocalSpeechSttLanguageConfig;
   voiceSttModel: string;
   dictationSttModel: string;
   voiceTtsModel: string;
@@ -37,6 +39,7 @@ export type LocalSpeechWorkerRequest =
       config: LocalSpeechWorkerConfig;
       sessionId: string;
       kind: LocalSpeechSessionKind;
+      language?: string;
     }
   | {
       type: "session.append";

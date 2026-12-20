@@ -159,6 +159,7 @@ export async function initializeLocalSpeechServices(params: {
         logger,
         config: {
           modelsDir: localConfig.modelsDir,
+          sttLanguages: speechConfig?.sttLanguages,
           voiceSttModel: localModels.voiceLocalSttModel,
           dictationSttModel: localModels.dictationLocalSttModel,
           voiceTtsModel: localModels.voiceLocalTtsModel,
