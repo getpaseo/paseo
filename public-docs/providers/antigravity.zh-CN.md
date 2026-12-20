@@ -20,7 +20,7 @@ Antigravity 内置于 Paseo 且默认启用，无需安装插件或额外配置�
 
 ## 权限 {#permissions}
 
-Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Full access** 是默认模式。
+Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Antigravity** 默认使用 **Full access** 模式，**Antigravity Desktop** 默认使用 **Default** 模式。
 
 | 模式         | 效果                                                                                               |
 | ------------ | -------------------------------------------------------------------------------------------------- |
@@ -47,7 +47,8 @@ API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity �
 
 ## 会话和工具 {#sessions-and-tools}
 
-- Paseo 可以导入 CLI 会话，并在重新打开聊天时恢复对话历史。
+导入会话时，选择 **Antigravity** 查看 CLI 会话，或选择 **Antigravity Desktop** 查看同一台主机上的桌面应用会话。桌面入口通过 `agy acp --app-data-dir antigravity` 读取桌面会话。重新打开聊天时，两个入口都能恢复对话历史。
+
 - Antigravity 提供斜杠命令和技能、接收图片附件，也会使用为 Agent 配置的 MCP 服务器。
 - 你可以在当前轮次结束后发送后续消息，也可以中断当前轮次来改变方向。
 - 本地 Antigravity 会话会从 `agy` 的本地转录日志中把派生的子 Agent（包括嵌套子 Agent）显示在 Paseo 的 **Subagents** 轨道中；启用 wrap 或 `--remote-agent` 的会话则以内联卡片显示子 Agent 调用。

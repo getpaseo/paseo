@@ -230,13 +230,16 @@ export function antigravityLoadReplayEndsAtResponse(
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
 }
 
-export function createAntigravityProvider(): ProviderRegistration {
+export function createAntigravityProvider(target: "cli" | "desktop" = "cli"): ProviderRegistration {
+  const desktop = target === "desktop";
   const provider = runAcpProvider({
-    id: "antigravity",
-    label: "Antigravity",
-    description: "Antigravity CLI on your host",
+    id: desktop ? "antigravity-ide" : "antigravity",
+    label: desktop ? "Antigravity Desktop" : "Antigravity",
+    description: desktop
+      ? "Antigravity desktop sessions on your host"
+      : "Antigravity CLI on your host",
     icon: "icon.svg",
-    command: ["agy", "acp"],
+    command: desktop ? ["agy", "acp", "--app-data-dir", "antigravity"] : ["agy", "acp"],
     acpOptions: {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
@@ -263,7 +266,7 @@ export function createAntigravityProvider(): ProviderRegistration {
       autoAcceptMode: {
         mode: fullAccessMode,
         nativeMode: "default",
-        default: true,
+        default: !desktop,
       },
       modeMetadata,
     },
