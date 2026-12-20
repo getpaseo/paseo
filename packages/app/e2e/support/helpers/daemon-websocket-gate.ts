@@ -455,6 +455,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     };
   };
   let heldSingleRequestRoute: InternalClientRequestRouteHandle | null = null;
+  let dropConnectionServerMessageType: string | null = null;
+  let onDroppedConnectionServerMessage: (() => void) | null = null;
+  let serverMessageTransformer: ((message: ClientRequest) => boolean) | null = null;
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
@@ -621,6 +624,13 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     const shouldForceTimelineReset = forceTimelineEpochReset && isTimelineResponse;
     apply(forceTimelineReset(current, shouldForceTimelineReset));
     if (shouldForceTimelineReset) forceTimelineEpochReset = false;
+    if (serverMessageTransformer && current !== null && serverMessage !== null) {
+      const envelope = JSON.parse(current) as { message?: ClientRequest };
+      const target = (envelope.message ?? envelope) as ClientRequest;
+      if (serverMessageTransformer(target)) {
+        apply(JSON.stringify(envelope));
+      }
+    }
     return mutated ? current : null;
   };
 
@@ -678,6 +688,18 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       const assembled = assembleServer(raw);
       if (!assembled) return;
       const serverMessage = readSessionMessage(assembled.text);
+      if (
+        dropConnectionServerMessageType !== null &&
+        serverMessage?.type === dropConnectionServerMessageType
+      ) {
+        dropConnectionServerMessageType = null;
+        onDroppedConnectionServerMessage?.();
+        onDroppedConnectionServerMessage = null;
+        activeSockets.delete(ws);
+        void ws.close().catch(() => undefined);
+        void server.close().catch(() => undefined);
+        return;
+      }
       const fileMessage = serverMessage as ServerMessage | null;
       observeFileMessage(fileMessage);
       const rewrittenText = rewriteServerText(assembled.text, serverMessage);
@@ -1033,6 +1055,19 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     },
     forceNextTimelineEpochReset(): void {
       forceTimelineEpochReset = true;
+    },
+    dropConnectionOnNextServerMessage(type: string): () => boolean {
+      let dropped = false;
+      dropConnectionServerMessageType = type;
+      onDroppedConnectionServerMessage = () => {
+        dropped = true;
+      };
+      return () => dropped;
+    },
+    setServerMessageTransformer(
+      transformer: ((message: ClientRequest) => boolean) | null,
+    ): void {
+      serverMessageTransformer = transformer;
     },
     getDirectoryRequestStartCounts(): DirectoryRequestStartCounts {
       return {
