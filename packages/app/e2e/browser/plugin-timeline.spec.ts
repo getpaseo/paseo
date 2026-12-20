@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import {
   expectChatHistoryAttachment,
@@ -5,12 +7,15 @@ import {
   observeForkAttachment,
 } from "../support/helpers/assistant-fork";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { expectFileTabOpen } from "../support/helpers/file-explorer";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   verifyChatFooterItemsJourney,
   verifyNullChatFooterKeepsEmptyMessage,
 } from "../support/helpers/plugin-chat-footer";
 import {
   ASSISTANT_TEXT,
+  withDirectoryPlugin,
   withTimelinePlugin,
   viewInlineThinkingExample,
   requestPluginTimeline,
@@ -178,4 +183,70 @@ test("multi-plugin addChatFooterItem scrolls, preserves anchoring, isolates erro
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1100, height: 900 });
   await verifyChatFooterItemsJourney(page);
+});
+
+test("timeline renderer opens a workspace file in the stream's file pane", async ({ page }) => {
+  const openFileSource = `import React from "react";
+import { Pressable, Text } from "react-native";
+import { z } from "zod";
+
+function FileCard({ openFile }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={!openFile}
+      onPress={() => openFile?.({ path: "docs/report.md", lineStart: 2, lineEnd: 3 })}
+    >
+      <Text>Open timeline file</Text>
+    </Pressable>
+  );
+}
+
+export default function contribute(client) {
+  client.addTimelineTransformer({
+    id: "open-file",
+    query: { itemType: "assistant_message" },
+    transform({ phase }) {
+      if (phase !== "complete") return undefined;
+      return { items: [{ type: "plugin", kind: "open-file-card", version: 1, data: { ready: true } }] };
+    },
+  });
+  client.addTimelineRenderer({
+    kind: "open-file-card",
+    version: 1,
+    schema: z.object({ ready: z.boolean() }),
+    Component: FileCard,
+  });
+  return () => {};
+}`;
+
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "timeline-open-file-",
+    title: "Timeline open file",
+  });
+  try {
+    await mkdir(path.join(agent.cwd, "docs"), { recursive: true });
+    await writeFile(
+      path.join(agent.cwd, "docs/report.md"),
+      "Line 1\nTarget timeline line\nLine 3\n",
+    );
+    await withDirectoryPlugin({
+      pluginId: "timeline-open-file-e2e",
+      source: openFileSource,
+      run: async () => {
+        await openAgentRoute(page, agent);
+        await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeVisible();
+        await requestPluginTimeline(agent);
+        await agent.client.waitForFinish(agent.agentId, 30_000);
+        const button = page.getByRole("button", { name: "Open timeline file", exact: true });
+        await expect(button).toBeVisible();
+        await expect(button).toBeEnabled();
+        await button.click();
+        await expectFileTabOpen(page, "docs/report.md");
+        await expect(page.getByText("Target timeline line", { exact: false })).toBeVisible();
+      },
+    });
+  } finally {
+    await agent.cleanup();
+  }
 });
