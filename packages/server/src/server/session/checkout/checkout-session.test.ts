@@ -1,6 +1,14 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -36,6 +44,7 @@ import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
+import { createGitFixture } from "../../../test-utils/git-fixture.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
@@ -533,20 +542,8 @@ describe("CheckoutSession", () => {
     it.each(["getCheckoutSnapshotFacts", "getCheckoutShortstat"] as const)(
       "reports an edit made after a running refresh finished %s",
       async (heldRead) => {
-        const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-checkout-refresh-")));
-        const repo = join(root, "repo");
-        const git = (cwd: string, ...args: string[]) =>
-          execFileSync("git", args, { cwd, stdio: "pipe" });
-        git(root, "init", "-b", "main", repo);
-        git(repo, "config", "user.email", "test@example.com");
-        git(repo, "config", "user.name", "Paseo Test");
-        git(repo, "config", "commit.gpgsign", "false");
-        writeFileSync(join(repo, "README.md"), "base\n");
-        git(repo, "add", "README.md");
-        git(repo, "commit", "-m", "init");
-        git(root, "init", "--bare", "-b", "main", "remote.git");
-        git(repo, "remote", "add", "origin", join(root, "remote.git"));
-        git(repo, "push", "-u", "origin", "main");
+        const fixture = await createGitFixture({ withRemote: true });
+        const repo = fixture.dir;
 
         const readFinished = Promise.withResolvers<void>();
         const releaseRead = Promise.withResolvers<void>();
@@ -560,7 +557,7 @@ describe("CheckoutSession", () => {
         }
         const workspaceGitService = new WorkspaceGitServiceImpl({
           logger: pino({ level: "silent" }),
-          paseoHome: join(root, ".paseo"),
+          paseoHome: join(repo, "..", ".paseo"),
           deps: {
             getCheckoutSnapshotFacts: (...args) =>
               holdRead("getCheckoutSnapshotFacts", getCheckoutSnapshotFacts(...args)),
@@ -569,7 +566,7 @@ describe("CheckoutSession", () => {
           },
         });
         const refreshRequested = Promise.withResolvers<void>();
-        const { checkout } = makeCheckoutSession({
+        const { checkout, emitted } = makeCheckoutSession({
           git: {
             resolveForge: (cwd) => workspaceGitService.resolveForge(cwd),
             getSnapshot: (cwd, snapshotOptions) => {
@@ -586,23 +583,29 @@ describe("CheckoutSession", () => {
             includeForge: true,
             reason: "open_project",
           });
-          await readFinished.promise;
-          writeFileSync(join(repo, "README.md"), "base\none\ntwo\n");
+          // Racing each signal with its operation reports an early failure instead of a timeout.
+          await Promise.race([readFinished.promise, openProject]);
+          appendFileSync(join(repo, "README.md"), "one\ntwo\n");
           const refresh = checkout.handleRefreshRequest({
             type: "checkout.refresh.request",
             cwd: repo,
             requestId: "r-in-flight",
           });
-          await refreshRequested.promise;
+          await Promise.race([refreshRequested.promise, refresh]);
           releaseRead.resolve();
           await Promise.all([openProject, refresh]);
 
+          expect(emitted).toEqual([
+            {
+              type: "checkout.refresh.response",
+              payload: { cwd: repo, success: true, error: null, requestId: "r-in-flight" },
+            },
+          ]);
           const snapshot = await workspaceGitService.getSnapshot(repo, {});
           expect(snapshot.git.diffStat).toEqual({ additions: 2, deletions: 0 });
         } finally {
           releaseRead.resolve();
           await workspaceGitService.dispose();
-          rmSync(root, { recursive: true, force: true });
         }
       },
     );
