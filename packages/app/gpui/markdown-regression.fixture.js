@@ -490,6 +490,7 @@ function MarkdownRegression() {
           markdown="[Selection link](https://example.com/selection)"
           markdownStyle={MARKDOWN_STYLE}
           onLinkPress={(event) => setSelectionLink(event?.url ?? "missing")}
+          selectionColor="#ff00ff"
           allowTrailingMargin={false}
           style={{ alignSelf: "flex-start" }}
         />

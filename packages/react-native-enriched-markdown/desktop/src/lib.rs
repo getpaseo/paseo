@@ -369,7 +369,7 @@ impl ComponentRenderer for MarkdownRenderer {
         };
         let tag = node.tag;
         let selection = self.selection.clone();
-        let has_selection = selection.selected_text(tag, &doc).is_some();
+        let has_selection = selection.has_selection(tag, &doc);
         let mut copy = ContextMenuItem::new(MENU_COPY, "Copy");
         if !has_selection {
             copy = copy.disabled();

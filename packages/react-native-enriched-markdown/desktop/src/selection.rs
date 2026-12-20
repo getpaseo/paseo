@@ -18,7 +18,7 @@
 //! covers. That question is a [`TextGeometry`], so the rules above can be tested
 //! without a window.
 
-use crate::layout::{ImageAtom, LaidOutDocument, LaidOutItem};
+use crate::layout::{text_with_image_alts, ImageAtom, LaidOutDocument, LaidOutItem};
 use react_native_gpui::host_component::{rich_text_index_at, rich_text_range_rects, RichParagraph};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -233,6 +233,15 @@ impl SelectionState {
         });
     }
 
+    /// Whether there is anything to copy, without building it.
+    pub fn has_selection(&self, tag: i32, doc: &LaidOutDocument) -> bool {
+        self.holds(tag) && self.selected_range(tag, doc, &text_blocks(doc)).is_some()
+    }
+
+    fn holds(&self, tag: i32) -> bool {
+        self.lock().as_ref().is_some_and(|held| held.tag == tag)
+    }
+
     /// The selected text as plain text, or `None` when nothing is selected.
     pub fn selected_text(&self, tag: i32, doc: &LaidOutDocument) -> Option<String> {
         let blocks = text_blocks(doc);
@@ -246,6 +255,10 @@ impl SelectionState {
         doc: &LaidOutDocument,
         geometry: &dyn TextGeometry,
     ) -> Highlights {
+        // Every view asks on every render; only the holder reads its document.
+        if !self.holds(tag) {
+            return Highlights::default();
+        }
         let blocks = text_blocks(doc);
         let Some((start, end)) = self.selected_range(tag, doc, &blocks) else {
             return Highlights::default();
@@ -428,14 +441,36 @@ fn floor_boundary(text: &str, mut offset: usize) -> usize {
     offset
 }
 
-/// Where in the document a pointer at `point` is: in the block under it, or the
-/// nearest one, and above or below that block's text the start or end of it.
+/// Where in the document a pointer at `point` is. Above or below the whole
+/// document it is the start or end of it. Otherwise it is in the block under the
+/// pointer, or the nearest one, and above or below that block's text the start
+/// or end of the block.
 fn locate(
     blocks: &[TextBlock<'_>],
     geometry: &dyn TextGeometry,
     point: (f32, f32),
     scroll_x: &dyn Fn(usize) -> f32,
 ) -> Option<TextPos> {
+    let last = blocks.last()?;
+    // Decided before the nearest box: under a table's first column the nearest
+    // cell is not the one that ends the document.
+    let top = blocks.iter().map(|b| b.hit.y).fold(f32::INFINITY, f32::min);
+    let bottom = blocks
+        .iter()
+        .map(|b| b.hit.y + b.hit.height)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if point.1 < top {
+        return Some(TextPos {
+            block: 0,
+            offset: 0,
+        });
+    }
+    if point.1 >= bottom {
+        return Some(TextPos {
+            block: blocks.len() - 1,
+            offset: last.len(),
+        });
+    }
     let (index, block) = blocks
         .iter()
         .enumerate()
@@ -471,7 +506,9 @@ fn copy_text(blocks: &[TextBlock<'_>], start: TextPos, end: TextPos) -> String {
     for index in start.block..=end.block {
         let block = &blocks[index];
         let (from, to) = covered(blocks, start, end, index);
-        let piece = block.slice_with_image_labels(from, to);
+        let text = block.text();
+        let range = floor_boundary(&text, from)..floor_boundary(&text, to);
+        let piece = text_with_image_alts(&text, block.atoms, range);
         let is_edge = index == start.block || index == end.block;
         if start.block != end.block && is_edge && piece.is_empty() {
             continue;
@@ -505,26 +542,6 @@ impl TextBlock<'_> {
         let dx = outside(x, self.hit.x, self.hit.width);
         let dy = outside(point.1, self.hit.y, self.hit.height);
         dx * dx + dy * dy
-    }
-
-    fn slice_with_image_labels(&self, from: usize, to: usize) -> String {
-        let text = self.text();
-        let (from, to) = (floor_boundary(&text, from), floor_boundary(&text, to));
-        let mut out = String::new();
-        let mut cursor = from;
-        for atom in self.atoms {
-            let range = &atom.byte_range;
-            if range.start < cursor || range.end > to {
-                continue;
-            }
-            out.push_str(&text[cursor..range.start]);
-            out.push_str(&atom.label);
-            cursor = range.end;
-        }
-        if cursor < to {
-            out.push_str(&text[cursor..to]);
-        }
-        out
     }
 }
 
@@ -576,7 +593,7 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                 join: Join::Newline,
             }),
             LaidOutItem::CodeBlock(cb) => {
-                let inner_width = (cb.width - cb.inset * 2.0).max(1.0);
+                let view = cb.viewport();
                 blocks.push(TextBlock {
                     source: BlockSource::Code(item_idx),
                     paragraph: &cb.paragraph,
@@ -587,20 +604,21 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                         width: cb.width,
                         height: cb.height,
                     },
-                    origin: (cb.x + cb.inset, cb.y + cb.header_height + cb.inset),
-                    width: cb.content_width.max(inner_width),
-                    height: cb.content_height.max(1.0),
+                    origin: (cb.x + view.x, cb.y + view.y),
+                    width: view.text_width,
+                    height: view.text_height,
                     box_scroll: None,
-                    text_scroll: (cb.content_width > inner_width + 1.0).then_some(item_idx),
+                    text_scroll: view.scrolls.then_some(item_idx),
                     join: Join::Newline,
                 });
             }
             LaidOutItem::Table(table) => {
-                let scrolls = table.content_width > table.width + 1.0;
+                let scrolls = table.scrolls();
                 let mut row_top = f32::NAN;
                 for (cell_idx, cell) in table.cells.iter().enumerate() {
                     let starts_row = cell.y != row_top;
                     row_top = cell.y;
+                    let (width, height) = cell.text_size();
                     blocks.push(TextBlock {
                         source: BlockSource::TableCell {
                             item: item_idx,
@@ -615,8 +633,8 @@ fn text_blocks(doc: &LaidOutDocument) -> Vec<TextBlock<'_>> {
                             height: cell.height,
                         },
                         origin: (cell.x + cell.pad_x, cell.y + cell.pad_y),
-                        width: cell.text_width.max(1.0),
-                        height: cell.text_height.max(1.0),
+                        width,
+                        height,
                         box_scroll: scrolls.then_some(item_idx),
                         text_scroll: scrolls.then_some(item_idx),
                         join: if starts_row { Join::Newline } else { Join::Tab },
@@ -780,13 +798,32 @@ mod tests {
         0.0
     }
 
+    /// Where each run of text starts, read off the layout and not off the
+    /// selection's own view of it, so a wrong origin there misses the text.
+    fn text_origins(doc: &LaidOutDocument) -> Vec<(f32, f32)> {
+        doc.items
+            .iter()
+            .flat_map(|item| match item {
+                LaidOutItem::Paragraph(p) => vec![(p.x, p.y)],
+                LaidOutItem::CodeBlock(c) => {
+                    vec![(c.x + c.inset, c.y + c.header_height + c.inset)]
+                }
+                LaidOutItem::Table(t) => t
+                    .cells
+                    .iter()
+                    .map(|cell| (cell.x + cell.pad_x, cell.y + cell.pad_y))
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     /// The window point over `column` of `line` in block `block`.
     fn point(doc: &LaidOutDocument, block: usize, line: usize, column: usize) -> (f32, f32) {
-        let blocks = text_blocks(doc);
-        let block = &blocks[block];
+        let (x, y) = text_origins(doc)[block];
         (
-            block.origin.0 + column as f32 * CELL_W,
-            block.origin.1 + line as f32 * LINE_H + LINE_H / 2.0,
+            x + column as f32 * CELL_W,
+            y + line as f32 * LINE_H + LINE_H / 2.0,
         )
     }
 
@@ -890,6 +927,32 @@ mod tests {
         press(&state, &doc, point(&doc, 0, 0, 2), 1);
         drag(&state, &doc, (3.0, doc.height + 200.0));
         assert_eq!(selected(&state, &doc).as_deref(), Some("pha\nomega"));
+    }
+
+    #[test]
+    fn a_drag_below_a_table_takes_its_whole_last_row_from_under_any_column() {
+        let doc = mixed_document();
+        let state = SelectionState::default();
+        press(&state, &doc, point(&doc, 0, 0, 0), 1);
+        drag(&state, &doc, (3.0, doc.height + 50.0));
+        let copied = selected(&state, &doc).expect("a selection");
+        assert!(copied.ends_with("Name\tRole\nAda\tMaths"), "{copied:?}");
+    }
+
+    #[test]
+    fn a_drag_above_a_table_takes_its_whole_first_row_from_under_any_column() {
+        let doc = doc_of(json!([{ "type": "Table", "children": [
+            { "type": "TableBody", "children": [
+                { "type": "TableRow", "children": [
+                    { "type": "TableCell", "children": [text("Ada")] },
+                    { "type": "TableCell", "children": [text("Maths")] },
+                ] },
+            ] },
+        ] }]));
+        let state = SelectionState::default();
+        press(&state, &doc, point(&doc, 1, 0, 5), 1);
+        drag(&state, &doc, (point(&doc, 1, 0, 1).0, -50.0));
+        assert_eq!(selected(&state, &doc).as_deref(), Some("Ada\tMaths"));
     }
 
     #[test]
@@ -1039,37 +1102,24 @@ mod tests {
         assert!(state.highlights(TAG, &doc, &Grid).is_empty());
     }
 
-    /// "see ", an inline image three placeholders wide, " here".
+    /// "see ", an inline image, " here", as the layout reserves room for it.
     fn inline_image_document() -> LaidOutDocument {
-        use crate::layout::LaidOutParagraph;
-        use react_native_gpui::host_component::RichTextRun;
-        let text = "see \u{a0}\u{a0}\u{a0} here";
-        LaidOutDocument {
-            content_hash: 1,
-            selectable: true,
-            width: 600.0,
-            height: LINE_H,
-            items: vec![LaidOutItem::Paragraph(LaidOutParagraph {
-                x: 0.0,
-                y: 0.0,
-                width: 600.0,
-                height: LINE_H,
-                paragraph: RichParagraph {
-                    runs: vec![RichTextRun {
-                        text: text.to_string(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
-                plain_text: text.to_string(),
-                links: Vec::new(),
-                image_atoms: vec![ImageAtom {
-                    byte_range: 4..10,
-                    label: "badge".to_string(),
-                }],
-            })],
-            ..Default::default()
-        }
+        doc_of(json!([{ "type": "Paragraph", "children": [
+            text("see "),
+            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "badge" } },
+            text(" here"),
+        ] }]))
+    }
+
+    /// A column inside the image's placeholders, past the first of them.
+    fn inside_image(doc: &LaidOutDocument) -> usize {
+        let LaidOutItem::Paragraph(p) = &doc.items[0] else {
+            panic!("a paragraph")
+        };
+        let range = p.image_atoms[0].byte_range.clone();
+        let text = paragraph_text(&p.paragraph);
+        assert!(text[range.clone()].chars().count() > 1);
+        text[..range.start].chars().count() + 1
     }
 
     #[test]
@@ -1086,8 +1136,7 @@ mod tests {
         let doc = inline_image_document();
         let state = SelectionState::default();
         press(&state, &doc, point(&doc, 0, 0, 0), 1);
-        // Column 5 is the second placeholder.
-        drag(&state, &doc, point(&doc, 0, 0, 5));
+        drag(&state, &doc, point(&doc, 0, 0, inside_image(&doc)));
         assert_eq!(selected(&state, &doc).as_deref(), Some("see badge"));
     }
 
@@ -1095,7 +1144,7 @@ mod tests {
     fn a_selection_that_starts_inside_an_inline_image_takes_the_whole_image() {
         let doc = inline_image_document();
         let state = SelectionState::default();
-        press(&state, &doc, point(&doc, 0, 0, 5), 1);
+        press(&state, &doc, point(&doc, 0, 0, inside_image(&doc)), 1);
         drag(&state, &doc, (900.0, point(&doc, 0, 0, 0).1));
         assert_eq!(selected(&state, &doc).as_deref(), Some("badge here"));
     }
@@ -1104,7 +1153,7 @@ mod tests {
     fn a_double_click_on_an_inline_image_selects_the_image() {
         let doc = inline_image_document();
         let state = SelectionState::default();
-        press(&state, &doc, point(&doc, 0, 0, 5), 2);
+        press(&state, &doc, point(&doc, 0, 0, inside_image(&doc)), 2);
         assert_eq!(selected(&state, &doc).as_deref(), Some("badge"));
     }
 
@@ -1113,13 +1162,12 @@ mod tests {
         let doc = doc_of(json!([paragraph("héllo wörld 😀 end")]));
         let state = SelectionState::default();
         let y = point(&doc, 0, 0, 0).1;
-        let x0 = text_blocks(&doc)[0].origin.0;
+        let x0 = text_origins(&doc)[0].0;
         // Byte 2 is inside "é"; byte 17 is inside "😀".
         state.press(TAG, &doc, &OffBoundary, (x0 + 2.0, y), 1, &no_scroll);
         state.extend(TAG, &doc, &OffBoundary, (x0 + 15.0, y), &no_scroll);
-        let copied = state.selected_text(TAG, &doc).expect("a selection");
-        assert!(copied.starts_with('l') || copied.starts_with('é'));
-        assert!(copied.is_char_boundary(copied.len()));
+        // Both ends fall back to the start of the character they are inside.
+        assert_eq!(selected(&state, &doc).as_deref(), Some("éllo wörld "));
     }
 
     #[test]

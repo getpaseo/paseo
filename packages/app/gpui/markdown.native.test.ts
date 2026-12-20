@@ -417,7 +417,7 @@ test.skipIf(!endpoint || !markdownFixture)(
     const view = await nodeWithId("selection-md");
     // `query` reports the frame in window coordinates; the tree's frames are relative to the parent.
     const [match] = await driver.query("testID", "selection-md");
-    const { x: left, y: top, width, height } = match!.frame;
+    const { x: left, y: top, height } = match!.frame;
     const at = (dx: number, dy: number) => ({ x: left + dx, y: top + dy });
     const clipboard = async () =>
       (await driver.request<{ text: string | null }>("clipboardText")).text;
@@ -446,32 +446,28 @@ test.skipIf(!endpoint || !markdownFixture)(
       return (await menu()).items!;
     };
     const chooseFromMenu = (id: string) => driver.request("selectGpuiMenuItem", { id });
-    // The default highlight, 0x3B82F6 at 40%, over the white page.
-    const selectionInk = (img: Raw) =>
-      countMatchingPixels(
-        img,
-        (r, g, b) => Math.abs(r - 177) < 10 && Math.abs(g - 205) < 10 && Math.abs(b - 251) < 8,
-      );
+    // Pixels that differ from a capture taken with nothing selected, so the checks
+    // hold whatever color the highlight is.
+    const changedSince = async (from: Raw, tag: number) =>
+      diffPixelCount(from, await captureRaw(tag));
 
     const before = await captureRaw(view.tag);
     writeFileSync(path.join(directory, "01-before.png"), before.bytes);
-    expect(selectionInk(before)).toBeLessThan(50);
 
     // Start from a focused text input, as a chat composer is: the press must take focus from it,
     // or Copy and Select All stay with the input.
     await driver.click((await nodeWithId("selection-composer")).tag);
 
-    // Drag from the start of the heading to below the last row, outside the text.
+    // Drag from the start of the heading to below the table's first column, outside the text.
     // The highlight follows the very first move, while the button is still held.
     await driver.request("mouseDown", at(2, 6));
-    await driver.request("mouseMove", at(width - 6, height + 40));
-    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
-    await releaseAt(at(width - 6, height + 40));
+    await driver.request("mouseMove", at(8, height + 40));
+    await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
+    await releaseAt(at(8, height + 40));
 
     const after = await captureRaw(view.tag);
     writeFileSync(path.join(directory, "02-after-drag.png"), after.bytes);
     expect(diffPixelCount(before, after)).toBeGreaterThan(2000);
-    expect(selectionInk(after)).toBeGreaterThan(2000);
 
     expect(await copy()).toBe(
       [
@@ -496,40 +492,49 @@ test.skipIf(!endpoint || !markdownFixture)(
     await expect.poll(clipboard).toContain("Ada\tMaths");
 
     // A drag that starts on a link selects its text and does not follow it.
+    const linkView = await nodeWithId("selection-link-md");
     const [linkMatch] = await driver.query("testID", "selection-link-md");
     const linkFrame = linkMatch!.frame;
     const onLink = { x: linkFrame.x + 2, y: linkFrame.y + linkFrame.height / 2 };
     const pastLink = { x: linkFrame.x + linkFrame.width + 60, y: onLink.y };
+    const linkBefore = await captureRaw(linkView.tag);
     await driver.request("mouseDown", onLink);
     await driver.request("mouseMove", pastLink);
     await releaseAt(pastLink);
     expect(await copy()).toBe("Selection link");
     expect((await nodeWithId("selection-link-event")).text).toBe("none");
+    // This view asks for a magenta highlight.
+    expect(
+      countMatchingPixels(
+        await captureRaw(linkView.tag),
+        (r, g, b) => r > 230 && g < 30 && b > 230,
+      ),
+    ).toBeGreaterThan(200);
 
     // Pressing a link without dragging clears the selection and follows the link.
-    const link = await nodeWithId("selection-link-md");
-    await driver.click(link.tag);
+    await driver.click(linkView.tag);
     await expect
       .poll(async () => (await nodeWithId("selection-link-event")).text)
       .toBe("https://example.com/selection");
+    await expect.poll(() => changedSince(linkBefore, linkView.tag)).toBeLessThan(50);
     const cleared = await captureRaw(view.tag);
     writeFileSync(path.join(directory, "03-after-clearing.png"), cleared.bytes);
-    expect(selectionInk(cleared)).toBeLessThan(50);
+    expect(diffPixelCount(before, cleared)).toBeLessThan(50);
 
     // A double click takes a word, a triple click the block.
     await clickAt(at(14, 6), 2);
     expect(await copy()).toBe("Selection");
     const word = await captureRaw(view.tag);
     writeFileSync(path.join(directory, "04-double-click.png"), word.bytes);
-    expect(selectionInk(word)).toBeGreaterThan(100);
+    expect(diffPixelCount(before, word)).toBeGreaterThan(100);
     await clickAt(at(14, 6), 3);
     expect(await copy()).toBe("Selection heading");
 
     // A press that does not drag clears it, and Select All takes the lot.
     await clickAt(at(14, 6), 1);
-    expect(selectionInk(await captureRaw(view.tag))).toBeLessThan(50);
+    expect(await changedSince(before, view.tag)).toBeLessThan(50);
     await driver.pressKey("secondary-a");
-    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
+    await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
     expect(await copy()).toContain("Ada\tMaths");
     writeFileSync(path.join(directory, "05-select-all.png"), (await captureRaw(view.tag)).bytes);
 
@@ -538,10 +543,10 @@ test.skipIf(!endpoint || !markdownFixture)(
     const [emptyCopy, emptySelectAll] = await openMenu(at(14, 6));
     expect(emptyCopy).toMatchObject({ label: "Copy", enabled: false });
     await chooseFromMenu(emptySelectAll!.id);
-    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
+    await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
 
     // Pressing outside the view clears it.
     await driver.click((await nodeWithId("selection-outside")).tag);
-    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeLessThan(50);
+    await expect.poll(() => changedSince(before, view.tag)).toBeLessThan(50);
   },
 );

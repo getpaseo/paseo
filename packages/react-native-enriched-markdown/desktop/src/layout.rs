@@ -127,6 +127,35 @@ pub struct LaidOutCodeBlock {
     pub divider_color: u32,
 }
 
+/// Where a code block shows its code, relative to its card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodeViewport {
+    pub x: f32,
+    pub y: f32,
+    /// The width on screen.
+    pub width: f32,
+    /// The size the code is shaped at, wider than `width` when it scrolls.
+    pub text_width: f32,
+    pub text_height: f32,
+    pub scrolls: bool,
+}
+
+impl LaidOutCodeBlock {
+    /// Painting and selecting both read this, so the pointer maps to the text
+    /// the reader sees.
+    pub fn viewport(&self) -> CodeViewport {
+        let width = (self.width - self.inset * 2.0).max(1.0);
+        CodeViewport {
+            x: self.inset,
+            y: self.header_height + self.inset,
+            width,
+            text_width: self.content_width.max(width),
+            text_height: self.content_height.max(1.0),
+            scrolls: self.content_width > width + 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LaidOutTableCell {
     pub x: f32,
@@ -153,6 +182,20 @@ pub struct LaidOutTable {
     pub border_radius: f32,
     pub cells: Vec<LaidOutTableCell>,
     pub links: Vec<InteractiveLinkRect>,
+}
+
+impl LaidOutTableCell {
+    /// The width and height the cell's text is shaped at.
+    pub fn text_size(&self) -> (f32, f32) {
+        (self.text_width.max(1.0), self.text_height.max(1.0))
+    }
+}
+
+impl LaidOutTable {
+    /// Whether the table is wider than its box and scrolls sideways.
+    pub fn scrolls(&self) -> bool {
+        self.content_width > self.width + 1.0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -785,14 +828,15 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
-        let label = want_label.then(|| text_with_image_alts(&plain_text, &inline_images));
-        let image_atoms = inline_images
+        let image_atoms: Vec<ImageAtom> = inline_images
             .iter()
             .map(|image| ImageAtom {
                 byte_range: image.byte_range.clone(),
                 label: image_label(&image.alt_text).to_string(),
             })
             .collect();
+        let label = want_label
+            .then(|| text_with_image_alts(&plain_text, &image_atoms, 0..plain_text.len()));
         for image in inline_images {
             let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
             let Some(&(rx, ry, rw, rh)) = rects.first() else {
@@ -1832,18 +1876,27 @@ fn collect_node_text(node: &AstNode, out: &mut String) {
     }
 }
 
-/// The paragraph's text as a reader would say it: each inline image's reserved
-/// room is replaced by its alt text, for events that report the text.
-fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String {
-    let mut label = String::with_capacity(plain_text.len());
-    let mut cursor = 0;
+/// A range of a paragraph's text as a reader would say it: each inline image's
+/// reserved room is replaced by its label. Events that report text and copying
+/// both go through here. An image only partly inside `range` is left as it is.
+pub(crate) fn text_with_image_alts(
+    text: &str,
+    images: &[ImageAtom],
+    range: Range<usize>,
+) -> String {
+    let mut out = String::with_capacity(range.len());
+    let mut cursor = range.start;
     for image in images {
-        label.push_str(&plain_text[cursor..image.byte_range.start]);
-        label.push_str(image_label(&image.alt_text));
-        cursor = image.byte_range.end;
+        let room = &image.byte_range;
+        if room.start < cursor || room.end > range.end {
+            continue;
+        }
+        out.push_str(&text[cursor..room.start]);
+        out.push_str(&image.label);
+        cursor = room.end;
     }
-    label.push_str(&plain_text[cursor..]);
-    label
+    out.push_str(&text[cursor..range.end]);
+    out
 }
 
 /// What an image is called where its text stands in for it. The raw alt text

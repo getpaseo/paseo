@@ -126,7 +126,8 @@ pub fn render_document(
                         .border_color(hs_color(cb.border_color));
                 }
 
-                let inner_w = (cb.width - cb.inset * 2.0).max(1.0);
+                let view = cb.viewport();
+                let inner_w = view.width;
                 if cb.header_height > 0.0 {
                     let divider_y = cb.header_height + cb.inset * 0.5;
                     card = card.child(
@@ -165,9 +166,7 @@ pub fn render_document(
                     }
                 }
 
-                let code_top = cb.header_height + cb.inset;
-                let code_w = cb.content_width.max(inner_w);
-                let code_h = cb.content_height.max(1.0);
+                let (code_w, code_h) = (view.text_width, view.text_height);
                 let code_canvas = selectable_text(
                     &cb.paragraph,
                     code_w,
@@ -177,11 +176,11 @@ pub fn render_document(
                 );
                 let mut code_box = div()
                     .absolute()
-                    .left(px(cb.inset))
-                    .top(px(code_top))
+                    .left(px(view.x))
+                    .top(px(view.y))
                     .w(px(inner_w))
                     .h(px(code_h));
-                if cb.content_width > inner_w + 1.0 {
+                if view.scrolls {
                     let (scroll_handle, scroll_gen) = interaction.acquire_scroll(node_tag, idx);
                     code_box = code_box.child(
                         div()
@@ -227,10 +226,11 @@ pub fn render_document(
                         .border(px((table.border_width * 0.5).max(0.5)))
                         .px(px(cell.pad_x))
                         .py(px(cell.pad_y));
+                    let (text_w, text_h) = cell.text_size();
                     cell_div = cell_div.child(selectable_text(
                         &cell.paragraph,
-                        cell.text_width.max(1.0),
-                        cell.text_height.max(1.0),
+                        text_w,
+                        text_h,
                         highlights.rects(BlockSource::TableCell {
                             item: idx,
                             cell: cell_idx,
@@ -262,7 +262,7 @@ pub fn render_document(
                     .border(px(table.border_width))
                     .border_color(border_c);
 
-                if table.content_width > table.width + 1.0 {
+                if table.scrolls() {
                     let (scroll_handle, scroll_gen) =
                         interaction.acquire_scroll(node_tag, idx);
                     outer = outer.child(
