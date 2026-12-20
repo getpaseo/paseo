@@ -90,31 +90,44 @@ const MANY_THEMES_SOURCE = `export default function contribute(plugin) {
   return () => {};
 }`;
 
-async function installThemePlugin(id: string, source: string) {
-  const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
+async function withThemePlugins(
+  plugins: ReadonlyArray<{ id: string; source: string }>,
+  run: (controls: { removePlugin(id: string): Promise<void> }) => Promise<void>,
+): Promise<void> {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previousConfig = await client.getDaemonConfig();
-  await writeFile(
-    path.join(directory, "paseo-plugin.json"),
-    JSON.stringify({ id, requirements: pluginRequirements }),
-  );
-  await writeFile(path.join(directory, "index.client.ts"), source);
-  await client.patchDaemonConfig({ pluginsEnabled: true });
-  await client.installDirectoryPlugin(directory);
-  return {
-    client,
-    async removePlugin() {
-      await client.removePlugin(id);
-    },
-    async close() {
+  const directories: string[] = [];
+  const installedIds: string[] = [];
+  try {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    for (const plugin of plugins) {
+      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${plugin.id}-`));
+      directories.push(directory);
+      await writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({ id: plugin.id, requirements: pluginRequirements }),
+      );
+      await writeFile(path.join(directory, "index.client.ts"), plugin.source);
+      await client.installDirectoryPlugin(directory);
+      installedIds.push(plugin.id);
+    }
+    await run({
+      removePlugin: async (id) => {
+        await client.removePlugin(id);
+      },
+    });
+  } finally {
+    for (const id of [...installedIds].toReversed()) {
       await client.removePlugin(id).catch(() => undefined);
-      await client
-        .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
-        .catch(() => undefined);
-      await client.close().catch(() => undefined);
-      await rm(directory, { recursive: true, force: true });
-    },
-  };
+    }
+    await client
+      .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+    await Promise.all(
+      directories.map((directory) => rm(directory, { recursive: true, force: true })),
+    );
+  }
 }
 
 async function selectTheme(page: Page, name: string, approvePluginId?: string) {
@@ -127,6 +140,30 @@ async function selectTheme(page: Page, name: string, approvePluginId?: string) {
   await expect(theme).toBeVisible({ timeout: 30_000 });
   await theme.click();
   await expect(theme).toBeChecked();
+}
+
+async function expectStoredThemeSnapshot(
+  page: Page,
+  expected: { theme: string; pluginThemeId: string | null; snapshotName: string | null },
+): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem("@paseo:app-settings");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as {
+          theme?: string;
+          pluginThemeId?: string | null;
+          pluginThemeSnapshot?: { contribution?: { name?: string } } | null;
+        };
+        return {
+          theme: parsed.theme ?? null,
+          pluginThemeId: parsed.pluginThemeId ?? null,
+          snapshotName: parsed.pluginThemeSnapshot?.contribution?.name ?? null,
+        };
+      }),
+    )
+    .toEqual(expected);
 }
 
 async function expectStoredThemeSnapshotCleared(page: Page): Promise<void> {
@@ -235,150 +272,174 @@ async function expectDeniedCopyFeedback(page: Page) {
 // Tests
 // ---------------------------------------------------------------------------
 
-test.describe("Plugin themes and modal bodies", () => {
-  test("contributed themes apply across light, dark, and long theme lists, survive reload, and fall back when removed", async ({
-    page,
-  }) => {
-    test.setTimeout(180_000);
-    const themeFixture = await installThemePlugin(THEME_PLUGIN_ID, THEME_PLUGIN_SOURCE);
-    const manyFixture = await installThemePlugin(MANY_THEMES_PLUGIN_ID, MANY_THEMES_SOURCE);
-    const selected = await seedMockAgentWorkspace({
-      repoPrefix: "theme-selected-",
-      title: "Selected theme workspace",
+test("contributed themes apply across light, dark, and long theme lists, survive reload, and fall back when removed", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await withThemePlugins(
+    [
+      { id: THEME_PLUGIN_ID, source: THEME_PLUGIN_SOURCE },
+      { id: MANY_THEMES_PLUGIN_ID, source: MANY_THEMES_SOURCE },
+    ],
+    async ({ removePlugin }) => {
+      const selected = await seedMockAgentWorkspace({
+        repoPrefix: "theme-selected-",
+        title: "Selected theme workspace",
+      });
+      try {
+        const gate = await installDaemonWebSocketGate(page);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.goto("/settings");
+        await approveClientPluginsInUi(page, [THEME_PLUGIN_ID, MANY_THEMES_PLUGIN_ID]);
+        await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+        await openSettingsSection(page, "appearance");
+
+        const systemRadio = page.getByRole("radio", { name: "System", exact: true });
+        const mochaRadio = page.getByRole("radio", { name: "Catppuccin Mocha", exact: true });
+        const latteRadio = page.getByRole("radio", { name: "Catppuccin Latte", exact: true });
+
+        await test.step("light, dark, and custom override themes select and display workspace timestamps", async () => {
+          await expect(mochaRadio).toBeVisible({ timeout: 30_000 });
+          await latteRadio.click();
+          await expect(latteRadio).toBeChecked();
+
+          await selectTheme(page, "Solarized Dark");
+          await openAgentRoute(page, selected);
+          const selectedRow = page.getByTestId(
+            `sidebar-workspace-row-${getServerId()}:${selected.workspaceId}`,
+          );
+          await expect(selectedRow).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+          await expect(selectedRow.getByTestId("sidebar-workspace-timestamp")).toBeVisible();
+
+          await selectTheme(page, "Solarized Dark Custom");
+          await openAgentRoute(page, selected);
+          await expect(selectedRow).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+          await expect(selectedRow.getByTestId("sidebar-workspace-timestamp")).toBeVisible();
+        });
+
+        await test.step("scrollable theme list reaches the last contributed theme", async () => {
+          await page.goto("/settings");
+          await openSettingsSection(page, "appearance");
+          const lastTheme = page.getByRole("radio", { name: LAST_THEME_NAME, exact: true });
+          await expect(lastTheme).toBeAttached({ timeout: 30_000 });
+          await lastTheme.scrollIntoViewIfNeeded();
+          await lastTheme.click();
+          await expect(lastTheme).toBeChecked();
+        });
+
+        await test.step("selected theme survives reload and stays cached while catalog is pending or disconnected", async () => {
+          await mochaRadio.click();
+          await expect(mochaRadio).toBeChecked();
+          await expectStoredThemeSnapshot(page, {
+            theme: "plugin",
+            pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+            snapshotName: "Catppuccin Mocha",
+          });
+
+          gate.holdNextClientRequest("plugin.catalog.get.request");
+          await page.reload();
+          await gate.waitForHeldClientRequest();
+          await expect(systemRadio).toBeVisible();
+          await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
+          await expectStoredThemeSnapshot(page, {
+            theme: "plugin",
+            pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+            snapshotName: "Catppuccin Mocha",
+          });
+
+          gate.releaseHeldClientRequest();
+          await expect(mochaRadio).toBeChecked({ timeout: 30_000 });
+
+          await gate.drop();
+          await page.reload();
+          await gate.waitForBlockedConnection();
+          await expect(systemRadio).toBeVisible();
+          await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
+          await expectStoredThemeSnapshot(page, {
+            theme: "plugin",
+            pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+            snapshotName: "Catppuccin Mocha",
+          });
+        });
+
+        await test.step("removing the plugin falls back to System and clears the cached snapshot", async () => {
+          await removePlugin(THEME_PLUGIN_ID);
+          gate.restore();
+          await expect(systemRadio).toBeChecked({ timeout: 30_000 });
+          await expectStoredThemeSnapshotCleared(page);
+        });
+      } finally {
+        await selected.cleanup();
+      }
+    },
+  );
+});
+
+test("cached plugin theme falls back to System and clears snapshot when its host is removed", async ({
+  page,
+}) => {
+  await withThemePlugins([{ id: THEME_PLUGIN_ID, source: THEME_PLUGIN_SOURCE }], async () => {
+    const gate = await installDaemonWebSocketGate(page);
+    await selectTheme(page, "Catppuccin Mocha", THEME_PLUGIN_ID);
+    await expectStoredThemeSnapshot(page, {
+      theme: "plugin",
+      pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+      snapshotName: "Catppuccin Mocha",
     });
 
-    try {
-      const gate = await installDaemonWebSocketGate(page);
-      await page.setViewportSize({ width: 1280, height: 720 });
-      await page.goto("/settings");
-      await approveClientPluginsInUi(page, [THEME_PLUGIN_ID, MANY_THEMES_PLUGIN_ID]);
-      await expect(page.getByTestId("settings-sidebar")).toBeVisible();
-      await openSettingsSection(page, "appearance");
+    const systemRadio = page.getByRole("radio", { name: "System", exact: true });
 
-      const systemRadio = page.getByRole("radio", { name: "System", exact: true });
-      const mochaRadio = page.getByRole("radio", { name: "Catppuccin Mocha", exact: true });
-      const latteRadio = page.getByRole("radio", { name: "Catppuccin Latte", exact: true });
+    await gate.drop();
+    await page.reload();
+    await gate.waitForBlockedConnection();
+    await expect(systemRadio).toBeVisible();
+    await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
+    await expectStoredThemeSnapshot(page, {
+      theme: "plugin",
+      pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+      snapshotName: "Catppuccin Mocha",
+    });
 
-      await test.step("light, dark, and custom override themes select and display workspace timestamps", async () => {
-        await expect(mochaRadio).toBeVisible({ timeout: 30_000 });
-        await latteRadio.click();
-        await expect(latteRadio).toBeChecked();
+    await openClientHostSettings(page, getServerId());
+    await removeCurrentHostFromSettings(page);
+    await openSettingsSection(page, "appearance");
 
-        await selectTheme(page, "Solarized Dark");
-        await openAgentRoute(page, selected);
-        const selectedRow = page.getByTestId(
-          `sidebar-workspace-row-${getServerId()}:${selected.workspaceId}`,
-        );
-        await expect(selectedRow).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
-        await expect(selectedRow.getByTestId("sidebar-workspace-timestamp")).toBeVisible();
-
-        await selectTheme(page, "Solarized Dark Custom");
-        await openAgentRoute(page, selected);
-        await expect(selectedRow).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
-        await expect(selectedRow.getByTestId("sidebar-workspace-timestamp")).toBeVisible();
-      });
-
-      await test.step("scrollable theme list reaches the last contributed theme", async () => {
-        await page.goto("/settings");
-        await openSettingsSection(page, "appearance");
-        const lastTheme = page.getByRole("radio", { name: LAST_THEME_NAME, exact: true });
-        await expect(lastTheme).toBeAttached({ timeout: 30_000 });
-        await lastTheme.scrollIntoViewIfNeeded();
-        await lastTheme.click();
-        await expect(lastTheme).toBeChecked();
-      });
-
-      await test.step("selected theme survives reload and stays active while catalog is pending or disconnected", async () => {
-        await mochaRadio.click();
-        await expect(mochaRadio).toBeChecked();
-
-        gate.holdNextClientRequest("plugin.catalog.get.request");
-        await page.reload();
-        await gate.waitForHeldClientRequest();
-        await expect(systemRadio).toBeVisible();
-        await expect(systemRadio).not.toBeChecked();
-
-        gate.releaseHeldClientRequest();
-        await expect(mochaRadio).toBeChecked({ timeout: 30_000 });
-
-        await gate.drop();
-        await page.reload();
-        await gate.waitForBlockedConnection();
-        await expect(systemRadio).not.toBeChecked();
-      });
-
-      await test.step("removing the plugin falls back to System and clears the cached snapshot", async () => {
-        await themeFixture.removePlugin();
-        gate.restore();
-        await expect(systemRadio).toBeChecked({ timeout: 30_000 });
-        await expectStoredThemeSnapshotCleared(page);
-      });
-    } finally {
-      await selected.cleanup();
-      await manyFixture.close();
-      await themeFixture.close();
-    }
+    await expect(systemRadio).toBeChecked({ timeout: 30_000 });
+    await expectStoredThemeSnapshotCleared(page);
   });
+});
 
-  test("cached plugin theme falls back to System and clears snapshot when its host is removed", async ({
-    page,
-  }) => {
-    const fixture = await installThemePlugin(THEME_PLUGIN_ID, THEME_PLUGIN_SOURCE);
-    try {
-      const gate = await installDaemonWebSocketGate(page);
-      await selectTheme(page, "Catppuccin Mocha", THEME_PLUGIN_ID);
+test("plugin modal bodies support padding, scroll ownership, horizontal tabs, and clipboard on wide and compact layouts", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000);
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const previous = await client.getDaemonConfig();
+  const example = await copyPluginExample("modal-ui");
+  try {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(example.directory);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 
-      const systemRadio = page.getByRole("radio", { name: "System", exact: true });
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["modal-ui-example"]);
+    await page.getByRole("button", { name: "Modal examples", exact: true }).click();
 
-      await gate.drop();
-      await page.reload();
-      await gate.waitForBlockedConnection();
-      await expect(systemRadio).not.toBeChecked();
+    await test.step("wide dialogs", () => exerciseModalBodies(page));
 
-      await openClientHostSettings(page, getServerId());
-      await removeCurrentHostFromSettings(page);
-      await openSettingsSection(page, "appearance");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole("button", { name: "Open Form", exact: true })).toBeVisible();
+    await test.step("compact sheets", () => exerciseModalBodies(page));
 
-      await expect(systemRadio).toBeChecked({ timeout: 30_000 });
-      await expectStoredThemeSnapshotCleared(page);
-    } finally {
-      await fixture.close();
-    }
-  });
-
-  test("plugin modal bodies support padding, scroll ownership, horizontal tabs, and clipboard on wide and compact layouts", async ({
-    page,
-    context,
-  }) => {
-    test.setTimeout(180_000);
-    const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-    const previous = await client.getDaemonConfig();
-    const example = await copyPluginExample("modal-ui");
-    try {
-      await client.patchDaemonConfig({ pluginsEnabled: true });
-      await client.installDirectoryPlugin(example.directory);
-      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-
-      await page.setViewportSize({ width: 1100, height: 800 });
-      await gotoAppShell(page);
-      await approveClientPluginsInUi(page, ["modal-ui-example"]);
-      await page.getByRole("button", { name: "Modal examples", exact: true }).click();
-
-      await test.step("wide dialogs", () => exerciseModalBodies(page));
-
-      await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByRole("button", { name: "Open Form", exact: true })).toBeVisible();
-      await test.step("compact sheets", () => exerciseModalBodies(page));
-
-      await test.step("denied clipboard writes report failure", () =>
-        expectDeniedCopyFeedback(page));
-    } finally {
-      await client.removePlugin("modal-ui-example").catch(() => undefined);
-      await client
-        .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
-        .catch(() => undefined);
-      await client.close().catch(() => undefined);
-      await example.cleanup();
-    }
-  });
+    await test.step("denied clipboard writes report failure", () => expectDeniedCopyFeedback(page));
+  } finally {
+    await client.removePlugin("modal-ui-example").catch(() => undefined);
+    await client
+      .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+    await example.cleanup();
+  }
 });

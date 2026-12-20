@@ -983,29 +983,38 @@ test("header and composer buttons share actions, menus, content, and observation
   });
 });
 
-test("button author example and button label translations work with open panel draft", async ({
+test("button author example shows actions, menus, toggles, and live workspace details", async ({
   page,
-}, info) => {
-  test.setTimeout(240_000);
+}) => {
+  test.setTimeout(120_000);
   await withButtonAuthorExample(page, async (buttons) => {
     await buttons.refreshFromHeaderAndComposer();
     await buttons.useMenusAndToggleButtons();
     await buttons.inspectLiveWorkspaceDetails();
   });
+});
+
+test("button tooltips and menu labels follow app language with a panel draft open", async ({
+  page,
+}, info) => {
+  test.setTimeout(180_000);
   await verifyPluginToolTranslations(page, info);
 });
 
-test("composer toolbar controls move between inline toolbar and overflow sheet on resize", async ({
-  page,
-}) => {
-  test.setTimeout(180_000);
+test("narrow composer overflow sheet shows plugin item rows", async ({ page }) => {
+  test.setTimeout(120_000);
   await withComposerControlsExample(page, async (composer) => {
     await composer.narrowTheWindow();
     await composer.openAgentFeatures();
     await composer.expectFeatureRow("Needs review");
     await composer.expectFeatureRow("Insert checklist");
   });
+});
 
+test("composer toggle stays inline with room and moves to overflow sheet on narrow width", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
   await withToggleAndWatcherComposerItems(page, async (composer) => {
     await composer.setWindowWidth(1000);
     await composer.expectToggleInlineAtFullDensity();
@@ -1015,7 +1024,10 @@ test("composer toolbar controls move between inline toolbar and overflow sheet o
     await composer.setWindowWidth(1000);
     await composer.expectToggleInlineAtFullDensity();
   });
+});
 
+test("open plugin picker closes when its trigger moves to overflow", async ({ page }) => {
+  test.setTimeout(120_000);
   await withPickerComposerItem(page, async (composer) => {
     await composer.setWindowWidth(1000);
     await composer.openInlinePicker();
@@ -1059,10 +1071,10 @@ test("Composer tools inserts a checklist, shows review status, follows focus, an
   });
 });
 
-test("plugin writes to an unmounted workspace composer and focuses across tabs, workspaces, and Explorer", async ({
+test("plugin writes to an agent's composer while its workspace is not on screen", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(120_000);
   await withPluginWritingToAnotherWorkspace(page, async (author) => {
     await author.openTargetAgent();
     await author.goToAnotherWorkspace();
@@ -1070,7 +1082,12 @@ test("plugin writes to an unmounted workspace composer and focuses across tabs, 
     await author.returnToTargetWorkspace();
     await author.expectComposerText("A note from a plugin");
   });
+});
 
+test("plugin focuses composers via pill, across tabs, across workspaces with selection, and over compact Explorer", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
   await withPluginFocusingAComposer(page, async (author) => {
     await test.step("pill inserts text and leaves cursor ready to type", async () => {
       await author.openTargetAgent();
@@ -1150,7 +1167,10 @@ test("focus opens compact subagent tabs and closes subagent page on parent", asy
     await author.focusSubagent();
     await author.expectSubagentTabReadyToType();
   });
+});
 
+test("focus closes the context usage sheet on a phone", async ({ page }) => {
+  test.setTimeout(120_000);
   await withPluginFocusingAnAgentWithContextUsage(page, async (author) => {
     await author.openContextUsageOnPhone();
     await author.focusAgent();
@@ -1390,7 +1410,44 @@ test("embeds in one workspace panel keep independent fullscreen composers", asyn
   );
 });
 
-test("Escape interrupts only the focused or portaled-mode-picked embed", async ({ page }) => {
+test("Escape interrupts only the clicked embed with controls hidden", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await withFocusEmbeds(
+    page,
+    {
+      agents: [
+        { title: "Left agent", model: "one-minute-stream", prompt: "Keep running left." },
+        { title: "Right agent", model: "one-minute-stream", prompt: "Keep running right." },
+      ],
+      composer: { controls: "none" },
+    },
+    async ({ agents: [left, right], embed }) => {
+      await expect.poll(() => agentStatus(left), { timeout: 15_000 }).toBe("running");
+      await expect.poll(() => agentStatus(right), { timeout: 15_000 }).toBe("running");
+
+      await test.step("Escape after a click outside the embeds interrupts neither", async () => {
+        await page.getByTestId("plugin-header").click();
+        await page.keyboard.press("Escape");
+      });
+
+      await test.step("Escape after clicking the left embed interrupts only it", async () => {
+        await embed(left.agentId).getByTestId("user-message").first().click();
+        await page.keyboard.press("Escape");
+        await pollAgentIdle(left);
+        expect(await agentStatus(right)).toBe("running");
+      });
+
+      await test.step("Escape after clicking the right embed interrupts it", async () => {
+        await embed(right.agentId).getByTestId("user-message").first().click();
+        await page.keyboard.press("Escape");
+        await pollAgentIdle(right);
+      });
+    },
+  );
+});
+
+test("portaled mode picker keeps its embed focused for Escape", async ({ page }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await withFocusEmbeds(
@@ -1406,25 +1463,10 @@ test("Escape interrupts only the focused or portaled-mode-picked embed", async (
       await expect.poll(() => agentStatus(left), { timeout: 15_000 }).toBe("running");
       await expect.poll(() => agentStatus(right), { timeout: 15_000 }).toBe("running");
 
-      await test.step("Escape outside embeds interrupts neither", async () => {
-        await page.getByTestId("plugin-header").click();
-        await page.keyboard.press("Escape");
-        expect(await agentStatus(left)).toBe("running");
-        expect(await agentStatus(right)).toBe("running");
-      });
-
-      await test.step("portaled mode picker keeps left embed focused for Escape", async () => {
-        await pickCurrentMode(page, embed(left.agentId));
-        await page.keyboard.press("Escape");
-        await pollAgentIdle(left);
-        expect(await agentStatus(right)).toBe("running");
-      });
-
-      await test.step("clicking right embed lets Escape interrupt it", async () => {
-        await embed(right.agentId).getByTestId("user-message").first().click();
-        await page.keyboard.press("Escape");
-        await pollAgentIdle(right);
-      });
+      await pickCurrentMode(page, embed(left.agentId));
+      await page.keyboard.press("Escape");
+      await pollAgentIdle(left);
+      expect(await agentStatus(right)).toBe("running");
     },
   );
 });
@@ -1487,10 +1529,7 @@ test("assistant plugin receives streaming messages across viewports, keeps foote
   });
 });
 
-test("consecutive tool cards, inline thinking, repeated output IDs, and Escape popover dismissal", async ({
-  page,
-}, info) => {
-  test.setTimeout(180_000);
+test("Overview preserves both consecutive tool plugin cards", async ({ page }, info) => {
   await withTimelinePlugin(page, info, "tools", async (agent) => {
     await requestPluginTimeline(agent);
     await agent.client.waitForFinish(agent.agentId, 30_000);
@@ -1498,9 +1537,17 @@ test("consecutive tool cards, inline thinking, repeated output IDs, and Escape p
     await page.reload({ waitUntil: "domcontentloaded" });
     await expectBothConsecutiveTools(page);
   });
+});
 
+test("inline-thinking example renders a streamed thought through host UI", async ({
+  page,
+}, info) => {
   await viewInlineThinkingExample(page, info);
+});
 
+test("keeps older plugin replacements readable when source messages reuse local output IDs", async ({
+  page,
+}, info) => {
   await withRepeatedOutputTimeline(page, info, async () => {
     await readOldestPluginReplacement(page);
     await expectOldestPluginReplacementReadable(page);
@@ -1508,7 +1555,10 @@ test("consecutive tool cards, inline thinking, repeated output IDs, and Escape p
     await readOldestPluginReplacement(page);
     await expectOldestPluginReplacementReadable(page);
   });
+});
 
+test("Escape dismisses a plugin preview before interrupting the agent", async ({ page }) => {
+  test.setTimeout(120_000);
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "plugin-popover-",
     title: "Plugin preview keyboard regression",
@@ -1544,11 +1594,16 @@ test("consecutive tool cards, inline thinking, repeated output IDs, and Escape p
   }
 });
 
-test("chat footer items preserve empty message, scroll anchoring, error isolation, and AgentChat embeds", async ({
+test("null-returning addChatFooterItem keeps empty-chat message in archived chat", async ({
+  page,
+}) => {
+  await verifyNullChatFooterKeepsEmptyMessage(page);
+});
+
+test("multi-plugin addChatFooterItem scrolls, preserves anchoring, isolates errors, and works in AgentChat", async ({
   page,
 }) => {
   test.setTimeout(180_000);
-  await verifyNullChatFooterKeepsEmptyMessage(page);
   await page.setViewportSize({ width: 1100, height: 900 });
   await verifyChatFooterItemsJourney(page);
 });

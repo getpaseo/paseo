@@ -7,7 +7,7 @@ import { gotoAppShell } from "../support/helpers/app";
 import { openCommandCenter } from "../support/helpers/command-center";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { submitMessage, submitMessageWithButton } from "../support/helpers/composer";
-import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
 import { addConnectedHostAndReload } from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
@@ -78,11 +78,7 @@ import {
   switchWorkspaceViaSidebar,
   waitForWorkspaceInSidebar,
 } from "../support/helpers/workspace-ui";
-import {
-  createWsFrameAssembler,
-  parseWsJsonFrame,
-  sendWsFrames,
-} from "../support/helpers/ws-frames";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 // ---------------------------------------------------------------------------
 // Shared workspace layout helpers
@@ -983,59 +979,6 @@ async function nextAlertsObservation(page: Page, previous: string | null): Promi
   return (await readAlertsObservation(page))!;
 }
 
-async function expectElementsInVerticalOrder(locators: readonly Locator[]): Promise<void> {
-  const handles = await Promise.all(locators.map((locator) => locator.elementHandle()));
-  try {
-    for (let index = 1; index < handles.length; index += 1) {
-      const prev = handles[index - 1];
-      const curr = handles[index];
-      expect(prev).not.toBeNull();
-      expect(curr).not.toBeNull();
-      const follows = await prev!.evaluate(
-        (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING),
-        curr!,
-      );
-      expect(follows).toBe(true);
-    }
-  } finally {
-    await Promise.all(handles.map((handle) => handle?.dispose()));
-  }
-}
-
-async function holdNextPluginCatalogResponse(page: Page) {
-  const response = Promise.withResolvers<() => void>();
-  let holdCatalog = true;
-  await page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
-    const server = socket.connectToServer();
-    const assembleServer = createWsFrameAssembler();
-    socket.onMessage((message) => server.send(message));
-    server.onMessage((raw) => {
-      const assembled = assembleServer(raw);
-      if (!assembled) return;
-      let isCatalog = false;
-      if (assembled.text !== null) {
-        try {
-          const frame = JSON.parse(assembled.text) as {
-            type?: unknown;
-            message?: { type?: unknown };
-          };
-          isCatalog =
-            frame.type === "session" && frame.message?.type === "plugin.catalog.get.response";
-        } catch {
-          isCatalog = false;
-        }
-      }
-      if (holdCatalog && isCatalog) {
-        holdCatalog = false;
-        response.resolve(() => sendWsFrames(socket, assembled.frames));
-        return;
-      }
-      sendWsFrames(socket, assembled.frames);
-    });
-  });
-  return { response: response.promise };
-}
-
 function visibleRowBadge(page: Page, label: string) {
   return page.getByLabel(label, { exact: true }).locator("visible=true");
 }
@@ -1841,7 +1784,11 @@ test("sidebar showcase, grouped bot rows, dynamic observations, and phone layout
       await expect(bot1).toHaveAccessibleName("Bot 1");
       await expect(bot2).toHaveAccessibleName("Bot 2");
       await expect(status).toHaveAccessibleName("Bot status");
-      await expectElementsInVerticalOrder([bot1, bot2, status]);
+      await expectPhoneListOrder(page, [
+        `plugin-sidebar-${BOTS_PLUGIN_ID}-bots-bot-1`,
+        `plugin-sidebar-${BOTS_PLUGIN_ID}-bots-bot-2`,
+        `plugin-sidebar-${BOTS_PLUGIN_ID}-bots-status`,
+      ]);
 
       await bot2.click();
       await expectBotScreen(page, "bot-2");
@@ -2067,10 +2014,10 @@ test("restored plugin screen waits for catalog and legacy sidebar routes keep or
     await expect(entryIconLocator).toHaveCount(1);
     const entryIcon = await entryIconLocator.innerHTML();
     await expect(headerRow(page, LEGACY_PLUGIN_ID, "hidden")).toHaveCount(0);
-    await expectElementsInVerticalOrder([
-      visibleTestId(page, "sidebar-global-new-workspace"),
-      entry,
-      headerRow(page, SHOWCASE_PLUGIN_ID, "deploys"),
+    await expectPhoneListOrder(page, [
+      "sidebar-global-new-workspace",
+      `plugin-sidebar-${LEGACY_PLUGIN_ID}-entry`,
+      `plugin-sidebar-${SHOWCASE_PLUGIN_ID}-deploys`,
     ]);
 
     await test.step("legacy row opens its surface route and remembered routes resolve", async () => {
@@ -2134,11 +2081,14 @@ test("restored plugin screen waits for catalog and legacy sidebar routes keep or
       const body = page.getByText("Deploys screen body", { exact: true });
       await expect(body).toBeVisible();
       const screenUrl = page.url();
-      const catalog = await holdNextPluginCatalogResponse(page);
+      const gate = await installDaemonWebSocketGate(page);
+      let heldCaptured = false;
+      gate.holdNextServerMessage("plugin.catalog.get.response");
 
-      await page.reload();
-      const releaseCatalog = await catalog.response;
       try {
+        await page.reload();
+        await gate.waitForHeldServerMessage("plugin.catalog.get.response");
+        heldCaptured = true;
         await expect(
           page.getByRole("progressbar", { name: "Loading plugin", exact: true }),
         ).toBeVisible();
@@ -2147,7 +2097,9 @@ test("restored plugin screen waits for catalog and legacy sidebar routes keep or
         ).toHaveCount(0);
         await expect(body).toHaveCount(0);
       } finally {
-        releaseCatalog();
+        if (heldCaptured) {
+          gate.releaseHeldServerMessage("plugin.catalog.get.response");
+        }
       }
 
       await expect(body).toBeVisible();
