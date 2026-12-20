@@ -9,7 +9,6 @@ export interface TerminalRenderProbeSnapshot {
   altEnterWrites: number;
   altExitWrites: number;
   events: TerminalRenderProbeEvent[];
-  frames: TerminalFrame[];
 }
 
 export interface TerminalRenderProbeEvent {
@@ -17,19 +16,6 @@ export interface TerminalRenderProbeEvent {
   type: "set" | "unset" | "reset-write" | "clear-write" | "alt-enter-write" | "alt-exit-write";
   preview?: string;
 }
-
-export interface TerminalFrame {
-  at: number;
-  rowCount: number;
-  nonEmptyRows: number;
-  firstNonEmptyRow: number | null;
-  text: string;
-  topText: string;
-}
-
-export type TerminalRenderProbeSummary = Omit<TerminalRenderProbeSnapshot, "frames"> & {
-  frameCount: number;
-};
 
 export interface TerminalKeystrokeStressReport {
   inputTextLength: number;
@@ -97,12 +83,8 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
       altEnterWrites: number;
       altExitWrites: number;
       events: TerminalRenderProbeEvent[];
-      frames: TerminalFrame[];
-      rafId: number | null;
-      sampleUntil: number;
       reset: () => void;
       snapshot: () => TerminalRenderProbeSnapshot;
-      startSampling: (durationMs: number) => void;
     }
 
     const win = window as unknown as Record<string, unknown> & {
@@ -123,9 +105,6 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
       altEnterWrites: 0,
       altExitWrites: 0,
       events: [],
-      frames: [],
-      rafId: null,
-      sampleUntil: 0,
       reset() {
         this.setCount = 0;
         this.unsetCount = 0;
@@ -135,7 +114,6 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
         this.altEnterWrites = 0;
         this.altExitWrites = 0;
         this.events = [];
-        this.frames = [];
       },
       snapshot() {
         return {
@@ -147,35 +125,7 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
           altEnterWrites: this.altEnterWrites,
           altExitWrites: this.altExitWrites,
           events: this.events,
-          frames: this.frames,
         };
-      },
-      startSampling(durationMs: number) {
-        this.sampleUntil = performance.now() + durationMs;
-        if (this.rafId !== null) {
-          cancelAnimationFrame(this.rafId);
-        }
-        const sample = () => {
-          const rows = Array.from(document.querySelectorAll(".xterm-rows > div")).map(
-            (row) => row.textContent ?? "",
-          );
-          const nonEmptyRows = rows.filter((row) => row.trim().length > 0);
-          const firstNonEmptyRow = rows.findIndex((row) => row.trim().length > 0);
-          this.frames.push({
-            at: performance.now(),
-            rowCount: rows.length,
-            nonEmptyRows: nonEmptyRows.length,
-            firstNonEmptyRow: firstNonEmptyRow === -1 ? null : firstNonEmptyRow,
-            text: rows.join("\n"),
-            topText: rows.slice(0, 3).join("\n"),
-          });
-          if (performance.now() < this.sampleUntil) {
-            this.rafId = requestAnimationFrame(sample);
-          } else {
-            this.rafId = null;
-          }
-        };
-        this.rafId = requestAnimationFrame(sample);
       },
     };
 
@@ -239,7 +189,6 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
 interface TerminalRenderProbeWindow {
   __terminalRenderProbe: {
     reset: () => void;
-    startSampling: (durationMs: number) => void;
     snapshot: () => TerminalRenderProbeSnapshot;
   };
 }
@@ -248,12 +197,6 @@ export async function resetTerminalRenderProbe(page: Page): Promise<void> {
   await page.evaluate(() => {
     (window as unknown as TerminalRenderProbeWindow).__terminalRenderProbe.reset();
   });
-}
-
-export async function startTerminalFrameSampling(page: Page, durationMs = 2500): Promise<void> {
-  await page.evaluate((ms) => {
-    (window as unknown as TerminalRenderProbeWindow).__terminalRenderProbe.startSampling(ms);
-  }, durationMs);
 }
 
 export async function readTerminalRenderProbe(page: Page): Promise<TerminalRenderProbeSnapshot> {
@@ -268,22 +211,6 @@ export async function terminalVisibleText(page: Page): Promise<string> {
       .map((row) => row.textContent ?? "")
       .join("\n"),
   );
-}
-
-export function summarizeTerminalRenderProbe(
-  probe: TerminalRenderProbeSnapshot,
-): TerminalRenderProbeSummary {
-  return {
-    setCount: probe.setCount,
-    unsetCount: probe.unsetCount,
-    writeCount: probe.writeCount,
-    resetWrites: probe.resetWrites,
-    clearScreenWrites: probe.clearScreenWrites,
-    altEnterWrites: probe.altEnterWrites,
-    altExitWrites: probe.altExitWrites,
-    events: probe.events,
-    frameCount: probe.frames.length,
-  };
 }
 
 export async function installTerminalKeystrokeStressProbe(page: Page): Promise<void> {
