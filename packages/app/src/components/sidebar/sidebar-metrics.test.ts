@@ -4,6 +4,9 @@ import { iconSizeFor, type ControlSizing } from "@/components/ui/control-geometr
 import { initialUiBaseFontSize, resolvePresentationCapabilities } from "@/constants/presentation";
 import {
   scaleSidebarMetric,
+  scaleSidebarLayout,
+  SIDEBAR_SECTION_HEADER_HEIGHT,
+  scaledRuledSectionHeaderHeight,
   sidebarScale,
   leadingLineGap,
   sectionBodyLead,
@@ -134,4 +137,10 @@ describe("sidebar rows scale with the interface size", () => {
     expect(sidebarItemHeight("groupHeader", "pointer", scale)).toBe(group);
     expect(at(sectionBodyLead("groupHeader", scale), "pointer")).toBe(lead);
   });
+});
+
+it("adds a rule without shrinking the scaled desktop header", () => {
+  const scale = sidebarScale(16, 14);
+  const plain = at(scaleSidebarLayout(SIDEBAR_SECTION_HEADER_HEIGHT, scale), "pointer");
+  expect(at(scaledRuledSectionHeaderHeight(scale), "pointer")).toBe(plain + 1);
 });

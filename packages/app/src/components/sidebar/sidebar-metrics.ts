@@ -237,11 +237,7 @@ export function sidebarSectionHeight(
 export function scaledRuledSectionHeaderHeight(scale = 1): LayoutValue {
   return bySizing(
     perSizing(
-      (sizing) =>
-        scaleSidebarMetric(TITLE_PADDINGS[sizing].above, scale) +
-        scaleSidebarMetric(SIDEBAR_TEXT_LINE, scale) +
-        scaleSidebarMetric(TITLE_PADDINGS[sizing].below, scale) +
-        SECTION_RULES[sizing],
+      (sizing) => scaleSidebarMetric(SECTION_HEADER_HEIGHTS[sizing], scale) + SECTION_RULES[sizing],
     ),
   );
 }

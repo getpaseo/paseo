@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import { gotoAppShell } from "../support/helpers/app";
+import { resizeSidebarTo } from "../support/helpers/usage-sidebar-item";
 import { getServerId } from "../support/helpers/server-id";
 import { addHeartbeat } from "../support/helpers/heartbeats";
 import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -148,7 +149,7 @@ test("centres waiting and heartbeat counts on the workspace title", async ({ pag
   const subject = await seedMockAgentWorkspace({
     repoPrefix: "sidebar-badge-alignment-",
     title: "Badge alignment",
-    initialPrompt: "Please start a background shell command for 150000ms.",
+    initialPrompt: "Please start a background shell command for 240000ms.",
   });
   try {
     await addHeartbeat(subject, "Alignment heartbeat");
@@ -247,34 +248,7 @@ test("resizes the docked sidebar with large interface text", async ({ page }) =>
     await expect(
       page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repo.workspaceId}`),
     ).toBeVisible({ timeout: 30_000 });
-    let handleBox: {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    } | null = null;
-    await expect
-      .poll(
-        async () => {
-          handleBox = await page.getByTestId("left-sidebar-resize-handle").boundingBox();
-          return handleBox !== null && handleBox.width > 0 && handleBox.height > 0;
-        },
-        { timeout: 15_000 },
-      )
-      .toBe(true);
-    const handle = handleBox as {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    } | null;
-    if (!handle) throw new Error("Sidebar handle has no bounds");
-    const y = handle.y + handle.height / 2;
-    await page.mouse.move(handle.x + handle.width / 2, y);
-    await page.mouse.down();
-    await page.mouse.move(handle.x - 30, y, { steps: 8 });
-    await page.mouse.move(10, y, { steps: 16 });
-    await page.mouse.up();
+    await resizeSidebarTo(page, 10);
     await expect
       .poll(async () => (await page.getByTestId("sidebar-footer").boundingBox())?.width, {
         timeout: 15_000,
