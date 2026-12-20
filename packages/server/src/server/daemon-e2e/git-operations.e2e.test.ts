@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach } from "vitest";
-import { writeFileSync, existsSync, readFileSync, realpathSync, mkdirSync } from "fs";
+import { writeFileSync, existsSync, readFileSync, realpathSync, mkdirSync, symlinkSync } from "fs";
 import { execFileSync } from "node:child_process";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
@@ -179,7 +179,12 @@ test("returns error for non-git directory", async () => {
 test.skipIf(isPlatform("win32"))(
   "returns repo info for git repo with branch and dirty state",
   async () => {
-    const cwd = tmpCwd();
+    const root = tmpCwd();
+    const repoDir = path.join(root, "repo");
+    mkdirSync(repoDir);
+    // Reach the repo through a symlink so root resolution is exercised on every POSIX host.
+    const cwd = path.join(root, "alias");
+    symlinkSync(repoDir, cwd, "dir");
 
     // Initialize git repo
     const { execSync } = await import("child_process");
@@ -217,8 +222,7 @@ test.skipIf(isPlatform("win32"))(
     // Verify repo info returned without error
     expect(result.error).toBeNull();
     expect(result.isGit).toBe(true);
-    // macOS symlinks /var to /private/var, so we check containment
-    expect(result.repoRoot).toContain("daemon-e2e-");
+    expect(result.repoRoot).toBe(repoDir);
     expect(result.currentBranch).toBeTruthy();
     expect(result.isDirty).toBe(true);
 

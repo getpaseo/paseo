@@ -14,8 +14,8 @@ function git(cwd: string, ...args: string[]): string {
 test.each(["uncommitted", "base", "commit"] as const)(
   "%s diff preserves removed SQL comments and their deletion counts",
   async (mode) => {
-    const ctx = await createDaemonTestContext();
     const cwd = (await createGitFixture()).dir;
+    const ctx = await createDaemonTestContext();
 
     try {
       writeFileSync(join(cwd, "query.sql"), "-- old comment\nSELECT 1;\n");
@@ -87,8 +87,8 @@ test.each(["uncommitted", "base", "commit"] as const)(
 test.each(["single", "batch", "rename"] as const)(
   "%s diff includes hunks from a repository subdirectory before and after commit",
   async (shape) => {
-    const ctx = await createDaemonTestContext();
     const cwd = (await createGitFixture()).dir;
+    const ctx = await createDaemonTestContext();
 
     try {
       git(cwd, "config", "core.autocrlf", "false");
@@ -150,8 +150,8 @@ test.each(["single", "batch", "rename"] as const)(
 );
 
 test("All changes subscriptions refresh on file edits and commits", async () => {
-  const ctx = await createDaemonTestContext();
   const cwd = (await createGitFixture()).dir;
+  const ctx = await createDaemonTestContext();
   try {
     writeFileSync(join(cwd, "file.txt"), "base\n");
     git(cwd, "add", ".");
@@ -210,8 +210,8 @@ test("All changes subscriptions refresh on file edits and commits", async () => 
 }, 60_000);
 
 test("large source diffs stay renderable for reads, subscriptions, and commit files", async () => {
-  const ctx = await createDaemonTestContext();
   const cwd = (await createGitFixture()).dir;
+  const ctx = await createDaemonTestContext();
   const runGit = promisify(execFile);
   try {
     git(cwd, "config", "core.autocrlf", "false");
@@ -279,8 +279,8 @@ test("large source diffs stay renderable for reads, subscriptions, and commit fi
 }, 60_000);
 
 test("streams whole-file batches and answers a same-socket ping before the revision ends", async () => {
-  const ctx = await createDaemonTestContext();
   const cwd = (await createGitFixture()).dir;
+  const ctx = await createDaemonTestContext();
   let probe: Awaited<ReturnType<typeof openDiffWireProbe>> | null = null;
   try {
     writeFileSync(join(cwd, "README"), "base\n");
@@ -410,8 +410,8 @@ async function openDiffWireProbe(port: number, cwd: string) {
 }
 
 test("SDK diff journey publishes a tag tree, commits a one-file refresh and shares two sockets", async () => {
-  const ctx = await createDaemonTestContext();
   const cwd = (await createGitFixture()).dir;
+  const ctx = await createDaemonTestContext();
   const { DaemonClient } = await import("../test-utils/daemon-client.js");
   const { startGitCommandMetrics, stopGitCommandMetrics } =
     await import("../../utils/run-git-command.js");
@@ -478,8 +478,8 @@ test("SDK diff journey publishes a tag tree, commits a one-file refresh and shar
 }, 45000);
 
 test("commit-file RPC keeps the existing read ceiling for patches larger than one MiB", async () => {
-  const ctx = await createDaemonTestContext();
   const cwd = (await createGitFixture()).dir;
+  const ctx = await createDaemonTestContext();
   try {
     writeFileSync(join(cwd, "large.txt"), "base\n");
     git(cwd, "add", ".");
@@ -499,8 +499,8 @@ test("commit-file RPC keeps the existing read ceiling for patches larger than on
 }, 30000);
 
 test("commit-file RPC selects renamed content when the source path becomes a directory", async () => {
-  const ctx = await createDaemonTestContext();
   const cwd = (await createGitFixture()).dir;
+  const ctx = await createDaemonTestContext();
   try {
     writeFileSync(join(cwd, "a.txt"), "original line\n".repeat(16));
     git(cwd, "add", ".");
