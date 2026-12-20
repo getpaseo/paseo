@@ -711,4 +711,173 @@ describe("script-status-projection", () => {
       workspace.cleanup();
     }
   });
+
+  it("sorts scripts numerically and case-insensitively with stable tie ordering matching localeCompare", () => {
+    const workspaceId = "workspace-sort-ties";
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+
+    // Include numeric suffixes, mixed-case base-sensitivity ties, leading-zero numeric ties,
+    // configured scripts, services, and orphaned running/stopped runtime entries.
+    const paseoConfig: PaseoConfig = {
+      scripts: {
+        "worker-10": { command: "echo w10" },
+        "worker-2": { command: "echo w2" },
+        "worker-01": { command: "echo w01" },
+        "worker-1": { command: "echo w1" },
+        "API-2": { type: "service", command: "echo api2", port: 4002 },
+        "api-10": { type: "service", command: "echo api10", port: 4010 },
+        Beta: { command: "echo Beta" },
+        beta: { command: "echo beta" },
+        alpha: { command: "echo alpha" },
+        ALPHA: { command: "echo ALPHA" },
+        "job-100": { command: "echo j100" },
+        "job-20": { command: "echo j20" },
+        "job-3": { command: "echo j3" },
+      },
+    };
+
+    runtimeStore.set({
+      workspaceId,
+      scriptName: "orphan-10",
+      type: "service",
+      lifecycle: "running",
+      terminalId: "term-o10",
+      exitCode: null,
+      port: 5010,
+    });
+    runtimeStore.set({
+      workspaceId,
+      scriptName: "ORPHAN-2",
+      type: "service",
+      lifecycle: "running",
+      terminalId: "term-o2",
+      exitCode: null,
+      port: 5002,
+    });
+    runtimeStore.set({
+      workspaceId,
+      scriptName: "orphan-stopped",
+      type: "service",
+      lifecycle: "stopped",
+      terminalId: "term-ostopped",
+      exitCode: 0,
+      port: 5099,
+    });
+
+    const actual = buildWorkspaceScriptPayloads({
+      workspaceId,
+      paseoConfig,
+      runtimeStore,
+      resolveHealth: (name) => (name === "orphan-10" ? "healthy" : "pending"),
+    });
+
+    const expectedNames = [...Object.keys(paseoConfig.scripts ?? {}), "orphan-10", "ORPHAN-2"].sort(
+      (left, right) =>
+        left.localeCompare(right, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }),
+    );
+
+    expect(actual.map((item) => item.scriptName)).toEqual(expectedNames);
+    // Explicitly verify numeric order and stable tie preservation.
+    expect(actual.map((item) => item.scriptName)).toEqual([
+      "alpha",
+      "ALPHA",
+      "API-2",
+      "api-10",
+      "Beta",
+      "beta",
+      "job-3",
+      "job-20",
+      "job-100",
+      "ORPHAN-2",
+      "orphan-10",
+      "worker-01",
+      "worker-1",
+      "worker-2",
+      "worker-10",
+    ]);
+  });
+
+  it("handles empty and single-script workspaces without error", () => {
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    expect(
+      buildWorkspaceScriptPayloads({
+        workspaceId: "workspace-empty",
+        paseoConfig: null,
+        runtimeStore,
+      }),
+    ).toEqual([]);
+
+    const single = buildWorkspaceScriptPayloads({
+      workspaceId: "workspace-single",
+      paseoConfig: {
+        scripts: {
+          only: { command: "echo only" },
+        },
+      },
+      runtimeStore,
+    });
+    expect(single.map((item) => item.scriptName)).toEqual(["only"]);
+  });
+
+  it("matches baseline localeCompare projection across 250 mixed configured and orphan scripts", () => {
+    const workspaceId = "workspace-baseline-equiv";
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const scripts: NonNullable<PaseoConfig["scripts"]> = {};
+    const prefixes = ["svc", "SVC", "worker", "Worker", "lint", "test", "api", "API"];
+
+    for (let i = 0; i < 200; i += 1) {
+      const prefix = prefixes[i % prefixes.length]!;
+      const num = (i * 37) % 150;
+      const padded = i % 5 === 0 ? String(num).padStart(3, "0") : String(num);
+      const name = `${prefix}-${padded}`;
+      if (i % 3 === 0) {
+        scripts[name] = { type: "service", command: `run ${name}`, port: 3000 + i };
+      } else {
+        scripts[name] = { command: `run ${name}` };
+      }
+      if (i % 2 === 0) {
+        runtimeStore.set({
+          workspaceId,
+          scriptName: name,
+          type: i % 3 === 0 ? "service" : "script",
+          lifecycle: i % 4 === 0 ? "running" : "stopped",
+          terminalId: `term-${i}`,
+          exitCode: i % 4 === 0 ? null : 0,
+          port: i % 3 === 0 ? 4000 + i : undefined,
+        });
+      }
+    }
+
+    for (let i = 0; i < 50; i += 1) {
+      runtimeStore.set({
+        workspaceId,
+        scriptName: `orphan-${(i * 19) % 40}-${i}`,
+        type: i % 2 === 0 ? "service" : "script",
+        lifecycle: i % 3 === 0 ? "stopped" : "running",
+        terminalId: `term-orphan-${i}`,
+        exitCode: i % 3 === 0 ? 1 : null,
+        port: i % 2 === 0 ? 6000 + i : undefined,
+      });
+    }
+
+    const actual = buildWorkspaceScriptPayloads({
+      workspaceId,
+      paseoConfig: { scripts },
+      runtimeStore,
+      resolveHealth: (name) => (name.length % 2 === 0 ? "healthy" : "pending"),
+    });
+
+    const baselineSorted = [...actual].sort((left, right) =>
+      left.scriptName.localeCompare(right.scriptName, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      }),
+    );
+
+    expect(actual).toEqual(baselineSorted);
+    expect(actual.length).toBeGreaterThan(200);
+  });
 });

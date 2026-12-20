@@ -121,17 +121,197 @@ async function readReceipt(file: string): Promise<z.infer<typeof ReceiptSchema> 
   }
 }
 
+const keyCollator = new Intl.Collator();
+const keyCollatorOptions = keyCollator.resolvedOptions();
+const canUseAsciiAlphaFastPath =
+  (keyCollatorOptions.locale === "en" || keyCollatorOptions.locale.startsWith("en-")) &&
+  keyCollatorOptions.collation === "default" &&
+  keyCollatorOptions.usage === "sort" &&
+  keyCollatorOptions.sensitivity === "variant" &&
+  !keyCollatorOptions.ignorePunctuation &&
+  !keyCollatorOptions.numeric;
+
+function compareKeys(a: string, b: string): number {
+  if (a === b) return 0;
+  if (canUseAsciiAlphaFastPath) {
+    const lenA = a.length;
+    const lenB = b.length;
+    const minLen = lenA < lenB ? lenA : lenB;
+    let i = 0;
+    for (; i < minLen; i++) {
+      const ca = a.charCodeAt(i);
+      const cb = b.charCodeAt(i);
+      const la = ca | 32;
+      const lb = cb | 32;
+      if (la < 97 || la > 122 || lb < 97 || lb > 122) {
+        return keyCollator.compare(a, b);
+      }
+      if (la !== lb) {
+        return la - lb;
+      }
+    }
+    if (lenA !== lenB) {
+      const next = lenA > lenB ? a.charCodeAt(i) : b.charCodeAt(i);
+      const lnext = next | 32;
+      if (lnext >= 97 && lnext <= 122) {
+        return lenA - lenB;
+      }
+    }
+  }
+  return keyCollator.compare(a, b);
+}
+
+function quoteString(value: string): string {
+  const len = value.length;
+  for (let i = 0; i < len; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
+      return JSON.stringify(value);
+    }
+  }
+  return `"${value}"`;
+}
+
+function isArrayIndexKey(key: string): boolean {
+  const len = key.length;
+  if (len === 0 || len > 10) return false;
+  const first = key.charCodeAt(0);
+  if (first < 48 || first > 57) return false;
+  if (len === 1) return true;
+  if (first === 48) return false;
+  let value = first - 48;
+  for (let i = 1; i < len; i++) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+    value = value * 10 + (code - 48);
+  }
+  return value < 0xffffffff;
+}
+
+function sortKeyRange(keys: string[], start: number, end: number): void {
+  const count = end - start;
+  if (count <= 1) return;
+
+  if (count <= 16) {
+    // Insertion sort naturally completes in O(k) comparisons with zero swaps when already sorted.
+    for (let i = start + 1; i < end; i++) {
+      const current = keys[i]!;
+      let j = i - 1;
+      if (compareKeys(keys[j]!, current) <= 0) continue;
+      keys[j + 1] = keys[j]!;
+      j--;
+      while (j >= start && compareKeys(keys[j]!, current) > 0) {
+        keys[j + 1] = keys[j]!;
+        j--;
+      }
+      keys[j + 1] = current;
+    }
+    return;
+  }
+
+  let sorted = true;
+  for (let i = start + 1; i < end; i++) {
+    if (compareKeys(keys[i - 1]!, keys[i]!) > 0) {
+      sorted = false;
+      break;
+    }
+  }
+  if (sorted) return;
+
+  if (start === 0 && end === keys.length) {
+    keys.sort(compareKeys);
+    return;
+  }
+
+  const suffix = keys.slice(start, end).sort(compareKeys);
+  for (let i = 0; i < suffix.length; i++) {
+    keys[start + i] = suffix[i]!;
+  }
+}
+
+function sortKeys(keys: string[]): string[] {
+  const len = keys.length;
+  if (len <= 1) return keys;
+
+  if (!isArrayIndexKey(keys[0]!)) {
+    sortKeyRange(keys, 0, len);
+    return keys;
+  }
+
+  let nonIndexStart = 1;
+  while (nonIndexStart < len && isArrayIndexKey(keys[nonIndexStart]!)) {
+    nonIndexStart++;
+  }
+  sortKeyRange(keys, nonIndexStart, len);
+  return keys;
+}
+
+function serializeCanonicalArray(value: readonly unknown[]): string {
+  const len = value.length;
+  if (len === 0) return "[]";
+  let out = "[";
+  for (let i = 0; i < len; i++) {
+    if (i > 0) out += ",";
+    const item = serializeCanonicalJson(value[i], i);
+    out += item === undefined ? "null" : item;
+  }
+  return `${out}]`;
+}
+
+function serializeCanonicalObject(record: Record<string, unknown>): string {
+  const keys = sortKeys(Object.keys(record));
+  const len = keys.length;
+  if (len === 0) return "{}";
+
+  let out = "{";
+  let first = true;
+  for (let i = 0; i < len; i++) {
+    const propKey = keys[i]!;
+    const serialized = serializeCanonicalJson(record[propKey], propKey);
+    if (serialized === undefined) continue;
+    if (first) {
+      first = false;
+    } else {
+      out += ",";
+    }
+    out += `${quoteString(propKey)}:${serialized}`;
+  }
+  return `${out}}`;
+}
+
+function serializeCanonicalJson(value: unknown, key: string | number): string | undefined {
+  if (value !== null && (typeof value === "object" || typeof value === "bigint")) {
+    const toJSON = (value as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === "function") {
+      value = toJSON.call(value, typeof key === "number" ? String(key) : key);
+    }
+  }
+
+  if (value === null) return "null";
+
+  switch (typeof value) {
+    case "string":
+      return quoteString(value);
+    case "number":
+      return Number.isFinite(value) ? String(value) : "null";
+    case "boolean":
+      return value ? "true" : "false";
+    case "undefined":
+    case "function":
+    case "symbol":
+      return undefined;
+    case "bigint":
+      throw new TypeError("Do not know how to serialize a BigInt");
+    case "object":
+      return Array.isArray(value)
+        ? serializeCanonicalArray(value)
+        : serializeCanonicalObject(value as Record<string, unknown>);
+  }
+}
+
 function digest(value: unknown): string {
+  const canonical = serializeCanonicalJson(value, "");
   return createHash("sha256")
-    .update(
-      JSON.stringify(value, (_key, candidate: unknown) => {
-        if (candidate !== null && typeof candidate === "object" && !Array.isArray(candidate)) {
-          return Object.fromEntries(
-            Object.entries(candidate).sort(([a], [b]) => a.localeCompare(b)),
-          );
-        }
-        return candidate;
-      }),
-    )
+    .update(canonical as string)
     .digest("hex");
 }
