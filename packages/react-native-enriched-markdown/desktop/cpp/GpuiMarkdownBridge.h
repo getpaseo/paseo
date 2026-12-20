@@ -2,6 +2,8 @@
 
 #include <react/renderer/core/LayoutConstraints.h>
 #include <react/renderer/graphics/Geometry.h>
+#include <cstdint>
+#include <memory>
 #include <string>
 
 namespace facebook::react {
@@ -12,6 +14,7 @@ class EnrichedMarkdownTextProps;
 extern "C" {
 using RnGpuiMarkdownMeasureFn = void (*)(
     const char* snapshot_json,
+    uint64_t content_hash,
     float min_width,
     float min_height,
     float max_width,
@@ -25,20 +28,20 @@ void rn_gpui_markdown_set_measure_fn(RnGpuiMarkdownMeasureFn fn);
 namespace rngpui::markdown {
 
 std::string serializePropsJson(
-    const facebook::react::EnrichedMarkdownProps& props,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
     bool isMarkdownContainer);
 
 std::string serializePropsJson(
-    const facebook::react::EnrichedMarkdownTextProps& props,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
     bool isMarkdownContainer);
 
 facebook::react::Size measureMarkdown(
-    const facebook::react::EnrichedMarkdownProps& props,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
     bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints);
 
 facebook::react::Size measureMarkdown(
-    const facebook::react::EnrichedMarkdownTextProps& props,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
     bool isMarkdownContainer,
     const facebook::react::LayoutConstraints& layoutConstraints);
 

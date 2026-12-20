@@ -2,7 +2,7 @@ use crate::layout::{
     InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
     LaidOutDocument, LaidOutItem,
 };
-use gpui::ScrollHandle;
+use gpui::{Pixels, Point, ScrollHandle};
 use react_native_gpui::extensions::input::{
     ButtonSet, CursorStyle, InputContext, InputSpec, MouseEvent, Propagation,
 };
@@ -17,6 +17,7 @@ struct ScrollEntry {
 }
 
 thread_local! {
+    static ORIGINS: RefCell<HashMap<i32, Point<Pixels>>> = RefCell::new(HashMap::new());
     static NEXT_SCROLL_GENERATION: Cell<u64> = const { Cell::new(1) };
     static SCROLLS: RefCell<HashMap<(i32, usize), ScrollEntry>> = RefCell::new(HashMap::new());
 }
@@ -34,6 +35,16 @@ pub fn release_scroll(tag: i32, item_idx: usize, generation: u64) {
             map.remove(&(tag, item_idx));
         }
     });
+}
+
+/// Remember where `tag`'s content was painted, in window coordinates.
+pub fn record_origin(tag: i32, origin: Point<Pixels>) {
+    ORIGINS.with(|origins| origins.borrow_mut().insert(tag, origin));
+}
+
+/// Forget where `tag` was painted, once its content unmounts.
+pub fn release_origin(tag: i32) {
+    ORIGINS.with(|origins| origins.borrow_mut().remove(&tag));
 }
 
 const CLICK_DRAG_THRESHOLD_PX: f32 = 6.0;
@@ -64,6 +75,21 @@ struct PendingPress {
     start_x: f32,
     start_y: f32,
     target: PressTarget,
+}
+
+/// What a right click on a Markdown view asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextMenuAction {
+    /// JavaScript opens the link's menu at these window coordinates.
+    Link {
+        url: String,
+        source_type: String,
+        page_x: f32,
+        page_y: f32,
+    },
+    /// The native Copy and Select All menu.
+    Selection,
+    Ignore,
 }
 
 #[derive(Default)]
@@ -187,14 +213,55 @@ where
     None
 }
 
+fn has_links(doc: &LaidOutDocument) -> bool {
+    !doc.links.is_empty()
+        || doc
+            .items
+            .iter()
+            .any(|item| matches!(item, LaidOutItem::Table(table) if !table.links.is_empty()))
+}
+
 impl InteractionState {
-    pub fn input_spec(selectable: bool) -> InputSpec {
+    pub fn input_spec(doc: Option<&LaidOutDocument>) -> InputSpec {
+        let selectable = doc.is_some_and(|doc| doc.selectable);
         InputSpec {
             mouse_buttons: ButtonSet::all(),
             drag: selectable,
-            context_menu: selectable,
+            context_menu: selectable || doc.is_some_and(has_links),
             cursor: selectable.then_some(CursorStyle::Text),
             ..Default::default()
+        }
+    }
+
+    /// Where `tag`'s content was last painted, in window coordinates.
+    pub fn content_origin(&self, tag: i32) -> Option<Point<Pixels>> {
+        ORIGINS.with(|origins| origins.borrow().get(&tag).copied())
+    }
+
+    /// The pointer is placed against the painted origin. The trigger's own local
+    /// position is measured from the frame in the parent, so it is off for any
+    /// view that is nested.
+    pub fn context_menu_action(
+        &self,
+        tag: i32,
+        doc: &LaidOutDocument,
+        position: Point<Pixels>,
+    ) -> ContextMenuAction {
+        let link = self.content_origin(tag).and_then(|origin| {
+            let local = position - origin;
+            hit_test_link_with_scroll(doc, f32::from(local.x), f32::from(local.y), |item| {
+                self.scroll_x(tag, item)
+            })
+        });
+        match link {
+            Some(link) => ContextMenuAction::Link {
+                url: link.url.clone(),
+                source_type: link.source_type.clone(),
+                page_x: f32::from(position.x),
+                page_y: f32::from(position.y),
+            },
+            None if doc.selectable => ContextMenuAction::Selection,
+            None => ContextMenuAction::Ignore,
         }
     }
 
@@ -251,7 +318,8 @@ impl InteractionState {
         }
         let x = f32::from(event.local.x);
         let y = f32::from(event.local.y);
-        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx)) else {
+        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx))
+        else {
             return Propagation::Continue;
         };
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -330,6 +398,10 @@ impl InteractionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::LaidOutTable;
+    use crate::render::render_document;
+    use gpui::{div, point, px, Context, IntoElement, ParentElement, Render, Styled, Window};
+    use std::rc::Rc;
 
     #[test]
     fn hit_test_matches_link_only_inside_bounds() {
@@ -360,8 +432,6 @@ mod tests {
 
     #[test]
     fn hit_test_applies_table_scroll_and_clips_to_visible_bounds() {
-        use crate::layout::LaidOutTable;
-
         let doc = LaidOutDocument {
             width: 300.0,
             height: 120.0,
@@ -388,12 +458,22 @@ mod tests {
         };
 
         // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
-        assert_eq!(hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0), None);
-        assert_eq!(hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0), None);
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0),
+            None
+        );
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0),
+            None
+        );
 
         // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
         assert_eq!(
-            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 {
+                100.0
+            } else {
+                0.0
+            }),
             Some(PressTarget::Link {
                 url: "https://example.com/cell".to_string(),
                 source_type: "link".to_string(),
@@ -402,8 +482,149 @@ mod tests {
 
         // Even when scrolled, clicks outside the table's visible box do not match.
         assert_eq!(
-            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
+            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 {
+                100.0
+            } else {
+                0.0
+            }),
             None
+        );
+    }
+
+    fn link(x: f32, y: f32, url: &str) -> InteractiveLinkRect {
+        InteractiveLinkRect {
+            x,
+            y,
+            width: 80.0,
+            height: 20.0,
+            url: url.to_string(),
+            source_type: "link".to_string(),
+        }
+    }
+
+    fn linked_document(selectable: bool) -> LaidOutDocument {
+        LaidOutDocument {
+            width: 300.0,
+            height: 100.0,
+            selectable,
+            links: vec![link(40.0, 12.0, "https://example.com")],
+            ..Default::default()
+        }
+    }
+
+    /// A message painted well inside the window, as one in a chat timeline is.
+    fn painted(tag: i32) -> InteractionState {
+        let state = InteractionState::default();
+        record_origin(tag, point(px(340.0), px(500.0)));
+        state
+    }
+
+    #[test]
+    fn right_click_on_a_link_asks_javascript_for_its_menu() {
+        let state = painted(1);
+        let on_link = point(px(400.0), px(520.0));
+        let expected = ContextMenuAction::Link {
+            url: "https://example.com".to_string(),
+            source_type: "link".to_string(),
+            page_x: 400.0,
+            page_y: 520.0,
+        };
+
+        for selectable in [true, false] {
+            let doc = linked_document(selectable);
+            assert_eq!(state.context_menu_action(1, &doc, on_link), expected);
+        }
+    }
+
+    #[test]
+    fn right_click_off_a_link_keeps_the_selection_menu() {
+        let state = painted(2);
+        let off_link = point(px(350.0), px(560.0));
+
+        assert_eq!(
+            state.context_menu_action(2, &linked_document(true), off_link),
+            ContextMenuAction::Selection
+        );
+        assert_eq!(
+            state.context_menu_action(2, &linked_document(false), off_link),
+            ContextMenuAction::Ignore
+        );
+    }
+
+    fn table_document() -> LaidOutDocument {
+        LaidOutDocument {
+            width: 300.0,
+            height: 120.0,
+            items: vec![LaidOutItem::Table(LaidOutTable {
+                x: 20.0,
+                y: 10.0,
+                width: 160.0,
+                height: 60.0,
+                content_width: 340.0,
+                border_color: 0xFF00_0000,
+                border_width: 1.0,
+                border_radius: 6.0,
+                cells: Vec::new(),
+                links: vec![link(220.0, 25.0, "src/app.ts")],
+            })],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn right_click_finds_a_link_scrolled_into_view_in_a_table() {
+        let state = painted(4);
+        let (scroll, generation) = state.acquire_scroll(4, 0);
+        scroll.set_offset(point(px(-100.0), px(0.0)));
+
+        assert_eq!(
+            state.context_menu_action(4, &table_document(), point(px(490.0), px(530.0))),
+            ContextMenuAction::Link {
+                url: "src/app.ts".to_string(),
+                source_type: "link".to_string(),
+                page_x: 490.0,
+                page_y: 530.0,
+            }
+        );
+        release_scroll(4, 0, generation);
+    }
+
+    #[test]
+    fn views_with_links_ask_for_context_menus_even_when_not_selectable() {
+        let asks = |doc: &LaidOutDocument| InteractionState::input_spec(Some(doc)).context_menu;
+
+        assert!(asks(&linked_document(false)));
+        assert!(asks(&table_document()));
+        assert!(!asks(&LaidOutDocument {
+            links: Vec::new(),
+            ..linked_document(false)
+        }));
+    }
+
+    struct Timeline {
+        interaction: Rc<InteractionState>,
+        doc: LaidOutDocument,
+    }
+
+    impl Render for Timeline {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let message = render_document(&self.doc, 9, &self.interaction, &Default::default());
+            div().pl(px(340.0)).pt(px(500.0)).child(message)
+        }
+    }
+
+    #[gpui::test]
+    fn painting_records_where_a_message_is_in_the_window(cx: &mut gpui::TestAppContext) {
+        let interaction = Rc::new(InteractionState::default());
+        let (_, cx) = cx.add_window_view(|_, _| Timeline {
+            interaction: interaction.clone(),
+            doc: linked_document(false),
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            interaction.content_origin(9),
+            Some(point(px(340.0), px(500.0)))
         );
     }
 

@@ -30,7 +30,7 @@ public:
       const LayoutContext& /*layoutContext*/,
       const LayoutConstraints& layoutConstraints) const override {
     return rngpui::markdown::measureMarkdown(
-        this->getConcreteProps(), IsContainer, layoutConstraints);
+        this->getConcreteSharedProps(), IsContainer, layoutConstraints);
   }
 
 protected:

@@ -35,6 +35,7 @@ import type {
 import type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
@@ -55,6 +56,7 @@ export type {
 export type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
@@ -140,6 +142,7 @@ export const EnrichedMarkdownText = ({
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
@@ -317,6 +320,19 @@ export const EnrichedMarkdownText = ({
     [onLinkLongPress]
   );
 
+  const handleLinkContextMenu = useCallback(
+    (e: NativeSyntheticEvent<LinkContextMenuEvent>) => {
+      const { url, sourceType, pageX, pageY } = e.nativeEvent;
+      onLinkContextMenu?.({
+        url,
+        sourceType: sourceType as LinkPressEvent['sourceType'],
+        pageX,
+        pageY,
+      });
+    },
+    [onLinkContextMenu]
+  );
+
   const handleImagePress = useCallback(
     (e: NativeSyntheticEvent<ImagePressEvent>) => {
       const { url, altText } = e.nativeEvent;
@@ -421,6 +437,7 @@ export const EnrichedMarkdownText = ({
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onTaskListItemPress: handleTaskListItemPress,
