@@ -43,6 +43,8 @@ interface CodeStyle {
 
 interface FileBodySource {
   file: ParsedDiffFile;
+  /** Set when a message stands in for the source, which then has no lines. */
+  notice: "binary" | "too_large" | null;
   lines: UnifiedDiffDisplayLine[];
   gutterWidth: number;
   /** The longest code line and hunk header, which set the width of an unwrapped file. */
@@ -55,7 +57,6 @@ const STATUS_PADDING = 12;
 // Advance of one monospace column relative to the font size, used to guess where a line wraps.
 const COLUMN_ASPECT = 0.6;
 const TAB_COLUMNS = 8;
-const NO_LINES: UnifiedDiffDisplayLine[] = [];
 
 export function DiffSurface(props: DiffSurfaceProps) {
   const { files, collapsedFilePaths, displayPreferences, palette, scrollStateRef } = props;
@@ -208,12 +209,11 @@ function useSourceMenu(bodies: FileBodySource[], collapsedFilePaths: ReadonlySet
 }
 
 function fileBodySource(file: ParsedDiffFile, fontSize: number): FileBodySource {
-  const lines =
-    file.status === "binary" || file.status === "too_large"
-      ? NO_LINES
-      : buildUnifiedDiffLines(file);
+  const notice = file.status === "binary" || file.status === "too_large" ? file.status : null;
+  const lines = notice ? [] : buildUnifiedDiffLines(file);
   return {
     file,
+    notice,
     lines,
     gutterWidth: lineNumberGutterWidth(maxLineNumber(file), fontSize),
     widest: widestLines(lines),
@@ -225,7 +225,7 @@ function measurableRows(
   code: CodeStyle,
   viewportWidth: number,
 ): MeasurableRow[] {
-  if (body.file.status === "binary" || body.file.status === "too_large") {
+  if (body.notice) {
     return [{ key: body.file, estimatedHeight: statusHeight(code) }];
   }
   const columnWidth = code.fontSize * COLUMN_ASPECT;
@@ -253,16 +253,22 @@ function columns(content: string): number {
 }
 
 function widestLines(lines: UnifiedDiffDisplayLine[]): UnifiedDiffDisplayLine[] {
-  let code: UnifiedDiffDisplayLine | undefined;
-  let header: UnifiedDiffDisplayLine | undefined;
+  const code = widestLine(lines.filter((entry) => entry.line.type !== "header"));
+  const header = widestLine(lines.filter((entry) => entry.line.type === "header"));
+  return [code, header].filter((entry) => entry !== undefined);
+}
+
+function widestLine(lines: UnifiedDiffDisplayLine[]): UnifiedDiffDisplayLine | undefined {
+  let widest: UnifiedDiffDisplayLine | undefined;
+  let widestColumns = -1;
   for (const entry of lines) {
-    if (entry.line.type === "header") {
-      if (!header || columns(entry.line.content) > columns(header.line.content)) header = entry;
-    } else if (!code || columns(entry.line.content) > columns(code.line.content)) {
-      code = entry;
+    const count = columns(entry.line.content);
+    if (count > widestColumns) {
+      widest = entry;
+      widestColumns = count;
     }
   }
-  return [code, header].filter((entry) => entry !== undefined);
+  return widest;
 }
 
 function maxLineNumber(file: ParsedDiffFile): number {
@@ -350,9 +356,9 @@ function FileBody({
     [bodyStyle, code],
   );
 
-  if (file.status === "binary" || file.status === "too_large") {
+  if (body.notice) {
     const label =
-      file.status === "binary"
+      body.notice === "binary"
         ? t("workspace.git.diff.binaryFile")
         : t("workspace.git.diff.tooLarge");
     return (

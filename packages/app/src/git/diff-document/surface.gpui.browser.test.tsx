@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React from "react";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -6,35 +6,13 @@ import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import * as Clipboard from "expo-clipboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
-import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { SILENT_TOASTS, surfaceProps } from "./gpui-surface-fixtures";
 import { DiffSurface } from "./surface.gpui";
-import type { DiffPalette, DiffScrollState, DiffSurfaceProps } from "./types";
-
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const PALETTE: DiffPalette = {
-  surface: "rgb(1, 2, 3)",
-  headerSurface: "rgb(1, 2, 3)",
-  border: "rgb(9, 9, 9)",
-  foreground: "rgb(240, 240, 240)",
-  foregroundMuted: "rgb(120, 120, 120)",
-  addition: "rgb(0, 200, 0)",
-  deletion: "rgb(200, 0, 0)",
-  additionBackground: "rgba(0, 128, 0, 0.15)",
-  deletionBackground: "rgba(128, 0, 0, 0.1)",
-  emptyBackground: "rgb(1, 2, 3)",
-  selection: "rgb(0, 0, 255)",
-  headerActiveSurface: "rgb(4, 5, 6)",
-  headerBorder: "rgb(7, 8, 9)",
-  statusSuccess: "rgb(0, 200, 0)",
-  statusDanger: "rgb(200, 0, 0)",
-  statusWarning: "rgb(200, 200, 0)",
-  syntax: {},
-};
+import type { DiffScrollState } from "./types";
 
 const LINES_PER_FILE = 200;
 const HUNK_HEADER = `@@ -1,0 +1,${LINES_PER_FILE} @@`;
@@ -73,7 +51,6 @@ const LARGE_DIFF = Array.from({ length: 5 }, (_, file) => addedFile(file, fileLi
 const FIRST_LINE = lineText(0, 0);
 const LAST_LINE = lineText(4, LINES_PER_FILE - 1);
 
-const SILENT_TOASTS: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const VIEWPORT_HEIGHT = 600;
 // 600px of 18px rows is 33 rows. The window keeps a few viewports around that, never the document.
@@ -95,47 +72,28 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  act(() => root?.unmount());
+  root?.unmount();
   container?.remove();
   root = null;
   container = null;
   vi.unstubAllGlobals();
 });
 
-function render(overrides: Partial<DiffSurfaceProps> & { wrapLines?: boolean } = {}) {
-  const { wrapLines = false, ...props } = overrides;
-  const surfaceProps = {
-    files: LARGE_DIFF,
-    mode: { kind: "commit" },
-    displayPreferences: {
-      layout: "unified",
-      wrapLines,
-      codeFontSize: 12,
-      monoFontFamily: "monospace",
-    },
-    palette: PALETTE,
-    headerTypography: { family: "sans-serif", size: 14, statSize: 12 },
-    collapsedFilePaths: new Set<string>(),
-    onToggleFile: () => {},
-    selectedPath: null,
-    onSelectPath: () => {},
-    ...props,
-  } as DiffSurfaceProps;
-  act(() => {
-    root?.render(
-      <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-        <ViewportProvider>
-          <QueryClientProvider client={queryClient}>
-            <ToastApiProvider api={SILENT_TOASTS}>
-              <PortalProvider>
-                <DiffSurface {...surfaceProps} />
-              </PortalProvider>
-            </ToastApiProvider>
-          </QueryClientProvider>
-        </ViewportProvider>
-      </SafeAreaInsetsContext.Provider>,
-    );
-  });
+function render(overrides: Partial<Parameters<typeof surfaceProps>[0]> = {}) {
+  const props = surfaceProps({ files: LARGE_DIFF, ...overrides });
+  root?.render(
+    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+      <ViewportProvider>
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={SILENT_TOASTS}>
+            <PortalProvider>
+              <DiffSurface {...props} />
+            </PortalProvider>
+          </ToastApiProvider>
+        </QueryClientProvider>
+      </ViewportProvider>
+    </SafeAreaInsetsContext.Provider>,
+  );
 }
 
 function byTestId(testId: string): HTMLElement {
@@ -152,34 +110,62 @@ function lineElement(text: string): HTMLElement | undefined {
   return mountedLines().find((line) => line.textContent?.endsWith(text));
 }
 
-function nextLayout() {
-  return act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
-}
-
 function mountedTexts(): (string | null)[] {
   return mountedLines().map((line) => line.textContent);
 }
 
+function offsetInViewport(line: HTMLElement | undefined): number {
+  const viewportTop = byTestId("git-diff-scroll").getBoundingClientRect().top;
+  return (line?.getBoundingClientRect().top ?? Number.NaN) - viewportTop;
+}
+
+/** The first line that starts inside the viewport, and how far down it starts. */
+function topVisibleLine(): { text: string; offset: number } {
+  const line = mountedLines().find((candidate) => offsetInViewport(candidate) >= 0);
+  return { text: line?.textContent ?? "", offset: offsetInViewport(line) };
+}
+
+/** Waits until scrolling, mounting and measuring have stopped changing what is on screen. */
+async function layoutSettled() {
+  let previous = "";
+  let unchanged = 0;
+  function countUnchanged(): number {
+    const scroll = byTestId("git-diff-scroll");
+    const lines = mountedTexts();
+    const current = [
+      scroll.scrollTop,
+      scroll.scrollHeight,
+      lines.length,
+      lines[0],
+      offsetInViewport(mountedLines()[0]),
+    ].join("|");
+    unchanged = current === previous ? unchanged + 1 : 0;
+    previous = current;
+    return unchanged;
+  }
+  await expect.poll(countUnchanged, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+}
+
 async function scrollTo(top: number) {
   byTestId("git-diff-scroll").scrollTop = top;
-  // Once for the scroll to mount rows, once for the heights those rows report.
-  await nextLayout();
-  await nextLayout();
+  await layoutSettled();
 }
 
 async function rightClick(element: HTMLElement) {
-  await act(async () => {
-    await userEvent.click(element, { button: "right" });
-  });
+  await userEvent.click(element, { button: "right" });
   await expect
     .poll(() => document.querySelector('[data-testid="diff-source-context-menu"]'))
     .not.toBeNull();
 }
 
 async function chooseMenuItem(testId: string) {
-  await act(async () => {
-    await userEvent.click(byTestId(testId));
-  });
+  await userEvent.click(byTestId(testId));
+}
+
+/** Lines that wrap onto more rows than their character count suggests. */
+function wrappingLines(): string[] {
+  const word = "w".repeat(70);
+  return Array.from({ length: LINES_PER_FILE }, (_, line) => `${line} ${word} ${word} ${word}`);
 }
 
 describe.each([
@@ -212,23 +198,19 @@ describe("GPUI DiffSurface scrolling", () => {
     render({ scrollStateRef });
     await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
     await scrollTo(8000);
-    const visible = mountedTexts();
+    const before = topVisibleLine();
     expect(scrollStateRef.current.verticalOffset).toBe(8000);
 
-    act(() => root?.render(null));
+    root?.render(null);
+    await expect.poll(() => mountedLines().length).toBe(0);
     render({ scrollStateRef });
 
-    await expect.poll(() => byTestId("git-diff-scroll").scrollTop).toBe(8000);
-    await expect.poll(mountedTexts).toEqual(visible);
+    await expect.poll(() => scrollStateRef.current.verticalOffset).toBe(8000);
+    await expect.poll(topVisibleLine).toEqual(before);
   });
 
   it("keeps the visible lines still when scrolling up into lines that wrap further than guessed", async () => {
-    // Words too long to share a row wrap onto more rows than the character count suggests.
-    const word = "w".repeat(70);
-    const lines = Array.from(
-      { length: LINES_PER_FILE },
-      (_, line) => `${line} ${word} ${word} ${word}`,
-    );
+    const lines = wrappingLines();
     render({ files: [addedFile(0, lines)], wrapLines: true });
     await expect.poll(() => lineElement(lines[0] ?? "")).toBeDefined();
     const scroll = byTestId("git-diff-scroll");
@@ -237,17 +219,27 @@ describe("GPUI DiffSurface scrolling", () => {
 
     // Only the rows near the top have been measured. Jump past them, then walk back up.
     await scrollTo(scroll.scrollHeight);
-    const viewportTop = scroll.getBoundingClientRect().top;
     for (let step = 0; step < 12; step += 1) {
-      const reference = mountedLines().find(
-        (line) => line.getBoundingClientRect().top >= viewportTop,
-      );
-      const text = reference?.textContent ?? "";
-      const top = reference?.getBoundingClientRect().top ?? Number.NaN;
+      const reference = topVisibleLine();
       await scrollTo(scroll.scrollTop - 250);
-      const moved = (lineElement(text)?.getBoundingClientRect().top ?? Number.NaN) - top;
+      const moved = offsetInViewport(lineElement(reference.text)) - reference.offset;
       expect(Math.abs(moved - 250)).toBeLessThan(2);
     }
+  });
+
+  it("fills the viewport after wrapping is turned off on a scrolled diff", async () => {
+    const files = [addedFile(0, wrappingLines())];
+    render({ files, wrapLines: true });
+    await expect.poll(() => mountedLines().length).toBeGreaterThan(0);
+    const scroll = byTestId("git-diff-scroll");
+    await scrollTo(scroll.scrollHeight / 2);
+
+    render({ files, wrapLines: false });
+    await layoutSettled();
+
+    expect(offsetInViewport(mountedLines()[0])).toBeLessThanOrEqual(0);
+    const last = mountedLines().at(-1)?.getBoundingClientRect().bottom;
+    expect(last).toBeGreaterThanOrEqual(scroll.getBoundingClientRect().bottom);
   });
 
   it("keeps an unwrapped file as wide as its longest line before that line is mounted", async () => {
@@ -314,9 +306,7 @@ describe("GPUI DiffSurface source context menu", () => {
     await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
 
     const scroll = byTestId("git-diff-scroll");
-    await act(async () => {
-      await userEvent.click(scroll, { button: "right", position: { x: 400, y: 500 } });
-    });
+    await userEvent.click(scroll, { button: "right", position: { x: 400, y: 500 } });
     await expect.poll(() => byTestId("diff-source-copy-line")).toBeDefined();
 
     expect(byTestId("diff-source-copy-line").getAttribute("aria-disabled")).toBe("true");

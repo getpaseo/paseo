@@ -32,19 +32,20 @@ export interface MeasurableRow {
  * stood in for it.
  */
 export function useRowWindow(input: {
-  /** The rows of each file at a viewport width. The width stays 0 unless rows wrap. */
+  /** The rows of each file at a viewport width. At width 0, rows do not wrap. */
   filesAtWidth: (viewportWidth: number) => ReadonlyArray<readonly MeasurableRow[]>;
   wraps: boolean;
   headerHeight: number;
   bodyBorderHeight: number;
-  /** Measured heights are dropped when this changes, such as on a font size change. */
+  /** Measured heights are dropped when this or `wraps` changes. */
   typography: object;
   scrollStateRef?: { current: DiffScrollState };
 }) {
   const { filesAtWidth, wraps, headerHeight, bodyBorderHeight, typography } = input;
   const { scrollStateRef } = input;
   const [viewportWidth, setViewportWidth] = useState(0);
-  const files = useMemo(() => filesAtWidth(viewportWidth), [filesAtWidth, viewportWidth]);
+  const wrapWidth = wraps ? viewportWidth : 0;
+  const files = useMemo(() => filesAtWidth(wrapWidth), [filesAtWidth, wrapWidth]);
   const windowHeight = useWindowDimensions().height;
   const [viewportHeight, setViewportHeight] = useState(windowHeight || FALLBACK_VIEWPORT_HEIGHT);
   // The mounted rows change once per half viewport of scrolling, not on every scroll event.
@@ -56,8 +57,8 @@ export function useRowWindow(input: {
   const windowOffset = Math.floor(scrolledTo / step) * step;
 
   const measured = useMemo(
-    () => ({ typography, heights: new WeakMap<object, number>() }),
-    [typography],
+    () => ({ typography, wraps, heights: new WeakMap<object, number>() }),
+    [typography, wraps],
   );
   const [measureRevision, setMeasureRevision] = useState(0);
   // The height each row currently has in the geometry, measured or estimated.
@@ -115,15 +116,12 @@ export function useRowWindow(input: {
     },
     [scrollStateRef],
   );
-  const onLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { width, height } = event.nativeEvent.layout;
-      if (height > 0) setViewportHeight(height);
-      if (wraps && width > 0)
-        setViewportWidth(Math.floor(width / WRAP_WIDTH_STEP) * WRAP_WIDTH_STEP);
-    },
-    [wraps],
-  );
+  // The width is kept while rows do not wrap, so turning wrapping on can estimate from it.
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (height > 0) setViewportHeight(height);
+    if (width > 0) setViewportWidth(Math.floor(width / WRAP_WIDTH_STEP) * WRAP_WIDTH_STEP);
+  }, []);
   const onContentSizeChange = useCallback((_width: number, height: number) => {
     const pendingRestore = pendingRestoreRef.current;
     if (pendingRestore !== null && height > 0) {
