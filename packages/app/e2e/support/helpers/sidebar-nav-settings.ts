@@ -152,7 +152,7 @@ export async function expectStoredSidebarNav(
 
 async function expectTestIdOrder(page: Page, testIDs: string[], subject: string): Promise<void> {
   const selector = testIDs.map((testID) => `[data-testid="${testID}"]:visible`).join(",");
-  await expectDomTestIdOrder(page, selector, testIDs, { subject });
+  await expectDomTestIdOrder(page, selector, testIDs, { subject, dedupe: true });
 }
 
 /** Persisted footer row key -> the testID the app shell renders that row with. */

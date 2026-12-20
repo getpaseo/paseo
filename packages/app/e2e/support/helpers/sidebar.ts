@@ -1,6 +1,118 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { daemonWsRoutePattern } from "./daemon-port";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
+import { parseWsJsonFrame } from "./ws-frames";
+
+export function workspaceRowTestId(workspaceId: string, serverId = getServerId()): string {
+  return `sidebar-workspace-row-${serverId}:${workspaceId}`;
+}
+
+export interface HostRequest {
+  type?: string;
+  requestId?: string;
+  query?: string;
+  workspaceId?: string;
+  filter?: { archivedOnly?: boolean };
+}
+
+export type HostAnswer = "answer" | "refuse" | "hold";
+
+interface HostRouteRule {
+  decide: (request: HostRequest) => HostAnswer | null;
+  error: string;
+  /** Requests this rule holds, sent on when it releases them. */
+  held: (() => void)[];
+}
+
+const pageRouters = new WeakMap<Page, { rules: HostRouteRule[] }>();
+
+async function getOrInstallHostRouter(page: Page): Promise<{ rules: HostRouteRule[] }> {
+  const existing = pageRouters.get(page);
+  if (existing) return existing;
+
+  const router: { rules: HostRouteRule[] } = { rules: [] };
+  pageRouters.set(page, router);
+
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((message) => {
+      try {
+        ws.send(message);
+      } catch {
+        // client socket already closed
+      }
+    });
+    ws.onMessage((message) => {
+      const request = parseWsJsonFrame<{ message?: HostRequest }>(message)?.message;
+      let match: { answer: HostAnswer; rule: HostRouteRule } | null = null;
+      if (request) {
+        for (const rule of router.rules) {
+          const answer = rule.decide(request);
+          if (answer && answer !== "answer") {
+            match = { answer, rule };
+            break;
+          }
+        }
+      }
+      if (!match || !request || match.answer === "answer") {
+        try {
+          server.send(message);
+        } catch {
+          // server socket already closed
+        }
+        return;
+      }
+      if (match.answer === "hold") {
+        match.rule.held.push(() => {
+          try {
+            server.send(message);
+          } catch {
+            // server socket already closed
+          }
+        });
+        return;
+      }
+      try {
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "rpc_error",
+              payload: {
+                requestId: request.requestId,
+                requestType: request.type,
+                error: match.rule.error,
+                code: "transport",
+              },
+            },
+          }),
+        );
+      } catch {
+        // client socket already closed
+      }
+    });
+  });
+
+  return router;
+}
+
+/**
+ * Installs or appends a rule answering host requests as `decide` says (`null` / `"answer"`
+ * passes through, `"refuse"` replies with `error`, `"hold"` buffers until the returned function).
+ */
+export async function routeHostRequests(
+  page: Page,
+  decide: (request: HostRequest) => HostAnswer | null,
+  error: string,
+): Promise<() => void> {
+  const router = await getOrInstallHostRouter(page);
+  const rule: HostRouteRule = { decide, error, held: [] };
+  router.rules.push(rule);
+  return () => {
+    for (const send of rule.held.splice(0)) send();
+  };
+}
 
 interface ContextMenuAnchor {
   x: number;
@@ -43,17 +155,12 @@ async function expectContextMenuAtPointer(
 export async function openWorkspaceContextMenu(page: Page, workspaceId: string): Promise<void> {
   const workspaceKey = `${getServerId()}:${workspaceId}`;
   const menuTestID = `sidebar-workspace-context-menu-${workspaceKey}`;
-  const anchor = await openContextMenuAtRowPoint(
-    page,
-    `sidebar-workspace-row-${workspaceKey}`,
-    menuTestID,
-  );
+  const anchor = await openContextMenuAtRowPoint(page, workspaceRowTestId(workspaceId), menuTestID);
   await expectContextMenuAtPointer(page, menuTestID, anchor);
 }
 
 export async function showWorkspaceHoverCard(page: Page, workspaceId: string): Promise<void> {
-  const workspaceKey = `${getServerId()}:${workspaceId}`;
-  await page.getByTestId(`sidebar-workspace-row-${workspaceKey}`).hover();
+  await page.getByTestId(workspaceRowTestId(workspaceId)).hover();
   await expect(page.getByTestId("workspace-hover-card")).toBeVisible();
 }
 
@@ -67,7 +174,7 @@ export async function focusWorkspaceRowWithKeyboard(
   page: Page,
   workspaceId: string,
 ): Promise<void> {
-  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId));
   await row.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
@@ -98,24 +205,26 @@ export async function expectDomTestIdOrder(
   scope: Page | Locator,
   selector: string,
   expectedTestIds: readonly string[],
-  options: { subject?: string; timeout?: number } = {},
+  options: { subject?: string; timeout?: number; dedupe?: boolean } = {},
 ): Promise<void> {
-  const { subject = "rows", timeout = 15_000 } = options;
+  const { subject = "rows", timeout = 15_000, dedupe = false } = options;
   await expect
     .poll(
       () =>
-        scope.locator(selector).evaluateAll((elements) => {
+        scope.locator(selector).evaluateAll((elements, shouldDedupe) => {
           const seen = new Set<string>();
           const ordered: string[] = [];
           for (const element of elements) {
             const testID = element.getAttribute("data-testid");
-            if (testID && !seen.has(testID)) {
+            if (!testID) continue;
+            if (shouldDedupe) {
+              if (seen.has(testID)) continue;
               seen.add(testID);
-              ordered.push(testID);
             }
+            ordered.push(testID);
           }
           return ordered;
-        }),
+        }, dedupe),
       { message: `Expected ${subject} in order`, timeout },
     )
     .toEqual([...expectedTestIds]);
@@ -128,7 +237,7 @@ export async function sweepPointerAcrossWorkspaceRows(
 ): Promise<void> {
   const centers: Array<{ x: number; y: number }> = [];
   for (const workspaceId of workspaceIds) {
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+    const row = page.getByTestId(workspaceRowTestId(workspaceId));
     await expect(row).toBeVisible({ timeout: 30_000 });
     const bounds = await row.boundingBox();
     if (!bounds) throw new Error(`Could not measure the row of ${workspaceId}`);
@@ -207,7 +316,7 @@ export async function expectProjectContextMenuActions(
 }
 
 export async function selectWorkspaceInSidebar(page: Page, workspaceId: string): Promise<void> {
-  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId));
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
 }
@@ -223,7 +332,7 @@ export async function selectWorkspaceInSidebar(page: Page, workspaceId: string):
  */
 export async function openWorkspaceSidebarKebab(page: Page, workspaceId: string) {
   const serverId = getServerId();
-  const row = page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId, serverId));
   const kebab = page.getByTestId(`sidebar-workspace-kebab-${serverId}:${workspaceId}`);
   await expect(row).toBeVisible({ timeout: 30_000 });
   await expect(async () => {
@@ -291,9 +400,9 @@ export async function expectWorkspaceAbsentFromSidebar(
   page: Page,
   workspaceId: string,
 ): Promise<void> {
-  await expect(
-    page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`),
-  ).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId(workspaceRowTestId(workspaceId))).toHaveCount(0, {
+    timeout: 30_000,
+  });
 }
 
 // The display-preferences menu is one row per decision, and the options sit a page below that

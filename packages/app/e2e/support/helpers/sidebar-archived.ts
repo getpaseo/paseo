@@ -1,9 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
-import { daemonWsRoutePattern } from "./daemon-port";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { parseWsJsonFrame } from "./ws-frames";
+import { routeHostRequests, type HostRequest } from "./sidebar";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -44,100 +43,6 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
       await client.removeProject(projectId);
     }
   }
-}
-
-interface RequestFrame {
-  message?: {
-    type?: string;
-    requestId?: string;
-    query?: string;
-    workspaceId?: string;
-    filter?: { archivedOnly?: boolean };
-  };
-}
-
-type HostRequest = NonNullable<RequestFrame["message"]>;
-
-type HostAnswer = "answer" | "refuse" | "hold";
-
-interface HostRouteRule {
-  decide: (request: HostRequest) => HostAnswer | null;
-  error: string;
-  /** Requests this rule holds, sent on when it releases them. */
-  held: (() => void)[];
-}
-
-interface HostRouteRouter {
-  rules: HostRouteRule[];
-}
-
-const pageRouters = new WeakMap<Page, HostRouteRouter>();
-
-async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
-  const existing = pageRouters.get(page);
-  if (existing) return existing;
-
-  const router: HostRouteRouter = { rules: [] };
-  pageRouters.set(page, router);
-
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => ws.send(message));
-    ws.onMessage((message) => {
-      const request = parseWsJsonFrame<RequestFrame>(message)?.message;
-      let match: { answer: HostAnswer; rule: HostRouteRule } | null = null;
-      if (request) {
-        for (const rule of router.rules) {
-          const answer = rule.decide(request);
-          if (answer && answer !== "answer") {
-            match = { answer, rule };
-            break;
-          }
-        }
-      }
-      if (!match || !request || match.answer === "answer") {
-        server.send(message);
-        return;
-      }
-      if (match.answer === "hold") {
-        match.rule.held.push(() => server.send(message));
-        return;
-      }
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "rpc_error",
-            payload: {
-              requestId: request.requestId,
-              requestType: request.type,
-              error: match.rule.error,
-              code: "transport",
-            },
-          },
-        }),
-      );
-    });
-  });
-
-  return router;
-}
-
-/**
- * Installs or appends a rule answering host requests as `decide` says (`null` / `"answer"`
- * passes through, `"refuse"` replies with `error`, `"hold"` buffers until the returned function).
- */
-async function routeHostRequests(
-  page: Page,
-  decide: (request: HostRequest) => HostAnswer | null,
-  error: string,
-): Promise<() => void> {
-  const router = await getOrInstallRouter(page);
-  const rule: HostRouteRule = { decide, error, held: [] };
-  router.rules.push(rule);
-  return () => {
-    for (const send of rule.held.splice(0)) send();
-  };
 }
 
 /** The host answers everything except the requests `fails` picks, which get `error`. */

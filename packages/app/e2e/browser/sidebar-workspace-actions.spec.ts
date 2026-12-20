@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { daemonWsRoutePattern, getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { addConnectedHostsAndReload } from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
@@ -33,10 +33,12 @@ import {
   openMobileAgentSidebar,
   openWorkspaceSidebarKebab,
   pinWorkspaceFromSidebar,
+  routeHostRequests,
   scrollWorkspaceList,
   selectSidebarGrouping,
   selectSidebarStatusGrouping,
   sweepPointerAcrossWorkspaceRows,
+  workspaceRowTestId,
 } from "../support/helpers/sidebar";
 import { withCleanups } from "../support/helpers/sidebar-views";
 import {
@@ -50,16 +52,11 @@ import {
   expectWorkspaceHeader,
   waitForSidebarHydration,
 } from "../support/helpers/workspace-ui";
-import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 const GITHUB_REMOTE_URL = "https://github.com/test-owner/test-repo.git";
 const PIN_SHORTCUT = "ControlOrMeta+Shift+P";
 const PIN_REJECTION_MESSAGE = "Pin rejected by test.";
 const MOD = "ControlOrMeta";
-
-function workspaceRowTestId(workspaceId: string): string {
-  return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
-}
 
 function workspaceRow(page: Page, workspaceId: string): Locator {
   return page.getByTestId(workspaceRowTestId(workspaceId));
@@ -264,7 +261,7 @@ async function expectTimeSortingAvailable(page: Page): Promise<void> {
 }
 
 async function cacheSecondaryHostWorkspace(page: Page, serverId: string, workspaceId: string) {
-  await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`)).toBeVisible();
+  await expect(page.getByTestId(workspaceRowTestId(workspaceId, serverId))).toBeVisible();
   await expect.poll(() => readCachedRowIds(page, "workspace", serverId)).toContain(workspaceId);
 }
 
@@ -283,15 +280,79 @@ async function chooseRenameFromKebab(page: Page, workspaceId: string): Promise<v
   await renameItem.click();
 }
 
-async function waitForTwoFrames(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-    await nextFrame();
-    await nextFrame();
+async function installClientSessionMessageObserver(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const counts: Record<string, number> = {};
+    Object.assign(window, { __paseoE2EProcessedSessionMessages: counts });
+
+    function afterMacrotask(): Promise<void> {
+      return new Promise((resolve) => window.setTimeout(resolve, 0));
+    }
+
+    function afterFrame(): Promise<number> {
+      return new Promise((resolve) => window.requestAnimationFrame(resolve));
+    }
+
+    async function recordProcessed(messageType: string): Promise<void> {
+      await afterMacrotask();
+      await afterFrame();
+      await afterFrame();
+      counts[messageType] = (counts[messageType] ?? 0) + 1;
+    }
+
+    function onSocketMessage(event: MessageEvent): void {
+      if (typeof event.data !== "string") return;
+      try {
+        const envelope = JSON.parse(event.data) as {
+          type?: unknown;
+          message?: { type?: unknown };
+        };
+        if (envelope.type === "session" && typeof envelope.message?.type === "string") {
+          void recordProcessed(envelope.message.type);
+        }
+      } catch {
+        // Ignore non-JSON frames.
+      }
+    }
+
+    const NativeWebSocket = window.WebSocket;
+    class ObservingWebSocket extends NativeWebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", onSocketMessage);
+      }
+    }
+    window.WebSocket = ObservingWebSocket;
   });
 }
 
 type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
+
+async function releaseAndWaitUntilClientProcessed(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  messageType: string,
+): Promise<void> {
+  const before = await page.evaluate((type) => {
+    const counts = Reflect.get(window, "__paseoE2EProcessedSessionMessages") as
+      | Record<string, number>
+      | undefined;
+    return counts?.[type] ?? 0;
+  }, messageType);
+  gate.releaseHeldServerMessage(messageType);
+  await expect
+    .poll(
+      () =>
+        page.evaluate((type) => {
+          const counts = Reflect.get(window, "__paseoE2EProcessedSessionMessages") as
+            | Record<string, number>
+            | undefined;
+          return counts?.[type] ?? 0;
+        }, messageType),
+      { timeout: 10_000 },
+    )
+    .toBeGreaterThan(before);
+}
 
 async function renameFromAnotherClient(
   page: Page,
@@ -302,8 +363,7 @@ async function renameFromAnotherClient(
   gate.holdNextServerMessage("workspace_update");
   await workspace.client.setWorkspaceTitle(workspace.workspaceId, title);
   await gate.waitForHeldServerMessage("workspace_update");
-  gate.releaseHeldServerMessage("workspace_update");
-  await waitForTwoFrames(page);
+  await releaseAndWaitUntilClientProcessed(page, gate, "workspace_update");
 }
 
 async function toggleBackgroundWorkspaces(page: Page): Promise<void> {
@@ -431,16 +491,6 @@ async function collapseStatusGroupContaining(page: Page, workspaceId: string): P
   await expect(workspaceRow(page, workspaceId)).toHaveCount(1);
 }
 
-function readSessionMessage(
-  message: string | Buffer,
-): { type?: unknown; requestId?: unknown } | null {
-  const envelope = parseWsJsonFrame<{ type?: unknown; message?: unknown }>(message);
-  if (!envelope || envelope.type !== "session" || typeof envelope.message !== "object") {
-    return null;
-  }
-  return envelope.message as { type?: unknown; requestId?: unknown };
-}
-
 async function installPinRpcGate(
   page: Page,
   options: { rejectFirst?: number } = {},
@@ -448,47 +498,17 @@ async function installPinRpcGate(
   const rejectFirst = options.rejectFirst ?? 0;
   let sent = 0;
 
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => {
-      const sessionMessage = readSessionMessage(message);
-      if (
-        sessionMessage?.type === "workspace.pin.set.request" &&
-        typeof sessionMessage.requestId === "string"
-      ) {
-        sent += 1;
-        if (sent <= rejectFirst) {
-          ws.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "rpc_error",
-                payload: {
-                  requestId: sessionMessage.requestId,
-                  requestType: "workspace.pin.set.request",
-                  error: PIN_REJECTION_MESSAGE,
-                  code: "transport",
-                },
-              },
-            }),
-          );
-          return;
-        }
+  await routeHostRequests(
+    page,
+    (request) => {
+      if (request.type !== "workspace.pin.set.request" || typeof request.requestId !== "string") {
+        return null;
       }
-      try {
-        server.send(message);
-      } catch {
-        // server socket already closed
-      }
-    });
-    server.onMessage((message) => {
-      try {
-        ws.send(message);
-      } catch {
-        // client socket already closed
-      }
-    });
-  });
+      sent += 1;
+      return sent <= rejectFirst ? "refuse" : "answer";
+    },
+    PIN_REJECTION_MESSAGE,
+  );
 
   return { sentCount: () => sent };
 }
@@ -643,6 +663,7 @@ async function runRowIdentityAndHoverJourney(page: Page): Promise<void> {
       expect(path.basename(worktreeResult.workspace.workspaceDirectory)).toBe(worktreeSlug);
       const worktreeId = worktreeResult.workspace.id;
 
+      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
 
       await test.step("shows directory name for non-git, folder name for remote git, and branch name for git rows", async () => {
@@ -693,7 +714,15 @@ async function runRowIdentityAndHoverJourney(page: Page): Promise<void> {
 
         await focusWorkspaceRowWithKeyboard(page, gitProject.workspaceId);
         await expectWorkspaceHoverCardOpen(page);
-        await movePointerAwayFromWorkspaceHoverCard(page);
+        await row.hover();
+        const pageNow = await page.evaluate(() => Date.now());
+        await page.clock.pauseAt(pageNow + 1_000);
+        try {
+          await movePointerAwayFromWorkspaceHoverCard(page);
+          await page.clock.runFor(500);
+        } finally {
+          await page.clock.resume();
+        }
         await expectWorkspaceHoverCardOpen(page);
         await page.keyboard.press("Escape");
         await expectWorkspaceHoverCardClosed(page);
@@ -750,6 +779,7 @@ async function runHoverScanJourney(page: Page): Promise<void> {
   );
   await withCleanups(
     async () => {
+      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       for (const workspace of workspaces) {
         await waitForSidebarWorkspace(page, workspace.workspaceId);
@@ -782,6 +812,7 @@ async function runOfflineCachedSortJourney(page: Page): Promise<void> {
       });
       cleanups.unshift(() => workspace.cleanup());
 
+      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       const hosts = [
         { ...laptop, label: "Laptop" },
@@ -948,6 +979,7 @@ async function runBasicRenameJourney(page: Page, workspace: SeededWorkspace): Pr
 
 async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace): Promise<void> {
   const gate = await installDaemonWebSocketGate(page);
+  await installClientSessionMessageObserver(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoAppShell(page);
   const row = await waitForSidebarWorkspace(page, workspace.workspaceId);
@@ -1030,13 +1062,11 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await page.keyboard.press("Enter");
     await gate.waitForHeldServerMessage("workspace.title.set.response");
 
-    gate.releaseHeldServerMessage("workspace_update");
+    await releaseAndWaitUntilClientProcessed(page, gate, "workspace_update");
     await gate.waitForHeldServerMessage("workspace_update");
-    await waitForTwoFrames(page);
     await expect(input).toHaveValue("Pending save");
 
-    gate.releaseHeldServerMessage("workspace.title.set.response");
-    await waitForTwoFrames(page);
+    await releaseAndWaitUntilClientProcessed(page, gate, "workspace.title.set.response");
     await expect(input).toHaveValue("Pending save");
     await expect(row).not.toContainText("Racing external title");
 
@@ -1055,8 +1085,7 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await page.keyboard.press("Enter");
     await gate.waitForHeldServerMessage("workspace.title.set.response");
     await gate.waitForHeldServerMessage("workspace_update");
-    gate.releaseHeldServerMessage("workspace.title.set.response");
-    await waitForTwoFrames(page);
+    await releaseAndWaitUntilClientProcessed(page, gate, "workspace.title.set.response");
     await expect(input).toHaveValue("Superseded save");
 
     await workspace.client.setWorkspaceTitle(workspace.workspaceId, "Later title");
@@ -1354,6 +1383,7 @@ async function runConcurrentArchiveTeardownJourney(page: Page): Promise<void> {
         },
       });
       if (!worktree) throw new Error(error ?? "Could not seed the worktree");
+      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
 
       await test.step("start the first archive and wait for its teardown", async () => {
@@ -1610,6 +1640,7 @@ test.describe("Sidebar workspace keyboard shortcuts", () => {
   }) => {
     await withSeededWorkspace({ repoPrefix: "pin-shortcut-failure-" }, async (workspace) => {
       const gate = await installPinRpcGate(page, { rejectFirst: 1 });
+      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       await openWorkspaceFromSidebar(page, workspace.workspaceId);
 
@@ -1689,6 +1720,7 @@ test.describe("Wide touch layout", () => {
       if (!created.workspace) throw new Error(created.error ?? "Failed to create a second row");
       const tappedId = created.workspace.id;
 
+      await page.clock.install({ time: Date.now() });
       await gotoAppShell(page);
       const row = await waitForSidebarWorkspace(page, tappedId);
       await expect(

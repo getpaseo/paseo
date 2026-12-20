@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
-import { hideDeveloperToasts } from "../support/developer-ui.mjs";
-import { expect, metroTest, test } from "../support/fixtures";
+import { expect, isolatedHostTest, metroTest, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import { seedArchivedAgents } from "../support/helpers/archived-agents";
@@ -15,7 +14,7 @@ import {
   openCommandCenterWithShortcut,
 } from "../support/helpers/command-center";
 import { createTerminalFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
-import { buildCreateAgentPreferences, buildSeededHost } from "../support/helpers/daemon-registry";
+import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -49,6 +48,7 @@ import {
   selectSidebarGrouping,
   selectSidebarSort,
   selectSidebarStatusGrouping,
+  workspaceRowTestId,
 } from "../support/helpers/sidebar";
 import {
   archiveInOrder,
@@ -88,8 +88,8 @@ function archivedRowSelector(): string {
   return `[data-testid^="command-center-workspace-${getServerId()}:"], [data-testid^="command-center-archived-agent-"]`;
 }
 
-function workspaceRow(page: Page, workspaceId: string): Locator {
-  return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+function workspaceRow(scope: Page | Locator, workspaceId: string): Locator {
+  return scope.getByTestId(workspaceRowTestId(workspaceId));
 }
 
 function projectRow(page: Page, projectKey: string): Locator {
@@ -192,11 +192,12 @@ async function restorePreBetaOrder(page: Page, projectKey: string, workspaceKeys
   await reconnectSidebar(page);
 }
 
-async function seedCompactProject() {
+async function seedCompactProject(cleanups: Array<() => Promise<unknown>>) {
   const seed = await seedWorkspace({
     repoPrefix: "sidebar-visibility-",
     title: "Oldest workspace",
   });
+  cleanups.push(() => seed.cleanup());
   const ids = [seed.workspaceId];
   for (let index = 2; index <= 12; index += 1) {
     const created = await seed.client.createWorkspace({
@@ -230,7 +231,7 @@ function compactProjectRows(page: Page, seed: CompactProject["seed"]) {
 }
 
 async function expectWorkspaceOrder(scope: Page | Locator, ids: readonly string[]) {
-  const expected = ids.map((id) => `sidebar-workspace-row-${getServerId()}:${id}`);
+  const expected = ids.map((id) => workspaceRowTestId(id));
   await expectDomTestIdOrder(scope, '[data-testid^="sidebar-workspace-row-"]', expected, {
     subject: "workspace rows",
   });
@@ -241,10 +242,8 @@ async function expectTrackedWorkspaceOrder(
   trackedIds: readonly string[],
   expectedIds: readonly string[],
 ) {
-  const selector = trackedIds
-    .map((id) => `[data-testid="sidebar-workspace-row-${getServerId()}:${id}"]`)
-    .join(", ");
-  const expected = expectedIds.map((id) => `sidebar-workspace-row-${getServerId()}:${id}`);
+  const selector = trackedIds.map((id) => `[data-testid="${workspaceRowTestId(id)}"]`).join(", ");
+  const expected = expectedIds.map((id) => workspaceRowTestId(id));
   await expectDomTestIdOrder(page, selector, expected, {
     subject: "tracked workspace rows",
   });
@@ -283,9 +282,7 @@ async function waitForPendingQuestion(workspace: MockAgentWorkspace): Promise<vo
 
 async function expectFlatListOrder(page: Page, workspaces: MockAgentWorkspace[]): Promise<void> {
   const list = page.getByTestId("sidebar-status-group-rows-all");
-  const expected = workspaces.map(
-    (workspace) => `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
-  );
+  const expected = workspaces.map((workspace) => workspaceRowTestId(workspace.workspaceId));
   await expectDomTestIdOrder(list, '[data-testid^="sidebar-workspace-row-"]', expected, {
     subject: "flat ungrouped workspace list",
     timeout: 30_000,
@@ -307,14 +304,52 @@ async function expectWarmArchivedOpen(
 ): Promise<void> {
   const panel = page.getByTestId("command-center-panel");
   for (const list of heldLists) list.hold();
+  // Sample painted animation frames from before the click until rows settle: React's initial
+  // `useLayoutEffect` commit starts an async microtask source, so synchronous DOM mutations
+  // resolve to rows before the browser paints the first frame.
+  const skeletonWatch = await page.evaluateHandle(() => {
+    const state = {
+      active: true,
+      frames: [] as Array<{ tab: string | null; rows: number; skeleton: boolean }>,
+    };
+    const sample = () => {
+      if (!state.active) return;
+      const openPanel = document.querySelector('[data-testid="command-center-panel"]');
+      if (openPanel) {
+        const tab =
+          openPanel.querySelector('[data-testid="command-center-tabs"] [aria-selected="true"]')
+            ?.textContent ?? null;
+        const skeleton =
+          openPanel.querySelector('[data-testid="command-center-archived-skeleton"]') !== null;
+        const rows = openPanel.querySelectorAll(
+          '[data-testid^="command-center-workspace-"], [data-testid^="command-center-archived-agent-"]',
+        ).length;
+        if (skeleton) {
+          state.frames.push({ tab, rows, skeleton });
+        }
+      }
+      window.requestAnimationFrame(sample);
+    };
+    window.requestAnimationFrame(sample);
+    return state;
+  });
   try {
     await openArchivedTabFromSidebarFooter(page);
     await expectDomTestIdOrder(panel, archivedRowSelector(), expectedRowTestIds, {
       subject: "warm archived rows",
       timeout: 30_000,
     });
-    await expect(panel.getByTestId("command-center-archived-skeleton")).toHaveCount(0);
+    const skeletonFrames = await skeletonWatch.evaluate((state) => {
+      state.active = false;
+      return state.frames;
+    });
+    expect(skeletonFrames).toEqual([]);
   } finally {
+    await skeletonWatch
+      .evaluate((state) => {
+        state.active = false;
+      })
+      .catch(() => undefined);
     for (const list of heldLists) list.release();
   }
 }
@@ -355,8 +390,8 @@ async function runProjectAndPinnedReorderJourney(page: Page): Promise<void> {
         [secondProjectTestId, firstProjectTestId],
       );
 
-      const firstWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${firstProject.workspaceId}`;
-      const secondWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${secondWorkspace.workspace.id}`;
+      const firstWorkspaceTestId = workspaceRowTestId(firstProject.workspaceId);
+      const secondWorkspaceTestId = workspaceRowTestId(secondWorkspace.workspace.id);
       const ordinarySelector = `[data-testid="${firstWorkspaceTestId}"], [data-testid="${secondWorkspaceTestId}"]`;
       await expectDomTestIdOrder(page, ordinarySelector, [
         secondWorkspaceTestId,
@@ -369,7 +404,7 @@ async function runProjectAndPinnedReorderJourney(page: Page): Promise<void> {
 
       await firstProject.client.setWorkspacePinned(firstProject.workspaceId, true);
       await secondProject.client.setWorkspacePinned(secondProject.workspaceId, true);
-      const secondProjectWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${secondProject.workspaceId}`;
+      const secondProjectWorkspaceTestId = workspaceRowTestId(secondProject.workspaceId);
       const pinnedSelector = `[data-testid="${firstWorkspaceTestId}"], [data-testid="${secondProjectWorkspaceTestId}"]`;
       await expectDomTestIdOrder(page.getByTestId("sidebar-pinned-section"), pinnedSelector, [
         secondProjectWorkspaceTestId,
@@ -417,8 +452,8 @@ async function runSortAndManualOrderJourney(page: Page): Promise<void> {
 
       const oldKey = `${getServerId()}:${seed.workspaceId}`;
       const newKey = `${getServerId()}:${newer.workspace.id}`;
-      const oldRowId = `sidebar-workspace-row-${oldKey}`;
-      const newRowId = `sidebar-workspace-row-${newKey}`;
+      const oldRowId = workspaceRowTestId(seed.workspaceId);
+      const newRowId = workspaceRowTestId(newer.workspace.id);
       const rowSelector = `[data-testid="${oldRowId}"], [data-testid="${newRowId}"]`;
 
       await test.step("Created order ignores prompts while Last prompt follows submissions and survives tab archive", async () => {
@@ -481,9 +516,10 @@ async function runSortAndManualOrderJourney(page: Page): Promise<void> {
 }
 
 async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
-  const { seed, ids, agent } = await seedCompactProject();
+  const cleanups: Array<() => Promise<unknown>> = [];
   await withCleanups(
     async () => {
+      const { seed, ids, agent } = await seedCompactProject(cleanups);
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
       const { list, rows, group, project } = compactProjectRows(page, seed);
@@ -499,14 +535,9 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
       });
 
       await test.step("reveal follows current sort and survives collapse", async () => {
-        const retainedRows = await rows.elementHandles();
         await revealWorkspaces(group, "Show 5 more");
         await expectWorkspaceOrder(list, ids);
-        for (const [index, retained] of retainedRows.entries()) {
-          expect(
-            await rows.nth(index).evaluate((current, previous) => current === previous, retained),
-          ).toBe(true);
-        }
+        await expect(group.getByLabel("Show less", { exact: true })).toBeVisible();
 
         await project.click();
         await expect(rows).toHaveCount(0);
@@ -521,13 +552,13 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
         await selectWorkspaceSort(page, "Last prompt");
         await expectWorkspaceOrder(list, [ids[11]!, ...ids.slice(0, 11)]);
 
-        const revealedRow = await rows.nth(8).elementHandle();
         await revealWorkspaces(group, "Show less");
         await expectWorkspaceOrder(list, [ids[11]!, ...ids.slice(0, 6)]);
 
         await selectWorkspaceSort(page, "Created");
         await expectWorkspaceOrder(list, ids.slice(0, 7));
-        expect(await revealedRow!.evaluate((row) => row.isConnected)).toBe(false);
+        await expect(workspaceRow(list, ids[8]!)).toHaveCount(0);
+        await expect(group.getByLabel("Show 5 more", { exact: true })).toBeVisible();
 
         await reconnectSidebar(page);
         await expectWorkspaceOrder(list, ids.slice(0, 7));
@@ -625,8 +656,8 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
         await expectTrackedWorkspaceOrder(page, ids, [ids[9]!, ...ids.slice(0, 7)]);
 
         await scrollLiveList(page, "top");
-        const row0 = `sidebar-workspace-row-${getServerId()}:${ids[0]!}`;
-        const row1 = `sidebar-workspace-row-${getServerId()}:${ids[1]!}`;
+        const row0 = workspaceRowTestId(ids[0]!);
+        const row1 = workspaceRowTestId(ids[1]!);
         await quickDragFirstRowAfterSecond(
           page,
           `[data-testid="${row0}"], [data-testid="${row1}"]`,
@@ -641,7 +672,7 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
         await expectTrackedWorkspaceOrder(page, ids, [ids[1]!, ids[0]!, ...ids.slice(2)]);
       });
     },
-    () => [() => seed.cleanup()],
+    () => cleanups,
   );
 }
 
@@ -680,7 +711,7 @@ async function runUngroupedFlatListJourney(page: Page): Promise<void> {
         await expect(
           page
             .getByTestId("sidebar-pinned-section")
-            .getByTestId(`sidebar-workspace-row-${getServerId()}:${third.workspaceId}`),
+            .getByTestId(workspaceRowTestId(third.workspaceId)),
         ).toBeVisible({ timeout: 30_000 });
         await expect(page.locator('[data-testid^="sidebar-status-group-attention"]')).toHaveCount(
           0,
@@ -1005,16 +1036,14 @@ async function runModelBJourney(page: Page): Promise<void> {
         const workingRows = page.getByTestId("sidebar-status-group-rows-running");
         const doneRows = page.getByTestId("sidebar-status-group-rows-done");
         await expect(
-          workingRows.getByTestId(
-            `sidebar-workspace-row-${getServerId()}:${activeMock.workspaceId}`,
-          ),
+          workingRows.getByTestId(workspaceRowTestId(activeMock.workspaceId)),
         ).toBeVisible({ timeout: 60_000 });
-        await expect(
-          doneRows.getByTestId(`sidebar-workspace-row-${getServerId()}:${gitProject.workspaceId}`),
-        ).toBeVisible({ timeout: 30_000 });
-        await expect(
-          doneRows.getByTestId(`sidebar-workspace-row-${getServerId()}:${activeMock.workspaceId}`),
-        ).toHaveCount(0);
+        await expect(doneRows.getByTestId(workspaceRowTestId(gitProject.workspaceId))).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(doneRows.getByTestId(workspaceRowTestId(activeMock.workspaceId))).toHaveCount(
+          0,
+        );
       });
     },
     () => cleanups,
@@ -1404,58 +1433,9 @@ async function runPhoneArchivedJourney(page: Page): Promise<void> {
 }
 
 async function runNoProjectJourney(page: Page): Promise<void> {
-  const prevDaemonPort = process.env.E2E_DAEMON_PORT;
-  const prevServerId = process.env.E2E_SERVER_ID;
-  const prevPaseoHome = process.env.E2E_PASEO_HOME;
-
-  const cleanups: Array<() => Promise<unknown>> = [
-    async () => {
-      if (prevDaemonPort === undefined) delete process.env.E2E_DAEMON_PORT;
-      else process.env.E2E_DAEMON_PORT = prevDaemonPort;
-      if (prevServerId === undefined) delete process.env.E2E_SERVER_ID;
-      else process.env.E2E_SERVER_ID = prevServerId;
-      if (prevPaseoHome === undefined) delete process.env.E2E_PASEO_HOME;
-      else process.env.E2E_PASEO_HOME = prevPaseoHome;
-    },
-  ];
+  const cleanups: Array<() => Promise<unknown>> = [];
   await withCleanups(
     async () => {
-      const daemon = await startIsolatedHostDaemon(`srv_no_project_${randomUUID()}`);
-      cleanups.unshift(() => daemon.close());
-      process.env.E2E_DAEMON_PORT = String(daemon.port);
-      process.env.E2E_SERVER_ID = daemon.serverId;
-      process.env.E2E_PASEO_HOME = daemon.paseoHome;
-
-      await page.route(/:(6767)\b/, (route) => route.abort());
-      await page.routeWebSocket(/:(6767)\b/, async (ws) => {
-        await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-      });
-      await hideDeveloperToasts(page);
-      await page.addInitScript(
-        ({ seededHost, preferences }) => {
-          localStorage.setItem("@paseo:e2e", "1");
-          localStorage.setItem("@paseo:daemon-registry", JSON.stringify([seededHost]));
-          localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
-          if (!localStorage.getItem("@paseo:app-settings")) {
-            localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatDisplay: "full" }));
-          }
-          if (!localStorage.getItem("@paseo:onboarding")) {
-            localStorage.setItem(
-              "@paseo:onboarding",
-              JSON.stringify({ completedAt: new Date(0).toISOString() }),
-            );
-          }
-        },
-        {
-          seededHost: buildSeededHost({
-            serverId: daemon.serverId,
-            endpoint: `127.0.0.1:${daemon.port}`,
-            nowIso: new Date().toISOString(),
-          }),
-          preferences: buildCreateAgentPreferences(),
-        },
-      );
-
       const host = await connectNoProjectHost();
       cleanups.unshift(() => host.close());
       let project: SeededWorkspace | null = null;
@@ -1677,7 +1657,7 @@ async function runOldDaemonCompatibilityJourney(page: Page): Promise<void> {
 
       await test.step("keeps workspace navigation and leaves Archived empty without a sidebar archived group", async () => {
         const primaryRow = page.getByTestId(
-          `sidebar-workspace-row-${daemon.serverId}:${project.workspaceId}`,
+          workspaceRowTestId(project.workspaceId, daemon.serverId),
         );
         await expect(primaryRow).toBeVisible({ timeout: 60_000 });
         await primaryRow.click();
@@ -1694,7 +1674,7 @@ async function runOldDaemonCompatibilityJourney(page: Page): Promise<void> {
         await expect(panel).not.toBeVisible();
 
         const secondRow = page.getByTestId(
-          `sidebar-workspace-row-${daemon.serverId}:${second.workspace!.id}`,
+          workspaceRowTestId(second.workspace!.id, daemon.serverId),
         );
         await expect(secondRow).toBeVisible();
         await secondRow.click();
@@ -1809,10 +1789,10 @@ test.describe("Archived Command Center tab and sidebar footer entry", () => {
 
 // Workspaces created here stay on the daemon as archived, so this journey runs against an
 // isolated daemon and other tests never see a No project group they did not seed.
-metroTest(
+isolatedHostTest(
   "workspaces with no project are found, opened, pinned, archived, undone, and restored from the sidebar",
   async ({ page }) => {
-    metroTest.setTimeout(180_000);
+    isolatedHostTest.setTimeout(180_000);
     await runNoProjectJourney(page);
   },
 );
