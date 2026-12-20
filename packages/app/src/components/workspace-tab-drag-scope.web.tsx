@@ -19,7 +19,7 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { computeTabDropPreview, type TabDropPreview } from "./split-container-tab-drop-preview";
+import { computeTabDropPreview, type TabDropPreview } from "./split-layout-tab-drop-preview";
 import { resolveSplitDropPosition, type SplitDropZoneHover } from "./split-drop-zone";
 import { getWorkspacePaneDescriptors } from "@/screens/workspace/workspace-pane-state";
 import {

@@ -10,7 +10,8 @@ import {
   computeNightlyVersion,
   getNightlyBuildInfo,
   getReleaseInfoFromSourceTag,
-  NIGHTLY_RELEASE_TAG,
+  isNightlyReleaseTag,
+  nightlyReleaseTag,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
 
@@ -143,12 +144,19 @@ test("refuses to treat a nightly tag as a release source", () => {
 });
 
 test("emits nightly build info in the same shape as tagged release info", () => {
-  assert.doesNotMatch(NIGHTLY_RELEASE_TAG, /^v/);
-  const info = getNightlyBuildInfo("0.21.4-nightly.20261216.1");
+  const version = "0.21.4-nightly.20261216.1";
+  const tag = nightlyReleaseTag(version);
+  assert.equal(tag, `v${version}`);
+  assert.equal(isNightlyReleaseTag(tag), true);
+  assert.equal(isNightlyReleaseTag(version), false);
+  assert.equal(isNightlyReleaseTag("v0.21.4"), false);
+  assert.equal(isNightlyReleaseTag("v0.21.4-beta.1"), false);
+
+  const info = getNightlyBuildInfo(version);
   assert.deepEqual(info, {
-    sourceTag: NIGHTLY_RELEASE_TAG,
-    releaseTag: NIGHTLY_RELEASE_TAG,
-    version: "0.21.4-nightly.20261216.1",
+    sourceTag: tag,
+    releaseTag: tag,
+    version,
     baseVersion: "0.21.4",
     prerelease: "nightly.20261216.1",
     isPrerelease: true,

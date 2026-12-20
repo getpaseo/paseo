@@ -13,6 +13,7 @@ import {
   isSamePidLock,
   type PidLockInfo,
 } from "./pid-lock.js";
+import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 // Zero-Zod local daemon file helpers for thin CLI and desktop callers.
 // Keep persisted-config schemas, daemon bootstrap, and terminal-worker reaping out of this graph.
@@ -34,7 +35,9 @@ export class DaemonInstanceError extends Error {
 
 export async function readDaemonInstance(home: string): Promise<PidLockInfo | null> {
   const lock = await getPidLockInfo(home);
-  return lock && isPidLockOwnerRunning(lock) ? lock : null;
+  if (!lock || !isPidLockOwnerRunning(lock)) return null;
+  // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+  return withWorkerOwnerEndpoint(home, lock);
 }
 
 export interface DaemonConfigSummary {

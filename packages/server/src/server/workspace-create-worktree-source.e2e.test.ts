@@ -1,7 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, expect, onTestFinished, test } from "vitest";
 
@@ -17,6 +15,7 @@ import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { getCheckoutShortstat } from "../utils/checkout-git.js";
 import { readPaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
 import { ownerRequest } from "./test-utils/owner-request.js";
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 
 // The reshaped workspace.create.request forwards its worktree `source`
 // (action/refName/branchName/githubPrNumber/worktreeSlug) into createWorktreeCore.
@@ -30,7 +29,9 @@ let templateRepoDir: string | null = null;
 
 function getTemplateGitRepoWithBranch(): string {
   if (templateRepoDir) return templateRepoDir;
-  templateRepoRoot = mkdtempSync(path.join(tmpdir(), "workspace-create-worktree-source-template-"));
+  templateRepoRoot = createTempDirSync("workspace-create-worktree-source-template-", {
+    cleanup: "manual",
+  });
   templateRepoDir = path.join(templateRepoRoot, "repo");
   execFileSync("git", ["init", "-b", "main", templateRepoDir], { stdio: "pipe" });
   execFileSync("git", ["config", "core.autocrlf", "false"], {
@@ -67,14 +68,14 @@ function getTemplateGitRepoWithBranch(): string {
 
 afterAll(() => {
   if (templateRepoRoot) {
-    rmSync(templateRepoRoot, { recursive: true, force: true });
+    removeTempDirSync(templateRepoRoot);
     templateRepoRoot = null;
     templateRepoDir = null;
   }
 });
 
 function createGitRepoWithBranch(): { repoDir: string; tempRoot: string } {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "workspace-create-worktree-source-"));
+  const tempRoot = createTempDirSync("workspace-create-worktree-source-");
   const repoDir = path.join(tempRoot, "repo");
   cpSync(getTemplateGitRepoWithBranch(), repoDir, { recursive: true });
   return { repoDir, tempRoot };
@@ -82,7 +83,7 @@ function createGitRepoWithBranch(): { repoDir: string; tempRoot: string } {
 
 test("workspace.create worktree source forwards action=checkout + refName into the real worktree", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -108,7 +109,6 @@ test("workspace.create worktree source forwards action=checkout + refName into t
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
@@ -145,7 +145,6 @@ test("checkout.worktrees.list returns git worktrees Paseo did not create", async
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
@@ -153,7 +152,7 @@ test.each([false, true])(
   "workspace.create opens worktree.terminals (setup service: %s)",
   async (withSetupService) => {
     const daemon = await createTestPaseoDaemon();
-    const { repoDir, tempRoot } = createGitRepoWithBranch();
+    const { repoDir } = createGitRepoWithBranch();
     writeFileSync(
       path.join(repoDir, "paseo.json"),
       JSON.stringify({
@@ -267,7 +266,6 @@ if (process.argv[2] === "serve") {
       }
       await client.close().catch(() => undefined);
       await daemon.close();
-      await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   },
   180000,
@@ -275,7 +273,7 @@ if (process.argv[2] === "serve") {
 
 test("existing branch changes remain visible after archive and restore", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.11.2",
@@ -283,7 +281,6 @@ test("existing branch changes remain visible after archive and restore", async (
   onTestFinished(async () => {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   runGit(repoDir, "switch", "feature/existing-branch");
   commitFile(repoDir, "feature.txt", "feature change\n");
@@ -335,7 +332,7 @@ test("existing branch changes remain visible after archive and restore", async (
 
 test("workspace.create keeps a branch-off name separate from its worktree slug", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -361,13 +358,12 @@ test("workspace.create keeps a branch-off name separate from its worktree slug",
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
 test("workspace.create accepts a Git-valid branch-off name outside Paseo slug syntax", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -395,13 +391,12 @@ test("workspace.create accepts a Git-valid branch-off name outside Paseo slug sy
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
 test("workspace.create always creates a new worktree when the slug is already occupied", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -437,13 +432,12 @@ test("workspace.create always creates a new worktree when the slug is already oc
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
 test("workspace.create suffixes past an occupied detached worktree", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -482,13 +476,12 @@ test("workspace.create suffixes past an occupied detached worktree", async () =>
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
 test("workspace.create suffixes an occupied checkout branch", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     appVersion: "0.1.82",
@@ -524,7 +517,6 @@ test("workspace.create suffixes an occupied checkout branch", async () => {
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
@@ -567,7 +559,6 @@ async function createRestorableWorkspace(baseRef: string) {
   onTestFinished(async () => {
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   createDivergentBases(repoDir, tempRoot);
   await client.connect();
@@ -709,7 +700,7 @@ function setupCommandOutput(detail: { commands: Array<{ log: string }> }): strin
 // Setup output is opt-in even for multiple sockets sharing one logical client.
 test("setup details follow one workspace/source and restore after reconnect with minimal directory status", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: true });
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const clients: SocketDaemonClient[] = [];
   const sockets = new Map<string, WebSocket[]>();
   const setupWireTypes = new Set<string>();
@@ -1002,13 +993,12 @@ const timer = setInterval(() => {
     await mcp.close();
     for (const client of clients) await client.close();
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);
 
 test("agent creation rejects legacy worktree intent without provisioning or executing setup", async () => {
   const daemon = await createTestPaseoDaemon();
-  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const { repoDir } = createGitRepoWithBranch();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
@@ -1029,7 +1019,6 @@ test("agent creation rejects legacy worktree intent without provisioning or exec
   } finally {
     await client.close();
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true });
   }
 });
 
@@ -1139,6 +1128,5 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
     await mcp.close().catch(() => undefined);
     await client.close().catch(() => undefined);
     await daemon.close();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 180000);

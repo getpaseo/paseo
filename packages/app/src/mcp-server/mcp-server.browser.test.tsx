@@ -17,6 +17,7 @@ import { useMcpServer } from "./host";
 import {
   createMcpServerModel,
   type McpServerAccess,
+  type McpServerAccessLoad,
   type McpServerClient,
   type McpServerConfigPatch,
   type McpServerLoad,
@@ -128,6 +129,7 @@ const LISTED_ACCESS: McpServerLoad<McpServerAccess> = {
   },
 };
 
+const FORBIDDEN_ACCESS: McpServerAccessLoad = { kind: "forbidden" };
 const LOADING_ACCESS: McpServerLoad<McpServerAccess> = { kind: "loading" };
 const EMPTY_ACCESS: McpServerLoad<McpServerAccess> = {
   kind: "ready",
@@ -200,6 +202,21 @@ describe("access", () => {
       <AccessSection model={model} status={fakeStatus()} signInSupported access={LOADING_ACCESS} />,
     );
     expect(byTestId("mcp-server-access-loading").textContent).toContain("Loading...");
+  });
+
+  it("shows nothing, not even the approval-code action, to a device that cannot manage access", () => {
+    const { model } = recordingModel();
+    mount(
+      <AccessSection
+        model={model}
+        status={fakeStatus()}
+        signInSupported
+        access={FORBIDDEN_ACCESS}
+      />,
+    );
+    expect(document.querySelector('[data-testid="mcp-server-create-token"]')).toBeNull();
+    expect(document.querySelector('[data-testid="mcp-server-credentials"]')).toBeNull();
+    expect(document.body.textContent?.trim()).toBe("");
   });
 
   it("shows an empty list before the first token", () => {

@@ -61,3 +61,15 @@ export function serializePaseoToolInputParameters(
     ...z.toJSONSchema(schema, { target: "draft-2020-12", io: "input" }),
   };
 }
+
+export function serializePaseoToolOutputSchema(
+  tool: PaseoToolDefinition,
+): Record<string, unknown> | undefined {
+  if (tool.outputSchema === undefined) {
+    return undefined;
+  }
+  return {
+    type: "object",
+    ...z.toJSONSchema(z.object(tool.outputSchema), { target: "draft-2020-12", io: "output" }),
+  };
+}

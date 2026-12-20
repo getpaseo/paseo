@@ -1543,6 +1543,59 @@ describe("OMP history mapper", () => {
       ]),
     );
   });
+
+  test("replays grep and semantic find results with their extracted text", async () => {
+    const events = await collectHistory([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "grep-1",
+            name: "grep",
+            arguments: { pattern: "parseToolResult", path: "src" },
+          },
+          {
+            type: "toolCall",
+            id: "find-1",
+            name: "find",
+            arguments: { query: "handleToolResult", grep_keywords: ["parseToolResult"] },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "grep-1",
+        toolName: "grep",
+        content: [{ type: "text", text: "src/detail.ts:240:export function parseToolResult" }],
+        details: { matchCount: 1, fileCount: 1, truncated: false },
+        isError: false,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "find-1",
+        toolName: "find",
+        content: [{ type: "text", text: "src/agent.ts:1871:parseToolResult(event.result)" }],
+        details: { matchCount: 1, fileCount: 1, truncated: false },
+        isError: false,
+      },
+    ]);
+    const details = events.flatMap((event) =>
+      event.item.type === "tool_call" ? [event.item.detail] : [],
+    );
+    expect(details).toContainEqual({
+      type: "search",
+      query: "parseToolResult",
+      toolName: "grep",
+      content: "src/detail.ts:240:export function parseToolResult",
+    });
+    expect(details).toContainEqual({
+      type: "search",
+      query: "handleToolResult",
+      toolName: "search",
+      content: "src/agent.ts:1871:parseToolResult(event.result)",
+    });
+  });
 });
 
 test("indexes out-of-order branches, duplicate IDs and cycles before selecting history", async () => {
@@ -1593,4 +1646,55 @@ test("indexes out-of-order branches, duplicate IDs and cycles before selecting h
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("keeps a failed grep diagnostic only in the error on replay", async () => {
+  const events = await collectHistory([
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "missing", name: "grep", arguments: { pattern: "needle" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "missing",
+      toolName: "grep",
+      content: [{ type: "text", text: "Missing path\n" }],
+      isError: true,
+    },
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    item: {
+      status: "failed",
+      error: "Missing path",
+      detail: { type: "search", query: "needle", content: undefined },
+    },
+  });
+});
+
+test("retains grep matches distinct from an OMP failure", async () => {
+  const events = await collectHistory([
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "partial", name: "grep", arguments: { pattern: "needle" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "partial",
+      toolName: "grep",
+      content: [{ type: "text", text: "file.ts:1:needle" }],
+      details: { error: "Missing path" },
+      isError: true,
+    },
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    item: {
+      status: "failed",
+      error: "Missing path",
+      detail: { type: "search", content: "file.ts:1:needle" },
+    },
+  });
 });

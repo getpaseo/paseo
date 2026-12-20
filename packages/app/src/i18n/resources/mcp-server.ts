@@ -924,7 +924,7 @@ const ko: McpServerStrings = {
     full: "전체",
     readHint: "호스트, 워크스페이스, 에이전트를 봅니다.",
     orchestrateHint: "에이전트를 시작하고 프롬프트도 보냅니다.",
-    fullHint: "워크스페이스를 만들고 보관하며 일정도 관리합니다.",
+    fullHint: "워크스페이스를 만들고 보관하며 예약도 관리합니다.",
   },
   token: {
     title: "토큰 만들기",
