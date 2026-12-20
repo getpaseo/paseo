@@ -78,6 +78,8 @@ interface ProviderRegistrationBase {
   icon?: string;
   /** http(s) page that helps users set up and troubleshoot the provider. Paseo opens it. */
   docsUrl?: string;
+  /** Omit from new chat model choices while allowing session import and resume. */
+  importOnly?: boolean;
   /** How users install the provider's CLI and which version they run. Every member is optional. */
   installation?: ProviderInstallation;
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;

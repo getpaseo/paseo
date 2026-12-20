@@ -175,7 +175,8 @@ export function buildSelectableProviderSelectorProviders(
   return (entries ?? [])
     .filter(
       (entry) =>
-        entry.provider === selectedProvider || (entry.enabled && entry.status !== "unavailable"),
+        entry.provider === selectedProvider ||
+        (entry.enabled && !entry.importOnly && entry.status !== "unavailable"),
     )
     .map((entry) => buildSelectorProvider(entry, isConnected));
 }

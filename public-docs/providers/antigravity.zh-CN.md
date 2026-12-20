@@ -47,7 +47,7 @@ API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity �
 
 ## 会话和工具 {#sessions-and-tools}
 
-导入会话时，选择 **Antigravity** 查看 CLI 会话，或选择 **Antigravity Desktop** 查看同一台主机上的桌面应用会话。桌面入口通过 `agy acp --app-data-dir antigravity` 读取桌面会话。重新打开聊天时，两个入口都能恢复对话历史。
+导入会话时，选择 **Antigravity** 查看 CLI 会话，或选择 **Antigravity Desktop** 查看同一台主机上的桌面应用会话。桌面入口通过 `agy acp --app-data-dir antigravity` 读取桌面会话。新建聊天时，模型列表中不会重复显示桌面入口。重新打开已导入的桌面会话时，仍可选择该会话的模型。
 
 - Antigravity 提供斜杠命令和技能、接收图片附件，也会使用为 Agent 配置的 MCP 服务器。
 - 你可以在当前轮次结束后发送后续消息，也可以中断当前轮次来改变方向。

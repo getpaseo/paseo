@@ -1133,6 +1133,7 @@ export class PluginService {
       launchWrap: provider.launchWrap,
       requiresConfiguration: provider.requiresConfiguration,
       catalogRefresh: provider.catalogRefresh,
+      importOnly: provider.importOnly,
       authentication: provider.authentication,
       status: provider.hasStatus
         ? (request) => {

@@ -49,7 +49,7 @@ API-key authentication has no subscription quota, so with an API key the Antigra
 
 ## Sessions and tools
 
-In the session import picker, choose **Antigravity** for CLI sessions or **Antigravity Desktop** for chats from the desktop app on the same host. The desktop provider runs `agy acp --app-data-dir antigravity` to access the desktop history. Both providers restore conversation history when you reopen a chat.
+In the session import picker, choose **Antigravity** for CLI sessions or **Antigravity Desktop** for chats from the desktop app on the same host. The desktop provider runs `agy acp --app-data-dir antigravity` to access the desktop history. The desktop provider stays out of the new chat model picker. When you reopen an imported desktop chat, you can still select its models.
 
 - Antigravity publishes slash commands and skills, accepts image attachments, and receives the MCP servers configured for the agent.
 - Send a follow-up after the current turn finishes, or interrupt the turn to change direction.

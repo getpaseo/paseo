@@ -16,6 +16,7 @@ it("lists CLI and desktop sessions through separate Antigravity providers", () =
     { id: "antigravity", label: "Antigravity", command: ["agy", "acp"] },
     {
       id: "antigravity-ide",
+      importOnly: true,
       label: "Antigravity Desktop",
       command: ["agy", "acp", "--app-data-dir", "antigravity"],
     },

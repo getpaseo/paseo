@@ -274,6 +274,7 @@ export function createAntigravityProvider(target: "cli" | "desktop" = "cli"): Pr
   });
   return {
     ...provider,
+    ...(desktop ? { importOnly: true } : {}),
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
     installation: {

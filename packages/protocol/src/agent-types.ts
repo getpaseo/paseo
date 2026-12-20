@@ -150,6 +150,8 @@ export interface ProviderSnapshotEntry {
   iconSvg?: string;
   /** The page that helps users set up and troubleshoot this provider. */
   docsUrl?: string;
+  /** Omit from new chat model choices while allowing session import and resume. */
+  importOnly?: boolean;
   defaultModeId?: string | null;
   /** The provider can run a session behind an `agent.open.before` wrap. Absent means it cannot. */
   launchWrap?: boolean;
