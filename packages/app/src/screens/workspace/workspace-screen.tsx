@@ -551,6 +551,8 @@ function WorkspaceScreenContent({
       paneFocusSuspended={gate.paneFocusSuspended}
       isGated={gate.cover !== null}
       isMissingWorkspaceDirectory={isMissingWorkspaceDirectory}
+      compact={isMobile}
+      focusModeEnabled={desktopFocusModeEnabled}
       focusedPane={focusedPaneTabState}
       hasHydratedAgents={agentsHydratedForTabs}
       hasLoadedTerminals={terminalsSettledForTabs}

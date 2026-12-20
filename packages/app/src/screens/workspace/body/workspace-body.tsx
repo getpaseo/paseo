@@ -1,7 +1,7 @@
 import { memo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
+import { supportsDesktopPaneSplits } from "@/constants/layout";
 import {
   SwitchDestinationProvider,
   useScopedSwitchDestination,
@@ -13,7 +13,6 @@ import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-wo
 import { PaneHost } from "@/screens/workspace/pane-host";
 import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
-import { usePanelStore } from "@/stores/panel-store";
 import {
   useWorkspaceLayoutStore,
   useWorkspaceLayoutStoreHydrated,
@@ -28,6 +27,9 @@ export interface WorkspaceBodyProps {
   /** A route gate covers the body, so the body reports nothing to the switch cover. */
   isGated: boolean;
   isMissingWorkspaceDirectory: boolean;
+  compact: boolean;
+  /** Desktop focus mode as the screen's chrome applies it. */
+  focusModeEnabled: boolean;
   /** The focused pane, which a platform without splits presents alone. */
   focusedPane: WorkspacePaneState;
   hasHydratedAgents: boolean;
@@ -81,6 +83,8 @@ export const WorkspaceBody = memo(function WorkspaceBody({
   paneFocusSuspended,
   isGated,
   isMissingWorkspaceDirectory,
+  compact,
+  focusModeEnabled,
   focusedPane,
   hasHydratedAgents,
   hasLoadedTerminals,
@@ -90,8 +94,6 @@ export const WorkspaceBody = memo(function WorkspaceBody({
   renderCompactHeader,
 }: WorkspaceBodyProps) {
   const { key: workspaceKey } = useWorkspaceRef();
-  const isCompact = useIsCompactFormFactor();
-  const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey] ?? null);
   const hasHydratedLayout = useWorkspaceLayoutStoreHydrated();
   const activeTab = focusedPane.activeTab?.descriptor ?? null;
@@ -118,8 +120,8 @@ export const WorkspaceBody = memo(function WorkspaceBody({
       <SplitPanes
         layout={layout}
         isWorkspaceFocused={isPaneFocused}
-        focusModeEnabled={isFocusModeEnabled && !isCompact}
-        compact={isCompact}
+        focusModeEnabled={focusModeEnabled}
+        compact={compact}
         hideCompactHeader={hideCompactHeader}
         renderMainHeader={renderMainHeader}
         renderCompactHeader={renderCompactHeader}
