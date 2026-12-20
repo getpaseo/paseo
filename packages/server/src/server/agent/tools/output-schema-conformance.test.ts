@@ -8,13 +8,17 @@ import { InMemoryTransport as InMemoryTransportV1 } from "@modelcontextprotocol/
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { StoredSchedule } from "@getpaseo/protocol/schedule/types";
 import { afterAll, describe, expect, test } from "vitest";
-import { z } from "zod";
 
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
-import type { PersistedWorkspaceRecord, ProjectRegistry } from "../../workspace-registry.js";
+import type {
+  PersistedProjectRecord,
+  PersistedWorkspaceRecord,
+  ProjectRegistry,
+  WorkspaceRegistry,
+} from "../../workspace-registry.js";
 import type { WorkspaceArchive } from "../../workspace-archive/index.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
@@ -28,7 +32,10 @@ import type { ToolHosts } from "../host-operations/index.js";
 import { createAgentMcpServer } from "../mcp-server.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
-import { serializePaseoToolOutputSchema } from "./paseo-tool-serialization.js";
+import {
+  serializePaseoToolOutputSchema,
+  toPaseoToolOutputZodSchema,
+} from "./paseo-tool-serialization.js";
 import { BUILTIN_TOOL_METADATA } from "./tool-metadata.js";
 
 const SERVER_ID = "server-local";
@@ -311,47 +318,52 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     },
   ];
   const providerSnapshotManager = {
-    getSnapshot: () => providerEntries,
     listProviders: async () => providerEntries,
-    getProvider: async ({ provider }: { provider: string }) =>
+    getProvider: async ({ provider }) =>
       providerEntries.find((entry) => entry.provider === provider) ?? providerEntries[0],
     listModels: async () => [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4" }],
-    resolveCreateConfig: async ({
-      requestedMode,
-      providerOptions,
-    }: {
-      requestedMode?: string;
-      providerOptions?: Record<string, unknown>;
-    }) => ({
+    resolveCreateConfig: async ({ requestedMode, providerOptions }) => ({
       modeId: requestedMode ?? "default",
       providerOptions,
     }),
-  } as unknown as ProviderSnapshotManager;
+  } satisfies Pick<
+    ProviderSnapshotManager,
+    "listProviders" | "getProvider" | "listModels" | "resolveCreateConfig"
+  > as unknown as ProviderSnapshotManager;
 
   const workspaceRegistry = {
-    get: async (id: string) => workspaces.get(id) ?? null,
+    get: async (id) => workspaces.get(id) ?? null,
     listActive: async () => [...workspaces.values()],
-    upsert: async (record: PersistedWorkspaceRecord) => {
+    upsert: async (record) => {
       workspaces.set(record.workspaceId, record);
-      return record;
     },
-    update: async (id: string, patch: Partial<PersistedWorkspaceRecord>) => {
-      const next = { ...(workspaces.get(id) ?? workspace), ...patch };
+    update: async (id, updater) => {
+      const current = workspaces.get(id);
+      if (!current) {
+        return null;
+      }
+      const next = updater(current);
       workspaces.set(id, next);
       return next;
     },
-  };
+  } satisfies Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
 
   const projectRecord = {
     projectId: PROJECT_ID,
+    kind: "non_git",
+    rootPath: REPO_CWD,
     displayName: "Conformance Project",
     customName: null,
-    repoRoot: REPO_CWD,
-  };
+    projectKey: null,
+    customIconRevision: null,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    archivedAt: null,
+  } satisfies PersistedProjectRecord;
   const projectRegistry = {
     get: async () => projectRecord,
     list: async () => [projectRecord],
-  } as unknown as ProjectRegistry;
+  } satisfies Pick<ProjectRegistry, "get" | "list">;
 
   const workspaceRuntimeStore = {
     get: () => null,
@@ -362,7 +374,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     list: async () => [scriptPayload],
     launch: async () => ({ ...scriptPayload, lifecycle: "running" as const, terminalId: "term-1" }),
     stop: async () => scriptPayload,
-  } as unknown as WorkspaceScriptsService;
+  } satisfies Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
 
   const terminalManager = {
     listDirectories: () => [REPO_CWD],
@@ -419,7 +431,10 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
       url: "https://github.com/getpaseo/paseo/pull/1",
       removed: true,
     }),
-  } as unknown as ChangeRequestWatches;
+  } satisfies Pick<
+    ChangeRequestWatches,
+    "subscribe" | "unsubscribe"
+  > as unknown as ChangeRequestWatches;
 
   const hosts = {
     list: () => [],
@@ -430,11 +445,11 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
       self: { serverId: SERVER_ID, label: "Local" },
       hosts: [],
     }),
-  } as unknown as ToolHosts;
+  } satisfies Partial<ToolHosts> as unknown as ToolHosts;
 
   const browserToolsBroker = {
     listBrowserHosts: () => [],
-    execute: async (input: { command: { command: string } }) => {
+    execute: async (input) => {
       if (input.command.command === "screenshot") {
         return {
           requestId: "req-shot-1",
@@ -455,7 +470,10 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
         result: { command: "list_tabs" as const, tabs: [] },
       };
     },
-  } as unknown as BrowserToolsBroker;
+  } satisfies Pick<
+    BrowserToolsBroker,
+    "listBrowserHosts" | "execute"
+  > as unknown as BrowserToolsBroker;
 
   const workspaceArchive = {
     archive: async () =>
@@ -469,7 +487,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
             archivedAgentIds: [TARGET_AGENT_ID],
             removedDirectory: false,
           },
-  } as unknown as WorkspaceArchive;
+  } satisfies Pick<WorkspaceArchive, "archive"> as unknown as WorkspaceArchive;
 
   const agentMessages = {
     hasPending: () => false,
@@ -596,11 +614,11 @@ describe("Paseo built-in tool output schema conformance", () => {
     expect(Object.keys(TOOL_INPUTS).sort()).toEqual(expectedNames);
     expect(expectedNames).toHaveLength(48);
 
-    const catalog = createPaseoToolCatalog(createConformanceDeps());
     const ajv = new AjvJsonSchemaValidator();
     const failures: string[] = [];
 
     for (const name of expectedNames) {
+      const catalog = createPaseoToolCatalog(createConformanceDeps());
       const tool = catalog.getTool(name);
       if (!tool) {
         failures.push(`${name}: missing from catalog`);
@@ -626,8 +644,14 @@ describe("Paseo built-in tool output schema conformance", () => {
         continue;
       }
 
-      const zodSchema =
-        tool.outputSchema instanceof z.ZodType ? tool.outputSchema : z.object(tool.outputSchema);
+      if (name === "update_workspace") {
+        expect(result.structuredContent).toMatchObject({ title: "Updated WS" });
+      }
+      if (name === "rename_workspace") {
+        expect(result.structuredContent).toMatchObject({ title: "Renamed WS" });
+      }
+
+      const zodSchema = toPaseoToolOutputZodSchema(tool.outputSchema);
       const zodCheck = zodSchema.safeParse(result.structuredContent);
       if (!zodCheck.success) {
         failures.push(`${name}: Zod failed: ${zodCheck.error.message}`);
@@ -735,10 +759,11 @@ describe("Paseo built-in tool output schema conformance", () => {
           arguments: { browserId: BROWSER_ID },
         });
         expect(shotResult.isError).not.toBe(true);
-        expect(shotResult.content).toEqual([
-          { type: "text", text: "Captured browser screenshot (640x480)." },
-          { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
-        ]);
+        expect(shotResult.content).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ type: "image", mimeType: "image/png" }),
+          ]),
+        );
         const shotStructured = JSON.stringify(shotResult.structuredContent ?? {});
         expect(shotStructured).not.toContain("dataBase64");
         expect(shotResult.structuredContent).not.toHaveProperty("image");

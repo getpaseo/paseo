@@ -11,7 +11,7 @@ export type JsonValue =
  * Matches JSON.stringify for undefined: object properties with undefined values
  * are omitted, while undefined array elements and top-level values become null.
  */
-export function ensureValidJson<T>(value: T): T {
+export function ensureValidJson(value: unknown): JsonValue {
   const seen = new WeakSet<object>();
 
   const sanitize = (current: unknown): JsonValue => {
@@ -59,5 +59,5 @@ export function ensureValidJson<T>(value: T): T {
     return null;
   };
 
-  return sanitize(value) as T;
+  return sanitize(value);
 }

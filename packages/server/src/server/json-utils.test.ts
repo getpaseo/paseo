@@ -15,8 +15,9 @@ describe("ensureValidJson", () => {
       explicitNull: null,
       nested: { keep: 1 },
     });
-    expect("missing" in result).toBe(false);
-    expect("drop" in (result.nested as Record<string, unknown>)).toBe(false);
+    const record = result as Record<string, unknown>;
+    expect("missing" in record).toBe(false);
+    expect("drop" in (record.nested as Record<string, unknown>)).toBe(false);
   });
 
   test("converts undefined array elements and top-level undefined to null", () => {

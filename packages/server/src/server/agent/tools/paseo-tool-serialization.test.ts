@@ -102,3 +102,8 @@ test("serializes ZodObject outputSchema directly", () => {
     additionalProperties: false,
   });
 });
+
+test("rejects non-object outputSchema unions at compile time", () => {
+  // @ts-expect-error Output schemas must produce object structuredContent.
+  createTool(z.union([z.object({ ok: z.literal(true) }), z.string()]));
+});
