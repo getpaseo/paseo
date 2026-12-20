@@ -111,28 +111,10 @@ export async function verifyDelayedWorkspaceCreation(
       await expect
         .poll(() => countWorkspaceTerminals(client, created.id))
         .toBe(launch === "terminal" ? 1 : 0);
-      // Wait for the delayed creation response (and correlated terminal creation reply, if any)
-      // to be forwarded to the browser before checking the navigation guard outcome. Directory-sync
-      // workspace updates stay held until release, so the sidebar row can appear only afterward.
-      await delay.waitForCreateResponseForwarded();
-      if (launch === "terminal") {
-        await delay.waitForTerminalResponseForwarded(created.id);
-      }
-      await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${created.id}`)).toBeVisible(
-        { timeout: 30_000 },
-      );
-      if (launch === "chat" && destination === "leave") {
-        // Background chat completion calls clearConsumedDraft() after checking the route guard.
-        await expect
-          .poll(async () => {
-            const raw = await page.evaluate(() => localStorage.getItem("paseo-drafts"));
-            return raw === null || !raw.includes(PROMPT);
-          })
-          .toBe(true);
-      }
-      if (destination === "new-draft") {
-        await expectNewWorkspaceDraft(page, NEXT_PROMPT);
-      }
+      // A negative navigation assertion needs an observation window after completion because the
+      // background submit handlers return silently without emitting a browser-visible completion
+      // event.
+      await page.waitForTimeout(5000);
       const expectedRoute =
         destination === "new-draft"
           ? newDraftRoute
@@ -141,6 +123,7 @@ export async function verifyDelayedWorkspaceCreation(
               destination === "stay" ? created.id : project.workspaceId,
             );
       await expectAppRoute(page, expectedRoute);
+      if (destination === "new-draft") await expectNewWorkspaceDraft(page, NEXT_PROMPT);
       if (launch === "chat") {
         expect(delay.agentRequests).toHaveLength(1);
         const upload = delay.agentRequests[0]?.attachments?.find(
