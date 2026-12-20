@@ -1,14 +1,26 @@
-import { z } from "zod";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import type { McpToolIdentity } from "../../../../agent-sdk-types.js";
 import type { PiExtension, PiExtensionToolCall, PiExtensionToolMapping } from "../contract.js";
 
-const ToolAndServer = z
-  .object({
-    tool: z.string().trim().min(1).optional().catch(undefined),
-    server: z.string().trim().min(1).optional().catch(undefined),
-  })
-  .passthrough();
+interface ToolAndServer {
+  tool: string | undefined;
+  server: string | undefined;
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readToolAndServer(value: unknown): ToolAndServer | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  return {
+    tool: readNonEmptyString(record.tool),
+    server: readNonEmptyString(record.server),
+  };
+}
 
 // Covers the adapter's proxy tools (`mcp` for any server, `mcp__<server>` for one), its direct
 // tools, and Pi's built-in `mcp__s__t` tools.
@@ -33,10 +45,9 @@ export const piMcpAdapter: PiExtension = {
 /** Result details name the server and tool that actually ran. */
 function readReportedTool(call: PiExtensionToolCall): McpToolIdentity | undefined {
   if (!call.result || typeof call.result === "string") return undefined;
-  const details = ToolAndServer.safeParse(call.result.details);
-  if (!details.success) return undefined;
-  const { server, tool } = details.data;
-  return server && tool ? { server, tool } : undefined;
+  const details = readToolAndServer(call.result.details);
+  if (!details?.server || !details.tool) return undefined;
+  return { server: details.server, tool: details.tool };
 }
 
 function spellsTool(toolName: string, { server, tool }: McpToolIdentity): boolean {
@@ -52,11 +63,12 @@ function mapProxyCall(
 ): PiExtensionToolMapping | undefined {
   const reported = readReportedTool(call);
   if (reported) return mapIdentifiedTool(reported);
-  const requested = readRequestedTool(call.args, serverNames, proxiedServer);
+  const args = readToolAndServer(call.args);
+  if (!args?.tool) return undefined;
+  const requested = readRequestedTool(args.tool, args.server, serverNames, proxiedServer);
   if (requested) return requested;
   // Without a known server the first underscore only makes a readable name, not an identity.
-  const args = ToolAndServer.safeParse(call.args);
-  const [prefix, ...rest] = (args.success && args.data.tool?.split("_")) || [];
+  const [prefix, ...rest] = args.tool.split("_");
   return prefix && rest.length > 0 ? { name: `${prefix}.${rest.join("_")}` } : undefined;
 }
 
@@ -65,13 +77,12 @@ function mapIdentifiedTool(mcp: McpToolIdentity): PiExtensionToolMapping {
 }
 
 function readRequestedTool(
-  rawArgs: unknown,
+  tool: string,
+  argServer: string | undefined,
   serverNames: readonly string[],
   proxiedServer: string | undefined,
 ): PiExtensionToolMapping | undefined {
-  const args = ToolAndServer.safeParse(rawArgs);
-  if (!args.success || !args.data.tool) return undefined;
-  const { tool, server = proxiedServer } = args.data;
+  const server = argServer ?? proxiedServer;
   const owners = server ? [server] : serverNames.filter((name) => tool.startsWith(`${name}_`));
   const [owner, ...others] = owners;
   if (!owner || others.length > 0) return undefined;

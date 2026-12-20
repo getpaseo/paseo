@@ -701,4 +701,71 @@ describe("pi-subagents adapter", () => {
       },
     ]);
   });
+
+  test("gates status.json reads on stat and handles ENOENT, truncation, replacement, and invalid data", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-poll-gate-"));
+    const statusPath = join(dir, "status.json");
+    const { piSubagents } = await import("./index.js");
+    const session = piSubagents.createSession();
+    const { rename } = await import("node:fs/promises");
+    try {
+      session.mapToolCall({
+        callId: "async-1",
+        toolName: "subagent",
+        args: { agent: "scout", task: "Watch", async: true },
+        status: "completed",
+        result: {
+          details: { mode: "single", runId: "r1", asyncId: "r1", asyncDir: dir, results: [] },
+        },
+      });
+
+      // Missing status.json (ENOENT)
+      expect(session.poll?.()).toBeUndefined();
+
+      // Initial valid status
+      await writeFile(
+        statusPath,
+        JSON.stringify({ state: "running", steps: [{ agent: "scout", status: "running" }] }),
+      );
+      expect(session.poll?.()?.subagents).toEqual([
+        { type: "upsert", id: "async-1", title: "scout", status: "running" },
+      ]);
+
+      // Unchanged file is skipped on subsequent poll
+      expect(session.poll?.()).toBeUndefined();
+
+      // Truncated/corrupt write resets cache; next valid write is picked up
+      await writeFile(statusPath, "{bad json");
+      expect(session.poll?.()).toBeUndefined();
+      await writeFile(
+        statusPath,
+        JSON.stringify({ state: "running", steps: [{ agent: "scout", status: "running" }] }),
+      );
+      expect(session.poll?.()?.subagents).toEqual([
+        { type: "upsert", id: "async-1", title: "scout", status: "running" },
+      ]);
+
+      // Invalid schema is rejected and clears cache
+      await writeFile(statusPath, JSON.stringify({ state: "running", steps: [{ agent: "   " }] }));
+      expect(session.poll?.()).toBeUndefined();
+
+      // File removal (ENOENT) followed by atomic replacement (new inode)
+      await rm(statusPath);
+      expect(session.poll?.()).toBeUndefined();
+      const tmpPath = join(dir, "status.tmp");
+      await writeFile(
+        tmpPath,
+        JSON.stringify({ state: "complete", steps: [{ agent: "scout", status: "complete" }] }),
+      );
+      await rename(tmpPath, statusPath);
+      expect(session.poll?.()?.subagents).toEqual([
+        { type: "upsert", id: "async-1", title: "scout", status: "completed" },
+      ]);
+
+      // Terminal run stops polling
+      expect(session.poll?.()).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

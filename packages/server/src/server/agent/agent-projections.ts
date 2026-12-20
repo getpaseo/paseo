@@ -593,23 +593,33 @@ function sanitizeOptionalJson(value: unknown): JsonValue | undefined {
     return null;
   }
   if (Array.isArray(value)) {
-    const sanitized = value
-      .map((item) => sanitizeOptionalJson(item))
-      .filter((item) => item !== undefined);
+    const sanitized: JsonValue[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const item = sanitizeOptionalJson(value[i]);
+      if (item !== undefined) {
+        sanitized.push(item);
+      }
+    }
     return sanitized;
   }
   if (value instanceof Date) {
     return value.toISOString();
   }
   if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
     const result: { [key: string]: JsonValue } = {};
-    for (const [key, val] of Object.entries(value)) {
-      const sanitized = sanitizeOptionalJson(val);
+    let hasKey = false;
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) {
+        continue;
+      }
+      const sanitized = sanitizeOptionalJson(record[key]);
       if (sanitized !== undefined) {
         result[key] = sanitized;
+        hasKey = true;
       }
     }
-    return Object.keys(result).length ? result : undefined;
+    return hasKey ? result : undefined;
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return value;
@@ -648,39 +658,36 @@ function projectSessionMetrics(metrics: AgentMetric[] | undefined): {
 
 type UsageNumericField = Exclude<keyof AgentUsage, never>;
 
-function assignFiniteNumber(
-  source: { [key: string]: JsonValue },
-  target: AgentUsage,
-  field: UsageNumericField,
-): boolean {
-  const raw = source[field];
-  if (typeof raw === "number" && Number.isFinite(raw)) {
-    target[field] = raw;
-    return true;
-  }
-  return raw === undefined || raw === null;
-}
+const USAGE_NUMERIC_FIELDS: readonly UsageNumericField[] = [
+  "inputTokens",
+  "cachedInputTokens",
+  "outputTokens",
+  "totalCostUsd",
+  "contextWindowMaxTokens",
+  "contextWindowUsedTokens",
+];
 
 function sanitizeUsage(value: unknown): AgentUsage | undefined {
-  const sanitized = sanitizeOptionalJson(value);
-  if (!sanitized || !isJsonObject(sanitized)) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || value instanceof Date) {
     return undefined;
   }
+  const source = value as Record<string, unknown>;
   const result: AgentUsage = {};
-  const fields: UsageNumericField[] = [
-    "inputTokens",
-    "cachedInputTokens",
-    "outputTokens",
-    "totalCostUsd",
-    "contextWindowMaxTokens",
-    "contextWindowUsedTokens",
-  ];
-  for (const field of fields) {
-    if (!assignFiniteNumber(sanitized, result, field)) {
+  let hasField = false;
+  for (let i = 0; i < USAGE_NUMERIC_FIELDS.length; i += 1) {
+    const field = USAGE_NUMERIC_FIELDS[i];
+    if (!Object.hasOwn(source, field)) {
+      continue;
+    }
+    const raw = source[field];
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      result[field] = raw;
+      hasField = true;
+    } else if (raw !== undefined && raw !== null) {
       return undefined;
     }
   }
-  return Object.keys(result).length ? result : undefined;
+  return hasField ? result : undefined;
 }
 
 function sanitizeRuntimeInfo(

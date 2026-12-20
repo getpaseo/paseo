@@ -62,40 +62,82 @@ export async function copyWorktreeIncludes(worktree: string, source: string): Pr
     file,
     segments: destinationSegments(worktree, file),
   }));
+  const verifiedDirs = new Set<string>();
+  const absentOrNonDirDirs = new Set<string>();
+  const inFlightDirs = new Map<string, Promise<DirCheckResult>>();
+
   // Reject symlinks in parent directories before git check-ignore traverses them;
   // leaf symlinks are checked below only when the destination path is ignored/untracked.
   for (const { file, segments } of candidates) {
-    await assertNoDestinationParentSymlinks(worktree, file, segments.slice(0, -1));
+    await assertNoDestinationParentSymlinks(
+      worktree,
+      file,
+      segments,
+      verifiedDirs,
+      absentOrNonDirDirs,
+    );
   }
 
   const destinationIgnored = new Set(await checkIgnore(worktree, [], sourceIgnored));
 
+  const outcomes = Array.from<"copied" | "skipped" | undefined>({ length: candidates.length });
+  const workerCount = Math.min(COPY_CONCURRENCY, candidates.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  const runWorker = async () => {
+    while (!failed) {
+      const index = nextIndex++;
+      if (index >= candidates.length) return;
+      const { file, segments } = candidates[index]!;
+      if (!destinationIgnored.has(file)) {
+        outcomes[index] = "skipped";
+        continue;
+      }
+      try {
+        const dest = join(worktree, ...segments);
+        await ensureDestinationDirectory(worktree, file, segments, verifiedDirs, inFlightDirs);
+        const destStats = await lstatOrNull(dest);
+        if (destStats !== null) {
+          if (destStats.isSymbolicLink() && !(await isSameSymlink(join(source, file), dest))) {
+            throw new Error(
+              `Refusing to copy "${file}": destination path component "${file}" is a symlink`,
+            );
+          }
+          outcomes[index] = "skipped";
+          continue;
+        }
+        // Clone (APFS/btrfs copy-on-write) when supported, else fall back to a regular copy.
+        // COPYFILE_EXCL uses O_CREAT | O_EXCL so a destination symlink is never followed.
+        await copyFile(
+          join(source, file),
+          dest,
+          constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
+        );
+        outcomes[index] = "copied";
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
   const copied: string[] = [];
   const skipped: string[] = [];
-  for (const { file, segments } of candidates) {
-    if (!destinationIgnored.has(file)) {
-      skipped.push(file);
-      continue;
+  for (let i = 0; i < candidates.length; i++) {
+    if (outcomes[i] === "copied") {
+      copied.push(candidates[i]!.file);
+    } else {
+      skipped.push(candidates[i]!.file);
     }
-    const dest = join(worktree, ...segments);
-    await ensureDestinationDirectory(worktree, file, segments.slice(0, -1));
-    const destStats = await lstatOrNull(dest);
-    if (destStats !== null) {
-      if (destStats.isSymbolicLink() && !(await isSameSymlink(join(source, file), dest))) {
-        throw new Error(
-          `Refusing to copy "${file}": destination path component "${file}" is a symlink`,
-        );
-      }
-      skipped.push(file);
-      continue;
-    }
-    // Clone (APFS/btrfs copy-on-write) when supported, else fall back to a regular copy.
-    // COPYFILE_EXCL uses O_CREAT | O_EXCL so a destination symlink is never followed.
-    await copyFile(join(source, file), dest, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    copied.push(file);
   }
   return { kind: "copied", copied, skipped };
 }
+
+const COPY_CONCURRENCY = 16;
+type DirCheckResult = "dir" | "symlink" | "not-directory";
 
 function destinationSegments(worktree: string, file: string): string[] {
   if (!file || isAbsolute(file) || (process.platform === "win32" && file.includes("\\"))) {
@@ -136,48 +178,91 @@ async function isSameSymlink(source: string, dest: string): Promise<boolean> {
 async function assertNoDestinationParentSymlinks(
   worktree: string,
   file: string,
-  parentSegments: readonly string[],
+  segments: readonly string[],
+  verifiedDirs: Set<string>,
+  absentOrNonDirDirs: Set<string>,
 ): Promise<void> {
+  const parentLength = segments.length - 1;
   let current = worktree;
-  for (let i = 0; i < parentSegments.length; i++) {
-    current = join(current, parentSegments[i]!);
+  for (let i = 0; i < parentLength; i++) {
+    current = join(current, segments[i]!);
+    if (verifiedDirs.has(current)) continue;
+    if (absentOrNonDirDirs.has(current)) return;
     const stats = await lstatOrNull(current);
-    if (stats === null) return;
+    if (stats === null) {
+      absentOrNonDirDirs.add(current);
+      return;
+    }
     if (stats.isSymbolicLink()) {
-      const component = parentSegments.slice(0, i + 1).join("/");
+      const component = segments.slice(0, i + 1).join("/");
       throw new Error(
         `Refusing to copy "${file}": destination path component "${component}" is a symlink`,
       );
     }
-    if (!stats.isDirectory()) return;
+    if (!stats.isDirectory()) {
+      absentOrNonDirDirs.add(current);
+      return;
+    }
+    verifiedDirs.add(current);
+  }
+}
+
+async function ensureSingleDirectory(
+  target: string,
+  verifiedDirs: Set<string>,
+  inFlightDirs: Map<string, Promise<DirCheckResult>>,
+): Promise<DirCheckResult> {
+  if (verifiedDirs.has(target)) return "dir";
+  const existing = inFlightDirs.get(target);
+  if (existing) return existing;
+
+  const task = (async (): Promise<DirCheckResult> => {
+    let stats = await lstatOrNull(target);
+    if (stats === null) {
+      try {
+        await mkdir(target);
+        verifiedDirs.add(target);
+        return "dir";
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        stats = await lstat(target);
+      }
+    }
+    if (stats.isSymbolicLink()) return "symlink";
+    if (!stats.isDirectory()) return "not-directory";
+    verifiedDirs.add(target);
+    return "dir";
+  })();
+
+  inFlightDirs.set(target, task);
+  try {
+    return await task;
+  } finally {
+    inFlightDirs.delete(target);
   }
 }
 
 async function ensureDestinationDirectory(
   worktree: string,
   file: string,
-  parentSegments: readonly string[],
+  segments: readonly string[],
+  verifiedDirs: Set<string>,
+  inFlightDirs: Map<string, Promise<DirCheckResult>>,
 ): Promise<void> {
+  const parentLength = segments.length - 1;
   let current = worktree;
-  for (let i = 0; i < parentSegments.length; i++) {
-    current = join(current, parentSegments[i]!);
-    const component = parentSegments.slice(0, i + 1).join("/");
-    let stats = await lstatOrNull(current);
-    if (stats === null) {
-      try {
-        await mkdir(current);
-        continue;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        stats = await lstat(current);
-      }
-    }
-    if (stats.isSymbolicLink()) {
+  for (let i = 0; i < parentLength; i++) {
+    current = join(current, segments[i]!);
+    if (verifiedDirs.has(current)) continue;
+    const result = await ensureSingleDirectory(current, verifiedDirs, inFlightDirs);
+    if (result === "symlink") {
+      const component = segments.slice(0, i + 1).join("/");
       throw new Error(
         `Refusing to copy "${file}": destination path component "${component}" is a symlink`,
       );
     }
-    if (!stats.isDirectory()) {
+    if (result === "not-directory") {
+      const component = segments.slice(0, i + 1).join("/");
       throw new Error(
         `Cannot copy "${file}": destination path component "${component}" is not a directory`,
       );

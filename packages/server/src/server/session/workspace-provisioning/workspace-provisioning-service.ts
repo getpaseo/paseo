@@ -627,11 +627,18 @@ export function createWorkspaceProvisioningService(deps: {
       .filter(
         (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
       )
-      .sort(
-        (left, right) =>
-          Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-          left.workspaceId.localeCompare(right.workspaceId),
-      );
+      .map((workspace) => ({
+        workspace,
+        createdAtMs: Date.parse(workspace.createdAt),
+      }))
+      .sort((left, right) => {
+        const byTime = left.createdAtMs - right.createdAtMs;
+        if (byTime) return byTime;
+        if (left.workspace.workspaceId < right.workspace.workspaceId) return -1;
+        if (left.workspace.workspaceId > right.workspace.workspaceId) return 1;
+        return 0;
+      })
+      .map((entry) => entry.workspace);
     const active = workspaces.find((workspace) => !workspace.archivedAt);
     if (active) return active;
     const archived = workspaces.find((workspace) => workspace.archivedAt);

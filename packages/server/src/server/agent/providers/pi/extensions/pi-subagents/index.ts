@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { readFileSync } from "node:fs";
+// oxlint-disable-next-line paseo/no-sync-io -- gates readFileSync on unchanged status.json
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { extractTextFromToolResult } from "../../tool-call-mapper.js";
 import type { PiExtension, PiExtensionToolCall, PiExtensionToolMapping } from "../contract.js";
@@ -59,20 +60,87 @@ const Details = z
     completions: z.array(Completion).optional(),
   })
   .passthrough();
-const AsyncStatus = z
-  .object({
-    state: z.string(),
-    steps: z.array(
-      z
-        .object({
-          agent: z.string().trim().min(1),
-          status: z.string().optional(),
-          sessionFile: z.string().trim().min(1).optional(),
-        })
-        .passthrough(),
-    ),
-  })
-  .passthrough();
+
+interface AsyncStatusStep {
+  agent: string;
+  status?: string;
+  sessionFile?: string;
+}
+
+interface AsyncStatusValue {
+  state: string;
+  steps: AsyncStatusStep[];
+}
+
+function readTrimmedNonEmpty(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseAsyncStatus(value: unknown): AsyncStatusValue | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.state !== "string" || !Array.isArray(record.steps)) return undefined;
+  const steps: AsyncStatusStep[] = [];
+  for (let i = 0; i < record.steps.length; i++) {
+    const rawStep = record.steps[i];
+    if (typeof rawStep !== "object" || rawStep === null || Array.isArray(rawStep)) return undefined;
+    const stepRecord = rawStep as Record<string, unknown>;
+    const agent = readTrimmedNonEmpty(stepRecord.agent);
+    if (agent === undefined) return undefined;
+    if (stepRecord.status !== undefined && typeof stepRecord.status !== "string") return undefined;
+    let sessionFile: string | undefined;
+    if (stepRecord.sessionFile !== undefined) {
+      sessionFile = readTrimmedNonEmpty(stepRecord.sessionFile);
+      if (sessionFile === undefined) return undefined;
+    }
+    steps.push({ agent, status: stepRecord.status, sessionFile });
+  }
+  return { state: record.state, steps };
+}
+
+interface AsyncRunEntry {
+  owner: string;
+  polling: boolean;
+  lastStat?: { mtimeMs: number; size: number; ino: number };
+}
+
+function readAsyncStatusIfChanged(dir: string, run: AsyncRunEntry): AsyncStatusValue | undefined {
+  const statusPath = join(dir, "status.json");
+  let stat: { mtimeMs: number; size: number; ino: number };
+  try {
+    stat = statSync(statusPath);
+  } catch {
+    // File disappeared (ENOENT) or became unreadable; clear cache so a
+    // recreated file at the same path is always re-read.
+    run.lastStat = undefined;
+    return undefined;
+  }
+  if (
+    run.lastStat &&
+    run.lastStat.mtimeMs === stat.mtimeMs &&
+    run.lastStat.size === stat.size &&
+    run.lastStat.ino === stat.ino
+  ) {
+    return undefined;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(statusPath, "utf8"));
+  } catch {
+    // Clear cached stat so partial/truncated writes are retried next poll.
+    run.lastStat = undefined;
+    return undefined;
+  }
+  const parsed = parseAsyncStatus(raw);
+  if (!parsed) {
+    run.lastStat = undefined;
+    return undefined;
+  }
+  run.lastStat = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino };
+  return parsed;
+}
 
 function asyncChildStatus(runState: string, stepStatus?: string) {
   if (!["complete", "failed", "stopped"].includes(runState)) return "running";
@@ -104,7 +172,14 @@ export const piSubagents: PiExtension = {
       return true;
     };
     /** Keyed by async directory, which both status.json and the completion notice carry. */
-    const asyncRuns = new Map<string, { owner: string; polling: boolean }>();
+    const asyncRuns = new Map<
+      string,
+      {
+        owner: string;
+        polling: boolean;
+        lastStat?: { mtimeMs: number; size: number; ino: number };
+      }
+    >();
     const rememberAsyncRun = (details: z.infer<typeof Details>, call: PiExtensionToolCall) => {
       if (details.asyncDir && call.status !== "failed") {
         asyncRuns.set(details.asyncDir, { owner: call.callId, polling: true });
@@ -278,29 +353,24 @@ export const piSubagents: PiExtension = {
         const childSessions: NonNullable<PiExtensionToolMapping["childSessions"]> = [];
         for (const [dir, run] of asyncRuns) {
           if (!run.polling) continue;
-          let raw: unknown;
-          try {
-            raw = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
-          } catch {
-            continue;
-          }
-          const parsed = AsyncStatus.safeParse(raw);
-          if (!parsed.success) continue;
-          const terminal = ["complete", "failed", "stopped"].includes(parsed.data.state);
-          for (const [index, step] of parsed.data.steps.entries()) {
-            const id = parsed.data.steps.length === 1 ? run.owner : `${run.owner}:${index}`;
-            const status = asyncChildStatus(parsed.data.state, step.status);
+          const parsed = readAsyncStatusIfChanged(dir, run);
+          if (!parsed) continue;
+          const terminal =
+            parsed.state === "complete" || parsed.state === "failed" || parsed.state === "stopped";
+          for (const [index, step] of parsed.steps.entries()) {
+            const id = parsed.steps.length === 1 ? run.owner : `${run.owner}:${index}`;
+            const status = asyncChildStatus(parsed.state, step.status);
             subagents.push({ type: "upsert", id, title: step.agent, status });
             if (step.sessionFile && rememberSession(id, step.sessionFile)) {
               childSessions.push({ id, file: step.sessionFile });
             }
           }
           if (terminal) {
-            if (parsed.data.steps.length === 0) {
+            if (parsed.steps.length === 0) {
               subagents.push({
                 type: "upsert",
                 id: run.owner,
-                status: parsed.data.state === "complete" ? "completed" : "failed",
+                status: parsed.state === "complete" ? "completed" : "failed",
               });
             }
             run.polling = false;
