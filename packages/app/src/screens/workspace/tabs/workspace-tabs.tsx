@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { AgentTabTooltipBody, toSingleLineTitle } from "@/screens/workspace/tabs/agent-tab-tooltip";
@@ -177,19 +177,37 @@ function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
   );
+  const pendingPresentations = useRef<Map<string, WorkspaceTabPresentation> | null>(null);
+  const flushPresentations = useCallback(() => {
+    const batch = pendingPresentations.current;
+    if (!batch) return;
+    pendingPresentations.current = null;
+    setPresentations((current) => {
+      let next = current;
+      for (const [key, value] of batch) {
+        if (current.get(key) === value) continue;
+        if (next === current) next = new Map(current);
+        next.set(key, value);
+      }
+      return next;
+    });
+  }, []);
   const handlePresentation = useCallback(
     (tabKey: string, presentation: WorkspaceTabPresentation) => {
-      setPresentations((current) => {
-        if (current.get(tabKey) === presentation) {
-          return current;
-        }
-        const next = new Map(current);
-        next.set(tabKey, presentation);
-        return next;
+      if (pendingPresentations.current) {
+        pendingPresentations.current.set(tabKey, presentation);
+        return;
+      }
+      const batch = new Map([[tabKey, presentation]]);
+      pendingPresentations.current = batch;
+      // A presentation can change without a commit of the parent tab strip.
+      queueMicrotask(() => {
+        if (pendingPresentations.current === batch) flushPresentations();
       });
     },
-    [],
+    [flushPresentations],
   );
+  useLayoutEffect(flushPresentations);
   useEffect(() => {
     const currentTabKeys = new Set(tabs.map((tab) => tab.key));
     setPresentations((current) => {
