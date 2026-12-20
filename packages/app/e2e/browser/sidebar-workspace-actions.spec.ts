@@ -29,6 +29,7 @@ import {
   expectWorkspaceHoverCardClosed,
   expectWorkspaceHoverCardOpen,
   focusWorkspaceRowWithKeyboard,
+  installClientSessionMessageObserver,
   movePointerAwayFromWorkspaceHoverCard,
   openMobileAgentSidebar,
   openWorkspaceSidebarKebab,
@@ -38,6 +39,8 @@ import {
   selectSidebarGrouping,
   selectSidebarStatusGrouping,
   sweepPointerAcrossWorkspaceRows,
+  waitForProcessedSessionResponse,
+  waitForProcessedWorkspaceTitle,
   workspaceRowTestId,
 } from "../support/helpers/sidebar";
 import { withCleanups } from "../support/helpers/sidebar-views";
@@ -108,18 +111,31 @@ async function openWorkspaceHoverCard(page: Page, workspaceId: string): Promise<
   return hoverCard;
 }
 
+async function orderedSidebarWorkspaceIds(
+  page: Page,
+  workspaceIds: readonly string[],
+): Promise<string[]> {
+  const testIds = workspaceIds.map((id) => workspaceRowTestId(id));
+  const rows = page.locator(testIds.map((testId) => `[data-testid="${testId}"]`).join(", "));
+  await expect(rows).toHaveCount(workspaceIds.length);
+  const ordered = await rows.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("data-testid") ?? ""),
+  );
+  const expected = new Set(testIds);
+  for (const testId of ordered) {
+    if (!expected.has(testId)) throw new Error(`Unexpected workspace row ${testId}`);
+  }
+  return ordered;
+}
+
 async function sortWorkspacesBySidebarDomOrder<T extends { workspaceId: string }>(
   page: Page,
   workspaces: T[],
 ): Promise<T[]> {
-  const selector = workspaces
-    .map((workspace) => `[data-testid="${workspaceRowTestId(workspace.workspaceId)}"]`)
-    .join(", ");
-  const orderedIds = await page
-    .locator(selector)
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("data-testid") ?? ""),
-    );
+  const orderedIds = await orderedSidebarWorkspaceIds(
+    page,
+    workspaces.map((workspace) => workspace.workspaceId),
+  );
   const byTestId = new Map(
     workspaces.map((workspace) => [workspaceRowTestId(workspace.workspaceId), workspace]),
   );
@@ -280,78 +296,15 @@ async function chooseRenameFromKebab(page: Page, workspaceId: string): Promise<v
   await renameItem.click();
 }
 
-async function installClientSessionMessageObserver(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const counts: Record<string, number> = {};
-    Object.assign(window, { __paseoE2EProcessedSessionMessages: counts });
-
-    function afterMacrotask(): Promise<void> {
-      return new Promise((resolve) => window.setTimeout(resolve, 0));
-    }
-
-    function afterFrame(): Promise<number> {
-      return new Promise((resolve) => window.requestAnimationFrame(resolve));
-    }
-
-    async function recordProcessed(messageType: string): Promise<void> {
-      await afterMacrotask();
-      await afterFrame();
-      await afterFrame();
-      counts[messageType] = (counts[messageType] ?? 0) + 1;
-    }
-
-    function onSocketMessage(event: MessageEvent): void {
-      if (typeof event.data !== "string") return;
-      try {
-        const envelope = JSON.parse(event.data) as {
-          type?: unknown;
-          message?: { type?: unknown };
-        };
-        if (envelope.type === "session" && typeof envelope.message?.type === "string") {
-          void recordProcessed(envelope.message.type);
-        }
-      } catch {
-        // Ignore non-JSON frames.
-      }
-    }
-
-    const NativeWebSocket = window.WebSocket;
-    class ObservingWebSocket extends NativeWebSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        this.addEventListener("message", onSocketMessage);
-      }
-    }
-    window.WebSocket = ObservingWebSocket;
-  });
-}
-
 type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
 
-async function releaseAndWaitUntilClientProcessed(
-  page: Page,
-  gate: DaemonWebSocketGate,
-  messageType: string,
-): Promise<void> {
-  const before = await page.evaluate((type) => {
-    const counts = Reflect.get(window, "__paseoE2EProcessedSessionMessages") as
-      | Record<string, number>
-      | undefined;
-    return counts?.[type] ?? 0;
-  }, messageType);
-  gate.releaseHeldServerMessage(messageType);
-  await expect
-    .poll(
-      () =>
-        page.evaluate((type) => {
-          const counts = Reflect.get(window, "__paseoE2EProcessedSessionMessages") as
-            | Record<string, number>
-            | undefined;
-          return counts?.[type] ?? 0;
-        }, messageType),
-      { timeout: 10_000 },
-    )
-    .toBeGreaterThan(before);
+async function releaseSavedTitleResponse(page: Page, gate: DaemonWebSocketGate): Promise<void> {
+  const requestId = gate.getClientRequests("workspace.title.set.request").at(-1)?.requestId;
+  if (typeof requestId !== "string") {
+    throw new Error("Expected a tracked workspace.title.set.request requestId");
+  }
+  gate.releaseHeldServerMessage("workspace.title.set.response");
+  await waitForProcessedSessionResponse(page, requestId);
 }
 
 async function renameFromAnotherClient(
@@ -363,7 +316,8 @@ async function renameFromAnotherClient(
   gate.holdNextServerMessage("workspace_update");
   await workspace.client.setWorkspaceTitle(workspace.workspaceId, title);
   await gate.waitForHeldServerMessage("workspace_update");
-  await releaseAndWaitUntilClientProcessed(page, gate, "workspace_update");
+  gate.releaseHeldServerMessage("workspace_update");
+  await waitForProcessedWorkspaceTitle(page, title);
 }
 
 async function toggleBackgroundWorkspaces(page: Page): Promise<void> {
@@ -529,12 +483,7 @@ async function expectArchived(
 }
 
 async function rowsInSidebarOrder(page: Page, workspaceIds: readonly string[]): Promise<Locator[]> {
-  const testIds = workspaceIds.map((id) => workspaceRowTestId(id));
-  const rows = page.locator(testIds.map((testId) => `[data-testid="${testId}"]`).join(", "));
-  await expect(rows).toHaveCount(workspaceIds.length);
-  const ordered = await rows.evaluateAll((elements) =>
-    elements.map((element) => element.getAttribute("data-testid") ?? ""),
-  );
+  const ordered = await orderedSidebarWorkspaceIds(page, workspaceIds);
   return ordered.map((testId) => page.getByTestId(testId));
 }
 
@@ -1062,11 +1011,12 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await page.keyboard.press("Enter");
     await gate.waitForHeldServerMessage("workspace.title.set.response");
 
-    await releaseAndWaitUntilClientProcessed(page, gate, "workspace_update");
+    gate.releaseHeldServerMessage("workspace_update");
+    await waitForProcessedWorkspaceTitle(page, "Racing external title");
     await gate.waitForHeldServerMessage("workspace_update");
     await expect(input).toHaveValue("Pending save");
 
-    await releaseAndWaitUntilClientProcessed(page, gate, "workspace.title.set.response");
+    await releaseSavedTitleResponse(page, gate);
     await expect(input).toHaveValue("Pending save");
     await expect(row).not.toContainText("Racing external title");
 
@@ -1085,7 +1035,7 @@ async function runConcurrentRenameJourney(page: Page, workspace: SeededWorkspace
     await page.keyboard.press("Enter");
     await gate.waitForHeldServerMessage("workspace.title.set.response");
     await gate.waitForHeldServerMessage("workspace_update");
-    await releaseAndWaitUntilClientProcessed(page, gate, "workspace.title.set.response");
+    await releaseSavedTitleResponse(page, gate);
     await expect(input).toHaveValue("Superseded save");
 
     await workspace.client.setWorkspaceTitle(workspace.workspaceId, "Later title");

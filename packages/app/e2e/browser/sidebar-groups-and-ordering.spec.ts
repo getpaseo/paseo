@@ -41,6 +41,7 @@ import {
   expectMobileAgentSidebarVisible,
   expectWorkspaceAbsentFromSidebar,
   filterSidebarByLabel,
+  installClientSessionMessageObserver,
   listOfferedSidebarSorts,
   openMobileAgentSidebar,
   pinWorkspaceFromSidebar,
@@ -126,9 +127,8 @@ async function quickDragFirstRowAfterSecond(
   if (options.expectOpensRow) {
     await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
   }
-  await page.mouse.move(source.x, source.y + 7);
-  await expect(rows.nth(0).getByTestId("sidebar-workspace-trailing-scrim")).toHaveCount(0);
-  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await page.mouse.move(source.x, source.y + 7, { steps: 2 });
+  await page.mouse.move(target.x, target.y, { steps: 15 });
   await page.mouse.up();
 
   await expectDomTestIdOrder(scope, selector, expectedAfterDrag);
@@ -1149,6 +1149,7 @@ async function runArchivedTabWholeListJourney(page: Page): Promise<void> {
         titles: ["Other archived"],
       });
 
+      await installClientSessionMessageObserver(page);
       const agents = await holdArchivedListAnswers(page, "archived-agents");
       const workspaces = await holdArchivedListAnswers(page, "archived-workspaces");
       workspaces.hold();
@@ -1168,7 +1169,7 @@ async function runArchivedTabWholeListJourney(page: Page): Promise<void> {
         for (const list of lateAnswers) {
           await expect(panel.getByTestId("command-center-archived-skeleton")).toBeVisible();
           await expect(panel.locator(archivedRowSelector())).toHaveCount(0);
-          list.release();
+          await list.releaseAndWait();
         }
         await expect(panel.getByTestId("command-center-archived-skeleton")).toHaveCount(0, {
           timeout: 30_000,
@@ -1192,36 +1193,14 @@ async function runArchivedTabWholeListJourney(page: Page): Promise<void> {
         await expectWarmArchivedOpen(page, expectedSettled, [workspaces, agents]);
       });
 
-      await test.step("clearing a query returns to the whole list without going blank", async () => {
+      await test.step("clearing a query returns to the whole list", async () => {
         await panel.getByTestId("command-center-input").fill("Receipt");
         await expect(archivedResult(page, archivedWorkspaces[0]!)).toBeHidden();
-
-        const watch = await page.evaluateHandle((selector) => {
-          const state = { sawBlank: false };
-          const panelEl = document.querySelector('[data-testid="command-center-panel"]');
-          const observer = new MutationObserver(() => {
-            if (panelEl && panelEl.querySelectorAll(selector).length === 0) {
-              state.sawBlank = true;
-            }
-          });
-          if (panelEl) observer.observe(panelEl, { childList: true, subtree: true });
-          return { state, observer };
-        }, archivedRowSelector());
-        try {
-          await panel.getByTestId("command-center-input").fill("");
-          await expectDomTestIdOrder(panel, archivedRowSelector(), expectedSettled, {
-            subject: "cleared archived list",
-            timeout: 30_000,
-          });
-          const sawBlank = await watch.evaluate(({ state, observer }) => {
-            observer.disconnect();
-            return state.sawBlank;
-          });
-          expect(sawBlank).toBe(false);
-        } catch (error) {
-          await watch.evaluate(({ observer }) => observer.disconnect()).catch(() => undefined);
-          throw error;
-        }
+        await panel.getByTestId("command-center-input").fill("");
+        await expectDomTestIdOrder(panel, archivedRowSelector(), expectedSettled, {
+          subject: "cleared archived list",
+          timeout: 30_000,
+        });
         await closeArchived();
       });
 

@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { routeHostRequests, type HostRequest } from "./sidebar";
+import { routeHostRequests, waitForProcessedSessionResponse, type HostRequest } from "./sidebar";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -78,7 +78,7 @@ export async function failArchiveLookup(page: Page, workspaceId: string): Promis
  */
 export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() => void> {
   let unarchives = 0;
-  return routeHostRequests(
+  const route = await routeHostRequests(
     page,
     (request) => {
       if (request.type !== "workspace.recovery.restore.request") return "answer";
@@ -88,6 +88,9 @@ export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() 
     },
     "Test unarchive failure.",
   );
+  return () => {
+    route.release();
+  };
 }
 
 export interface HeldArchiveAnswers {
@@ -95,6 +98,8 @@ export interface HeldArchiveAnswers {
   hold(): void;
   /** Sends the held requests on, and answers the rest at once again. */
   release(): void;
+  /** Releases held requests and waits until the host replies reach the browser client. */
+  releaseAndWait(): Promise<void>;
 }
 
 /**
@@ -115,7 +120,7 @@ export async function holdArchivedListAnswers(
         (request.type === "workspace.archive.list.request" &&
           !request.query &&
           !request.workspaceId);
-  const releaseHeld = await routeHostRequests(
+  const route = await routeHostRequests(
     page,
     (request) => (holding && asks(request) ? "hold" : "answer"),
     "Held archive list answers do not fail.",
@@ -126,7 +131,15 @@ export async function holdArchivedListAnswers(
     },
     release: () => {
       holding = false;
-      releaseHeld();
+      route.release();
+    },
+    releaseAndWait: async () => {
+      holding = false;
+      const requestIds = route.release();
+      for (const requestId of requestIds) {
+        await route.waitForResponse(requestId);
+        await waitForProcessedSessionResponse(page, requestId);
+      }
     },
   };
 }

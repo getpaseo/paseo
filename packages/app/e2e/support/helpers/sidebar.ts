@@ -1,117 +1,168 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { daemonWsRoutePattern } from "./daemon-port";
+import {
+  installDaemonWebSocketGate,
+  type ClientRequestRouteDecision,
+} from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
-import { parseWsJsonFrame } from "./ws-frames";
 
 export function workspaceRowTestId(workspaceId: string, serverId = getServerId()): string {
   return `sidebar-workspace-row-${serverId}:${workspaceId}`;
 }
 
 export interface HostRequest {
-  type?: string;
-  requestId?: string;
-  query?: string;
-  workspaceId?: string;
-  filter?: { archivedOnly?: boolean };
+  type?: unknown;
+  requestId?: unknown;
+  query?: unknown;
+  workspaceId?: unknown;
+  filter?: { archivedOnly?: unknown };
 }
 
-export type HostAnswer = "answer" | "refuse" | "hold";
+export type HostAnswer = ClientRequestRouteDecision;
 
-interface HostRouteRule {
-  decide: (request: HostRequest) => HostAnswer | null;
-  error: string;
-  /** Requests this rule holds, sent on when it releases them. */
-  held: (() => void)[];
+export interface HostRequestRouteHandle {
+  release(): string[];
+  waitForResponse(requestId: string): Promise<void>;
 }
 
-const pageRouters = new WeakMap<Page, { rules: HostRouteRule[] }>();
+const sharedGates = new WeakMap<
+  Page,
+  Promise<Awaited<ReturnType<typeof installDaemonWebSocketGate>>>
+>();
 
-async function getOrInstallHostRouter(page: Page): Promise<{ rules: HostRouteRule[] }> {
-  const existing = pageRouters.get(page);
+function getOrInstallSharedDaemonGate(
+  page: Page,
+): Promise<Awaited<ReturnType<typeof installDaemonWebSocketGate>>> {
+  const existing = sharedGates.get(page);
   if (existing) return existing;
-
-  const router: { rules: HostRouteRule[] } = { rules: [] };
-  pageRouters.set(page, router);
-
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      try {
-        ws.send(message);
-      } catch {
-        // client socket already closed
-      }
-    });
-    ws.onMessage((message) => {
-      const request = parseWsJsonFrame<{ message?: HostRequest }>(message)?.message;
-      let match: { answer: HostAnswer; rule: HostRouteRule } | null = null;
-      if (request) {
-        for (const rule of router.rules) {
-          const answer = rule.decide(request);
-          if (answer && answer !== "answer") {
-            match = { answer, rule };
-            break;
-          }
-        }
-      }
-      if (!match || !request || match.answer === "answer") {
-        try {
-          server.send(message);
-        } catch {
-          // server socket already closed
-        }
-        return;
-      }
-      if (match.answer === "hold") {
-        match.rule.held.push(() => {
-          try {
-            server.send(message);
-          } catch {
-            // server socket already closed
-          }
-        });
-        return;
-      }
-      try {
-        ws.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "rpc_error",
-              payload: {
-                requestId: request.requestId,
-                requestType: request.type,
-                error: match.rule.error,
-                code: "transport",
-              },
-            },
-          }),
-        );
-      } catch {
-        // client socket already closed
-      }
-    });
-  });
-
-  return router;
+  const created = installDaemonWebSocketGate(page);
+  sharedGates.set(page, created);
+  return created;
 }
 
 /**
- * Installs or appends a rule answering host requests as `decide` says (`null` / `"answer"`
- * passes through, `"refuse"` replies with `error`, `"hold"` buffers until the returned function).
+ * Installs or appends a rule answering host requests via the shared daemon WebSocket gate
+ * (`null` / `"answer"` passes through, `"refuse"` replies with `error`, `"hold"` buffers
+ * until `release`).
  */
 export async function routeHostRequests(
   page: Page,
   decide: (request: HostRequest) => HostAnswer | null,
   error: string,
-): Promise<() => void> {
-  const router = await getOrInstallHostRouter(page);
-  const rule: HostRouteRule = { decide, error, held: [] };
-  router.rules.push(rule);
-  return () => {
-    for (const send of rule.held.splice(0)) send();
-  };
+): Promise<HostRequestRouteHandle> {
+  const gate = await getOrInstallSharedDaemonGate(page);
+  return gate.routeClientRequests(decide, error);
+}
+
+/**
+ * Observes incoming daemon `session` frames in the browser and records processed `requestId`s
+ * and `workspace_update` titles after the React render following receipt commits.
+ */
+export async function installClientSessionMessageObserver(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const observed = {
+      requestIds: [] as string[],
+      workspaceTitles: [] as Array<string | null>,
+    };
+    Object.assign(window, { __paseoE2ESessionObserver: observed });
+
+    function afterMacrotask(): Promise<void> {
+      return new Promise((resolve) => window.setTimeout(resolve, 0));
+    }
+
+    function afterFrame(): Promise<number> {
+      return new Promise((resolve) => window.requestAnimationFrame(resolve));
+    }
+
+    async function recordProcessed(
+      requestId: string | null,
+      workspaceTitle: string | null | undefined,
+    ): Promise<void> {
+      await afterMacrotask();
+      await afterFrame();
+      await afterFrame();
+      if (requestId) observed.requestIds.push(requestId);
+      if (workspaceTitle !== undefined) observed.workspaceTitles.push(workspaceTitle);
+    }
+
+    function onSocketMessage(event: MessageEvent): void {
+      if (typeof event.data !== "string") return;
+      try {
+        const envelope = JSON.parse(event.data) as {
+          type?: unknown;
+          message?: {
+            type?: unknown;
+            requestId?: unknown;
+            payload?: {
+              requestId?: unknown;
+              kind?: unknown;
+              workspace?: { title?: unknown };
+            };
+          };
+        };
+        if (envelope.type !== "session" || !envelope.message) return;
+        const msg = envelope.message;
+        let requestId: string | null = null;
+        if (typeof msg.payload?.requestId === "string") requestId = msg.payload.requestId;
+        else if (typeof msg.requestId === "string") requestId = msg.requestId;
+        let workspaceTitle: string | null | undefined;
+        if (msg.type === "workspace_update" && msg.payload?.kind === "upsert") {
+          workspaceTitle =
+            typeof msg.payload.workspace?.title === "string" ? msg.payload.workspace.title : null;
+        }
+        if (requestId || workspaceTitle !== undefined) {
+          void recordProcessed(requestId, workspaceTitle);
+        }
+      } catch {
+        // Ignore non-JSON frames.
+      }
+    }
+
+    const NativeWebSocket = window.WebSocket;
+    class ObservingWebSocket extends NativeWebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", onSocketMessage);
+      }
+    }
+    window.WebSocket = ObservingWebSocket;
+  });
+}
+
+export async function waitForProcessedSessionResponse(
+  page: Page,
+  requestId: string,
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((id) => {
+          const observed = Reflect.get(window, "__paseoE2ESessionObserver") as
+            | { requestIds?: string[] }
+            | undefined;
+          return observed ? (observed.requestIds?.includes(id) ?? false) : true;
+        }, requestId),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+}
+
+export async function waitForProcessedWorkspaceTitle(
+  page: Page,
+  title: string | null,
+): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((expected) => {
+          const observed = Reflect.get(window, "__paseoE2ESessionObserver") as
+            | { workspaceTitles?: Array<string | null> }
+            | undefined;
+          return observed?.workspaceTitles?.includes(expected) ?? false;
+        }, title),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
 }
 
 interface ContextMenuAnchor {
