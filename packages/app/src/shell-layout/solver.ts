@@ -5,10 +5,6 @@ import {
   resolveExplorerSidebarWidth,
 } from "@/components/explorer-sidebar-layout";
 import {
-  resolveSidebarFooterLayout,
-  sidebarFooterActions,
-} from "@/components/sidebar-footer-layout";
-import {
   controlSizingForLayout,
   resolveControlSizing,
   TOOLBAR_CONTROL_SIZES,
@@ -20,7 +16,6 @@ import {
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
-import { SPACING } from "@/styles/theme";
 import {
   resolveDesktopDivisionLayout,
   resolveWorkspaceActionPlacement,
@@ -44,8 +39,6 @@ import {
   MIN_DESKTOP_CENTER_WIDTH,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
-
-const FOOTER_ROW_PADDING = SPACING[2];
 
 function toWindowLayout(viewport: ViewportSnapshot): WindowLayout | null {
   if (
@@ -386,7 +379,6 @@ function resolveLeadingFooter(input: {
   canDockSidebars: boolean;
   hasDivision: boolean;
   touchPrimaryPointer: boolean | undefined;
-  usageItemShown: boolean;
 }) {
   const leadingBorderWidth = input.canDockSidebars && !input.hasDivision ? 1 : 0;
   const footerRowWidth = Math.max(
@@ -400,16 +392,9 @@ function resolveLeadingFooter(input: {
         touchPrimaryPointer: input.touchPrimaryPointer,
       })
     ];
-  const footerLayout = resolveSidebarFooterLayout({
-    rowWidth: footerRowWidth,
-    controlSize: footerControlSize,
-    rowPadding: FOOTER_ROW_PADDING,
-    actions: sidebarFooterActions({ usageItemShown: input.usageItemShown }),
-  });
   return {
     footerRowWidth,
-    footerInlineActions: footerLayout.inline,
-    footerOverflowActions: footerLayout.overflow,
+    footerControlSize,
   };
 }
 
@@ -541,7 +526,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     canDockSidebars,
     hasDivision: division !== null,
     touchPrimaryPointer: intent.touchPrimaryPointer,
-    usageItemShown: Boolean(intent.leadingUsageItemShown),
   });
 
   const leadingState = resolveLeadingVisibility(leadingPlacement);

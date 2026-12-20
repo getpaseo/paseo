@@ -65,6 +65,8 @@
   },
   "docs": {
     "headingAnchor": "Link to this section",
+    "linkCopied": "Link copied",
+    "copyLinkFailed": "Could not copy link. Copy it from the address bar.",
     "onThisPage": "On this page",
     "copyMarkdown": "Copy as markdown",
     "copied": "Copied",
@@ -83,34 +85,26 @@
     "productMenu": "Products",
     "products": {
       "core": {
-        "name": "Core",
-        "description": "App, daemon and CLI"
+        "name": "Paseo",
+        "description": "App, daemon, CLI, SDK, and plugins"
       },
       "hub": {
         "name": "Hub",
         "description": "Agents triggered by events"
-      },
-      "plugins": {
-        "name": "Plugins",
-        "description": "Extend the app"
-      },
-      "sdk": {
-        "name": "TypeScript SDK",
-        "description": "Drive Paseo from code"
       }
     },
     "categories": {
+      "Features": "Features",
+      "Automate": "Automate",
+      "Extend": "Extend",
+      "Server": "Server",
+      "References": "References",
+      "Security & Privacy": "Security & Privacy",
+      "Community": "Community",
       "Getting started": "Getting started",
-      "Workspaces": "Workspaces",
-      "Providers": "Providers",
-      "Orchestration": "Orchestration",
-      "Browser": "Browser",
-      "Schedules": "Schedules",
-      "Configuration": "Configuration",
-      "Troubleshooting": "Troubleshooting",
       "Triggers": "Triggers",
+      "Configuration": "Configuration",
       "Operations": "Operations",
-      "Guides": "Guides",
       "Reference": "Reference"
     }
   },
@@ -315,9 +309,26 @@
     },
     "mistral-vibe": {
       "title": "Open source app for Mistral Vibe",
-      "subtitle": "Run Mistral's open-source Vibe assistant on your machine, drive it from your phone or desktop.",
+      "subtitle": "Mistral's coding agent, built into Paseo. Run Vibe on your machine and drive it from your phone or desktop.",
       "metaTitle": "Mistral Vibe Mobile and Desktop App, Open Source",
-      "metaDescription": "Open source mobile and desktop app for Mistral's Vibe coding assistant. Launch sessions on your machine, monitor progress, ship from anywhere."
+      "metaDescription": "Open source mobile and desktop app for Mistral Vibe. Built into Paseo: run Vibe on your own machine, answer its questions, and resume sessions from anywhere.",
+      "docsLink": "Mistral Vibe setup guide",
+      "details": {
+        "title": "Built into Paseo",
+        "description": "Mistral Vibe is on by default, with no plugin to add. Install Vibe 3.2.5 or later on your daemon host, sign in, and choose it when you start an agent.",
+        "signInTitle": "Your sign-in and models",
+        "signInDescription": "Run vibe --setup, set MISTRAL_API_KEY, or configure another model provider such as OpenRouter.",
+        "thinkingTitle": "Thinking levels per model",
+        "thinkingDescription": "Models and their thinking levels come from your Vibe configuration.",
+        "questionsTitle": "Questions and approvals",
+        "questionsDescription": "Answer Vibe's questions from your phone or desktop, and pick from the approval modes Vibe offers.",
+        "commandsTitle": "Slash commands and skills",
+        "commandsDescription": "Your Vibe commands and skills appear in the slash-command menu.",
+        "sessionsTitle": "Import and resume",
+        "sessionsDescription": "Import your Vibe sessions into Paseo and resume them.",
+        "usageTitle": "Plan usage",
+        "usageDescription": "See your monthly Vibe and API allowances in Usage when Paseo finds your Mistral API key."
+      }
     },
     "nova": {
       "title": "Open source app for the Nova coding agent",
@@ -382,7 +393,7 @@
   },
   "agents": {
     "metaTitle": "Supported agents – Every coding agent Paseo runs",
-    "metaDescription": "Run Claude Code, Codex, OpenCode, Pi, OMP, Cursor, Muse Code, Antigravity, and dozens more coding agents from your phone. Self-hosted, your code stays on your machine.",
+    "metaDescription": "Run Claude Code, Codex, OpenCode, Pi, OMP, Cursor, Muse Code, Antigravity, Mistral Vibe, and dozens more coding agents from your phone. Self-hosted, your code stays on your machine.",
     "title": "Supported agents",
     "intro": "Paseo supports many agents natively. It also runs any <acp>ACP agent</acp>, and you can add new providers with <plugins>plugins</plugins>."
   },
@@ -508,7 +519,7 @@
       "codeQuestion": "Does my code leave my machine?",
       "codeAnswer": "Paseo doesn't send your code anywhere. Agents run locally and talk to their own APIs as they normally would. For remote access, you can use the optional <relay>end-to-end encrypted relay</relay>, connect directly over your local network, or use your own tunnel.",
       "agentsQuestion": "What agents does it support?",
-      "agentsAnswer": "Paseo supports many providers. It has custom implementations for Claude, Codex, OpenCode, Pi, OMP, Antigravity, and Muse Code, and supports many more via ACP. See the full list here: <agents>all supported providers</agents>. See <muse>Muse Code setup and limitations</muse>.",
+      "agentsAnswer": "Paseo supports many providers. It has custom implementations for Claude, Codex, OpenCode, Pi, OMP, Antigravity, Mistral Vibe, and Muse Code, and supports many more via ACP. See the full list here: <agents>all supported providers</agents>. See <muse>Muse Code setup and limitations</muse>.",
       "providersQuestion": "How does Paseo run providers?",
       "providersAnswer": "Paseo runs the providers installed on your machine as you'd normally run them. Paseo doesn't modify or change their behavior.",
       "desktopQuestion": "Do I need the desktop app?",

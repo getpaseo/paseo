@@ -1,31 +1,29 @@
 ---
-title: Browser automation
-description: Give agents a real browser inside Paseo to open pages, click, type, and verify their work.
-nav: Overview
-order: 35
-category: Browser
+title: Browser
+description: Give agents access to real browser tabs inside the Paseo desktop app to navigate, interact, inspect logs, and verify web changes.
+nav: Browser
+order: 15
+category: Features
 ---
 
-# Browser automation
+# Browser
 
-Agents in Paseo can drive real browser tabs — the same tabs you see in the Paseo desktop app. An agent can open your dev server, read the page, click through a flow, fill a form, and take a screenshot, all without leaving your machine.
-
-This closes the loop on frontend work: instead of telling you "the change should work," an agent opens the page and checks.
+Agents in Paseo can drive real browser tabs inside the Paseo desktop app. An agent can open your local dev server, read the page, click through a flow, fill forms, inspect console and network logs, and take screenshots while you watch and step in at any point.
 
 Typical uses:
 
-- **Verify its own changes.** After editing a component, the agent opens the dev server, snapshots the page, and confirms the new text or layout is actually there.
-- **Reproduce and diagnose bugs.** Click the exact sequence from a bug report, then read the console and network logs.
-- **Exercise full flows.** Forms, multi-step wizards, hover menus, drag and drop, file uploads.
-- **Work in logged-in sessions.** Tabs keep their session state. Log in once yourself, and the agent can work behind the login.
+- **Verify UI changes:** after editing a component, the agent opens the dev server, snapshots the page, and confirms the new text or layout appears.
+- **Reproduce and diagnose bugs:** replay the exact click sequence from a bug report and inspect console messages and network timing.
+- **Exercise multi-step flows:** test forms, wizards, hover menus, drag and drop, and file uploads.
+- **Work inside logged-in sessions:** log in once yourself, and the agent can verify pages behind authentication using the same tab session.
 
-Because you share the browser with the agent, you can watch it work — and step in at any point.
+## Enabling {#enabling}
 
-## Enabling
+Browser tools allow agents to read and control Paseo browser tabs, including logged-in session state. Enable them only for agents you trust.
 
-Browser tools are off by default. Turn them on per host:
+Browser tools are off by default and configured per host:
 
-- **In the app:** open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, expand it, and turn on **Browser**.
+- **In the app:** open **Settings → Host → Tools & prompts**, turn on **Enable tools**, expand it, and turn on **Browser**.
 - **In `config.json`** (`~/.paseo/config.json`):
 
 ```json
@@ -41,17 +39,22 @@ Browser tools are off by default. Turn them on per host:
 }
 ```
 
-The tools are part of the [Paseo toolset](/docs/mcp). Start a new agent or reload an existing one to pick up new tools.
+Run `paseo reload` after editing `config.json` directly. Start a new agent session or reload an existing session so it picks up the enabled tools.
 
-> Browser tools let agents access and control Paseo browser tabs, including logged-in browser state. Only enable this for agents you trust.
+## Desktop-only architecture
 
-## Desktop only, for now
+Browser tabs run inside the Paseo desktop app's embedded webview. When an agent invokes a browser tool over MCP, the daemon brokers that call to a connected desktop app and forwards it to the target webview. The daemon does not run a browser itself and returns an error when no desktop browser host is connected. The wire contract is host-neutral so other hosts can support the same tools later.
 
-Browser tabs are hosted by the Paseo desktop app. The daemon itself doesn't run a browser — it routes tool calls to a connected desktop app, and returns an error when none is connected. The wire contract is host-neutral, so other hosts can carry the same tools later.
+Key runtime behavior:
 
-## How an agent sees a page
+- **Workspace-scoped tabs:** an agent sees and controls only tabs in its own workspace. New tabs open in the background without stealing focus.
+- **Tab-to-host routing:** the daemon tracks which desktop host owns each tab and routes tab-scoped commands there. `browser_list_tabs` aggregates tabs across all connected hosts.
+- **Trusted input:** clicks, keys, hovers, and drags dispatch real browser input events so CSS `:hover` triggers and pages receive standard user events. Every action waits for its target to be visible, enabled, and stable.
+- **Non-blocking dialogs:** `alert` dialogs are accepted automatically, and `confirm`, `prompt`, and `beforeunload` dialogs are dismissed. Every handled dialog is reported in the tool result.
 
-The primary tool is `browser_snapshot`, which returns the page as an accessibility tree — headings, text, form state, and hierarchy — instead of raw HTML:
+## How an agent inspects and drives a page
+
+The primary inspection tool is `browser_snapshot`, which returns the page as an accessibility tree with headings, text, form state, and hierarchy rather than raw HTML:
 
 ```yaml
 - document "Settings"
@@ -61,25 +64,22 @@ The primary tool is `browser_snapshot`, which returns the page as an accessibili
   - button "Save changes" [ref=@e3]
 ```
 
-Interactive elements carry refs like `@e3`. The agent passes a ref to `browser_click`, `browser_fill`, and the other action tools. Refs come from the latest snapshot of that tab and expire when the page changes — a stale ref returns an error instead of acting on the wrong element.
+Interactive elements carry refs such as `@e2` and `@e3`. The agent passes those refs to `browser_click`, `browser_fill`, and other interaction tools. Refs belong to the latest snapshot of that tab and expire when the page changes, so a stale ref returns an error instead of acting on the wrong element.
 
-For anything the tree can't capture, agents fall back to `browser_screenshot`, and `browser_logs` exposes console messages and network timing.
+For visual details that the accessibility tree does not capture, agents use `browser_screenshot`. For runtime diagnostics, `browser_logs` returns console messages and network timing. All 23 `browser_*` tools, parameters, and error codes are documented in the [MCP browser tools reference](/docs/reference/mcp#browser-tools).
 
-## Architecture
+## Security boundaries
 
-```
-agent ──MCP──▶ daemon (broker) ──▶ browser host (desktop app) ──▶ webview
-```
+- **Allowed URLs:** navigation accepts `http://` and `https://` URLs, as well as scheme-less host URLs (such as `localhost:3000`, `example.com/path`, or `[::1]:5173`), which normalize to `http://`. Non-HTTP schemes such as `file://` are rejected.
+- **Workspace-scoped uploads:** file uploads can reference only files inside the agent's workspace.
+- **Shared Paseo browser profile:** tabs share the browser profile you use in Paseo, including cookies and logins. This enables testing behind authentication and is why browser tools are opt-in per host.
 
-- **Workspace-scoped tabs.** An agent only sees and controls tabs in its own workspace. New tabs open in the background without stealing your focus.
-- **Tab-to-host routing.** The daemon remembers which host owns each tab and routes tab commands there. `browser_list_tabs` aggregates all connected hosts.
-- **Trusted input.** Clicks, keys, hovers, and drags are dispatched as real browser input events — CSS `:hover` triggers, and pages can't tell an agent's click from a user's. Every action first waits for its target to be visible, enabled, and stable.
-- **Dialogs never block.** `alert` is accepted; `confirm`, `prompt`, and `beforeunload` are dismissed. Every handled dialog is reported in the tool result so the agent knows the page flow changed.
+## When to use the Paseo browser {#when-to-use-the-paseo-browser}
 
-## Security
+Use Paseo's built-in browser when:
 
-- Navigation is restricted to `http(s)` URLs.
-- File uploads can only reference files inside the agent's workspace.
-- Tabs share the browser profile you use in Paseo, including cookies and logins — that's what makes logged-in testing work, and why the feature is opt-in per host.
+- **You want to watch a local or remote agent work:** you see the live tab inside the Paseo desktop app instead of a hidden headless browser on another machine.
+- **You want the browser inside your workspace:** the browser stays a tab beside your agent session, terminal, and diffs.
+- **You want zero extra setup:** browser tools are built into Paseo with no separate MCP server or CLI to install.
 
-See the [tools reference](/docs/browser-tools) for the full tool list.
+Choose standalone tools such as Playwright or `agent-browser` when browser work runs on its own, such as headless CI runs, an existing automated test suite, or browser automation not tied to a desktop Paseo session.

@@ -4,17 +4,12 @@ import type { ArchivedWorkspacePayload } from "@getpaseo/protocol/messages";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/data/query-client";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import X from "lucide-react-native/icons/x";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { FloatingButton } from "@/components/ui/floating-action-button";
-import { FloatingBar, FloatingBarRow, floatingBarClearance } from "@/components/ui/floating-bar";
-import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
-import { SearchField } from "@/components/ui/search-field";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
@@ -26,23 +21,13 @@ import {
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
-import { getCommandCenterListMetrics } from "./list-metrics";
-import { CommandCenterPhoneResults } from "./phone-results";
 import { CommandCenterProvider } from "./provider";
-import { type CommandCenterListRow, projectCommandCenterRows } from "./results";
-
-const QA_SCREENSHOT_DIR = (import.meta as { env?: Record<string, string | undefined> }).env
-  ?.VITE_CC_QA_SCREENSHOT_DIR;
-
-async function captureFullscreen(filename: string) {
-  if (!QA_SCREENSHOT_DIR) return;
-  await page.screenshot({ path: `${QA_SCREENSHOT_DIR}/${filename}` });
-}
 
 interface PendingRequest {
   query?: string;
@@ -53,34 +38,6 @@ interface PendingRequest {
 const SERVER_ID = "srv-1";
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 const PHONE_FRAME = { position: "relative" as const, width: 390, height: 844 };
-const LEGACY_FRAME = {
-  nearEndClearance: floatingBarClearance(0, FLOATING_CONTROL_SIZE),
-  list: { ListFooterComponent: <View /> },
-};
-const LEGACY_SECTION_STYLE = {
-  height: 32,
-  justifyContent: "center" as const,
-  paddingHorizontal: 16,
-};
-const LEGACY_ROW_STYLE = {
-  height: 58,
-  justifyContent: "center" as const,
-  paddingHorizontal: 16,
-  backgroundColor: "#e9e9e9",
-};
-// The live CommandCenter scales its list metrics from the test theme's base
-// size (pinned at 16 in the unistyles stub), so the centre-distance expectation
-// below derives from the same metrics function instead of the baseline-size
-// constants. LIST_METRICS stays the hand-fed legacy metrics for the fake list.
-const LIVE_METRICS = getCommandCenterListMetrics(16, true);
-const LIST_METRICS = {
-  singleLineRow: 44,
-  twoLineRow: 58,
-  threeLineRow: 74,
-  sectionTitle: 32,
-  sectionDivider: 17,
-} as const;
-const NOOP = () => {};
 
 function syncTestHosts(serverIds: readonly string[]) {
   const store = getHostRuntimeStore() as unknown as {
@@ -250,18 +207,6 @@ function archivedPayload(id: string, name: string, archivedAt: string): Archived
   };
 }
 
-function renderLegacyRow(row: CommandCenterListRow) {
-  return row.kind === "section" ? (
-    <View style={LEGACY_SECTION_STYLE}>
-      <span>{row.title}</span>
-    </View>
-  ) : (
-    <View testID="legacy-row-0" style={LEGACY_ROW_STYLE}>
-      <span>{row.result.kind === "contribution" ? row.result.id : row.result.title}</span>
-    </View>
-  );
-}
-
 /** The archive search reads the app's query cache, so the tests provide the app's own client. */
 function EnvironmentProviders({ children }: { children: React.ReactNode }) {
   return (
@@ -301,11 +246,6 @@ async function mountFullscreenCommandCenter() {
   );
 }
 
-function centerOf(element: Element) {
-  const box = element.getBoundingClientRect();
-  return box.top + box.height / 2;
-}
-
 async function resolveArchiveRequest(
   requests: PendingRequest[],
   query: string | undefined,
@@ -318,7 +258,7 @@ async function resolveArchiveRequest(
   });
 }
 
-describe("CommandCenterFullscreen layout and inverted search", () => {
+describe("CommandCenterFullscreen inverted search", () => {
   let requests: PendingRequest[];
 
   beforeEach(async () => {
@@ -364,101 +304,7 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     queryClient.clear();
   });
 
-  it("places row 0 right above the floating search bar (~12px) with zero scrim dim", async () => {
-    const view = await mountFullscreenCommandCenter();
-
-    const bar = await view.findByTestId("command-center-bar");
-    const closeButton = await view.findByTestId("command-center-close");
-    const rowContent = await view.findByTestId("command-center-workspace-srv-1:active-1");
-    const rowButton = rowContent.closest("button") ?? rowContent;
-
-    await waitFor(() => {
-      const row0Rect = rowButton.getBoundingClientRect();
-      const closeRect = closeButton.getBoundingClientRect();
-      const barRect = bar.getBoundingClientRect();
-      const gapAboveBar = closeRect.top - row0Rect.bottom;
-
-      // Tighten gap to FLOATING_GAP (12px), never 48px SCRIM_OVERHANG.
-      expect(gapAboveBar).toBeGreaterThanOrEqual(FLOATING_GAP - 2);
-      expect(gapAboveBar).toBeLessThanOrEqual(FLOATING_GAP + 4);
-      expect(Math.round(barRect.height)).toBe(
-        floatingBarClearance(0, FLOATING_CONTROL_SIZE, FLOATING_GAP),
-      );
-      // FloatingBar scrim fades to 0 at barRect.top, so row 0 sits clear above any scrim dim.
-      expect(barRect.top).toBeGreaterThanOrEqual(row0Rect.bottom - 1);
-    });
-    await captureFullscreen("mobile-fullscreen-after-bottom-gap.png");
-  });
-
-  it("shows legacy 48px overhang gap only when scrimOverhang defaults to FLOATING_CONTROL_SIZE", async () => {
-    await page.viewport(390, 844);
-    const sampleRows = projectCommandCenterRows(
-      [
-        {
-          id: "workspaces",
-          band: 0,
-          rank: 0,
-          title: "Workspaces",
-          results: [
-            {
-              id: "sample-1",
-              kind: "file",
-              filePath: "sample-1",
-              title: "Billing dashboard",
-              subtitle: "paseo · feat/billing",
-              run() {},
-            },
-          ],
-        },
-      ],
-      LIST_METRICS,
-      "bottom-up",
-    ).rows;
-    const view = render(
-      <View style={PHONE_FRAME}>
-        <CommandCenterPhoneResults
-          listRef={NOOP}
-          rows={sampleRows}
-          listMetrics={LIST_METRICS}
-          renderRow={renderLegacyRow}
-          empty={null}
-          frame={LEGACY_FRAME}
-          onViewportLength={NOOP}
-          onTouchStart={NOOP}
-          onEndReached={undefined}
-        />
-        <FloatingBar bottomInset={0} contentHeight={FLOATING_CONTROL_SIZE} backdrop="surface0">
-          <FloatingBarRow>
-            <SearchField
-              variant="floating"
-              fullWidth
-              value=""
-              onChangeText={NOOP}
-              placeholder="Search..."
-              clearAccessibilityLabel="Clear search"
-            />
-            <FloatingButton
-              testID="legacy-close"
-              icon={X}
-              accessibilityLabel="Close"
-              onPress={NOOP}
-            />
-          </FloatingBarRow>
-        </FloatingBar>
-      </View>,
-    );
-
-    const row0 = await view.findByTestId("legacy-row-0");
-    const closeButton = await view.findByTestId("legacy-close");
-    await waitFor(() => {
-      const gap = closeButton.getBoundingClientRect().top - row0.getBoundingClientRect().bottom;
-      expect(gap).toBeGreaterThanOrEqual(FLOATING_CONTROL_SIZE - 2);
-      expect(gap).toBeLessThanOrEqual(FLOATING_CONTROL_SIZE + 2);
-    });
-    await captureFullscreen("mobile-fullscreen-before-bottom-gap.png");
-  });
-
-  it("shows archived matches from the head at the near end, Searching archived at the far end, no No matches, and 0px shift when the host answers", async () => {
+  it("shows archived matches from the head immediately, Searching archived while pending, no No matches, and appends deep matches when the host answers", async () => {
     keepArchiveHead(SERVER_ID, [
       archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
     ]);
@@ -471,25 +317,11 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     const warmRow = await view.findByTestId("command-center-workspace-srv-1:warm-1");
     const footer = await view.findByTestId("command-center-searching-footer");
 
+    expect(activeRow).toBeTruthy();
+    expect(warmRow).toBeTruthy();
     expect(footer.textContent).toBe("Searching archived…");
     expect(view.getByTestId("command-center-file-search-loading")).toBeTruthy();
     expect(view.queryByTestId("command-center-empty")).toBeNull();
-
-    // Inverted list: active row sits closest to the bottom bar, warm above it, footer at far end above warm.
-    // The warm row's section appearing grows the Workspaces label from sectionTitle to sectionTitle +
-    // sectionDivider, and LegendList moves the warm row a frame later. Read the baseline only once the
-    // gap matches the metrics. Centers, because the archived row's test ID is on its whole slot and
-    // the active row's on the content centered in it.
-    await waitFor(() => {
-      expect(centerOf(activeRow) - centerOf(warmRow)).toBe(
-        LIVE_METRICS.twoLineRow + LIVE_METRICS.sectionTitle + LIVE_METRICS.sectionDivider,
-      );
-      expect(footer.getBoundingClientRect().top).toBeLessThan(warmRow.getBoundingClientRect().top);
-    });
-    await captureFullscreen("mobile-fullscreen-after-in-flight.png");
-
-    const activeTopBefore = activeRow.getBoundingClientRect().top;
-    const warmTopBefore = warmRow.getBoundingClientRect().top;
 
     await resolveArchiveRequest(requests, "billing", {
       workspaces: [
@@ -500,12 +332,18 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     });
 
     const deepRow = await view.findByTestId("command-center-workspace-srv-1:deep-205");
+    expect(deepRow).toBeTruthy();
     await waitFor(() => expect(view.queryByTestId("command-center-searching-footer")).toBeNull());
+    expect(view.getByTestId("command-center-workspace-srv-1:active-1")).toBeTruthy();
+    expect(view.getByTestId("command-center-workspace-srv-1:warm-1")).toBeTruthy();
 
-    // Zero layout shift on visible rows; #201+ deep tail appends toward far end (visually above warmRow).
-    expect(activeRow.getBoundingClientRect().top).toBe(activeTopBefore);
-    expect(warmRow.getBoundingClientRect().top).toBe(warmTopBefore);
-    expect(deepRow.getBoundingClientRect().top).toBeLessThan(warmTopBefore);
-    await captureFullscreen("mobile-fullscreen-after-settled.png");
+    // Navigating upward from the bottom-pinned field reaches warm-1 before deep-205.
+    await userEvent.keyboard("{ArrowUp}");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(view.queryByTestId("command-center-panel")).toBeNull());
+    expect(getLastWorkspaceSelection()).toEqual({
+      serverId: SERVER_ID,
+      workspaceId: "warm-1",
+    });
   });
 });

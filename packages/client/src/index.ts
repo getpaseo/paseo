@@ -7,7 +7,7 @@ export type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
 export type { PaseoHostActions } from "./hosts/index.js";
 export type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
-export type {
+import type {
   DaemonClientsSnapshot,
   DaemonSessionSummary,
   DaemonSessionTransport,
@@ -15,6 +15,14 @@ export type {
   HelloClientPlatform,
   WSClientType,
 } from "@getpaseo/protocol/daemon-clients";
+export type {
+  DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  HelloClientInfo,
+  HelloClientPlatform,
+  WSClientType,
+};
 import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
@@ -50,8 +58,64 @@ import type {
   WorkspaceArchiveWarning,
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
-import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
-export { DaemonRpcError } from "./daemon-client.js";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+export type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type {
+  AccessAccountEntry,
+  AccessAccountSummary,
+  AccessAccountUpsertExternalInput,
+  AccessInvitationRequest,
+  AccessInvitationSummary,
+  AccessMode,
+  AccessPolicy,
+} from "@getpaseo/protocol/access";
+import {
+  attachAccessAccountsListener,
+  DaemonClient,
+  type AccessAccountsSnapshot,
+  type AccessSessionEvictTarget,
+  type CreateAgentRequestOptions,
+} from "./daemon-client.js";
+export {
+  DaemonRpcError,
+  buildDeviceAuthTranscript,
+  createMemoryDeviceKeyStore,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+  deriveEd25519PublicKeyB64,
+  generateDeviceKeypair,
+  parseDeviceKeypairJson,
+  serializeDeviceKeypairJson,
+  signDeviceAuthChallenge,
+  type AccessAccountsSnapshot,
+  type AccessSessionEvictTarget,
+  type DeviceKeypair,
+  type DeviceKeyStore,
+} from "./daemon-client.js";
+export type {
+  AccessAccountAvatarGetResponse,
+  AccessAccountAvatarSetResponse,
+  AccessAccountEntry,
+  AccessAccountRevokeResponse,
+  AccessAccountSummary,
+  AccessAccountUpdateResponse,
+  AccessAccountUpsertExternalInput,
+  AccessAccountUpsertExternalResponse,
+  AccessAvatarPayload,
+  AccessAvatarSource,
+  AccessCredentialRevokeResponse,
+  AccessCredentialSummary,
+  AccessInvitationCreateResponse,
+  AccessInvitationListResponse,
+  AccessInvitationRequest,
+  AccessInvitationRevokeResponse,
+  AccessInvitationSummary,
+  AccessInvitationTargetKind,
+  AccessMode,
+  AccessPolicy,
+  AccessPolicySetResponse,
+  AccessSessionEvictResponse,
+  AccessStatusGetResponse,
+} from "@getpaseo/protocol/access";
 export {
   AgentQueueCollection,
   ARCHIVE_HEAD_LIMIT,
@@ -144,6 +208,12 @@ export interface PaseoClientConfig {
   appVersion?: string;
   runtimeGeneration?: number | null;
   password?: string;
+  deviceKeyStore?: DaemonClientConfig["deviceKeyStore"];
+  deviceLabel?: DaemonClientConfig["deviceLabel"];
+  invite?: DaemonClientConfig["invite"];
+  onInviteConsumed?: DaemonClientConfig["onInviteConsumed"];
+  serverId?: DaemonClientConfig["serverId"];
+  pinnedDaemonPublicKeyB64?: DaemonClientConfig["pinnedDaemonPublicKeyB64"];
   authHeader?: string;
   suppressSendErrors?: boolean;
   logger?: PaseoLogger;
@@ -694,8 +764,48 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface AccessStatus {
+  policy: AccessPolicy;
+  currentAccount: AccessAccountSummary & { permissions: DaemonPermission[] };
+}
+
+export interface PaseoAccessActions {
+  status(): Promise<AccessStatus>;
+  setPolicy(input: { mode?: AccessMode; relayRequiresAuth?: true }): Promise<AccessPolicy>;
+  accounts: {
+    list(): Promise<AccessAccountsSnapshot>;
+    observe(listener: (snapshot: AccessAccountsSnapshot) => void): () => void;
+    upsertExternal(input: AccessAccountUpsertExternalInput): Promise<AccessAccountEntry>;
+    update(
+      accountId: string,
+      patch: {
+        label?: string;
+        permissions?: readonly DaemonPermission[];
+        metadata?: Record<string, JsonValue>;
+      },
+    ): Promise<AccessAccountEntry>;
+    revoke(accountId: string): Promise<{ revoked: boolean }>;
+  };
+  credentials: {
+    revoke(credentialId: string): Promise<{ revoked: boolean }>;
+  };
+  invitations: {
+    create(
+      input: AccessInvitationRequest,
+    ): Promise<{ invitation: AccessInvitationSummary; token: string }>;
+    list(): Promise<AccessInvitationSummary[]>;
+    revoke(invitationId: string): Promise<{ revoked: boolean }>;
+  };
+  sessions: {
+    list(options?: { includeInternal?: boolean }): Promise<DaemonSessionSummary[]>;
+    evict(target: AccessSessionEvictTarget): Promise<{ evicted: number }>;
+  };
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
+  readonly authentication: DaemonClient["authentication"];
+  readonly access: PaseoAccessActions;
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
   readonly terminals: PaseoTerminalActions;
@@ -982,6 +1092,25 @@ export function createPaseoApi(
       create: (options) => createAgent(options),
       subscribe: listenAgents,
     },
+    authentication: {
+      ...daemonClient.authentication,
+      observeSources: (options) =>
+        own(() =>
+          daemonClient.authentication.observeSources({
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
+      observeAttempt: (id, options) =>
+        own(() =>
+          daemonClient.authentication.observeAttempt(id, {
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
+    },
     providers: {
       listModels: (provider, options) => daemonClient.listProviderModels(provider, options),
       listModes: (provider, options) => daemonClient.listProviderModes(provider, options),
@@ -1014,6 +1143,61 @@ export function createPaseoApi(
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
+    },
+    access: {
+      status: async () => {
+        const result = await daemonClient.getAccessStatus();
+        return { policy: result.policy, currentAccount: result.currentAccount };
+      },
+      setPolicy: async (input) => (await daemonClient.setAccessPolicy(input)).policy,
+      accounts: {
+        list: () => daemonClient.listAccessAccounts(),
+        observe: (listener) => {
+          const subscription = own(() => daemonClient.observeAccessAccounts());
+          attachAccessAccountsListener(subscription, listener);
+          return () => {
+            void subscription
+              .release()
+              .catch((error) =>
+                console.error("Access accounts subscription cleanup failed", error),
+              );
+          };
+        },
+        upsertExternal: async (input) =>
+          (await daemonClient.upsertExternalAccessAccount(input)).account,
+        update: async (accountId, { permissions, ...patch }) =>
+          (
+            await daemonClient.updateAccessAccount({
+              accountId,
+              ...patch,
+              ...(permissions !== undefined ? { permissions: [...permissions] } : {}),
+            })
+          ).account,
+        revoke: async (accountId) => ({
+          revoked: (await daemonClient.revokeAccessAccount(accountId)).revoked,
+        }),
+      },
+      credentials: {
+        revoke: async (credentialId) => ({
+          revoked: (await daemonClient.revokeAccessCredential(credentialId)).revoked,
+        }),
+      },
+      invitations: {
+        create: async (input) => {
+          const created = await daemonClient.createAccessInvitation(input);
+          return { invitation: created.invitation, token: created.token };
+        },
+        list: async () => (await daemonClient.listAccessInvitations()).invitations,
+        revoke: async (invitationId) => ({
+          revoked: (await daemonClient.revokeAccessInvitation(invitationId)).revoked,
+        }),
+      },
+      sessions: {
+        list: async (options) => (await daemonClient.listConnectedClients(options)).sessions,
+        evict: async (target) => ({
+          evicted: (await daemonClient.evictAccessSessions(target)).evicted,
+        }),
+      },
     },
   };
 }
