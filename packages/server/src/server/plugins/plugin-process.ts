@@ -707,6 +707,7 @@ export function createPluginWorker(options: {
     paseo: PaseoApi;
     dispose(): Promise<void>;
   }> {
+    let closePromise: Promise<void> | null = null;
     const client = createPluginDaemonClient({
       url: `ipc://plugin/${encodeURIComponent(initializedPluginId)}/scope/${encodeURIComponent(callScopeId)}`,
       clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
@@ -714,7 +715,13 @@ export function createPluginWorker(options: {
       reconnect: false,
       transportFactory: createPluginDaemonTransportFactory(
         {
-          send,
+          send(message) {
+            if (message.type === "paseo_close") {
+              closePromise ??= sendAndWait(message);
+              return;
+            }
+            send(message);
+          },
           onMessage(handler) {
             return channel.onMessage(handler);
           },
@@ -732,7 +739,8 @@ export function createPluginWorker(options: {
         scopedApis.delete(scope);
         await api.dispose().catch(() => undefined);
         await client.close().catch(() => undefined);
-        await sendAndWait({ type: "paseo_close", callScopeId });
+        // The transport sends paseo_close on close(); only send directly if it never opened.
+        await (closePromise ?? sendAndWait({ type: "paseo_close", callScopeId }));
       },
     };
     scopedApis.add(scope);

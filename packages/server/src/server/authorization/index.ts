@@ -64,6 +64,13 @@ export class SessionAuthorization {
     return this.allows(requiredPermissionForInbound(message.type));
   }
 
+  checkInbound(
+    message: Pick<SessionInboundMessage, "type">,
+  ): { allowed: true } | { allowed: false; requirement: PermissionRequirement } {
+    const requirement = requiredPermissionForInbound(message.type);
+    return this.allows(requirement) ? { allowed: true } : { allowed: false, requirement };
+  }
+
   allowsOutbound(message: SessionOutboundMessage): boolean {
     return this.allows(requiredPermissionForOutbound(message));
   }

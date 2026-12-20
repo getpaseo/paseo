@@ -2748,10 +2748,7 @@ export class VoiceAssistantWebSocketServer {
         credentialId: admitted.credentialId ?? null,
         resumed: false,
         accountId: admitted.accountId,
-        origin: {
-          sessionId: connection.session.getSessionId(),
-          transport: this.accessTransportOf(connection),
-        },
+        origin: this.auditOriginOf(connection),
       });
     }
     connection.connectionLogger.info(
@@ -3172,10 +3169,7 @@ export class VoiceAssistantWebSocketServer {
       credentialId: existing.credentialId ?? null,
       resumed: true,
       accountId: existing.accountId,
-      origin: {
-        sessionId: existing.session.getSessionId(),
-        transport: this.accessTransportOf(existing),
-      },
+      origin: this.auditOriginOf(existing),
     });
     pending.connectionLogger.info(
       {
@@ -3858,6 +3852,17 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  private auditOriginOf(connection: SessionConnection): PluginCallOrigin {
+    const transport =
+      connection.authMethod === "hub" || connection.lastIdentity?.transport === "hub"
+        ? "hub"
+        : this.accessTransportOf(connection);
+    return {
+      sessionId: connection.session.getSessionId(),
+      transport,
+    };
+  }
+
   private accessTransportOf(connection: SessionConnection): AccessTransport {
     if (connection.lifecycle === "ephemeral-plugin" && connection.transportOverride) {
       return connection.transportOverride;
@@ -3962,13 +3967,12 @@ export class VoiceAssistantWebSocketServer {
       caller,
       matched.map((connection) => connection.accountId ?? connection.principalId),
     );
-    await this.evictConnections(matched, {
+    return this.evictConnections(matched, {
       closeReason: "Session evicted",
       logReason: "Session evicted by access manager",
       auditReason: "evicted",
       broadcastServerInfo: true,
     });
-    return matched.filter((connection) => !isScopedPluginConnection(connection)).length;
   }
 
   private async evictSessionsMatching(options: {
@@ -4276,10 +4280,7 @@ export class VoiceAssistantWebSocketServer {
         },
         {
           account: resolvePluginActorAccount(this.accessService, connection.accountId),
-          origin: {
-            sessionId: connection.session.getSessionId(),
-            transport: this.accessTransportOf(connection),
-          },
+          origin: this.auditOriginOf(connection),
         },
       );
     }

@@ -372,10 +372,7 @@ import {
 } from "./workspace-archive-operations.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { SessionAuthorization, type DaemonPermission } from "./authorization/index.js";
-import {
-  requiredPermissionForInbound,
-  type PermissionRequirement,
-} from "./authorization/operation-permissions.js";
+import type { PermissionRequirement } from "./authorization/operation-permissions.js";
 import type { PluginAccessRequirement } from "@getpaseo/plugin/server";
 import { PluginAccessDeniedError, type PluginRpcCaller } from "./plugins/runtime.js";
 import { EMPTY_PLUGIN_ORIGIN, resolvePluginActorAccount } from "./plugins/access-audit.js";
@@ -3161,11 +3158,12 @@ export class Session {
           },
           "agent.session.inbound",
         );
-      if (!this.authorization.allowsInbound(msg)) {
+      const accessCheck = this.authorization.checkInbound(msg);
+      if (!accessCheck.allowed) {
         const requestId = sessionRequestId(msg);
         this.emitAccessDenied({
           operation: msg.type,
-          requirement: requirementFromPermissionRequirement(requiredPermissionForInbound(msg.type)),
+          requirement: requirementFromPermissionRequirement(accessCheck.requirement),
           reason: `Session is not authorized for ${msg.type}`,
         });
         if (requestId) {
