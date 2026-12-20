@@ -79,16 +79,24 @@ export async function replaceSheetFileText(
   await editor.pressSequentially(content);
 }
 
-export async function selectTabFromSwitcher(page: Page, label: string): Promise<void> {
+export async function openTabSwitcher(page: Page): Promise<void> {
   await page
     .getByRole("button", { name: /Switch tabs/ })
     .filter({ visible: true })
     .click();
-  await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+  const title = page.getByText("Workspace tabs", { exact: true });
+  await expect(title).toBeVisible();
+  await expect(page.getByRole("button", { name: "New terminal", exact: true })).toBeInViewport();
+  // Clicking into a sheet that is still sliding up makes Playwright scroll its clipped host.
+  await waitForSettledPosition(title);
+}
+
+export async function selectTabFromSwitcher(page: Page, label: string): Promise<void> {
+  await openTabSwitcher(page);
   const option = page.getByText(label, { exact: true }).filter({ visible: true }).last();
   await expect(option).toBeVisible();
   await option.click();
-  await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
+  await expectNoSheetOpen(page);
 }
 
 /** Each open sheet renders its own backdrop, so counting them counts the sheets. */

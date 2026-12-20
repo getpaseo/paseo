@@ -23,9 +23,9 @@ can move between Explorer and main panes.
 Keep panel implementations independent of either shell. `WorkspacePanelHost` owns mounting and
 retention. The shared Explorer owns its tab rail; `ExplorerFrame` reads `trailing.placement`,
 `trailing.width`, `trailing.minWidth`, and `trailing.containerWidth` directly from `ShellLayout`
-(`useTrailingRegionLayout`) and owns visibility, activity, and close-gesture lifetime. Platform
-adapters own drag handles and inset padding, with `ResizableDockFrame` restricting Reanimated
-widths to active handle drags.
+(`useTrailingRegionLayout`) and owns visibility, activity, close-gesture lifetime, and inset
+padding. `ResizableDockFrame` draws the divider and the drag handle, and applies a Reanimated width
+only while the handle is dragged.
 The host keeps three recently used tabs plus modified tabs; unmodified tabs beyond that budget
 can remount. Native retained content stays live, while web chat uses its existing deferred Freeze.
 Background workspaces retained in the workspace deck sit inside `ShellLayoutFreezeBoundary`, so
@@ -58,9 +58,9 @@ dismisses the sheets above it, since the tab would sit under them. The stack is 
 
 Both kinds render the same `SheetPane` (`packages/app/src/screens/workspace/sheet-pane/`): the
 header (icon, title, Back when there is a list to return to, Open as tab, Close), the pane, its
-bottom inset, and its focus. Only the container differs, a workspace sheet in `sheet-tabs.tsx` or a
-menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands in one place. The
-container owns Android Back; the pane never subscribes to it.
+bottom inset, and its focus. Only the container differs, a workspace sheet in
+`workspace-sheets.tsx` or a menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands
+in one place. The container owns Android Back; the pane never subscribes to it.
 
 Sheets are modal and cover both compact sidebars as well as the workspace. The header drags the
 sheet through `SheetDragArea`, because the panel scrolls on its own and content panning would fight

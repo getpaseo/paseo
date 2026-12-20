@@ -136,9 +136,9 @@ The packaged smoke catches it after merge. PRs need the fast dependency-closure 
 
 `packages/highlight/src/__tests__/dependency-closure.test.ts` replicates the packer's traversal statically and runs with the normal unit tests. It is scoped to `@getpaseo/highlight` on purpose: that tree is small and pure, so the check is exact. Running the same walk over `@getpaseo/server` produces dozens of false positives from optional dependencies loaded behind `try`/`catch`.
 
-The same file follows real imports from the package entry points and fails if `@codemirror/language`, `@codemirror/view`, `@codemirror/state`, or `style-mod` is reachable. Those are the web editor's runtime, so they belong to `packages/app/src/file-panels/source/editor/` and never to the daemon, CLI, or mobile bundles.
+The same file requires `@pierre/highlights` to be the only dependency of `@getpaseo/highlight`, and follows real imports from its entry points: `./rules` and `./themes` reach no package, so mobile can import them.
 
-Prefer a `@lezer/*` grammar. When a language only ships inside an editor extension, vendor the grammar into `packages/highlight/src/<lang>/` — see `svelte/`, `nix/`, and `csharp/`.
+The web editor's grammars live in `packages/app/src/file-panels/source/editor/language/`, which only `.web` files import. That keeps Lezer and CodeMirror out of the daemon, CLI, and mobile bundles. When adding an editor language, prefer a `@lezer/*` grammar. When a language only ships inside an editor extension, vendor the parser into `grammars/<lang>/` under that directory — see `svelte/`, `nix/`, and `csharp/`.
 
 ### Desktop browser regression
 

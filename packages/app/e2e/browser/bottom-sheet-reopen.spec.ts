@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { expectNoSheetOpen, expectOneSheetOpen, tapSheetBackdrop } from "../support/helpers/sheet";
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 
@@ -23,65 +24,22 @@ async function openMockAgentAtMobileBreakpoint(page: Page) {
   return session;
 }
 
-function bottomSheetBackdrop(page: Page) {
-  return page.getByRole("button", { name: "Bottom sheet backdrop" }).first();
-}
-
-function bottomSheetHandle(page: Page) {
-  return page.getByRole("slider", { name: "Bottom sheet handle" }).first();
-}
-
-async function expectBottomSheetOpen(page: Page) {
-  await expect(bottomSheetBackdrop(page)).toBeVisible({ timeout: 10_000 });
-}
-
 async function closeBottomSheetWithBackdrop(page: Page) {
-  const backdrop = bottomSheetBackdrop(page);
-  const handle = bottomSheetHandle(page);
-  // Tapping the backdrop is the close path under test, but on a loaded CI runner
-  // the model-selector sheet re-renders as its model list settles and Gorhom
-  // drops backdrop presses during that churn — so a tap (even retried) can fail
-  // to dismiss. Tap the backdrop first; if it survives, drag the handle down,
-  // which drives Gorhom's pan-to-close directly and is unaffected by the churn.
-  // The post-close guard below still protects the regression this test exists
-  // for: a sheet that dismisses, then re-presents.
-  await expect(async () => {
-    if (!(await backdrop.isVisible())) {
-      return;
-    }
-    const box = await backdrop.boundingBox();
-    if (box) {
-      await page.mouse.click(box.x + box.width / 2, box.y + 24);
-    }
-    await page.waitForTimeout(150);
-    if (await backdrop.isVisible()) {
-      const handleBox = await handle.boundingBox();
-      if (handleBox) {
-        const startX = handleBox.x + handleBox.width / 2;
-        const startY = handleBox.y + handleBox.height / 2;
-        await page.mouse.move(startX, startY);
-        await page.mouse.down();
-        await page.mouse.move(startX, startY + 400, { steps: 8 });
-        await page.mouse.up();
-      }
-    }
-    await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
-  // Guard against the regression where the sheet starts dismissing, then re-presents.
-  await page.waitForTimeout(500);
-  await expect(backdrop).not.toBeVisible({ timeout: 1_000 });
+  await tapSheetBackdrop(page);
+  await expectNoSheetOpen(page);
 }
 
+// Exactly one backdrop: a dismissed sheet that re-presented would add a second one.
 async function openTabSwitcher(page: Page) {
-  const trigger = page.getByRole("button", { name: /Switch tabs/ });
-  await trigger.click();
-  await expectBottomSheetOpen(page);
+  await page.getByRole("button", { name: /Switch tabs/ }).click();
+  await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+  await expectOneSheetOpen(page);
 }
 
 async function openModelSelector(page: Page) {
   await page.getByRole("button", { name: /Select model/ }).click();
-  await expectBottomSheetOpen(page);
   await expect(page.getByTestId("agent-controls-settings-list")).toBeVisible({ timeout: 10_000 });
+  await expectOneSheetOpen(page);
 }
 
 async function openModelPage(page: Page) {

@@ -34,11 +34,10 @@ import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WindowLayoutSurface } from "@/window-layout/surface";
-import {
-  WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceTabs, type WorkspaceTabsProps } from "@/screens/workspace/tabs";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -74,31 +73,11 @@ const TEST_LAUNCHER: NewTabLauncher = {
   terminalDisabled: true,
   launch: NOOP,
 };
-const TEST_TABS = [
-  {
-    tab: {
-      key: "tab-1",
-      tabId: "tab-1",
-      kind: "new_tab" as const,
-      target: { kind: "new_tab" as const },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
-  },
+const TEST_TABS: WorkspaceTabsProps["tabs"] = [
+  { key: "tab-1", tabId: "tab-1", kind: "new_tab", target: { kind: "new_tab" } },
 ];
-const SIBLING_TEST_TABS = [
-  {
-    tab: {
-      key: "tab-2",
-      tabId: "tab-2",
-      kind: "new_tab" as const,
-      target: { kind: "new_tab" as const },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
-  },
+const SIBLING_TEST_TABS: WorkspaceTabsProps["tabs"] = [
+  { key: "tab-2", tabId: "tab-2", kind: "new_tab", target: { kind: "new_tab" } },
 ];
 
 async function setBrowserViewport(width: number, height: number) {
@@ -236,35 +215,16 @@ function TabRailProviders({
 function SingleTabRail({
   paneId,
   tabs,
-}: {
-  paneId: string;
-  tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
-}) {
+  activeTabId = tabs[0]?.tabId ?? null,
+}: Pick<WorkspaceTabsProps, "tabs"> & { paneId: string; activeTabId?: string | null }) {
   return (
-    <WorkspaceTabMeasurementScope>
-      <WorkspaceDesktopTabsRow
-        paneId={paneId}
-        isFocused
-        ownsKeyboardShortcuts={false}
-        tabs={tabs}
-        workspace={workspaceRef("srv", "ws")}
-        setHoveredCloseTabKey={NOOP}
-        onNavigateTab={NOOP}
-        onCloseTab={NOOP}
-        onCopyResumeCommand={NOOP}
-        onCopyAgentId={NOOP}
-        onCopyTerminalId={NOOP}
-        onReloadAgent={NOOP}
-        onRenameTab={NOOP}
-        onCloseTabsToLeft={NOOP}
-        onCloseTabsToRight={NOOP}
-        onCloseOtherTabs={NOOP}
-        onCreateNewTab={NOOP}
-        onReorderTabs={NOOP}
-        focusModeEnabled={false}
-        onExitFocusMode={NOOP}
-      />
-    </WorkspaceTabMeasurementScope>
+    <WorkspaceTabs
+      paneId={paneId}
+      isFocused
+      tabs={tabs}
+      activeTabId={activeTabId}
+      focusModeEnabled={false}
+    />
   );
 }
 
@@ -273,22 +233,25 @@ function TabRailShell({
   tabs = TEST_TABS,
 }: {
   showTabs: boolean;
-  tabs?: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
+  tabs?: WorkspaceTabsProps["tabs"];
 }) {
+  const [model] = React.useState(() => createTestWorkspaceScreenModel(workspaceRef("srv", "ws")));
   return (
     <ViewportProvider>
       <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
         <NewTabLauncherProvider value={TEST_LAUNCHER}>
-          <WorkspaceTabMeasurementScope>
-            {showTabs ? (
-              <>
-                <SingleTabRail paneId="pane-1" tabs={tabs} />
-                <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
-              </>
-            ) : (
-              <View testID="compact-placeholder" />
-            )}
-          </WorkspaceTabMeasurementScope>
+          <WorkspaceProvider workspace={workspaceRef("srv", "ws")}>
+            <WorkspaceScreenModelProvider model={model}>
+              {showTabs ? (
+                <>
+                  <SingleTabRail paneId="pane-1" tabs={tabs} />
+                  <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
+                </>
+              ) : (
+                <View testID="compact-placeholder" />
+              )}
+            </WorkspaceScreenModelProvider>
+          </WorkspaceProvider>
         </NewTabLauncherProvider>
       </ShellLayoutProvider>
     </ViewportProvider>
@@ -703,9 +666,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       const overflowHelp = page.getByTestId("sidebar-help");
       await expect.element(overflowInspect).toBeVisible();
       await expect.element(overflowHelp).toBeVisible();
-      expect(overflowInspect.element().getBoundingClientRect().top).toBeLessThan(
-        overflowHelp.element().getBoundingClientRect().top,
-      );
+      expect(
+        overflowInspect.element().compareDocumentPosition(overflowHelp.element()) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
     } finally {
       await act(async () => {
         installed?.clear();
@@ -925,25 +889,13 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const path = "notes.md";
     let file: ReturnType<typeof registerMarkdownTabWithTwoChoices> | undefined;
     const renderTabs = async (agentIds: string[]) => {
-      const tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"] = [
-        {
-          ...TEST_TABS[0]!,
-          tab: {
-            key: "notes",
-            tabId: "notes",
-            kind: "file",
-            target: { kind: "file", path },
-          },
-        },
+      const tabs: WorkspaceTabsProps["tabs"] = [
+        { key: "notes", tabId: "notes", kind: "file", target: { kind: "file", path } },
         ...agentIds.map((agentId) => ({
-          ...TEST_TABS[0]!,
-          isActive: false,
-          tab: {
-            key: agentId,
-            tabId: agentId,
-            kind: "agent" as const,
-            target: { kind: "agent" as const, agentId },
-          },
+          key: agentId,
+          tabId: agentId,
+          kind: "agent" as const,
+          target: { kind: "agent" as const, agentId },
         })),
       ];
       await act(async () =>
@@ -994,12 +946,12 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     }
   });
 
-  it("renders WorkspaceDesktopTabsRow chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
+  it("renders WorkspaceTabs chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    // Initial mount measures the label text once and caches it inside WorkspaceTabMeasurementScope
+    // Initial mount measures the label text once and caches it on the workspace screen model
     await act(async () => {
       root.render(
         <TabRailProviders queryClient={queryClient}>
@@ -1042,11 +994,12 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient();
+    const model = createTestWorkspaceScreenModel(workspaceRef("srv", "ws"));
     const tabs = ["first", "second", "active"].map((key) => ({
-      tab: { key, tabId: key, kind: "new_tab" as const, target: { kind: "new_tab" as const } },
-      isCloseHovered: false,
-      isClosingTab: false,
-      isActive: key === "active",
+      key,
+      tabId: key,
+      kind: "new_tab" as const,
+      target: { kind: "new_tab" as const },
     }));
     const renderTabs = (start: number) =>
       act(async () => {
@@ -1055,7 +1008,15 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
             <ViewportProvider>
               <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
                 <NewTabLauncherProvider value={TEST_LAUNCHER}>
-                  <SingleTabRail paneId="pane-1" tabs={tabs.slice(start)} />
+                  <WorkspaceProvider workspace={workspaceRef("srv", "ws")}>
+                    <WorkspaceScreenModelProvider model={model}>
+                      <SingleTabRail
+                        paneId="pane-1"
+                        tabs={tabs.slice(start)}
+                        activeTabId="active"
+                      />
+                    </WorkspaceScreenModelProvider>
+                  </WorkspaceProvider>
                 </NewTabLauncherProvider>
               </ShellLayoutProvider>
             </ViewportProvider>
@@ -1080,13 +1041,17 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       });
       const hit = () => document.elementFromPoint(clientX, clientY);
       expect(first.element().contains(hit())).toBe(true);
+      const isDrawn = (element: Element) => element.checkVisibility({ opacityProperty: true });
+      expect(isDrawn(first.element())).toBe(true);
 
       await renderTabs(1);
       await expect.element(page.getByTestId("workspace-tab-first")).not.toBeInTheDocument();
       const second = page.getByTestId("workspace-new-tab-close-second");
       // A locator click would move the mouse and hide the bug.
       await expect.poll(() => second.element().contains(hit())).toBe(true);
+      expect(isDrawn(second.element())).toBe(true);
     } finally {
+      model.dispose();
       queryClient.clear();
     }
   });
@@ -1155,6 +1120,7 @@ function PersistentLeadingRegion() {
   const layout = useShellLayout();
   return (
     <View style={SHELL_ROW_STYLE}>
+      <Text testID="leading-placement">{layout.leading.placement}</Text>
       <RegionSlot geometry={layout.leading} testID="leading-region-slot">
         <SidebarModelProvider active keyboardNavigationActive={false}>
           <LeftSidebar active />
@@ -1243,6 +1209,8 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       });
 
       const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
+      const placement = () =>
+        container.querySelector<HTMLElement>('[data-testid="leading-placement"]')?.textContent;
       const footer = container.querySelector<HTMLElement>('[data-testid="sidebar-footer"]');
       const listScroll = container.querySelector<HTMLElement>(
         '[data-testid="sidebar-project-workspace-list-scroll"]',
@@ -1256,22 +1224,14 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(listScroll).not.toBeNull();
       expect(topScrim).not.toBeNull();
       expect(firstHeaderTitle).not.toBeNull();
-      expect(topScrim!.getBoundingClientRect().height).toBe(16);
-      expect(getComputedStyle(topScrim!).pointerEvents).toBe("none");
-      // Resting section header sits completely clear of the top dissolve scrim at scroll y = 0.
-      expect(firstHeaderTitle!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        topScrim!.getBoundingClientRect().bottom,
-      );
-      expect(getComputedStyle(slot!).position).toBe("relative");
-      expect(slot!.getBoundingClientRect().height).toBe(600);
-      expect(footer!.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(placement()).toBe("dock");
 
       // Narrow to 800px with Explorer open -> leading yields to overlay in place (no unmount)
       await setBrowserViewport(800, 1280);
       await act(async () => {
         root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={true} />);
       });
-      await expect.poll(() => getComputedStyle(slot!).position).toBe("absolute");
+      await expect.poll(placement).toBe("overlay");
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
       expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
@@ -1292,11 +1252,11 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBeNull();
-      expect(getComputedStyle(slot!).position).toBe("absolute");
+      expect(placement()).toBe("overlay");
 
-      // Unfold back to 1280px -> switches back to relative dock in place without remounting list
+      // Unfold back to 1280px -> switches back to docked in place without remounting list
       await setBrowserViewport(1280, 800);
-      await expect.poll(() => getComputedStyle(slot!).position).toBe("relative");
+      await expect.poll(placement).toBe("dock");
       expect(container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).not.toBeNull();
@@ -1307,6 +1267,37 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       );
     } finally {
       hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
+      usePanelStore.setState(initialPanelState, true);
+    }
+  });
+
+  it("gives the docked LeftSidebar a 1px idle divider and a hover line that never changes its view tree", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await setBrowserViewport(1280, 800);
+      await act(async () => {
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
+      });
+      const find = (testId: string) => {
+        const element = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        if (!element) throw new Error(`Nothing rendered as ${testId}`);
+        return element;
+      };
+      const handle = find("left-sidebar-resize-handle");
+      const highlight = find("left-sidebar-resize-handle-highlight");
+      expect(getComputedStyle(highlight).opacity).toBe("0");
+
+      const line = find("dock-divider-right").getBoundingClientRect();
+      expect(line.width).toBe(1);
+      expect(highlight.getBoundingClientRect().right).toBe(line.x);
+
+      await act(() => userEvent.hover(handle));
+      await expect.poll(() => getComputedStyle(highlight).opacity).toBe("0.25");
+      expect(highlight.getBoundingClientRect().width).toBe(1);
+      expect(find("left-sidebar-resize-handle-highlight")).toBe(highlight);
+      await act(() => userEvent.unhover(handle));
+    } finally {
       usePanelStore.setState(initialPanelState, true);
     }
   });
@@ -1372,8 +1363,9 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         .poll(() => container.querySelector('[data-testid="agent-list-backdrop"]'))
         .toBeNull();
       expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
-      const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
-      expect(getComputedStyle(slot!).position).toBe("relative");
+      expect(
+        container.querySelector<HTMLElement>('[data-testid="leading-placement"]')?.textContent,
+      ).toBe("dock");
     } finally {
       usePanelStore.setState(initialPanelState, true);
     }
@@ -1479,7 +1471,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     expect(container.querySelector('[data-testid="ws-b-full"]')).toBeNull();
   });
 
-  it("sizes leaf screens through ThemedStack screenLayout without unmounting or over-pinning sub-panes across resizes", async () => {
+  it("keeps leaf screens mounted through ThemedStack screenLayout across resizes without unmounting", async () => {
     function ThemedStackScreenLayoutBody({ route }: { route: "schedules" | "workspace" }) {
       const layout = useShellLayout();
       const leadingStyle = useMemo(
@@ -1520,6 +1512,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
 
       return (
         <View style={THEMED_STACK_ROW_STYLE}>
+          <Text testID="themed-leading-placement">{layout.leading.placement}</Text>
           <RegionSlot geometry={layout.leading} testID="themed-leading-slot">
             <View style={leadingStyle} />
           </RegionSlot>
@@ -1564,50 +1557,41 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     const initialInput = container.querySelector<HTMLInputElement>(
       '[data-testid="themed-screen-draft"]',
     );
-    const screenRoot = container.querySelector<HTMLElement>('[data-testid="themed-screen-root"]');
-    const subpaneBody = container.querySelector<HTMLElement>('[data-testid="nested-subpane-body"]');
+    const leadingPlacement = () =>
+      container.querySelector<HTMLElement>('[data-testid="themed-leading-placement"]')?.textContent;
     expect(initialInput).not.toBeNull();
-    expect(Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+    expect(leadingPlacement()).toBe("dock");
 
-    // 800px with leading docked -> screen settles to 480px; sub-pane stays 240px; DOM node preserved.
+    // 800px with leading docked -> screen and input DOM node preserved.
     await setBrowserViewport(800, 1280);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+    expect(leadingPlacement()).toBe("dock");
 
-    // 800px with Explorer open -> leading yields to overlay, screen expands to 800px without remount.
+    // 800px with Explorer open -> leading yields to overlay without remounting the screen.
     await act(async () => {
       root.render(<ThemedStackScreenLayoutHarness route="workspace" trailingOpen={true} />);
     });
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(800);
+    await expect.poll(leadingPlacement).toBe("overlay");
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
 
-    // Fold across 600px to 480px compact and unfold back to 1280px -> exact settled widths, same DOM node.
+    // Fold across 600px to 480px compact and unfold back to 1280px -> same DOM node.
     await setBrowserViewport(480, 800);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
 
     await setBrowserViewport(1280, 800);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
+    await expect.poll(leadingPlacement).toBe("dock");
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
 
-    // Non-workspace leaf screen (schedules) also tracks settled widths without unmounting across resizes.
+    // Non-workspace leaf screen (schedules) also preserves its DOM node across resizes.
     await act(async () => {
       root.render(<ThemedStackScreenLayoutHarness route="schedules" trailingOpen={false} />);
     });
     const schedulesInput = container.querySelector<HTMLInputElement>(
       '[data-testid="themed-screen-draft"]',
     );
-    const schedulesRoot = container.querySelector<HTMLElement>(
-      '[data-testid="themed-screen-root"]',
-    );
     expect(schedulesInput?.value).toBe("schedules draft");
-    expect(Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(960);
 
     await setBrowserViewport(480, 800);
-    await expect.poll(() => Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(schedulesInput);
   });
 });

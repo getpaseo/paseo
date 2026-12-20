@@ -39,7 +39,8 @@ set(_enriched_md_cxx_sources
   "${_enriched_md_cpp}/parser/MD4CParser.cpp"
   "${_enriched_md_cpp}/parser/TextLinkRecognizer.cpp"
   "${_enriched_md_cpp}/highlight/CodeBlockHighlighter.cpp"
-  "${_enriched_md_cpp}/highlight/CodeBlockLanguages.cpp")
+  "${_enriched_md_cpp}/highlight/CodeBlockLanguages.cpp"
+  "${_enriched_md_cpp}/highlight/HighlightQuery.cpp")
 
 set(_enriched_md_highlight_sources "")
 set(_enriched_md_highlight_include_dirs "")

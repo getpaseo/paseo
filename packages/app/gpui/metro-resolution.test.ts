@@ -92,6 +92,14 @@ function loadAppMetroConfig(webPlatform?: string) {
 
 const CASES = [
   {
+    label: "highlight engine",
+    origin: path.join(APP_DIR, "src/utils/highlight-cache.ts"),
+    specifier: "./highlight-engine",
+    gpui: path.join(APP_DIR, "src/utils/highlight-engine.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/highlight-engine.native.ts"),
+    web: path.join(APP_DIR, "src/utils/highlight-engine.web.ts"),
+  },
+  {
     label: "audio engine",
     origin: path.join(APP_DIR, "src/audio/index.ts"),
     specifier: "./audio-engine",

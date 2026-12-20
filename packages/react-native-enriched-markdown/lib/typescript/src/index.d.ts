@@ -12,5 +12,10 @@ export type { LinkPressEvent, LinkLongPressEvent, ImagePressEvent, TaskListItemP
 export type { AccessibilityLabels, ResolvedAccessibilityLabels, } from './types/AccessibilityLabels';
 export { DEFAULT_ACCESSIBILITY_LABELS, resolveAccessibilityLabels, } from './accessibilityLabelDefaults';
 export { EnrichedMarkdownTextInput } from './EnrichedMarkdownTextInput';
+import { type CodeHighlighter } from './codeHighlighter';
 export type { EnrichedMarkdownTextInputProps, EnrichedMarkdownTextInputInstance, MarkdownTextInputStyle, StyleState, ContextMenuItem, InputSelectionMenuConfig, FormatMenuConfig, MarkdownShortcutsConfig, OnKeyPressEvent, OnLinkDetected, OnStartMentionEvent, OnChangeMentionEvent, OnEndMentionEvent, CaretRect, HeadingLevel, HeadingStyle, } from './EnrichedMarkdownTextInput';
+export type { CodeHighlighter, CodeHighlightSpan, } from './codeHighlighter';
+export type { CodeHighlightRole } from './codeHighlightRoles';
+/** Rejects in a build that lacks the native module. */
+export declare function loadCodeHighlighter(): Promise<CodeHighlighter>;
 //# sourceMappingURL=index.d.ts.map

@@ -1,5 +1,6 @@
 export type { HighlightStyle, HighlightToken } from "./types.js";
-export { isLanguageSupported, getSupportedExtensions } from "./grammars.js";
+export { isLanguageSupported, getSupportedExtensions } from "./languages.js";
+export { ensureHighlightReady } from "./engine.js";
 export { highlightCode, highlightCodeInSteps, highlightLine } from "./highlighter.js";
 export { darkHighlightColors, lightHighlightColors } from "./colors.js";
 export type { SyntaxThemeId, SyntaxThemeOption, SyntaxColors } from "./themes.js";

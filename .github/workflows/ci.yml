@@ -600,6 +600,10 @@ jobs:
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app
 
+      # Needs the tree-sitter grammars that `npm ci` downloads.
+      - name: Test the native code highlighter
+        run: node --test packages/react-native-enriched-markdown/cpp/highlight/code-block-highlighter.test.mjs
+
       - name: Restore Metro transform cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:

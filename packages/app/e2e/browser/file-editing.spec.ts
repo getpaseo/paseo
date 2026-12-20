@@ -9,6 +9,7 @@ import {
   openFileFromExplorer,
   expectFileTabOpen,
 } from "../support/helpers/file-explorer";
+import { dragChipTo } from "../support/helpers/workspace-tabs";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { gotoAppShell } from "../support/helpers/app";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -909,6 +910,36 @@ test.describe("CodeMirror workspace file editing", () => {
     await visibleFilePane.screenshot({
       path: test.info().outputPath("markdown-relative-images.png"),
     });
+  });
+
+  test("splits a pane over an HTML preview and keeps the preview interactive", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "html-preview-split-" });
+    await writeFile(
+      path.join(workspace.repoPath, "plan.html"),
+      '<button onclick="this.textContent=123">Run</button>',
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "plan.html");
+
+    const preview = htmlPreview(page);
+    const button = preview.document.getByRole("button");
+    await expect(button).toBeVisible();
+    const tab = page.getByTestId("workspace-tab-file_plan.html");
+    const target = await preview.host.boundingBox();
+    if (!target) throw new Error("Missing HTML preview");
+    await dragChipTo(page, tab, {
+      x: target.x + target.width * 0.95,
+      y: target.y + target.height / 2,
+    });
+
+    await expect(
+      page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+    ).toHaveCount(2);
+    await button.click();
+    await expect(button).toHaveText("123");
   });
 
   test("previews and refreshes an HTML plan while preserving source access", async ({

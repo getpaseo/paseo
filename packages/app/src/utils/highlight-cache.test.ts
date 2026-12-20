@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   createHighlightEngineLoader,
-  ensureHighlightEngineLoaded,
+  highlightEngineLoader,
   MAX_HIGHLIGHT_CHARS,
   plainToKeyedLines,
   tokenizeToLines,
@@ -94,7 +94,7 @@ describe("createHighlightEngineLoader", () => {
 
 describe("tokenizeToLines", () => {
   beforeAll(async () => {
-    await ensureHighlightEngineLoaded();
+    await highlightEngineLoader.ensureLoaded();
   });
 
   it("returns one token array per line for a supported language", () => {
@@ -144,5 +144,16 @@ describe("plainToKeyedLines", () => {
       { key: "line-1", tokens: [{ key: "1-0", token: { text: "beta", style: null } }] },
     ]);
     expect(plainToKeyedLines("x".repeat(MAX_HIGHLIGHT_CHARS + 1))).toBeNull();
+  });
+});
+
+describe("the web highlight engine", () => {
+  it("highlights languages that only the WebAssembly engine knows", async () => {
+    await highlightEngineLoader.ensureLoaded();
+
+    expect(tokenizeToLines('const std = @import("std");', "main.zig")?.[0][0]).toEqual({
+      text: "const",
+      style: "keyword",
+    });
   });
 });

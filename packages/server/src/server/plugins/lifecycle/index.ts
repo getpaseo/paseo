@@ -17,11 +17,14 @@ import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import type {
+  PluginAccount,
+  PluginCallOrigin,
   PluginHookAgent,
   PluginHookPayload,
   PluginHookContext,
   PluginLifecycleRegistration,
 } from "@getpaseo/plugin/server";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../access-audit.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
   PluginArchiveWarning,
@@ -305,12 +308,21 @@ const sessionOpenLocalResultSchema = beforeSchemas["agent.open.before"]
   })
   .strip();
 
+export interface PluginLifecycleEmitContext {
+  account?: PluginAccount;
+  origin?: PluginCallOrigin;
+}
+
 export interface PluginLifecycle {
   wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
   ): Promise<void>;
-  emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void;
+  emit<Name extends keyof PluginHookEvents>(
+    name: Name,
+    event: PluginHookEvents[Name],
+    context?: PluginLifecycleEmitContext,
+  ): void;
   before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     request: PluginWireBeforeRequests[Name],
@@ -580,25 +592,29 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     name: string,
     input: unknown,
     paseo: PluginHookContext["paseo"],
+    caller?: PluginLifecycleEmitContext,
   ): Promise<unknown> {
     const controller = new AbortController();
     this.active.set(id, controller);
+    const context: PluginHookContext = {
+      paseo,
+      signal: controller.signal,
+      account: caller?.account ?? SYSTEM_PLUGIN_ACCOUNT,
+      origin: caller?.origin ?? EMPTY_PLUGIN_ORIGIN,
+    };
     try {
       if (name === "workspace.archive.before") {
-        return await this.checkArchive(input, { paseo, signal: controller.signal });
+        return await this.checkArchive(input, context);
       }
       if (Object.hasOwn(beforeSchemas, name)) {
         const hookName = name as keyof PluginHookRequests;
         if (hookName === "agent.open.before") {
-          return await this.openSession(input, { paseo, signal: controller.signal });
+          return await this.openSession(input, context);
         }
         let request = validateBeforeRequest(hookName, input);
         for (const handler of this.handlers.get(name) ?? []) {
           controller.signal.throwIfAborted();
-          const result = await handler(
-            { request: structuredClone(request) },
-            { paseo, signal: controller.signal },
-          );
+          const result = await handler({ request: structuredClone(request) }, context);
           if (hookName === "agent.prompt.before" && result !== undefined) {
             throw new Error("agent.prompt.before hooks must return undefined");
           }
@@ -609,7 +625,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
       for (const handler of this.handlers.get(name) ?? []) {
         controller.signal.throwIfAborted();
         try {
-          await handler(structuredClone(input), { paseo, signal: controller.signal });
+          await handler(structuredClone(input), context);
         } catch (error) {
           if (
             Object.hasOwn(pluginHookRegistry, name) &&

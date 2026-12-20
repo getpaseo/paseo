@@ -4,12 +4,10 @@ import {
   DaemonPermissionSchema,
   type DaemonPermission,
 } from "./daemon-permissions.js";
+import { EntityMetadataSchema } from "./entity-metadata.js";
 
 export const AccessModeSchema = z.enum(["open", "protected"]);
 export type AccessMode = z.infer<typeof AccessModeSchema>;
-
-export const AccessAccountKindSchema = z.enum(["owner", "user", "service"]);
-export type AccessAccountKind = z.infer<typeof AccessAccountKindSchema>;
 
 export const AccessPolicySchema = z.object({
   mode: AccessModeSchema,
@@ -20,7 +18,8 @@ export type AccessPolicy = z.infer<typeof AccessPolicySchema>;
 
 export const AccessAccountSummarySchema = z.object({
   id: z.string(),
-  kind: AccessAccountKindSchema,
+  /** Software rather than a person. What an account may do comes only from its permissions. */
+  service: z.boolean(),
   label: z.string(),
   avatarRevision: z.string().nullable(),
 });
@@ -39,12 +38,10 @@ export const AccessCredentialSummarySchema = z.object({
 });
 export type AccessCredentialSummary = z.infer<typeof AccessCredentialSummarySchema>;
 
-export const AccessAccountEntrySchema = z.object({
-  id: z.string(),
-  kind: AccessAccountKindSchema,
-  label: z.string(),
-  avatarRevision: z.string().nullable(),
+export const AccessAccountEntrySchema = AccessAccountSummarySchema.extend({
   permissions: z.array(DaemonPermissionSchema).optional(),
+  /** Only an account manager receives it. */
+  metadata: EntityMetadataSchema.optional(),
   createdAt: z.string().optional(),
   credentials: z.array(AccessCredentialSummarySchema).optional(),
 });
@@ -154,6 +151,8 @@ export const AccessAccountUpdateRequestSchema = z.object({
   accountId: z.string().min(1).optional(),
   label: z.string().trim().min(1).max(128).optional(),
   permissions: z.array(DaemonPermissionSchema).min(1).max(32).optional(),
+  // Top-level keys replace; null removes the key.
+  metadata: EntityMetadataSchema.optional(),
 });
 
 export const AccessAccountUpdateResponseSchema = z.object({
@@ -208,6 +207,41 @@ export const AccessAccountRevokeResponseSchema = z.object({
     requestId: z.string(),
     accountId: z.string(),
     revoked: z.boolean(),
+  }),
+});
+
+export const AccessAccountUpsertExternalRequestSchema = z.object({
+  type: z.literal("access.account.upsert_external.request"),
+  requestId: z.string(),
+  provider: z.string().trim().min(1).max(128),
+  subject: z.string().trim().min(1).max(256),
+  label: z.string().trim().min(1).max(128),
+  service: z.boolean().optional(),
+  permissions: z.array(DaemonPermissionSchema).min(1).max(32),
+  metadata: EntityMetadataSchema.optional(),
+  allowReactivate: z.boolean().optional(),
+});
+
+export const AccessAccountUpsertExternalResponseSchema = z.object({
+  type: z.literal("access.account.upsert_external.response"),
+  payload: z.object({
+    requestId: z.string(),
+    account: AccessAccountEntrySchema,
+  }),
+});
+
+export const AccessSessionEvictRequestSchema = z.object({
+  type: z.literal("access.session.evict.request"),
+  requestId: z.string(),
+  sessionId: z.string().min(1).optional(),
+  accountId: z.string().min(1).optional(),
+});
+
+export const AccessSessionEvictResponseSchema = z.object({
+  type: z.literal("access.session.evict.response"),
+  payload: z.object({
+    requestId: z.string(),
+    evicted: z.number().int().nonnegative(),
   }),
 });
 
@@ -299,3 +333,18 @@ export type AccessInvitationListRequest = z.infer<typeof AccessInvitationListReq
 export type AccessInvitationListResponse = z.infer<typeof AccessInvitationListResponseSchema>;
 export type AccessInvitationRevokeRequest = z.infer<typeof AccessInvitationRevokeRequestSchema>;
 export type AccessInvitationRevokeResponse = z.infer<typeof AccessInvitationRevokeResponseSchema>;
+export type AccessAccountUpsertExternalRequest = z.infer<
+  typeof AccessAccountUpsertExternalRequestSchema
+>;
+/** Input for upserting an external account without the RPC envelope. */
+export type AccessAccountUpsertExternalInput = Omit<
+  AccessAccountUpsertExternalRequest,
+  "type" | "requestId" | "permissions"
+> & {
+  permissions: readonly DaemonPermission[];
+};
+export type AccessAccountUpsertExternalResponse = z.infer<
+  typeof AccessAccountUpsertExternalResponseSchema
+>;
+export type AccessSessionEvictRequest = z.infer<typeof AccessSessionEvictRequestSchema>;
+export type AccessSessionEvictResponse = z.infer<typeof AccessSessionEvictResponseSchema>;

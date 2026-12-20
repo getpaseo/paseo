@@ -810,24 +810,9 @@ describe("shared Markdown theme colours", () => {
       [id, "light", lightTheme],
       [id, "dark", darkTheme],
     ]) as [SyntaxThemeId, string, Theme][],
-  )("maps the %s syntax theme onto all 14 code block roles in %s mode", (id, _mode, baseTheme) => {
+  )("paints every code block role from the %s syntax theme in %s mode", (id, _mode, baseTheme) => {
     const { syntax } = themedWith(baseTheme, id).colors;
-    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual({
-      keyword: syntax.keyword,
-      operator: syntax.operator,
-      punctuation: syntax.punctuation,
-      string: syntax.string,
-      number: syntax.number,
-      constant: syntax.literal,
-      comment: syntax.comment,
-      function: syntax.function,
-      type: syntax.type,
-      variable: syntax.variable,
-      property: syntax.property,
-      tag: syntax.tag,
-      attribute: syntax.attribute,
-      embedded: syntax.variable,
-    });
+    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual(syntax);
   });
 
   it("repaints code blocks when the mode or the syntax theme changes", () => {

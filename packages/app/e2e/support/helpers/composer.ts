@@ -7,7 +7,6 @@ import { connectWorkspaceSetupClient } from "./workspace-setup";
 import { selectWorkspaceInSidebar } from "./sidebar";
 import { getServerId } from "./server-id";
 import { waitForTabBar } from "./launcher";
-import { waitForSettledPosition } from "./sheet-layout";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { installComposerTextReader } from "../composer-text.mjs";
 
@@ -412,23 +411,6 @@ export async function openAttachmentMenu(page: Page): Promise<void> {
   ).toBeVisible({ timeout: 5_000 });
 }
 
-export async function expectAttachmentSheetRowsOnTitleRail(page: Page): Promise<void> {
-  const title = page.getByText("Add attachment", { exact: true });
-  const firstItemGlyph = page
-    .getByRole("menuitem", { name: "Add image", exact: true })
-    .locator("svg")
-    .first();
-  await waitForSettledPosition(title);
-  const [titleBox, glyphBox] = await Promise.all([
-    title.boundingBox(),
-    firstItemGlyph.boundingBox(),
-  ]);
-  if (!titleBox || !glyphBox) {
-    throw new Error("Attachment sheet geometry could not be measured");
-  }
-  expect(Math.abs(glyphBox.x - titleBox.x)).toBeLessThanOrEqual(1);
-}
-
 export async function expectAttachButtonDisabled(page: Page): Promise<void> {
   await expect(
     page.getByTestId("message-input-attach-button").filter({ visible: true }).first(),
@@ -830,44 +812,6 @@ export async function activateRetainedComposerTab(page: Page, title: string): Pr
   const option = page.getByText(title, { exact: true }).filter({ visible: true }).last();
   await expect(option).toBeVisible();
   await option.evaluate((element) => (element as HTMLElement).click());
-}
-
-interface ComposerGeometryFrame {
-  input: number;
-  root: number;
-}
-
-export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const frames: ComposerGeometryFrame[] = [];
-    Reflect.set(window, "__composerGeometryFrames", frames);
-    let running = true;
-    const tick = () => {
-      if (!running) return;
-      for (const root of document.querySelectorAll('[data-testid="message-input-root"]')) {
-        if (root.getClientRects().length === 0) continue;
-        const input = root.querySelector("[data-prompt-editor]");
-        if (input)
-          frames.push({
-            input: input.getBoundingClientRect().height,
-            root: root.getBoundingClientRect().height,
-          });
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-    Reflect.set(window, "__stopComposerGeometry", () => {
-      running = false;
-    });
-  });
-}
-export async function expectNoCollapsedVisibleComposer(page: Page): Promise<void> {
-  const frames = await page.evaluate((): ComposerGeometryFrame[] => {
-    Reflect.get(window, "__stopComposerGeometry")?.();
-    return Reflect.get(window, "__composerGeometryFrames");
-  });
-  expect(frames.length).toBeGreaterThan(0);
-  expect(frames.filter((frame) => frame.root < 42 || frame.input < 42)).toEqual([]);
 }
 
 /** Exercise the quick-return race before a hidden pane gets a rendering frame. */
