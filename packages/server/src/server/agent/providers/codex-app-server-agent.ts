@@ -5302,13 +5302,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.activeForegroundTurnId === foregroundTurnId &&
       this.currentTurnId === null
     ) {
-      this.acceptedTurnId = responseTurnId;
       // A turn/start that appends to a running autonomous turn does not emit
       // another turn/started. The reply confirms the native turn we already observed.
       if (responseTurnId === previousAutonomousTurnId) {
-        this.currentTurnId = responseTurnId;
-        this.pendingForegroundTurnIdentification?.resolve(responseTurnId);
-        this.pendingForegroundTurnIdentification = null;
+        this.confirmNativeTurn(responseTurnId);
+      } else {
+        this.acceptedTurnId = responseTurnId;
       }
     }
   }
@@ -7633,27 +7632,33 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private handleTurnStartedNotification(
-    parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
-  ): void {
-    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
-    if (subAgentCallId) {
-      this.emitSubAgentActivityUpdate(subAgentCallId, "running", { reopen: true });
-      return;
-    }
-    this.markCurrentThreadSaved(parsed.threadId);
+  private confirmNativeTurn(turnId: string): void {
     this.acceptedTurnId = null;
-    this.currentTurnId = parsed.turnId;
-    if (this.resolveForegroundSettlement !== null) {
-      this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
-    }
+    this.currentTurnId = turnId;
     const pendingIdentification = this.pendingForegroundTurnIdentification;
     if (
       pendingIdentification &&
       pendingIdentification.foregroundTurnId === this.activeForegroundTurnId
     ) {
-      pendingIdentification.resolve(parsed.turnId);
+      pendingIdentification.resolve(turnId);
       this.pendingForegroundTurnIdentification = null;
+    }
+  }
+
+  private handleTurnStartedNotification(
+    parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
+  ): void {
+    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    if (subAgentCallId) {
+      this.emitSubAgentActivityUpdate(subAgentCallId, "running", {
+        reopen: true,
+      });
+      return;
+    }
+    this.markCurrentThreadSaved(parsed.threadId);
+    this.confirmNativeTurn(parsed.turnId);
+    if (this.resolveForegroundSettlement !== null) {
+      this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
     this.resetTurnTrackingState();
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
