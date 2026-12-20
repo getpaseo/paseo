@@ -913,10 +913,6 @@ export function BrowserPane({
   const browserErrorLabelsRef = useRef(browserErrorLabels);
   browserErrorLabelsRef.current = browserErrorLabels;
 
-  useEffect(() => {
-    urlInputRef.current?.replaceText(urlBarText);
-  }, [urlBarText]);
-
   const updateBrowserRef = useRef(updateBrowser);
   updateBrowserRef.current = updateBrowser;
 
@@ -1793,6 +1789,7 @@ export function BrowserPane({
             ref={urlInputRef}
             style={urlInputStyle}
             initialValue={urlBarText}
+            resetKey={urlBarText}
           />
         </View>
         <ProfileSelector

@@ -90,10 +90,9 @@ export async function runProfileJourney({
   };
   const active = () => page.locator('[data-paseo-browser-surface][aria-hidden="false"] webview');
   const activeId = () => active().getAttribute("data-paseo-browser-id");
+  const webview = (id) => page.locator(`webview[data-paseo-browser-id="${id}"]`);
   const guest = (id, expression) =>
-    page
-      .locator(`webview[data-paseo-browser-id="${id}"]`)
-      .evaluate((view, code) => view.executeJavaScript(code, true), expression);
+    webview(id).evaluate((view, code) => view.executeJavaScript(code, true), expression);
   const evidence = { before: [], after: [] };
   const save = () =>
     fs.writeFileSync(path.join(artifactDir, "profiles.json"), JSON.stringify(evidence, null, 2));
@@ -161,11 +160,12 @@ export async function runProfileJourney({
   // A page can report a navigation at any moment, including while a URL is being typed.
   // Enter must still open what the URL bar shows.
   async function goAcrossHistoryUpdate(id, { from, to }) {
-    const view = page.locator(`webview[data-paseo-browser-id="${id}"]`);
+    const view = webview(id);
     const location = () => guest(id, "location.href").catch(() => undefined);
     await expect.poll(location, { timeout: 15000 }).toBe(from);
     await address().fill(to);
     await view.evaluate((element) => {
+      delete element.dataset.historyUpdated;
       const record = () => (element.dataset.historyUpdated = "true");
       element.addEventListener("did-navigate-in-page", record, { once: true });
     });
@@ -232,6 +232,9 @@ export async function runProfileJourney({
     await createInline("Work", "emerald");
     await goAcrossHistoryUpdate(alice, { from: "about:blank", to: url });
     await goAcrossHistoryUpdate(alice, { from: url, to: `${url}?typed` });
+    // The URL bar still follows the page to a new URL.
+    await guest(alice, "history.pushState(null, '', '?moved')");
+    await expect(address()).toHaveValue(`${url}?moved`);
     await go(url);
     await waitForAccount(alice, "Signed out");
     await guest(alice, "document.querySelector('button').click()");
