@@ -624,7 +624,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
 
   const rewriteServerText = (
     text: string | null,
-    decoded: ReturnType<typeof decodeSessionMessage>,
+    serverMessage: ClientRequest | null,
   ): string | null => {
     let current = text;
     let mutated = false;
@@ -634,7 +634,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         mutated = true;
       }
     };
-    const serverMessage = decoded?.message ?? null;
     const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
@@ -652,12 +651,27 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     apply(forceTimelineReset(current, shouldForceTimelineReset));
     if (shouldForceTimelineReset) forceTimelineEpochReset = false;
     if (serverMessageTransformer) {
-      const target = mutated ? decodeSessionMessage(current) : decoded;
+      const target = decodeSessionMessage(current);
       if (target && serverMessageTransformer(target.message)) {
         apply(JSON.stringify(target.envelope));
       }
     }
     return mutated ? current : null;
+  };
+
+  const resolveOutboundServerMessage = (
+    assembled: { text: string | null; frames: Array<string | Buffer> },
+    serverMessage: ClientRequest | null,
+  ) => {
+    const rewrittenText = rewriteServerText(assembled.text, serverMessage);
+    if (rewrittenText === null) {
+      return { text: assembled.text, frames: assembled.frames, message: serverMessage };
+    }
+    return {
+      text: rewrittenText,
+      frames: [rewrittenText],
+      message: decodeSessionMessage(rewrittenText)?.message ?? null,
+    };
   };
 
   const routePattern =
@@ -713,20 +727,17 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (!acceptingConnections) return;
       const assembled = assembleServer(raw);
       if (!assembled) return;
-      const decodedServerMessage = decodeSessionMessage(assembled.text);
-      const serverMessage = decodedServerMessage?.message ?? null;
+      const serverMessage = decodeSessionMessage(assembled.text)?.message ?? null;
       if (maybeDropConnectionOnServerMessage(ws, server, serverMessage)) return;
-      const fileMessage = serverMessage as ServerMessage | null;
+      const outbound = resolveOutboundServerMessage(assembled, serverMessage);
+      const fileMessage = outbound.message as ServerMessage | null;
       observeFileMessage(fileMessage);
-      const rewrittenText = rewriteServerText(assembled.text, decodedServerMessage);
-      const currentText = rewrittenText ?? assembled.text;
-      const outboundFrames = rewrittenText !== null ? [rewrittenText] : assembled.frames;
-      const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
-      recordServerMessage(serverMessage);
+      const isTimelineResponse = outbound.message?.type === "fetch_agent_timeline_response";
+      recordServerMessage(outbound.message);
       if (isTimelineResponse && holdingTimelineAgentId) {
-        const payload = (serverMessage as { payload?: { agentId?: unknown } } | null)?.payload;
+        const payload = (outbound.message as { payload?: { agentId?: unknown } } | null)?.payload;
         if (payload?.agentId === holdingTimelineAgentId) {
-          heldTimelineResponses.push(() => sendWsFrames(ws, outboundFrames));
+          heldTimelineResponses.push(() => sendWsFrames(ws, outbound.frames));
           for (const resolve of heldTimelineResponseWaiters) resolve();
           heldTimelineResponseWaiters.clear();
           return;
@@ -735,16 +746,16 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (
         holdServerMessage({
           browser: ws,
-          frames: outboundFrames,
-          text: currentText,
-          parsed: serverMessage,
+          frames: outbound.frames,
+          text: outbound.text,
+          parsed: outbound.message,
         })
       )
         return;
-      if (holdReadyFileUpdate(ws, outboundFrames, fileMessage)) return;
+      if (holdReadyFileUpdate(ws, outbound.frames, fileMessage)) return;
       try {
-        sendWsFrames(ws, outboundFrames);
-        recordResponseRequestId(serverMessage);
+        sendWsFrames(ws, outbound.frames);
+        recordResponseRequestId(outbound.message);
       } catch {
         activeSockets.delete(ws);
       }
