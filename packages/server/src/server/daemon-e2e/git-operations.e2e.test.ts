@@ -154,9 +154,7 @@ test("returns diff for modified file in git repo", async () => {
 }, 60000); // 1 minute timeout
 
 test("returns empty diff when no changes", async () => {
-  const repo = await createGitFixture();
-  const cwd = repo.dir;
-  await commitFiles(repo, { "test.txt": "content\n" });
+  const { dir: cwd } = await createGitFixture();
 
   const result = await ctx.client.getCheckoutDiff(cwd, { mode: "uncommitted" });
 
@@ -233,9 +231,7 @@ test.skipIf(isPlatform("win32"))(
 ); // 1 minute timeout
 
 test("returns clean state when no uncommitted changes", async () => {
-  const repo = await createGitFixture();
-  const cwd = repo.dir;
-  await commitFiles(repo, { "test.txt": "content\n" });
+  const { dir: cwd } = await createGitFixture();
 
   // Create agent in the git repo
   const agent = await ctx.client.createAgent({
@@ -475,9 +471,7 @@ test("reports workspace setup failures without deleting the created worktree", a
 }, 60000);
 
 test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", async () => {
-  const repo = await createGitFixture();
-  const cwd = repo.dir;
-  await commitFiles(repo, { "test.txt": "content\n" });
+  const { dir: cwd } = await createGitFixture();
   const projectHash = await deriveWorktreeProjectHash(cwd);
 
   const agent = await ctx.client.createAgent({
