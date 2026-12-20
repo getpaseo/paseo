@@ -14,7 +14,6 @@ import {
   visibleFilePane,
 } from "../support/helpers/file-explorer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { delayFileReadResponse } from "../support/helpers/file-read-gate";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -32,10 +31,6 @@ function fitsViewportWidth(element: HTMLElement): boolean {
 
 function fileCallout(page: Page) {
   return visibleFilePane(page).getByRole("alert");
-}
-
-function acceptNextDialog(page: Page): void {
-  page.once("dialog", (dialog) => dialog.accept());
 }
 
 async function expectResubscribed(
@@ -106,34 +101,74 @@ async function expectFileCalloutWasRendered(page: Page, title: string): Promise<
     .toEqual(expect.arrayContaining([expect.stringContaining(title)]));
 }
 
-async function recordPreSaveReplay(page: Page, staleText: string): Promise<void> {
-  await page.evaluate((text) => {
-    const editor = document.querySelector('[data-testid="file-source-editor"] .cm-content');
-    if (!editor) throw new Error("Missing visible source editor");
-    const replays: string[] = [];
-    const record = () => {
-      const current = editor.textContent ?? "";
-      if (current.includes(text)) replays.push(current);
-    };
-    const observer = new MutationObserver(record);
-    observer.observe(editor, { childList: true, subtree: true, characterData: true });
-    Object.assign(globalThis, {
-      __PASEO_REPLAYED_PRE_SAVE__: replays,
-      __PASEO_REPLAY_OBSERVER__: observer,
-    });
-  }, staleText);
+async function writeExternalConflictWhileDirty(
+  page: Page,
+  filePath: string,
+  input: { localContent: string; externalContent: string },
+): Promise<void> {
+  const pausedAt = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(pausedAt + 1_000);
+  try {
+    await replaceFileEditorText(page, input.localContent);
+    await page.clock.runFor(200);
+    await writeFile(filePath, input.externalContent, "utf8");
+    await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+  } finally {
+    await page.clock.resume();
+  }
 }
 
-async function expectNoPreSaveReplay(page: Page): Promise<void> {
-  const replays = await page.evaluate(() => {
-    const state = globalThis as typeof globalThis & {
-      __PASEO_REPLAYED_PRE_SAVE__?: string[];
+async function recordPreSaveReplay(
+  page: Page,
+  input: { staleText: string; finalText: string },
+): Promise<void> {
+  await page.evaluate(({ staleText, finalText }) => {
+    const state = { replays: [] as string[], sawFinalText: false };
+    const sample = () => {
+      const editors = document.querySelectorAll(
+        '[data-testid="workspace-file-pane"] [data-testid="file-source-editor"] .cm-content',
+      );
+      for (const editor of editors) {
+        if (editor.getClientRects().length === 0) continue;
+        const current = editor.textContent ?? "";
+        if (current.includes(staleText)) state.replays.push(current);
+        if (current.includes(finalText)) state.sawFinalText = true;
+      }
+    };
+    sample();
+    const observer = new MutationObserver(sample);
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    Object.assign(globalThis, {
+      __PASEO_REPLAY_STATE__: state,
+      __PASEO_REPLAY_OBSERVER__: observer,
+    });
+  }, input);
+}
+
+async function expectNoPreSaveReplay(page: Page, finalText: string): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const state = (
+          globalThis as typeof globalThis & {
+            __PASEO_REPLAY_STATE__?: { replays: string[]; sawFinalText: boolean };
+          }
+        ).__PASEO_REPLAY_STATE__;
+        return state?.sawFinalText ?? false;
+      }),
+    )
+    .toBe(true);
+  const result = await page.evaluate(() => {
+    const globals = globalThis as typeof globalThis & {
+      __PASEO_REPLAY_STATE__?: { replays: string[]; sawFinalText: boolean };
       __PASEO_REPLAY_OBSERVER__?: MutationObserver;
     };
-    state.__PASEO_REPLAY_OBSERVER__?.disconnect();
-    return state.__PASEO_REPLAYED_PRE_SAVE__ ?? [];
+    globals.__PASEO_REPLAY_OBSERVER__?.disconnect();
+    return globals.__PASEO_REPLAY_STATE__ ?? null;
   });
-  expect(replays).toEqual([]);
+  expect(result, "pre-save replay recorder state should exist").not.toBeNull();
+  expect(result!.sawFinalText, `recorder should observe "${finalText}"`).toBe(true);
+  expect(result!.replays).toEqual([]);
 }
 
 async function expectNoFileCalloutWasRendered(page: Page): Promise<void> {
@@ -426,11 +461,12 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect.poll(() => sourceScroller.evaluate(hasHorizontalOverflow)).toBe(true);
   });
 
-  test("autosaves, resolves conflicts, and preserves edits across tab churn", async ({
+  test("autosaves, overwrites conflicts, and preserves edits across tab churn", async ({
     page,
     withWorkspace,
   }) => {
     test.setTimeout(120_000);
+    await page.clock.install({ time: Date.now() });
     const workspace = await withWorkspace({ prefix: "file-editing-source-" });
     const sourcePath = path.join(workspace.repoPath, "source.ts");
     await writeFile(sourcePath, "const initial = 1;\n", "utf8");
@@ -465,9 +501,10 @@ test.describe("CodeMirror workspace file editing", () => {
     });
 
     await test.step("resolves a conflict by overwriting disk and keeps content across tab churn", async () => {
-      await replaceFileEditorText(page, "const localWins = 5;\n");
-      await writeFile(sourcePath, "const diskLoses = 6;\n", "utf8");
-      await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+      await writeExternalConflictWhileDirty(page, sourcePath, {
+        localContent: "const localWins = 5;\n",
+        externalContent: "const diskLoses = 6;\n",
+      });
       await page.getByRole("button", { name: "Overwrite", exact: true }).click();
       await expectFileText(sourcePath, "const localWins = 5;\n");
       for (const fileName of ["one.ts", "two.ts", "three.ts", "four.ts"]) {
@@ -475,15 +512,6 @@ test.describe("CodeMirror workspace file editing", () => {
       }
       await openWorkspaceFile(page, "source.ts");
       await expect(visibleFileEditor(page)).toContainText("const localWins = 5;");
-    });
-
-    await test.step("resolves a conflict by reloading from disk", async () => {
-      await replaceFileEditorText(page, "const discarded = 7;\n");
-      await writeFile(sourcePath, "const diskWins = 8;\n", "utf8");
-      await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
-      acceptNextDialog(page);
-      await page.getByRole("button", { name: "Reload", exact: true }).click();
-      await expect(visibleFileEditor(page)).toContainText("const diskWins = 8;");
     });
   });
 
@@ -552,15 +580,17 @@ test.describe("CodeMirror workspace file editing", () => {
   });
 
   test("warns before closing a panel with an unsaved draft", async ({ page, withWorkspace }) => {
+    await page.clock.install({ time: Date.now() });
     const workspace = await withWorkspace({ prefix: "file-editing-draft-" });
     const sourcePath = path.join(workspace.repoPath, "draft.ts");
     await writeFile(sourcePath, "const initial = 1;\n", "utf8");
     await workspace.navigateTo();
     await openWorkspaceFile(page, "draft.ts");
 
-    await replaceFileEditorText(page, "const local = 2;\n");
-    await writeFile(sourcePath, "const external = 3;\n", "utf8");
-    await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+    await writeExternalConflictWhileDirty(page, sourcePath, {
+      localContent: "const local = 2;\n",
+      externalContent: "const external = 3;\n",
+    });
     await expect(page.getByTestId("workspace-tab-modified-file_draft.ts")).toBeVisible();
 
     let closePrompt = "";
@@ -676,13 +706,16 @@ test.describe("Workspace file change conflicts", () => {
     await replaceFileEditorText(page, "const saved = true;\n");
     await expect.poll(() => readFile(filePath, "utf8")).toContain("const saved = true;");
     await gate.waitForHeldReadyFileUpdate();
-    await recordPreSaveReplay(page, "const before = true;");
+    await recordPreSaveReplay(page, {
+      staleText: "const before = true;",
+      finalText: "const afterRefresh = true;",
+    });
     gate.releaseHeldReadyFileUpdate();
     // Flush the FIFO WebSocket with a follow-up clean disk update after the released echo.
     await writeFile(filePath, "const afterRefresh = true;\n", "utf8");
     await expect(visibleFileEditor(page)).toContainText("const afterRefresh = true;");
 
-    await expectNoPreSaveReplay(page);
+    await expectNoPreSaveReplay(page, "const afterRefresh = true;");
     await expect(fileCallout(page)).toHaveCount(0);
     await expectNoFileCalloutWasRendered(page);
   });
@@ -753,13 +786,16 @@ test.describe("Workspace file change conflicts", () => {
     page,
     withWorkspace,
   }) => {
+    await page.clock.install({ time: Date.now() });
     const filePath = await openTrackedFile(page, withWorkspace, {
       prefix: "file-dirty-conflict-",
       relativePath: "source.ts",
       content: "const before = true;\n",
     });
-    await replaceFileEditorText(page, "const local = true;\n");
-    await writeFile(filePath, "const external = true;\n", "utf8");
+    await writeExternalConflictWhileDirty(page, filePath, {
+      localContent: "const local = true;\n",
+      externalContent: "const external = true;\n",
+    });
     await expectDirtyConflictCanReload(page);
   });
 });
@@ -793,7 +829,7 @@ test.describe("File target transitions", () => {
     page: Page,
     targetPath: string,
     finalText: string,
-    gate: Awaited<ReturnType<typeof delayFileReadResponse>>,
+    gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
   ) {
     await page.evaluate(() => {
       const originalChip = document.querySelector('[data-testid="workspace-tab-file_src/a.ts"]');
@@ -822,7 +858,7 @@ test.describe("File target transitions", () => {
       ).__fileTransitionObserver = observer;
     }, `workspace-tab-file_${targetPath}`);
     await openFileFromExplorer(page, targetPath.split("/").pop() as string);
-    await gate.waitUntilHeld();
+    await gate.waitForHeldFileRead();
 
     const targetChip = page.getByTestId(`workspace-tab-file_${targetPath}`).first();
     await expect(targetChip).toBeVisible();
@@ -863,7 +899,7 @@ test.describe("File target transitions", () => {
       expect.objectContaining({ chip: false }),
     );
 
-    gate.release();
+    gate.releaseHeldFileRead();
     await expect(page.getByText(finalText)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("file-preview-loading")).toHaveCount(0);
     const timeline = await page.evaluate(() => {
@@ -886,7 +922,8 @@ test.describe("File target transitions", () => {
   test("keeps the Markdown descriptor and loading state stable through a real delayed read", async ({
     page,
   }) => {
-    const gate = await delayFileReadResponse(page, "docs/b.md");
+    const gate = await installDaemonWebSocketGate(page);
+    gate.holdFileReads("docs/b.md");
     await page.reload();
     await gotoWorkspace(page, workspace.workspaceId);
     await openSourceA(page);
@@ -897,7 +934,8 @@ test.describe("File target transitions", () => {
   test("keeps the source descriptor and loading state stable through a real delayed read", async ({
     page,
   }) => {
-    const gate = await delayFileReadResponse(page, "src/b.ts");
+    const gate = await installDaemonWebSocketGate(page);
+    gate.holdFileReads("src/b.ts");
     await page.reload();
     await gotoWorkspace(page, workspace.workspaceId);
     await openSourceA(page);
