@@ -172,13 +172,94 @@ async function findFilesContainingBytes(rootDir: string, needle: string): Promis
   return matches;
 }
 
-function parseMarkedJson<T>(output: string, prefix: string): T {
-  const line = output
+interface PiCodemodeResult {
+  text: string;
+  images: PiImageBlock[];
+}
+
+function findMarkedCodemodeResult<T>(
+  results: readonly PiCodemodeResult[],
+  prefix: string,
+): { data: T; images: PiImageBlock[] } {
+  const matched = results.find((result) =>
+    result.text.split("\n").some((candidate) => candidate.trim().startsWith(prefix)),
+  );
+  expect(
+    matched,
+    `Missing marker ${prefix} in codemode results:\n${results.map((r) => r.text).join("\n---\n")}`,
+  ).toBeDefined();
+  const line = matched!.text
     .split("\n")
     .map((candidate) => candidate.trim())
     .find((candidate) => candidate.startsWith(prefix));
-  expect(line, `Missing marker ${prefix} in:\n${output}`).toBeDefined();
-  return JSON.parse(line!.slice(prefix.length)) as T;
+  return {
+    data: JSON.parse(line!.slice(prefix.length)) as T,
+    images: matched!.images,
+  };
+}
+
+function extractApiReturnType(declaration: string, label: string): string {
+  const marker = "): Promise<";
+  const start = declaration.indexOf(marker);
+  const end = declaration.lastIndexOf(">;");
+  expect(start, `${label} missing Promise return type in:\n${declaration}`).toBeGreaterThan(-1);
+  expect(end, `${label} missing closing ">;" in:\n${declaration}`).toBeGreaterThan(
+    start + marker.length,
+  );
+  const inner = declaration.slice(start + marker.length, end).trim();
+  expect(inner, `${label} must not return unknown`).not.toBe("unknown");
+  return inner;
+}
+
+function splitTopLevelUnionBranches(typeText: string): string[] {
+  const branches: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < typeText.length; i += 1) {
+    const ch = typeText[i];
+    if (ch === "{" || ch === "(" || ch === "<" || ch === "[") {
+      depth += 1;
+    } else if (ch === "}" || ch === ")" || ch === ">" || ch === "]") {
+      depth -= 1;
+    } else if (ch === "|" && depth === 0) {
+      branches.push(typeText.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  branches.push(typeText.slice(start).trim());
+  return branches.filter((branch) => branch.length > 0);
+}
+
+function splitDiscriminatedOkBranches(
+  returnType: string,
+  label: string,
+): { okTrue: string; okFalse: string } {
+  const branches = splitTopLevelUnionBranches(returnType);
+  const okTrue = branches.filter((branch) => /\bok:\s*true\b/.test(branch));
+  const okFalse = branches.filter((branch) => /\bok:\s*false\b/.test(branch));
+  expect(okTrue, `${label} expected one ok: true branch in:\n${returnType}`).toHaveLength(1);
+  expect(okFalse, `${label} expected one ok: false branch in:\n${returnType}`).toHaveLength(1);
+  return { okTrue: okTrue[0], okFalse: okFalse[0] };
+}
+
+function extractObjectPropertyBlock(source: string, key: string): string | null {
+  const match = new RegExp(`\\b${key}:\\s*\\{`).exec(source);
+  if (!match) {
+    return null;
+  }
+  const openBrace = source.indexOf("{", match.index);
+  let depth = 0;
+  for (let i = openBrace; i < source.length; i += 1) {
+    if (source[i] === "{") {
+      depth += 1;
+    } else if (source[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(openBrace + 1, i);
+      }
+    }
+  }
+  return null;
 }
 
 interface PiInitialDeclaredTools {
@@ -212,13 +293,11 @@ interface PiSessionEntry {
 
 async function readPiSessionData(sessionFile: string): Promise<{
   initialDeclared: PiInitialDeclaredTools;
-  codemodeOutputs: string[];
-  codemodeImages: PiImageBlock[];
+  codemodeResults: PiCodemodeResult[];
 }> {
   const raw = await readFile(sessionFile, "utf8");
   let initialDeclared: PiInitialDeclaredTools | null = null;
-  const codemodeOutputs: string[] = [];
-  const codemodeImages: PiImageBlock[] = [];
+  const codemodeResults: PiCodemodeResult[] = [];
 
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
@@ -238,35 +317,38 @@ async function readPiSessionData(sessionFile: string): Promise<{
     }
     if (entry.message?.role === "toolResult" && entry.message.toolName === "codemode") {
       const textParts: string[] = [];
+      const images: PiImageBlock[] = [];
       for (const part of entry.message.content ?? []) {
         if (part.type === "text" && typeof part.text === "string") {
           textParts.push(part.text);
         } else if (part.type === "image" && typeof part.data === "string") {
-          codemodeImages.push({
+          images.push({
             data: part.data,
             ...(typeof part.mimeType === "string" ? { mimeType: part.mimeType } : {}),
           });
         }
       }
-      codemodeOutputs.push(textParts.join("\n"));
+      codemodeResults.push({ text: textParts.join("\n"), images });
     }
   }
 
   if (!initialDeclared) {
     throw new Error(`No initial system message found in Pi session file: ${sessionFile}`);
   }
-  return { initialDeclared, codemodeOutputs, codemodeImages };
+  return { initialDeclared, codemodeResults };
 }
 
-interface RealPiHarnessContext {
-  daemon: StartedPaseoDaemon;
-  client: DaemonClient;
-  agentId: string;
-  agentCwd: string;
-  port: number;
-  paseoHome: string;
-  workspaceId?: string;
-  timeline: CanonicalTimeline;
+interface BrowserScenarioOptions {
+  registerHost: (daemon: StartedPaseoDaemon, workspaceId: string) => () => void;
+  inspect: (ctx: {
+    daemon: StartedPaseoDaemon;
+    client: DaemonClient;
+    agentCwd: string;
+    port: number;
+    workspaceId: string;
+    timeline: CanonicalTimeline;
+  }) => Promise<void>;
+  afterStop?: (paseoHome: string) => Promise<void>;
 }
 
 interface RealPiHarnessOptions {
@@ -274,14 +356,7 @@ interface RealPiHarnessOptions {
   extraPiArgs?: string[];
   agentProfiles?: AgentProfile[];
   extraAgentClients?: Partial<Record<AgentProvider, AgentClient>>;
-  browserToolsEnabled?: boolean;
-  withWorkspace?: boolean;
-  setupDaemon?: (ctx: {
-    daemon: StartedPaseoDaemon;
-    client: DaemonClient;
-    workspaceId?: string;
-  }) => (() => void) | void;
-  afterRun?: (ctx: RealPiHarnessContext) => Promise<void>;
+  browserScenario?: BrowserScenarioOptions;
 }
 
 async function preparePiAgentDir(
@@ -354,8 +429,7 @@ async function runRealPiScenario(
     status: string;
     mcp?: { server: string; tool: string };
   }>;
-  codemodeOutputs: string[];
-  codemodeImages: PiImageBlock[];
+  codemodeResults: PiCodemodeResult[];
 }> {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-home-"));
   const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-cwd-"));
@@ -373,9 +447,7 @@ async function runRealPiScenario(
       mcpEnabled: true,
       mcpInjectIntoAgents: true,
       mcpDebug: false,
-      ...(options.browserToolsEnabled !== undefined
-        ? { browserToolsEnabled: options.browserToolsEnabled }
-        : {}),
+      ...(options.browserScenario ? { browserToolsEnabled: true } : {}),
       ...(options.agentProfiles !== undefined ? { agentProfiles: options.agentProfiles } : {}),
       agentClients: {
         ...options.extraAgentClients,
@@ -387,11 +459,11 @@ async function runRealPiScenario(
   );
   await daemon.start();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws` });
-  let teardownDaemonSetup: (() => void) | void = undefined;
+  let unregisterBrowserHost: (() => void) | undefined;
   try {
     await client.connect();
     let workspaceId: string | undefined;
-    if (options.withWorkspace) {
+    if (options.browserScenario) {
       const created = await client.createWorkspace({
         source: { kind: "directory", path: agentCwd },
       });
@@ -399,8 +471,8 @@ async function runRealPiScenario(
         throw new Error("Expected created workspace for browser E2E scenario");
       }
       workspaceId = created.workspace.id;
+      unregisterBrowserHost = options.browserScenario.registerHost(daemon, workspaceId);
     }
-    teardownDaemonSetup = options.setupDaemon?.({ daemon, client, workspaceId });
     const agent = await daemon.agentManager.createAgent(
       { ...getRealProviderConfig("pi"), cwd: agentCwd },
       undefined,
@@ -411,21 +483,18 @@ async function runRealPiScenario(
     if (!sessionFile) {
       throw new Error("Expected persisted Pi session handle");
     }
-    const { initialDeclared, codemodeOutputs, codemodeImages } =
-      await readPiSessionData(sessionFile);
+    const { initialDeclared, codemodeResults } = await readPiSessionData(sessionFile);
     const timeline = await client.fetchAgentTimeline(agent.id, {
       direction: "tail",
       limit: 0,
       projection: "canonical",
     });
-    if (options.afterRun) {
-      await options.afterRun({
+    if (options.browserScenario && workspaceId) {
+      await options.browserScenario.inspect({
         daemon,
         client,
-        agentId: agent.id,
         agentCwd,
         port,
-        paseoHome,
         workspaceId,
         timeline,
       });
@@ -433,16 +502,21 @@ async function runRealPiScenario(
     return {
       initialDeclared,
       toolCalls: extractToolCalls(timeline),
-      codemodeOutputs,
-      codemodeImages,
+      codemodeResults,
     };
   } finally {
-    teardownDaemonSetup?.();
+    unregisterBrowserHost?.();
     await client.close().catch(() => undefined);
     await daemon.stop();
-    await rm(paseoHome, { recursive: true, force: true });
-    await rm(agentCwd, { recursive: true, force: true });
-    await rm(piAgentDir, { recursive: true, force: true });
+    try {
+      if (options.browserScenario?.afterStop) {
+        await options.browserScenario.afterStop(paseoHome);
+      }
+    } finally {
+      await rm(paseoHome, { recursive: true, force: true });
+      await rm(agentCwd, { recursive: true, force: true });
+      await rm(piAgentDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -503,7 +577,7 @@ test("Scenario B: Pi without codemode keeps Paseo tools deferred and discovers l
 }, 240_000);
 
 test("Scenario C: Pi with codemode active calls Paseo tools as structured objects and rejects on errors with zero initial schema bloat", async () => {
-  const { initialDeclared, toolCalls, codemodeOutputs } = await runRealPiScenario(
+  const { initialDeclared, toolCalls, codemodeResults } = await runRealPiScenario(
     {
       piSettings: { extensions: ["-builtin:tool-search"] },
       agentProfiles: [
@@ -565,12 +639,12 @@ test("Scenario C: Pi with codemode active calls Paseo tools as structured object
     ),
   ).toBe(true);
 
-  const parsedResult = parseMarkedJson<{
+  const { data: parsedResult } = findMarkedCodemodeResult<{
     isObject: boolean;
     isProfilesArray: boolean;
     profileNames: string[];
     failedError: string | null;
-  }>(codemodeOutputs.join("\n"), "PASEO_CODEMODE_RESULT=");
+  }>(codemodeResults, "PASEO_CODEMODE_RESULT=");
   expect(parsedResult).toMatchObject({
     isObject: true,
     isProfilesArray: true,
@@ -604,154 +678,153 @@ test("Scenario D: Pi with --no-extensions falls back to activating Paseo tools d
 }, 240_000);
 
 test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, timeline scrubbing, and Streamable HTTP MCP", async () => {
-  const { toolCalls, codemodeOutputs, codemodeImages } = await runRealPiScenario(
+  const { toolCalls, codemodeResults } = await runRealPiScenario(
     {
       piSettings: { extensions: ["-builtin:tool-search"] },
       extraAgentClients: {
         claude: createTestAgentClient("claude"),
       },
-      browserToolsEnabled: true,
-      withWorkspace: true,
-      setupDaemon: ({ daemon, workspaceId }) => {
-        if (!workspaceId) {
-          throw new Error("Expected workspaceId for browser E2E scenario");
-        }
-        return registerStubBrowserHost(daemon, workspaceId);
-      },
-      afterRun: async ({ daemon, client, agentCwd, port, paseoHome, workspaceId, timeline }) => {
-        // Paseo's canonical timeline and persisted daemon files must never retain raw PNG base64.
-        expect(JSON.stringify(timeline)).not.toContain(TEST_PNG_BASE64);
-        const leakedFiles = await findFilesContainingBytes(paseoHome, TEST_PNG_BASE64);
-        expect(leakedFiles).toEqual([]);
+      browserScenario: {
+        registerHost: registerStubBrowserHost,
+        inspect: async ({ daemon, client, agentCwd, port, workspaceId, timeline }) => {
+          // Paseo's canonical timeline must never retain raw PNG base64.
+          expect(JSON.stringify(timeline)).not.toContain(TEST_PNG_BASE64);
 
-        // Verify the canonical timeline keeps browser_screenshot's projected image scrubbed.
-        const screenshotStructuredContents = timeline.entries
-          .filter(
-            (entry) =>
-              entry.item.type === "tool_call" &&
-              entry.item.name === "browser_screenshot" &&
-              entry.item.status === "completed",
-          )
-          .map((entry) => {
-            if (entry.item.type !== "tool_call") return null;
-            const detail = entry.item.detail;
-            if (
-              detail?.type !== "unknown" ||
-              !detail.output ||
-              typeof detail.output !== "object" ||
-              !("structuredContent" in detail.output)
-            ) {
-              return null;
-            }
-            return detail.output.structuredContent;
-          });
-        expect(screenshotStructuredContents).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              ok: true,
-              image: { type: "image", data: "[image]", mimeType: "image/png" },
-            }),
-            expect.objectContaining({
-              ok: false,
-              error: expect.objectContaining({ code: "browser_timeout" }),
-            }),
-          ]),
-        );
-        const failedTimelineShot = screenshotStructuredContents.find(
-          (item) => typeof item === "object" && item !== null && "ok" in item && item.ok === false,
-        );
-        expect(failedTimelineShot).not.toHaveProperty("image");
-
-        // Real Streamable HTTP MCP check on the outside /mcp endpoint.
-        const mcpStatus = await client.configureMcpServer({ enabled: true });
-        expect(mcpStatus.enabled).toBe(true);
-        const { token: fullToken } = await client.createMcpServerToken({
-          label: "Live E2E full",
-          permissions: [...MCP_SERVER_PERMISSION_PRESETS.full],
-        });
-        const externalMcp = await connectMcp(`http://127.0.0.1:${port}/mcp`, fullToken);
-        try {
-          const listed = await externalMcp.listTools();
-          expect(listed.tools.map((tool) => tool.name)).toEqual(
-            expect.arrayContaining(["list_agents", "list_providers"]),
-          );
-          // Agent-only browser tools are excluded from outside /mcp clients.
-          expect(listed.tools.map((tool) => tool.name)).not.toContain("browser_screenshot");
-          for (const tool of listed.tools) {
-            expect(tool, `/mcp ${tool.name} must omit outputSchema`).not.toHaveProperty(
-              "outputSchema",
-            );
-          }
-
-          const providersResult = await externalMcp.callTool({
-            name: "list_providers",
-            arguments: {},
-          });
-          expect(providersResult.isError).not.toBe(true);
-          expect(providersResult.structuredContent).toMatchObject({
-            providers: expect.arrayContaining([
-              expect.objectContaining({ status: expect.any(String) }),
-            ]),
-          });
-
-          const agentsResult = await externalMcp.callTool({
-            name: "list_agents",
-            arguments: {},
-          });
-          expect(agentsResult.isError).not.toBe(true);
-          expect(agentsResult.structuredContent).toMatchObject({
-            serverId: expect.any(String),
-          });
-        } finally {
-          await externalMcp.close();
-        }
-
-        // Real Streamable HTTP MCP check on /_internal/mcp/agents for browser_screenshot.
-        // Pi delivers tools natively without an HTTP MCP token, so probe with a stub HTTP-MCP agent.
-        const mcpProbeAgent = await daemon.agentManager.createAgent(
-          { provider: "claude", cwd: agentCwd },
-          undefined,
-          { workspaceId },
-        );
-        const agentToken = daemon.agentManager.getAgentMcpToken(mcpProbeAgent.id);
-        if (!agentToken) {
-          throw new Error(`Expected MCP token for agent ${mcpProbeAgent.id}`);
-        }
-        const agentMcp = await connectMcp(
-          `http://127.0.0.1:${port}/_internal/mcp/agents`,
-          agentToken,
-        );
-        try {
-          const listed = await agentMcp.listTools();
-          expect(listed.tools.map((tool) => tool.name)).toContain("browser_screenshot");
-          for (const tool of listed.tools) {
-            expect(
-              tool,
-              `/_internal/mcp/agents ${tool.name} must omit outputSchema`,
-            ).not.toHaveProperty("outputSchema");
-          }
-
-          const shotResult = await agentMcp.callTool({
-            name: "browser_screenshot",
-            arguments: { browserId: TEST_BROWSER_ID },
-          });
-          expect(shotResult.isError).not.toBe(true);
-          expect(shotResult.content).toEqual(
+          // Verify the canonical timeline keeps browser_screenshot's projected image scrubbed.
+          const screenshotStructuredContents = timeline.entries
+            .filter(
+              (entry) =>
+                entry.item.type === "tool_call" &&
+                entry.item.name === "browser_screenshot" &&
+                entry.item.status === "completed",
+            )
+            .map((entry) => {
+              if (entry.item.type !== "tool_call") return null;
+              const detail = entry.item.detail;
+              if (
+                detail?.type !== "unknown" ||
+                !detail.output ||
+                typeof detail.output !== "object" ||
+                !("structuredContent" in detail.output)
+              ) {
+                return null;
+              }
+              return detail.output.structuredContent;
+            });
+          expect(screenshotStructuredContents).toEqual(
             expect.arrayContaining([
               expect.objectContaining({
-                type: "image",
-                mimeType: "image/png",
-                data: TEST_PNG_BASE64,
+                ok: true,
+                image: { type: "image", data: "[image]", mimeType: "image/png" },
+              }),
+              expect.objectContaining({
+                ok: false,
+                error: expect.objectContaining({ code: "browser_timeout" }),
               }),
             ]),
           );
-          const shotStructured = JSON.stringify(shotResult.structuredContent ?? {});
-          expect(shotStructured).not.toContain("dataBase64");
-          expect(shotStructured).not.toContain(TEST_PNG_BASE64);
-          expect(shotResult.structuredContent).not.toHaveProperty("image");
-        } finally {
-          await agentMcp.close();
-        }
+          const failedTimelineShot = screenshotStructuredContents.find(
+            (item) =>
+              typeof item === "object" && item !== null && "ok" in item && item.ok === false,
+          );
+          expect(failedTimelineShot).not.toHaveProperty("image");
+
+          // Real Streamable HTTP MCP check on the outside /mcp endpoint.
+          const mcpStatus = await client.configureMcpServer({ enabled: true });
+          expect(mcpStatus.enabled).toBe(true);
+          const { token: fullToken } = await client.createMcpServerToken({
+            label: "Live E2E full",
+            permissions: [...MCP_SERVER_PERMISSION_PRESETS.full],
+          });
+          const externalMcp = await connectMcp(`http://127.0.0.1:${port}/mcp`, fullToken);
+          try {
+            const listed = await externalMcp.listTools();
+            expect(listed.tools.map((tool) => tool.name)).toEqual(
+              expect.arrayContaining(["list_agents", "list_providers"]),
+            );
+            // Agent-only browser tools are excluded from outside /mcp clients.
+            expect(listed.tools.map((tool) => tool.name)).not.toContain("browser_screenshot");
+            for (const tool of listed.tools) {
+              expect(tool, `/mcp ${tool.name} must omit outputSchema`).not.toHaveProperty(
+                "outputSchema",
+              );
+            }
+
+            const providersResult = await externalMcp.callTool({
+              name: "list_providers",
+              arguments: {},
+            });
+            expect(providersResult.isError).not.toBe(true);
+            expect(providersResult.structuredContent).toMatchObject({
+              providers: expect.arrayContaining([
+                expect.objectContaining({ status: expect.any(String) }),
+              ]),
+            });
+
+            const agentsResult = await externalMcp.callTool({
+              name: "list_agents",
+              arguments: {},
+            });
+            expect(agentsResult.isError).not.toBe(true);
+            expect(agentsResult.structuredContent).toMatchObject({
+              serverId: expect.any(String),
+            });
+          } finally {
+            await externalMcp.close();
+          }
+
+          // Real Streamable HTTP MCP check on /_internal/mcp/agents for browser_screenshot.
+          // Pi delivers tools natively without an HTTP MCP token, so probe with a stub HTTP-MCP agent.
+          const mcpProbeAgent = await daemon.agentManager.createAgent(
+            { provider: "claude", cwd: agentCwd },
+            undefined,
+            { workspaceId },
+          );
+          const agentToken = daemon.agentManager.getAgentMcpToken(mcpProbeAgent.id);
+          if (!agentToken) {
+            throw new Error(`Expected MCP token for agent ${mcpProbeAgent.id}`);
+          }
+          const agentMcp = await connectMcp(
+            `http://127.0.0.1:${port}/_internal/mcp/agents`,
+            agentToken,
+          );
+          try {
+            const listed = await agentMcp.listTools();
+            expect(listed.tools.map((tool) => tool.name)).toContain("browser_screenshot");
+            for (const tool of listed.tools) {
+              expect(
+                tool,
+                `/_internal/mcp/agents ${tool.name} must omit outputSchema`,
+              ).not.toHaveProperty("outputSchema");
+            }
+
+            const shotResult = await agentMcp.callTool({
+              name: "browser_screenshot",
+              arguments: { browserId: TEST_BROWSER_ID },
+            });
+            expect(shotResult.isError).not.toBe(true);
+            expect(shotResult.content).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  type: "image",
+                  mimeType: "image/png",
+                  data: TEST_PNG_BASE64,
+                }),
+              ]),
+            );
+            const shotStructured = JSON.stringify(shotResult.structuredContent ?? {});
+            expect(shotStructured).not.toContain("dataBase64");
+            expect(shotStructured).not.toContain(TEST_PNG_BASE64);
+            expect(shotResult.structuredContent).not.toHaveProperty("image");
+          } finally {
+            await agentMcp.close();
+          }
+        },
+        afterStop: async (paseoHome) => {
+          // Scan persisted daemon files after daemon.stop() flushes storage.
+          const leakedFiles = await findFilesContainingBytes(paseoHome, TEST_PNG_BASE64);
+          expect(leakedFiles).toEqual([]);
+        },
       },
     },
     [
@@ -774,9 +847,6 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
       "  shotOk: shotOk?.ok,",
       '  shotOkHasImage: Boolean(shotOk?.ok && shotOk.image && typeof shotOk.image.data === "string"),',
       "  shotOkImageMimeType: shotOk?.ok ? shotOk.image?.mimeType : null,",
-      '  shotOkImageLength: shotOk?.ok && typeof shotOk.image?.data === "string" ? shotOk.image.data.length : null,',
-      '  shotOkImagePrefix: shotOk?.ok && typeof shotOk.image?.data === "string" ? shotOk.image.data.slice(0, 12) : null,',
-      '  shotOkImageSuffix: shotOk?.ok && typeof shotOk.image?.data === "string" ? shotOk.image.data.slice(-12) : null,',
       '  shotOkResultHasDataBase64: Boolean(shotOk?.ok && "dataBase64" in shotOk.result),',
       "  shotFailOk: shotFail?.ok,",
       "  shotFailErrorCode: shotFail && !shotFail.ok ? shotFail.error?.code : null,",
@@ -808,13 +878,7 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
     ),
   ).toBe(true);
 
-  expect(codemodeImages).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ mimeType: "image/png", data: TEST_PNG_BASE64 }),
-    ]),
-  );
-
-  const parsed = parseMarkedJson<{
+  const { data: parsed, images: markedResultImages } = findMarkedCodemodeResult<{
     apiListAgents: string;
     apiListProviders: string;
     apiBrowserListTabs: string;
@@ -824,34 +888,42 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
     shotOk: boolean;
     shotOkHasImage: boolean;
     shotOkImageMimeType: string | null;
-    shotOkImageLength: number | null;
-    shotOkImagePrefix: string | null;
-    shotOkImageSuffix: string | null;
     shotOkResultHasDataBase64: boolean;
     shotFailOk: boolean;
     shotFailErrorCode: string | null;
     shotFailHasImage: boolean;
-  }>(codemodeOutputs.join("\n"), "PASEO_BROWSER_E2E_RESULT=");
+  }>(codemodeResults, "PASEO_BROWSER_E2E_RESULT=");
 
-  expect(parsed.apiListAgents).toMatch(/serverId\?:\s*string/);
-  expect(parsed.apiListProviders).toContain("status");
-  expect(parsed.apiListProviders).toMatch(/error\?:/);
-
-  for (const [label, decl] of [
-    ["browser_list_tabs", parsed.apiBrowserListTabs],
-    ["browser_screenshot", parsed.apiBrowserScreenshot],
-  ] as const) {
-    expect(decl, label).not.toContain("Promise<unknown>");
-    expect(decl, label).toMatch(/ok:\s*true/);
-    expect(decl, label).toMatch(/ok:\s*false/);
-  }
-
-  expect(parsed.apiBrowserScreenshot).toMatch(
-    /image:\s*\{[^}]*type:\s*"image"[^}]*data:\s*string[^}]*mimeType:\s*"image\/png"[^}]*\}/,
+  // Verify the exact PNG image block came from the same codemode call carrying the marker.
+  expect(markedResultImages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ mimeType: "image/png", data: TEST_PNG_BASE64 }),
+    ]),
   );
-  // image must only be declared once (on the ok: true branch, omitted on ok: false).
-  expect(parsed.apiBrowserScreenshot.match(/\bimage:\s*\{/g)?.length).toBe(1);
-  expect(parsed.apiBrowserScreenshot).not.toContain("dataBase64");
+
+  const listAgentsReturn = extractApiReturnType(parsed.apiListAgents, "list_agents");
+  expect(listAgentsReturn).toMatch(/\bserverId\?:\s*string\b/);
+
+  const listProvidersReturn = extractApiReturnType(parsed.apiListProviders, "list_providers");
+  expect(listProvidersReturn).toMatch(/\bstatus:/);
+  expect(listProvidersReturn).toMatch(/\berror\?:/);
+
+  const listTabsReturn = extractApiReturnType(parsed.apiBrowserListTabs, "browser_list_tabs");
+  splitDiscriminatedOkBranches(listTabsReturn, "browser_list_tabs");
+
+  const screenshotReturn = extractApiReturnType(parsed.apiBrowserScreenshot, "browser_screenshot");
+  const { okTrue: screenshotOkBranch, okFalse: screenshotFailBranch } =
+    splitDiscriminatedOkBranches(screenshotReturn, "browser_screenshot");
+  const imageBlock = extractObjectPropertyBlock(screenshotOkBranch, "image");
+  expect(
+    imageBlock,
+    `Missing image field on ok: true branch:\n${screenshotOkBranch}`,
+  ).not.toBeNull();
+  expect(imageBlock).toMatch(/\btype:\s*"image"/);
+  expect(imageBlock).toMatch(/\bdata:\s*string\b/);
+  expect(imageBlock).toMatch(/\bmimeType:\s*"image\/png"/);
+  expect(screenshotFailBranch).not.toMatch(/\bimage\s*:/);
+  expect(screenshotReturn).not.toContain("dataBase64");
 
   expect(parsed).toMatchObject({
     tabsOk: true,
@@ -859,9 +931,6 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
     shotOk: true,
     shotOkHasImage: true,
     shotOkImageMimeType: "image/png",
-    shotOkImageLength: TEST_PNG_BASE64.length,
-    shotOkImagePrefix: TEST_PNG_BASE64.slice(0, 12),
-    shotOkImageSuffix: TEST_PNG_BASE64.slice(-12),
     shotOkResultHasDataBase64: false,
     shotFailOk: false,
     shotFailErrorCode: "browser_timeout",
