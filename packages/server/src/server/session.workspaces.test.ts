@@ -2359,7 +2359,12 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     requestId: "req-close-items",
   });
 
-  expect(archiveAgentForClient).toHaveBeenCalledWith("agent-1");
+  expect(archiveAgentForClient).toHaveBeenCalledWith("agent-1", {
+    caller: expect.objectContaining({
+      accountId: "system",
+      origin: expect.objectContaining({ agentId: "agent-1" }),
+    }),
+  });
   expect(killTerminal).toHaveBeenCalledWith("term-1");
   expect(emitted.find((message) => message.type === "close_items_response")?.payload).toEqual({
     agents: [{ agentId: "agent-1", archivedAt }],

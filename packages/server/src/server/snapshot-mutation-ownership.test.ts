@@ -170,7 +170,12 @@ describe("snapshot mutation ownership boundary", () => {
     );
 
     const archiveResult = await session.archiveAgentForClose("agent-1");
-    expect(archiveAgentForClient).toHaveBeenCalledExactlyOnceWith("agent-1");
+    expect(archiveAgentForClient).toHaveBeenCalledExactlyOnceWith("agent-1", {
+      caller: expect.objectContaining({
+        accountId: "system",
+        origin: expect.objectContaining({ agentId: "agent-1" }),
+      }),
+    });
     expect(archiveResult.archivedAt).toBeTruthy();
 
     await session.handleUpdateAgentRequest(
