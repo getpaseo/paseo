@@ -185,7 +185,7 @@ interface Entry extends Partition {
    */
   pending: PendingHoldQueue | null;
   /** The single in-flight catch-up for this entry, when one runs. */
-  catchUpInFlight: { refresh: boolean } | null;
+  catchUpInFlight: { refresh: boolean; resetEpoch: boolean } | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
   /** Monotonic counter incremented before every sync request sent for this entry. */
@@ -527,6 +527,37 @@ export class SyncedStoreRegistry {
   }
 
   /**
+   * Applies-or-classifies one frame against the cursor, owning the cursor rules exactly
+   * once: obsolete behind the cursor, out of sync past a gap or in another epoch, or
+   * in sync. When in sync it commits (cursor advance plus `applyLive`) unless
+   * `commitInSync` is false, in which case an in-sync frame reports `"blocked"` without
+   * committing so the live caller can hold it instead. Admission and head removal stay
+   * with the callers.
+   */
+  private applyFrame(
+    entry: Entry,
+    frame: SyncUpdatePayload<unknown>,
+    commitInSync = true,
+  ): "applied" | "obsolete" | "blocked" {
+    const view = entry.view;
+    if (!view) return "blocked";
+    const { cursor } = view;
+    if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return "obsolete";
+    if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) return "blocked";
+    if (!commitInSync) return "blocked";
+    this.commit(
+      entry,
+      {
+        ...view,
+        cursor: { epoch: cursor.epoch, afterSeq: frame.seq },
+        state: entry.reducer.applyLive(view.state, frame.event, frame),
+      },
+      {},
+    );
+    return "applied";
+  }
+
+  /**
    * Presents one frame. Live callers ignore the result; the replay loop reads it:
    * `"consumed"` when the frame left the queue (applied in sync, or obsolete behind
    * the cursor), `"blocked"` when it was queued or, during replay, stays at the head
@@ -542,25 +573,9 @@ export class SyncedStoreRegistry {
       // at admission: a replayed frame is never re-admitted. Only the head is presented;
       // consuming it removes exactly that head, and a blocked head stops the pass with
       // itself and everything behind it still queued.
-      const queue = entry.pending;
-      const view = entry.view;
-      if (!view) return "blocked";
-      const { cursor } = view;
-      if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) {
-        queue?.consumeHead();
-        return "consumed";
-      }
-      if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) return "blocked";
-      this.commit(
-        entry,
-        {
-          ...view,
-          cursor: { epoch: cursor.epoch, afterSeq: frame.seq },
-          state: entry.reducer.applyLive(view.state, frame.event, frame),
-        },
-        {},
-      );
-      queue?.consumeHead();
+      const result = this.applyFrame(entry, frame);
+      if (result === "blocked") return "blocked";
+      entry.pending?.consumeHead();
       return "consumed";
     }
     // A live frame arriving while a hold is open (including one arriving during a
@@ -569,26 +584,17 @@ export class SyncedStoreRegistry {
       this.admitToHold(entry, frame);
       return "blocked";
     }
-    const view = entry.view;
-    if (!view) return "blocked";
-    const { cursor } = view;
-    if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return "consumed";
-    const outOfSync = frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq;
-    // Queue iff the frame is out of sync, or a catch-up flight runs and this live
-    // frame is in sync so far (the flight's next page may replace the view under it).
-    if (outOfSync || entry.catchUpInFlight !== null) {
+    if (!entry.view) return "blocked";
+    // Decide the flight discriminant before applying: with a flight active an in-sync
+    // live frame must not apply live, because the flight's next page may replace the
+    // view under it, so it is held instead. `commitInSync` carries that decision into
+    // the single applyFrame call; an obsolete frame is still consumed without a hold.
+    const result = this.applyFrame(entry, frame, entry.catchUpInFlight === null);
+    if (result === "obsolete") return "consumed";
+    if (result === "blocked") {
       if (this.admitToHold(entry, frame) === "held") void this.catchUp(entry);
       return "blocked";
     }
-    this.commit(
-      entry,
-      {
-        ...view,
-        cursor: { epoch: cursor.epoch, afterSeq: frame.seq },
-        state: entry.reducer.applyLive(view.state, frame.event, frame),
-      },
-      {},
-    );
     return "consumed";
   }
 
@@ -616,6 +622,19 @@ export class SyncedStoreRegistry {
   }
 
   /**
+   * Epoch recheck trigger, kept separate from the overlay `refresh` flag: set on the
+   * flight when one runs, otherwise starts a flight of its own. Only `loadOlder` on
+   * its epoch-mismatch branch sets it; a committed overlay never does.
+   */
+  private probeEpochRecheck(entry: Entry): void {
+    if (entry.catchUpInFlight) {
+      entry.catchUpInFlight.resetEpoch = true;
+      return;
+    }
+    void this.catchUp(entry);
+  }
+
+  /**
    * Runs the entry's single catch-up flight. `catchUpInFlight` is owned by
    * this method alone: a trigger that finds a flight set joins it (via
    * `refresh`) instead of issuing a competing read whose older response
@@ -623,7 +642,7 @@ export class SyncedStoreRegistry {
    */
   private async catchUp(entry: Entry): Promise<void> {
     if (entry.catchUpInFlight) return;
-    const flight = { refresh: false };
+    const flight = { refresh: false, resetEpoch: false };
     entry.catchUpInFlight = flight;
     const generation = entry.generation;
     try {
@@ -635,6 +654,13 @@ export class SyncedStoreRegistry {
         if (!(await this.fetchCatchUpPages(entry, generation))) return;
         if (!this.replayHeldFrames(entry, generation)) return;
         if (generation !== entry.generation) return;
+        // An epoch recheck requested during the read is judged before the overlay
+        // refresh check and always costs one more pass from the current cursor,
+        // regardless of how the overlay settlement came out.
+        if (flight.resetEpoch) {
+          flight.resetEpoch = false;
+          continue;
+        }
         if (this.refreshNeedsAnotherPass(entry, flight)) continue;
         const remaining = entry.pending;
         if (!remaining || remaining.isEmpty) {
@@ -750,7 +776,7 @@ export class SyncedStoreRegistry {
       if (!current || meta.epoch !== current.cursor.epoch || payload.snapshot === undefined) {
         // The history was replaced while the page was in flight; catch up instead.
         this.setSnapshot(entry, { loadingOlder: false });
-        if (current) this.probeCatchUp(entry);
+        if (current) this.probeEpochRecheck(entry);
         return;
       }
       this.commit(

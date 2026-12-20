@@ -971,24 +971,20 @@ describe("pending hold bound", () => {
 
   /**
    * The shared retry tail after a pending-hold failure: the backoff
-   * resubscribes (subscribe count 2), the retry request (3, or 2 when no
-   * catch-up ever started) resolves with the base snapshot, and the store
-   * is ready again holding only [base].
+   * resubscribes (subscribe count 2), the retry request (`requestNumber`:
+   * 3, or 2 when no catch-up ever started) resolves with the base snapshot,
+   * and the store is ready again holding only [base].
    */
   async function recoverFromFlood(
     fake: PendingStoreContext["fake"],
     store: PendingStoreContext["store"],
     ids: PendingStoreContext["ids"],
-    options: {
-      newSnapshotSeq?: number;
-      expectSubscribeCount?: number;
-      requestNumber?: number;
-    } = {},
+    requestNumber = 3,
   ): Promise<void> {
-    await expect.poll(() => fake.subscribeCount).toBe(options.expectSubscribeCount ?? 2);
-    (await fake.request(options.requestNumber ?? 3)).resolve(
-      itemsSnapshotResponse("e2", options.newSnapshotSeq ?? 100, [{ id: "base" }]),
-    );
+    // Constants across every caller: the backoff resubscribe is subscribe 2 and
+    // the recovery snapshot is e2@100 holding only [base].
+    await expect.poll(() => fake.subscribeCount).toBe(2);
+    (await fake.request(requestNumber)).resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
     expect(ids()).toEqual(["base"]);
   }
@@ -1021,7 +1017,7 @@ describe("pending hold bound", () => {
     expect(fake.requestCount).toBe(1);
 
     // No catch-up ever started, so the retry is request 2.
-    await recoverFromFlood(fake, store, ids, { requestNumber: 2 });
+    await recoverFromFlood(fake, store, ids, 2);
   });
 
   test("pins the exact byte boundary: exactly-at-budget holds, one byte over fails", async () => {
@@ -1093,6 +1089,11 @@ describe("pending hold bound", () => {
 
   test("keeps holding while a follow-up page is stale (hasNewer) instead of going live", async () => {
     const { fake, store, ids } = await startPendingStore();
+    const observed: string[][] = [];
+    const unsubscribe = store.subscribe(() => {
+      observed.push(ids());
+    });
+    cleanups.push(unsubscribe);
 
     // Out-of-sync frame opens the hold; the catch-up request stays held.
     fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "held-0" }), TestItems.updateType);
@@ -1107,11 +1108,31 @@ describe("pending hold bound", () => {
     // applied live: live-applying here would replay held-0 out of order.
     fake.emitLive(liveItemsFrame("e2", 101, 102, { id: "held-1" }), TestItems.updateType);
 
+    // While the hold is open neither held frame is ever visible: every
+    // observation so far is exactly the stale page's [base].
+    expect(observed.length).toBeGreaterThan(0);
+    for (const snapshot of observed) {
+      expect(snapshot).toEqual(["base"]);
+    }
+    expect(ids()).toEqual(["base"]);
+
     // The follow-up page completes the catch-up; both frames replay in order.
     followUp.resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
     await expect.poll(ids).toEqual(["base", "held-0", "held-1"]);
     expect(store.getSnapshot().status).toBe("ready");
     expect(fake.subscribeCount).toBe(1);
+
+    // held-0 appears before held-1, and no observation ever showed held-1
+    // without held-0 already present.
+    const held0Index = observed.findIndex((snapshot) => snapshot.includes("held-0"));
+    const held1Index = observed.findIndex((snapshot) => snapshot.includes("held-1"));
+    expect(held0Index).toBeGreaterThanOrEqual(0);
+    expect(held1Index).toBeGreaterThan(held0Index);
+    for (const snapshot of observed) {
+      if (snapshot.includes("held-1")) {
+        expect(snapshot).toContain("held-0");
+      }
+    }
   });
 });
 
@@ -1177,8 +1198,47 @@ describe("catch-up races against a deferred host", () => {
     handle.commit();
     expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
 
-    // loadOlder observes the epoch replaced while its page was in flight and asks for a
-    // catch-up. That trigger joins the running flight instead of issuing a competing one.
+    // Overlay-only scenario: no loadOlder epoch evidence, so no epoch recheck is
+    // pending. The commit trigger joined the running flight (request 2) instead of
+    // issuing a competing read.
+    expect(fake.requestCount).toBe(2);
+
+    // The single flight answers with the newest head and settles the overlay against it.
+    // That read already confirmed the commit and the replay drained the held r5, so the
+    // overlay refresh joined during the read costs no extra RPC: the flight ends at
+    // request 2.
+    gap.resolve(changesResponse("e1", 5, [row(2), row(3), row(4), row(5)]));
+    await expect.poll(ids).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+    await fake.flush();
+
+    expect(store.getSnapshot().pending).toEqual(new Set());
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(fake.requestCount).toBe(2);
+  });
+
+  test("rechecks the epoch after a gap read even when the overlay settles during it", async () => {
+    const { fake, store, ids } = await startStore();
+    expect(ids()).toEqual(["r1"]);
+
+    const localRow = row(900, "local");
+    const handle = store.optimistic({
+      key: "local",
+      apply: (state) =>
+        !state || state.rows.some((entry) => entry.id === "local")
+          ? state
+          : { rows: [...state.rows, localRow] },
+      settled: (state) => state.rows.some((entry) => entry.id === "r5"),
+    });
+    expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
+
+    // Same shape as the overlay-only test above, plus the epoch evidence: loadOlder
+    // observes a replaced epoch (e-other) while its page is in flight, during the
+    // same gap read the overlay commit joins.
+    fake.emitLive(liveFrame("e1", 3, row(5)));
+    const gap = await fake.request(2);
+    handle.commit();
+    expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
+
     const older = store.loadOlder();
     const page = await fake.request(3);
     expect(page.message.page?.direction).toBe("before");
@@ -1186,16 +1246,19 @@ describe("catch-up races against a deferred host", () => {
     await older;
     expect(fake.requestCount).toBe(3);
 
-    // The single flight answers with the newest head and settles the overlay against it.
-    // That read already confirmed the commit and the replay drained the held r5, so the
-    // refreshes joined during the read cost no extra RPC: the flight ends at request 3.
+    // The gap read answers in e1 and settles the overlay; the replay drains the held
+    // r5. The epoch recheck is independent of that settlement, so the flight still
+    // spends exactly one more read from the current cursor and adopts e-other.
     gap.resolve(changesResponse("e1", 5, [row(2), row(3), row(4), row(5)]));
-    await expect.poll(ids).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+    const recheck = await fake.request(4);
+    expect(recheck.message.sync).toEqual({ epoch: "e1", afterSeq: 5 });
+    recheck.resolve(snapshotResponse("e-other", 1, [row(1, "n1")]));
+    await expect.poll(ids).toEqual(["n1"]);
     await fake.flush();
 
     expect(store.getSnapshot().pending).toEqual(new Set());
     expect(store.getSnapshot().status).toBe("ready");
-    expect(fake.requestCount).toBe(3);
+    expect(fake.requestCount).toBe(4);
   });
 
   test("drops only the stuck head frame when the producer keeps advancing, keeping valid frames behind it", async () => {
