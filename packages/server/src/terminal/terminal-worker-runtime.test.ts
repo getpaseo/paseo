@@ -39,7 +39,10 @@ function makeDir(prefix: string): string {
 }
 
 // A built bundle directory and a node-pty package shaped like the real ones.
-function makeSources(bundleSource = "export {};\n"): {
+function makeSources(
+  bundleSource = "export {};\n",
+  ghosttyVtWasm = "vt wasm",
+): {
   bundleDirectory: string;
   nodePtyDirectory: string;
 } {
@@ -47,6 +50,9 @@ function makeSources(bundleSource = "export {};\n"): {
   writeFileSync(path.join(bundleDirectory, "terminal-worker.mjs"), bundleSource);
   mkdirSync(path.join(bundleDirectory, "shell-integration", "zsh"), { recursive: true });
   writeFileSync(path.join(bundleDirectory, "shell-integration", "zsh", ".zshenv"), "# zsh\n");
+  mkdirSync(path.join(bundleDirectory, "wasm"));
+  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-vt.wasm"), ghosttyVtWasm);
+  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-callbacks.wasm"), "callbacks wasm");
   const nodePtyDirectory = makeDir("tw-node-pty-");
   writeFileSync(path.join(nodePtyDirectory, "package.json"), '{"version":"1.2.3"}\n');
   mkdirSync(path.join(nodePtyDirectory, "lib"));
@@ -77,6 +83,17 @@ function recordNaming(runtime: string | null, pid = 4242): TerminalWorkerRecord 
   };
 }
 
+// Gives back the write access a test took from a copy. Prune can have renamed the copy, so this
+// walks every directory under the terminal-worker root.
+function restoreWriteAccess(directory: string): void {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const child = path.join(directory, entry.name);
+    chmodSync(child, 0o755);
+    restoreWriteAccess(child);
+  }
+}
+
 // Inside the 3 s delete retry window, and well past one delete attempt on a small copy.
 const DELETABLE_AGAIN_AFTER_MS = 300;
 
@@ -94,6 +111,10 @@ describe("terminal worker runtime copy", () => {
     expect(entry.scriptPath).toBe(path.join(directory, "terminal-worker.mjs"));
     expect(entry.execArgv).toEqual([]);
     expect(existsSync(path.join(directory, "shell-integration", "zsh", ".zshenv"))).toBe(true);
+    expect(readFileSync(path.join(directory, "wasm", "ghostty-vt.wasm"), "utf8")).toBe("vt wasm");
+    expect(readFileSync(path.join(directory, "wasm", "ghostty-callbacks.wasm"), "utf8")).toBe(
+      "callbacks wasm",
+    );
     const nodePty = path.join(directory, "node_modules", "node-pty");
     expect(existsSync(path.join(nodePty, "lib", "index.js"))).toBe(true);
     expect(readdirSync(path.join(nodePty, "prebuilds"))).toEqual([
@@ -130,6 +151,23 @@ describe("terminal worker runtime copy", () => {
     expect(again.runtime).toBe(first.runtime);
     expect(statSync(marker).size).toBe("// the running copy\n".length);
     expect(rebuilt.runtime).not.toBe(first.runtime);
+  });
+
+  it("makes a new copy when a libghostty-vt binary changes", () => {
+    const home = makeDir("tw-runtime-home-");
+    const first = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources("export {};\n", "vt wasm 1.1.0"),
+    });
+    const upgraded = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources("export {};\n", "vt wasm 1.2.0"),
+    });
+
+    expect(upgraded.runtime).not.toBe(first.runtime);
+    expect(existsSync(first.scriptPath)).toBe(true);
   });
 
   it("replaces a copy an earlier run left unfinished", () => {
@@ -196,6 +234,71 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(copy.scriptPath)).toBe(true);
   });
 
+  it("allows overlapping prunes of the same unused copy", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const copy = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources(),
+    });
+
+    const results = await Promise.all([
+      pruneTerminalWorkerRuntimes(home),
+      pruneTerminalWorkerRuntimes(home),
+    ]);
+
+    expect(results.flatMap((result) => result.failed)).toEqual([]);
+    expect(readdirSync(terminalWorkerDirectory(home))).toEqual([]);
+    expect(existsSync(copy.scriptPath)).toBe(false);
+  });
+
+  // A delete can fail partway: rm removes the marker in the copy root, then stops at a file it
+  // cannot delete deeper down (node-pty's .node held open on Windows). A read-only directory
+  // stands in for that file here. chmod cannot stop root, and Windows has no read-only directories.
+  it.skipIf(isPlatform("win32") || process.getuid?.() === 0)(
+    "removes a copy on the next prune after its delete failed partway",
+    async () => {
+      const home = makeDir("tw-runtime-home-");
+      const used = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...makeSources(),
+      });
+      const unused = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "0.9.0",
+        ...makeSources(),
+      });
+      writeTerminalWorkerRecord(home, recordNaming(used.runtime));
+      const root = terminalWorkerDirectory(home);
+      const locked = path.join(
+        path.dirname(unused.scriptPath),
+        "node_modules",
+        "node-pty",
+        "prebuilds",
+        `${process.platform}-${process.arch}`,
+      );
+      chmodSync(locked, 0o555);
+      let first: Awaited<ReturnType<typeof pruneTerminalWorkerRuntimes>>;
+      try {
+        first = await pruneTerminalWorkerRuntimes(home);
+      } finally {
+        restoreWriteAccess(root);
+      }
+
+      expect(first.removed).toEqual([]);
+      expect(first.failed).toHaveLength(1);
+      expect(first.failed[0]?.error).toMatch(/EACCES/);
+
+      const second = await pruneTerminalWorkerRuntimes(home);
+
+      expect(second.failed).toEqual([]);
+      expect(second.removed).toHaveLength(1);
+      expect(readdirSync(root).sort()).toEqual([used.runtime!, "4242.json"].sort());
+      expect(existsSync(used.scriptPath)).toBe(true);
+    },
+  );
+
   // On Linux and macOS, EACCES on a copy means the daemon user cannot delete it (a copy left by a
   // daemon that ran under sudo, say), so the delete fails at once. This copy turns deletable again
   // after a moment: a delete that waited for it would remove it. chmod cannot stop root from
@@ -209,9 +312,10 @@ describe("terminal worker runtime copy", () => {
         paseoVersion: "1.0.0",
         ...makeSources(),
       });
+      const root = terminalWorkerDirectory(home);
       const directory = path.dirname(copy.scriptPath);
       chmodSync(directory, 0o555);
-      const restore = setTimeout(() => chmodSync(directory, 0o755), DELETABLE_AGAIN_AFTER_MS);
+      const restore = setTimeout(() => restoreWriteAccess(root), DELETABLE_AGAIN_AFTER_MS);
       try {
         const result = await pruneTerminalWorkerRuntimes(home);
 
@@ -220,7 +324,7 @@ describe("terminal worker runtime copy", () => {
         expect(result.failed[0]?.error).toMatch(/EACCES/);
       } finally {
         clearTimeout(restore);
-        if (existsSync(directory)) chmodSync(directory, 0o755);
+        restoreWriteAccess(root);
       }
     },
   );
@@ -229,7 +333,7 @@ describe("terminal worker runtime copy", () => {
 describe("terminal worker bundle", () => {
   // The copy holds the bundle and node-pty only. A package the bundle loads at run time
   // (a require hidden from esbuild behind createRequire) would be missing from it.
-  it("loads nothing at run time but Node built-ins and node-pty", async () => {
+  it("loads nothing at run time but Node built-ins and node-pty, and ships its assets", async () => {
     const outDir = makeDir("tw-bundle-build-");
     const script = fileURLToPath(
       new URL("../../scripts/build-terminal-worker.mjs", import.meta.url),
@@ -252,5 +356,9 @@ describe("terminal worker bundle", () => {
       packages.map(() => "node-pty"),
     );
     expect(existsSync(path.join(outDir, "shell-integration", "zsh"))).toBe(true);
+    for (const name of ["ghostty-vt.wasm", "ghostty-callbacks.wasm"]) {
+      const source = readFileSync(new URL(`./ghostty-vt/wasm/${name}`, import.meta.url));
+      expect(readFileSync(path.join(outDir, "wasm", name)).equals(source)).toBe(true);
+    }
   });
 });

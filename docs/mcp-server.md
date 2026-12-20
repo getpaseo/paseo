@@ -2,7 +2,7 @@
 
 The MCP Server gives clients outside Paseo, such as Claude Code, Codex, or a script, Paseo's top-level tools over HTTP. It is off by default. A client sends a Bearer token the owner created, or signs in through OAuth and waits for the owner to approve it. With both turned off, every client gets the default permissions.
 
-Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and setup guides), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets). The public guide is [public-docs/mcp.md](../public-docs/mcp.md#connect-other-mcp-clients).
+Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and setup guides), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets). The public guide is [public-docs/mcp.md](../public-docs/mcp.md#external-mcp-server).
 
 ## Addresses and tunnel isolation
 
@@ -11,7 +11,7 @@ The MCP Server mounts its routes directly on the daemon's HTTP server: `POST /mc
 ```text
 daemon port (while enabled)        http://127.0.0.1:6767/mcp       daemon.listen (/mcp/agents aliases /mcp)
 + tunnel (optional)                https://abc.tunnel.example/mcp  any TunnelProvider (/mcp only)
-+ public URL (optional)            https://mcp.example.com/mcp     reverse proxy, own domain
++ custom URL (optional)            https://mcp.example.com/mcp     reverse proxy, own domain
 ```
 
 All active addresses work at the same time. When MCP Server is disabled, `/mcp` and `/mcp/agents` return `404`. When enabled, non-`POST` requests return `405` with `Allow: POST`.
@@ -24,11 +24,13 @@ On the main daemon server, the routes mount after `isHostnameAllowed` (DNS-rebin
 
 When both MCP Server and a tunnel provider are enabled, the daemon starts an internal loopback-only HTTP server on `127.0.0.1:0` (OS-assigned ephemeral port, hidden from config, protocol, and UI). It mounts the same routes as the daemon port, minus the `/mcp/agents` alias. `TunnelManager` exposes that ephemeral port (`id: "mcp-server"`, `slug: "paseo-mcp"`), so the public tunnel gets JSON `404` on every other path, never exposing the web UI, `/ws`, `/api/*`, or `/_internal/*`. When no tunnel is active, no second HTTP listener runs.
 
-The public URL must use `https`, or `http` for a loopback host, because tokens cross it. A saved URL that fails this check, for example one edited into `config.json` by hand, is ignored and logged. Reverse proxies forwarding to the main daemon port must also be permitted by `daemon.hostnames`.
+`status.tunnel` follows the exposure: `connecting` until the provider reports a URL, then `ready`. Only a close the host asked for ends as `closed`. A provider that fails to start or drops the tunnel on its own ends as `error` with its message, logged as `Tunnel failed`, so the settings never show a stopped tunnel while one is configured. Retrying configures the same `tunnelProviderId` again.
+
+The custom URL (`publicUrl` in config) must use `https`, or `http` for a loopback host, because tokens cross it. A saved URL that fails this check, for example one edited into `config.json` by hand, is ignored and logged. Reverse proxies forwarding to the main daemon port must also be permitted by `daemon.hostnames`.
 
 ## Authentication
 
-`daemon.mcpServer.auth` holds two independent switches. `bearerTokens` (default `true`) accepts tokens the owner created. `oauth` (default `false`) lets apps sign in. Each switch accepts its own kind of credential.
+`daemon.mcpServer.auth` holds two independent switches. `bearerTokens` (default `true`) accepts tokens the owner created. `oauth` (default `false`) lets clients sign in. Each switch accepts its own kind of credential.
 
 | `bearerTokens` | `oauth` | A request gets                                                               |
 | -------------- | ------- | ---------------------------------------------------------------------------- |
@@ -43,7 +45,7 @@ The public URL must use `https`, or `http` for a loopback host, because tokens c
 
 New auth settings take effect after any removed tunnel exposure and ephemeral listener have closed. A tunnel can take seconds to close, and until then it serves under the old settings.
 
-Turning both switches off, or opening a new address while they are off, hands the default permissions to anyone who can reach `/mcp`. Whoever makes that change must hold every default permission. Network settings need `tunnel.manage`, and authentication settings need `access.manage`.
+Turning both switches off, or opening a new address while they are off, hands the default permissions to anyone who can reach `/mcp`. Whoever makes that change must hold every default permission. URL settings (`tunnelProviderId`, `publicUrl`) need `tunnel.manage`, and authentication settings need `access.manage`.
 
 ## Sign-in
 
@@ -54,7 +56,7 @@ Sign-in is OAuth 2.1 with PKCE (`S256`) and dynamic client registration. The aut
 3. Every connected Paseo client sees the approval in `mcp_server.access`. The owner checks that the codes match, picks the access, and approves or denies it.
 4. The waiting page redirects to the app with an authorization code and `iss`. The app exchanges the code at `/oauth/token` for a token that does not expire. Paseo has no refresh tokens. Revoke ends the token's access.
 
-An approval code (`XXXXX-XXXXX`) approves one sign-in from its browser page when no Paseo client is at hand. It works once, expires after 10 minutes, and carries the access chosen when it was created. At most 10 are outstanding.
+An approval code (`XXXXX-XXXXX`) approves one sign-in from its browser page, for an owner who approves there instead of in a Paseo client. It works once, expires after 10 minutes, and carries the access chosen when it was created. At most 10 are outstanding.
 
 Approvals expire after 3 minutes, and at most 20 wait at once. Anyone who can reach the server can fill that queue, so when it is full the authorize page offers the approval code form instead.
 
@@ -62,7 +64,7 @@ Approving, denying, and creating approval codes need `access.manage`. The decisi
 
 ### Addresses
 
-OAuth metadata and redirects name the address the app used, so a request must not be able to make the server claim another one. The daemon port answers only as one of its known origins: the public URL, then the listen address and its loopback aliases, then every interface address when it listens on a wildcard. `X-Forwarded-Host` is tried first so a reverse proxy works, but only a value that is already known is accepted. Anything else gets `421`, asking the owner to set the address as the public URL.
+OAuth metadata and redirects name the address the app used, so a request must not be able to make the server claim another one. The daemon port answers only as one of its known origins: the custom URL, then the listen address and its loopback aliases, then every interface address when it listens on a wildcard. `X-Forwarded-Host` is tried first so a reverse proxy works, but only a value that is already known is accepted. Anything else gets `421`, asking the owner to add the address as a custom URL.
 
 The tunnel listener always answers as the tunnel URL, because a tunnel can rewrite `Host` to the address it forwards to. A token issued through one address works on all of them.
 

@@ -11,6 +11,12 @@ export const SIDEBAR_FOOTER_ACTIONS = [
 
 export type SidebarFooterAction = (typeof SIDEBAR_FOOTER_ACTIONS)[number];
 
+const SIDEBAR_FOOTER_ACTION_SET: ReadonlySet<string> = new Set(SIDEBAR_FOOTER_ACTIONS);
+
+export function isSidebarFooterAction(action: string): action is SidebarFooterAction {
+  return SIDEBAR_FOOTER_ACTION_SET.has(action);
+}
+
 const WITHOUT_USAGE = SIDEBAR_FOOTER_ACTIONS.filter((action) => action !== "usage");
 
 /**
@@ -23,7 +29,7 @@ export function sidebarFooterActions(input: {
   return input.usageItemShown ? WITHOUT_USAGE : SIDEBAR_FOOTER_ACTIONS;
 }
 
-/** The order actions keep their place in a row too narrow for all of them. */
+/** The order core actions keep their place in a row too narrow for all of them. */
 const KEEP_ORDER: readonly SidebarFooterAction[] = [
   "settings",
   "add-project",
@@ -37,25 +43,44 @@ const KEEP_ORDER: readonly SidebarFooterAction[] = [
 /** Measured widths land a hair under the exact sum of their parts. */
 const MEASUREMENT_TOLERANCE = 0.5;
 
-export interface SidebarFooterLayout {
+export interface SidebarFooterLayout<Action extends string = SidebarFooterAction> {
   /** Actions drawn in the row, in row order. */
-  inline: SidebarFooterAction[];
+  inline: Action[];
   /** Actions behind the overflow caret, in row order. Empty when everything fits. */
-  overflow: SidebarFooterAction[];
+  overflow: Action[];
+}
+
+function buildRowOrder<PluginAction extends string>(
+  coreActions: readonly SidebarFooterAction[],
+  pluginActions: readonly PluginAction[],
+): (SidebarFooterAction | PluginAction)[] {
+  if (pluginActions.length === 0) return [...coreActions];
+  const rightClusterIndex = coreActions.findIndex(
+    (action) => action === "help" || action === "settings",
+  );
+  if (rightClusterIndex === -1) return [...coreActions, ...pluginActions];
+  return [
+    ...coreActions.slice(0, rightClusterIndex),
+    ...pluginActions,
+    ...coreActions.slice(rightClusterIndex),
+  ];
 }
 
 /**
  * Splits the footer's actions between the row and the overflow menu. Buttons keep their full size;
  * when they don't all fit, the caret takes one slot and the actions that lose their place move
- * behind it, Help first and Settings last. Nothing is placed until the row has a measured width.
+ * behind it, plugin icons first (right-to-left), then Help through Add project, with Settings last.
+ * Nothing is placed until the row has a measured width.
  */
-export function resolveSidebarFooterLayout(input: {
+export function resolveSidebarFooterLayout<PluginAction extends string = never>(input: {
   rowWidth: number;
   controlSize: number;
   rowPadding: number;
   actions: readonly SidebarFooterAction[];
-}): SidebarFooterLayout {
-  const { rowWidth, controlSize, rowPadding, actions } = input;
+  pluginActions?: readonly PluginAction[];
+}): SidebarFooterLayout<SidebarFooterAction | PluginAction> {
+  const { rowWidth, controlSize, rowPadding, pluginActions = [] } = input;
+  const actions = buildRowOrder(input.actions, pluginActions);
   // An unmeasured row stays empty: any guess would paint a clipped row for a frame on a narrow
   // sidebar before the real width arrives.
   if (rowWidth <= 0) {
@@ -65,11 +90,13 @@ export function resolveSidebarFooterLayout(input: {
     (rowWidth - rowPadding * 2 + MEASUREMENT_TOLERANCE) / Math.max(controlSize, 1),
   );
   if (slots >= actions.length) {
-    return { inline: [...actions], overflow: [] };
+    return { inline: actions, overflow: [] };
   }
   const inlineCount = Math.max(slots - 1, 0);
   const kept = new Set(
-    KEEP_ORDER.filter((action) => actions.includes(action)).slice(0, inlineCount),
+    ([...KEEP_ORDER, ...pluginActions] as const)
+      .filter((action) => actions.includes(action))
+      .slice(0, inlineCount),
   );
   return {
     inline: actions.filter((action) => kept.has(action)),

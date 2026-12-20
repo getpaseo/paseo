@@ -24,9 +24,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -226,9 +229,12 @@ std::optional<boost::wregex> compileJsRegex(
   }
 }
 
+/** A highlighted span: start byte, end byte, `HighlightTokenType`. */
+using HighlightTriple = std::tuple<int64_t, int64_t, int64_t>;
+
 struct HighlightedCodeEntry {
   std::string code;
-  std::vector<std::tuple<int64_t, int64_t, int64_t>> tokens;
+  std::vector<HighlightTriple> tokens;
 };
 
 using HighlightMap = std::unordered_map<const Markdown::MarkdownASTNode*, HighlightedCodeEntry>;
@@ -245,6 +251,31 @@ std::string extractCodeText(const Markdown::MarkdownASTNode& node) {
   return code;
 }
 
+/** Highlighted spans of `code` as UTF-8 byte ranges with their role. */
+std::vector<HighlightTriple> highlightUtf8(const std::string& code, const std::string& language) {
+  std::vector<HighlightTriple> spans;
+  const auto tokens = Markdown::highlightCode(code, language);
+  if (!tokens || tokens->empty()) {
+    return spans;
+  }
+  const std::vector<size_t> utf16Bytes = utf16ToUtf8Bytes(code);
+  spans.reserve(tokens->size());
+  for (const auto& tok : *tokens) {
+    if (tok.end <= tok.start || tok.end >= utf16Bytes.size()) {
+      continue;
+    }
+    const size_t startByte = utf16Bytes[tok.start];
+    const size_t endByte = utf16Bytes[tok.end];
+    if (endByte > startByte) {
+      spans.emplace_back(
+          static_cast<int64_t>(startByte),
+          static_cast<int64_t>(endByte),
+          static_cast<int64_t>(tok.type));
+    }
+  }
+  return spans;
+}
+
 void collectCodeHighlights(const Markdown::MarkdownASTNode& node, HighlightMap& out) {
   if (node.type == Markdown::NodeType::CodeBlock) {
     std::string code = extractCodeText(node);
@@ -254,25 +285,7 @@ void collectCodeHighlights(const Markdown::MarkdownASTNode& node, HighlightMap& 
     }
     HighlightedCodeEntry entry;
     if (!code.empty()) {
-      auto tokens = Markdown::highlightCode(code, lang);
-      if (!tokens.empty()) {
-        std::vector<size_t> utf16Bytes = utf16ToUtf8Bytes(code);
-        entry.tokens.reserve(tokens.size());
-        for (const auto& tok : tokens) {
-          if (tok.end <= tok.start || tok.end >= utf16Bytes.size()) {
-            continue;
-          }
-          size_t startByte = utf16Bytes[tok.start];
-          size_t endByte = utf16Bytes[tok.end];
-          if (endByte <= startByte) {
-            continue;
-          }
-          entry.tokens.emplace_back(
-              static_cast<int64_t>(startByte),
-              static_cast<int64_t>(endByte),
-              static_cast<int64_t>(tok.type));
-        }
-      }
+      entry.tokens = highlightUtf8(code, lang);
       entry.code = std::move(code);
     }
     out.emplace(&node, std::move(entry));
@@ -283,6 +296,14 @@ void collectCodeHighlights(const Markdown::MarkdownASTNode& node, HighlightMap& 
       collectCodeHighlights(*child, out);
     }
   }
+}
+
+folly::dynamic tokensToDynamic(const std::vector<HighlightTriple>& spans) {
+  folly::dynamic tokens = folly::dynamic::array();
+  for (const auto& [start, end, role] : spans) {
+    tokens.push_back(folly::dynamic::array(start, end, role));
+  }
+  return tokens;
 }
 
 folly::dynamic astToDynamic(
@@ -298,11 +319,7 @@ folly::dynamic astToDynamic(
           obj["content"] = it->second.code;
         }
         if (!it->second.tokens.empty()) {
-          folly::dynamic tokArr = folly::dynamic::array();
-          for (const auto& [s, e, t] : it->second.tokens) {
-            tokArr.push_back(folly::dynamic::array(s, e, t));
-          }
-          obj["tokens"] = std::move(tokArr);
+          obj["tokens"] = tokensToDynamic(it->second.tokens);
         }
       }
     } else {
@@ -313,27 +330,9 @@ folly::dynamic astToDynamic(
         if (auto it = node.attributes.find("language"); it != node.attributes.end()) {
           lang = it->second;
         }
-        auto tokens = Markdown::highlightCode(code, lang);
-        if (!tokens.empty()) {
-          std::vector<size_t> utf16Bytes = utf16ToUtf8Bytes(code);
-          folly::dynamic tokArr = folly::dynamic::array();
-          for (const auto& tok : tokens) {
-            if (tok.end <= tok.start || tok.end >= utf16Bytes.size()) {
-              continue;
-            }
-            size_t startByte = utf16Bytes[tok.start];
-            size_t endByte = utf16Bytes[tok.end];
-            if (endByte <= startByte) {
-              continue;
-            }
-            tokArr.push_back(folly::dynamic::array(
-                static_cast<int64_t>(startByte),
-                static_cast<int64_t>(endByte),
-                static_cast<int64_t>(tok.type)));
-          }
-          if (!tokArr.empty()) {
-            obj["tokens"] = std::move(tokArr);
-          }
+        const auto spans = highlightUtf8(code, lang);
+        if (!spans.empty()) {
+          obj["tokens"] = tokensToDynamic(spans);
         }
       }
     }
@@ -471,19 +470,27 @@ folly::dynamic styleToDynamic(const PropsT& props) {
     const auto& sc = st.codeBlock.syntaxColors;
     cb["syntaxColors"] = folly::dynamic::object(
         "keyword", static_cast<int64_t>(colorInt(sc.keyword)))(
-        "operatorColor", static_cast<int64_t>(colorInt(sc.operatorColor)))(
-        "punctuation", static_cast<int64_t>(colorInt(sc.punctuation)))(
+        "comment", static_cast<int64_t>(colorInt(sc.comment)))(
         "string", static_cast<int64_t>(colorInt(sc.string)))(
         "number", static_cast<int64_t>(colorInt(sc.number)))(
-        "constant", static_cast<int64_t>(colorInt(sc.constant)))(
-        "comment", static_cast<int64_t>(colorInt(sc.comment)))(
+        "literal", static_cast<int64_t>(colorInt(sc.literal)))(
         "function", static_cast<int64_t>(colorInt(sc.function)))(
+        "definition", static_cast<int64_t>(colorInt(sc.definition)))(
+        "classColor", static_cast<int64_t>(colorInt(sc.classColor)))(
         "type", static_cast<int64_t>(colorInt(sc.type)))(
-        "variable", static_cast<int64_t>(colorInt(sc.variable)))(
-        "property", static_cast<int64_t>(colorInt(sc.property)))(
         "tag", static_cast<int64_t>(colorInt(sc.tag)))(
         "attribute", static_cast<int64_t>(colorInt(sc.attribute)))(
-        "embedded", static_cast<int64_t>(colorInt(sc.embedded)));
+        "property", static_cast<int64_t>(colorInt(sc.property)))(
+        "variable", static_cast<int64_t>(colorInt(sc.variable)))(
+        "operatorColor", static_cast<int64_t>(colorInt(sc.operatorColor)))(
+        "punctuation", static_cast<int64_t>(colorInt(sc.punctuation)))(
+        "regexp", static_cast<int64_t>(colorInt(sc.regexp)))(
+        "escape", static_cast<int64_t>(colorInt(sc.escape)))(
+        "meta", static_cast<int64_t>(colorInt(sc.meta)))(
+        "heading", static_cast<int64_t>(colorInt(sc.heading)))(
+        "link", static_cast<int64_t>(colorInt(sc.link)))(
+        "diffAddition", static_cast<int64_t>(colorInt(sc.diffAddition)))(
+        "diffDeletion", static_cast<int64_t>(colorInt(sc.diffDeletion)));
     out["codeBlock"] = std::move(cb);
   }
 
@@ -580,24 +587,37 @@ folly::dynamic styleToDynamic(const PropsT& props) {
   return out;
 }
 
-class SnapshotCache {
+/// One view's encoded snapshot, and the hash the renderer caches it under.
+struct EncodedSnapshot {
+  std::string json;
+  uint64_t contentHash = 0;
+};
+
+using SharedSnapshot = std::shared_ptr<const EncodedSnapshot>;
+
+constexpr size_t kCachedSnapshots = 256;
+
+/// A bounded first-in, first-out map safe to use from the layout and UI threads.
+template <typename Key, typename Value>
+class BoundedCache {
 public:
-  std::shared_ptr<const std::string> get(const std::string& key) {
+  std::optional<Value> get(const Key& key) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = entries_.find(key);
     if (it == entries_.end()) {
-      return nullptr;
+      return std::nullopt;
     }
     return it->second;
   }
 
-  void put(const std::string& key, std::shared_ptr<const std::string> value) {
+  void put(const Key& key, Value value) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (entries_.find(key) != entries_.end()) {
-      entries_[key] = std::move(value);
+    auto it = entries_.find(key);
+    if (it != entries_.end()) {
+      it->second = std::move(value);
       return;
     }
-    if (order_.size() >= kMaxEntries) {
+    if (order_.size() >= kCachedSnapshots) {
       entries_.erase(order_.front());
       order_.pop_front();
     }
@@ -606,19 +626,33 @@ public:
   }
 
 private:
-  static constexpr size_t kMaxEntries = 128;
   std::mutex mutex_;
-  std::unordered_map<std::string, std::shared_ptr<const std::string>> entries_;
-  std::deque<std::string> order_;
+  std::unordered_map<Key, Value> entries_;
+  std::deque<Key> order_;
 };
 
-SnapshotCache& snapshotCache() {
-  static SnapshotCache cache;
+/// Snapshots by everything they are built from, for equal props that are
+/// separate objects.
+BoundedCache<std::string, SharedSnapshot>& contentCache() {
+  static BoundedCache<std::string, SharedSnapshot> cache;
+  return cache;
+}
+
+/// Snapshots by props object. Fabric reuses one immutable props object across
+/// layout-only passes, so a resize drag skips rebuilding the style to find its
+/// snapshot. The weak pointer tells a live object from a reused address.
+struct PropsSnapshot {
+  std::weak_ptr<const void> props;
+  SharedSnapshot snapshot;
+};
+
+BoundedCache<const void*, PropsSnapshot>& propsCache() {
+  static BoundedCache<const void*, PropsSnapshot> cache;
   return cache;
 }
 
 template <typename PropsT>
-std::shared_ptr<const std::string> buildSnapshotJson(
+SharedSnapshot encodeSnapshot(
     const PropsT& props,
     bool isMarkdownContainer) {
   folly::dynamic styleDyn = styleToDynamic(props);
@@ -644,6 +678,8 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   key.push_back(props.md4cFlags.latexMath ? '1' : '0');
   key.push_back(props.md4cFlags.preserveBlankLines ? '1' : '0');
   key.push_back('\0');
+  key.append(std::to_string(colorInt(props.selectionColor)));
+  key.push_back('\0');
   key.append(std::to_string(props.numberOfLines));
   key.push_back('\0');
   key.append(props.linkRecognition.text.pattern);
@@ -658,10 +694,12 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   key.push_back(props.linkRecognition.inlineCode.isDisabled ? '1' : '0');
   key.push_back(props.linkRecognition.inlineCode.isDefault ? '1' : '0');
   key.push_back('\0');
+  key.append(props.writingDirection);
+  key.push_back('\0');
   key.append(styleJson);
 
-  if (auto cached = snapshotCache().get(key)) {
-    return cached;
+  if (auto cached = contentCache().get(key)) {
+    return *cached;
   }
 
   Markdown::Md4cFlags mdFlags;
@@ -779,27 +817,50 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   snapshot["isGFM"] = isGFM;
   snapshot["allowTrailingMargin"] = props.allowTrailingMargin;
   snapshot["selectable"] = props.selectable;
+  snapshot["selectionColor"] =
+      static_cast<int64_t>(colorInt(props.selectionColor));
   snapshot["enableImagePress"] = props.enableImagePress;
   snapshot["enableCodeBlockPress"] = props.enableCodeBlockPress;
   snapshot["enableTaskListItemToggle"] = props.enableTaskListItemToggle;
   snapshot["numberOfLines"] = isGFM ? 0 : props.numberOfLines;
   snapshot["writingDirection"] = props.writingDirection;
 
-  auto encoded = std::make_shared<std::string>(folly::toJson(snapshot));
-  snapshotCache().put(key, encoded);
+  // Non-negative, so it survives the signed integer JSON carries it in.
+  uint64_t contentHash = std::hash<std::string>{}(key) >> 1;
+  snapshot["contentHash"] = static_cast<int64_t>(contentHash);
+
+  auto encoded = std::make_shared<const EncodedSnapshot>(
+      EncodedSnapshot{folly::toJson(snapshot), contentHash});
+  contentCache().put(key, encoded);
   return encoded;
+}
+
+/// The container component renders as GFM whatever its props say, so the props type alone decides
+/// the mode. Measuring and mounting reach the bridge separately and must agree on it.
+template <typename PropsT>
+constexpr bool kIsMarkdownContainer =
+    std::is_same_v<PropsT, facebook::react::EnrichedMarkdownProps>;
+
+template <typename PropsT>
+SharedSnapshot snapshotFor(const std::shared_ptr<const PropsT>& props) {
+  auto cached = propsCache().get(props.get());
+  if (cached && cached->props.lock() == props) {
+    return cached->snapshot;
+  }
+  auto snapshot = encodeSnapshot(*props, kIsMarkdownContainer<PropsT>);
+  propsCache().put(props.get(), PropsSnapshot{props, snapshot});
+  return snapshot;
 }
 
 template <typename PropsT>
 facebook::react::Size measureMarkdownImpl(
-    const PropsT& props,
-    bool isMarkdownContainer,
+    const std::shared_ptr<const PropsT>& props,
     const facebook::react::LayoutConstraints& layoutConstraints) {
   auto fn = gMeasureFn.load(std::memory_order_acquire);
   if (!fn) {
     return layoutConstraints.clamp({0.0f, 0.0f});
   }
-  auto json = buildSnapshotJson(props, isMarkdownContainer);
+  auto snapshot = snapshotFor(props);
   float minW = layoutConstraints.minimumSize.width;
   float minH = layoutConstraints.minimumSize.height;
   float maxW = std::isfinite(layoutConstraints.maximumSize.width)
@@ -810,7 +871,7 @@ facebook::react::Size measureMarkdownImpl(
       : std::numeric_limits<float>::infinity();
   float outW = 0.0f;
   float outH = 0.0f;
-  fn(json->c_str(), minW, minH, maxW, maxH, &outW, &outH);
+  fn(snapshot->json.c_str(), snapshot->contentHash, minW, minH, maxW, maxH, &outW, &outH);
   return layoutConstraints.clamp({outW, outH});
 }
 
@@ -862,6 +923,8 @@ extern "C" int rn_gpui_markdown_bench_stages(
   snapshot["enableCodeBlockPress"] = false;
   snapshot["enableTaskListItemToggle"] = false;
   snapshot["numberOfLines"] = 0;
+  snapshot["contentHash"] = static_cast<int64_t>(
+      std::hash<std::string>{}(std::string(markdown) + style_json) >> 1);
   std::string encoded = folly::toJson(snapshot);
   auto t3 = clock::now();
 
@@ -894,29 +957,25 @@ extern "C" void rn_gpui_markdown_bench_free(char* ptr) {
 namespace rngpui::markdown {
 
 std::string serializePropsJson(
-    const facebook::react::EnrichedMarkdownProps& props,
-    bool isMarkdownContainer) {
-  return *buildSnapshotJson(props, isMarkdownContainer);
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props) {
+  return snapshotFor(props)->json;
 }
 
 std::string serializePropsJson(
-    const facebook::react::EnrichedMarkdownTextProps& props,
-    bool isMarkdownContainer) {
-  return *buildSnapshotJson(props, isMarkdownContainer);
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props) {
+  return snapshotFor(props)->json;
 }
 
 facebook::react::Size measureMarkdown(
-    const facebook::react::EnrichedMarkdownProps& props,
-    bool isMarkdownContainer,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
     const facebook::react::LayoutConstraints& layoutConstraints) {
-  return measureMarkdownImpl(props, isMarkdownContainer, layoutConstraints);
+  return measureMarkdownImpl(props, layoutConstraints);
 }
 
 facebook::react::Size measureMarkdown(
-    const facebook::react::EnrichedMarkdownTextProps& props,
-    bool isMarkdownContainer,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
     const facebook::react::LayoutConstraints& layoutConstraints) {
-  return measureMarkdownImpl(props, isMarkdownContainer, layoutConstraints);
+  return measureMarkdownImpl(props, layoutConstraints);
 }
 
 } // namespace rngpui::markdown

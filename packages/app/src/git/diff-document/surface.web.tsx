@@ -2,18 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 import type { ViewStyle } from "react-native";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
-import { useToast } from "@/contexts/toast-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { InlineReviewAddButton, InlineReviewThread } from "@/review";
-import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
+import { useWorkspaceScreenModel } from "@/workspace/context";
 import { DocumentFileHeader } from "./document-file-header";
 import {
   diffInteractionWindowTop,
@@ -42,6 +34,7 @@ import {
   type LineAtPosition,
   type WordAtPosition,
 } from "./pointer-gesture";
+import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import {
   createMeasuredAdvances,
   createAdditiveAdvances,
@@ -61,7 +54,6 @@ import type {
   TextMeasurer,
 } from "./types";
 import { wordRangeAtOffset } from "./word-boundaries";
-import { useDiffDocumentWorkspaceCache } from "./workspace-cache";
 
 const DEFAULT_MONO_STACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const RESIZE_SETTLE_DELAY_MS = 120;
@@ -92,8 +84,7 @@ function emptyStickyHeaderCanvasSlot(): StickyHeaderCanvasSlot {
 
 export function DiffSurface(props: DiffSurfaceProps) {
   const { t } = useTranslation();
-  const toast = useToast();
-  const workspaceCache = useDiffDocumentWorkspaceCache();
+  const workspaceCache = useWorkspaceScreenModel().diffDocuments;
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stickyHeaderSlotsRef = useRef<[StickyHeaderCanvasSlot, StickyHeaderCanvasSlot]>([
@@ -881,14 +872,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     },
     [pointHitAt],
   );
-  const writeSourceText = useCallback(
-    (text: string) => {
-      void copyToClipboard(text)
-        .then(() => toast.copied(t("common.states.copied")))
-        .catch(() => toast.error(t("common.errors.unableToCopy")));
-    },
-    [t, toast],
-  );
+  const writeSourceText = useCopySourceText();
   const copySelectedSource = useCallback(() => {
     const currentModel = modelRef.current;
     const selection = selectionRef.current;
@@ -1045,31 +1029,15 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger contextOnly style={CONTEXT_TRIGGER_STYLE}>
-        {surface}
-      </ContextMenuTrigger>
-      <ContextMenuContent align="start" minWidth={180} testID="diff-source-context-menu">
-        <ContextMenuItem
-          disabled={!hasSelection}
-          onSelect={copySelectedSource}
-          testID="diff-source-copy-selection"
-        >
-          {t("common.actions.copy")}
-        </ContextMenuItem>
-        <ContextMenuItem
-          disabled={!contextHit}
-          onSelect={copyContextLine}
-          testID="diff-source-copy-line"
-        >
-          {t("common.actions.copyLine")}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem onSelect={selectAll} testID="diff-source-select-all">
-          {t("common.actions.selectAll")}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+    <DiffSourceContextMenu
+      canCopy={hasSelection}
+      canCopyLine={contextHit !== null}
+      onCopy={copySelectedSource}
+      onCopyLine={copyContextLine}
+      onSelectAll={selectAll}
+    >
+      {surface}
+    </DiffSourceContextMenu>
   );
 }
 
@@ -1235,7 +1203,6 @@ const ROOT_STYLE: React.CSSProperties = {
   minHeight: 0,
   overflow: "hidden",
 };
-const CONTEXT_TRIGGER_STYLE: ViewStyle = { flex: 1, minHeight: 0 };
 const SCROLL_STYLE: React.CSSProperties = {
   position: "absolute",
   inset: 0,

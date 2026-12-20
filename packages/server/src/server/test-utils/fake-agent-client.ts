@@ -114,6 +114,8 @@ interface FakeAgentSessionOptions {
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
+  beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
+  onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
@@ -126,10 +128,18 @@ export interface TestAgentClientOptions {
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
+  beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
+  onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
   supportsMcpServers?: boolean;
+  supportsLaunchWrap?: boolean;
+  onLaunch?: (launch: {
+    provider: string;
+    config: AgentSessionConfig;
+    context?: AgentLaunchContext;
+  }) => void;
   historyEvents?: readonly AgentStreamEvent[];
 }
 
@@ -407,6 +417,10 @@ class FakeAgentSession implements AgentSession {
   private readonly closeSession: (() => Promise<void>) | undefined;
   private readonly onStartTurn: TestAgentClientOptions["onStartTurn"];
   private readonly beforeTurnComplete: ((prompt: AgentPromptInput) => Promise<void>) | undefined;
+  private readonly beforePermissionResolve:
+    | ((requestId: string, response: AgentPermissionResponse) => Promise<void>)
+    | undefined;
+  private readonly onPermissionResolvedDelivered: ((requestId: string) => void) | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
 
   constructor(options: FakeAgentSessionOptions) {
@@ -424,6 +438,8 @@ class FakeAgentSession implements AgentSession {
     this.closeSession = options.closeSession;
     this.onStartTurn = options.onStartTurn;
     this.beforeTurnComplete = options.beforeTurnComplete;
+    this.beforePermissionResolve = options.beforePermissionResolve;
+    this.onPermissionResolvedDelivered = options.onPermissionResolvedDelivered;
     this.historyEvents = options.historyEvents;
     this.historyPath = path.join(
       tmpdir(),
@@ -714,6 +730,7 @@ class FakeAgentSession implements AgentSession {
     };
     await this.appendHistoryEvent(permissionResolved);
     this.notifySubscribers(permissionResolved);
+    this.onPermissionResolvedDelivered?.(request.id);
 
     return {
       denied: response.behavior === "deny",
@@ -988,12 +1005,13 @@ class FakeAgentSession implements AgentSession {
     return this.pendingPermissions;
   }
 
-  async respondToPermission(_requestId: string, response: AgentPermissionResponse): Promise<void> {
+  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
     if (!this.permissionGate) {
       return;
     }
     this.permissionGate.resolve(response);
     this.permissionGate = null;
+    await this.beforePermissionResolve?.(requestId, response);
   }
 
   describePersistence(): AgentPersistenceHandle | null {
@@ -1326,6 +1344,8 @@ class FakeAgentSession implements AgentSession {
 
 class FakeAgentClient implements AgentClient {
   readonly capabilities: AgentCapabilityFlags;
+  readonly supportsLaunchWrap?: boolean;
+
   constructor(
     public readonly provider: string,
     private readonly options: TestAgentClientOptions,
@@ -1334,12 +1354,14 @@ class FakeAgentClient implements AgentClient {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
     };
+    this.supportsLaunchWrap = options.supportsLaunchWrap;
   }
 
   async createSession(
     config: AgentSessionConfig,
-    _launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    this.options.onLaunch?.({ provider: this.provider, config, context: launchContext });
     await this.options.beforeCreateSession?.(config);
     return new FakeAgentSession({
       providerName: this.provider,
@@ -1348,6 +1370,8 @@ class FakeAgentClient implements AgentClient {
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
+      beforePermissionResolve: this.options.beforePermissionResolve,
+      onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
@@ -1358,7 +1382,7 @@ class FakeAgentClient implements AgentClient {
   async resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
-    _launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     await this.options.beforeResumeSession?.(handle);
     const cfg: AgentSessionConfig = {
@@ -1366,6 +1390,7 @@ class FakeAgentClient implements AgentClient {
       cwd: overrides?.cwd ?? process.cwd(),
       ...overrides,
     };
+    this.options.onLaunch?.({ provider: this.provider, config: cfg, context: launchContext });
     const marker =
       (handle.metadata as Record<string, unknown> | undefined)?.marker ??
       (handle.metadata as Record<string, unknown> | undefined)?.conversationId ??
@@ -1379,6 +1404,8 @@ class FakeAgentClient implements AgentClient {
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
+      beforePermissionResolve: this.options.beforePermissionResolve,
+      onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
