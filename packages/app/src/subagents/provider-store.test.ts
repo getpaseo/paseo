@@ -1041,7 +1041,8 @@ describe("optimistic provider subagent archival and descriptor hydration", () =>
     const after = useProviderSubagentStore.getState();
     for (const id of ids) {
       const key = providerSubagentKey(SERVER_ID, PARENT_ID, id);
-      expect(getProviderSubagentDescriptor(before.descriptors, key)?.archivedAt).toBeUndefined();
+      expect(getProviderSubagentDescriptor(before.descriptors, key)).toEqual(descriptor(id));
+      expect(before.pendingArchivedIds.has(key)).toBe(true);
       expect(getProviderSubagentDescriptor(after.descriptors, key)?.archivedAt).toBe(archivedAt);
       expect(after.pendingArchivedIds.has(key)).toBe(false);
     }

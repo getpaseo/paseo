@@ -3,12 +3,28 @@ import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messa
 type DescriptorBucket = ReadonlyMap<string, ProviderSubagentDescriptorPayload>;
 export type ProviderDescriptors = ReadonlyMap<string, DescriptorBucket>;
 
+export function parentPrefix(serverId: string, parentAgentId: string): string {
+  return `${serverId}\0${parentAgentId}\0`;
+}
+
+export function providerSubagentKey(
+  serverId: string,
+  parentAgentId: string,
+  subagentId: string,
+): string {
+  return `${parentPrefix(serverId, parentAgentId)}${subagentId}`;
+}
+
+function parentPrefixFromKey(key: string): string {
+  const separator = key.indexOf("\0", key.indexOf("\0") + 1);
+  return key.slice(0, separator + 1);
+}
+
 export function getProviderSubagentDescriptor(
   descriptors: ProviderDescriptors,
   key: string,
 ): ProviderSubagentDescriptorPayload | undefined {
-  const separator = key.indexOf("\0", key.indexOf("\0") + 1);
-  return descriptors.get(key.slice(0, separator + 1))?.get(key);
+  return descriptors.get(parentPrefixFromKey(key))?.get(key);
 }
 
 export function replaceProviderDescriptorBucket(
@@ -24,10 +40,10 @@ export function replaceProviderDescriptorBucket(
 
 export function updateProviderDescriptor(
   descriptors: ProviderDescriptors,
-  prefix: string,
   key: string,
   descriptor?: ProviderSubagentDescriptorPayload,
 ): ProviderDescriptors {
+  const prefix = parentPrefixFromKey(key);
   const previous = descriptors.get(prefix);
   if (previous?.get(key) === descriptor) return descriptors;
   const bucket = new Map(previous);

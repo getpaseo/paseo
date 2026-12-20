@@ -10,6 +10,8 @@ import {
   replaceProviderDescriptorBucket,
   updateProviderDescriptor,
   type ProviderDescriptors,
+  parentPrefix,
+  providerSubagentKey,
 } from "./provider-index";
 import { applyStreamEvent } from "@/types/stream";
 import {
@@ -73,13 +75,7 @@ interface ProviderSubagentState {
   ): void;
 }
 
-export function providerSubagentKey(
-  serverId: string,
-  parentAgentId: string,
-  subagentId: string,
-): string {
-  return `${serverId}\0${parentAgentId}\0${subagentId}`;
-}
+export { providerSubagentKey } from "./provider-index";
 
 export function providerSubagentLifecycleStatus(
   status: ProviderSubagentDescriptorPayload["status"],
@@ -125,10 +121,6 @@ export function refreshProviderSubagents(
     });
   clientRequests.set(requestKey, request);
   return request;
-}
-
-function parentPrefix(serverId: string, parentAgentId: string): string {
-  return `${serverId}\0${parentAgentId}\0`;
 }
 
 /**
@@ -239,12 +231,11 @@ function applyTimelineDescriptor(
       archiveFenceByParent: state.archiveFenceByParent,
     };
   }
-  const prefix = parentPrefix(serverId, parentAgentId);
   const nextDescriptor = mergeTimelineDescriptor(
     getProviderSubagentDescriptor(state.descriptors, key),
     incoming,
   );
-  const descriptors = updateProviderDescriptor(state.descriptors, prefix, key, nextDescriptor);
+  const descriptors = updateProviderDescriptor(state.descriptors, key, nextDescriptor);
   let pendingArchivedIds = state.pendingArchivedIds;
   let archiveFenceByParent = state.archiveFenceByParent;
   if (nextDescriptor.archivedAt != null) {
@@ -411,7 +402,6 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
         const hiddenFromTrack = new Set(state.hiddenFromTrack);
         const pendingArchivedIds = new Set(state.pendingArchivedIds);
         let archiveFenceByParent = state.archiveFenceByParent;
-        const prefix = parentPrefix(serverId, payload.subagent.parentAgentId);
         const previous = getProviderSubagentDescriptor(state.descriptors, key);
         const incoming = payload.subagent;
         let nextDescriptor = incoming;
@@ -431,12 +421,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
               ? { ...incoming, archivedAt: previous.archivedAt }
               : incoming;
         }
-        const descriptors = updateProviderDescriptor(
-          state.descriptors,
-          prefix,
-          key,
-          nextDescriptor,
-        );
+        const descriptors = updateProviderDescriptor(state.descriptors, key, nextDescriptor);
         let timelines = state.timelines;
         const current = state.timelines.get(key);
         if (current && previous?.status !== incoming.status) {
@@ -453,11 +438,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       }
       if (payload.kind === "remove") {
         const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
-        const descriptors = updateProviderDescriptor(
-          state.descriptors,
-          parentPrefix(serverId, payload.parentAgentId),
-          key,
-        );
+        const descriptors = updateProviderDescriptor(state.descriptors, key);
         const timelines = new Map(state.timelines);
         timelines.delete(key);
         const pendingArchivedIds = new Set(state.pendingArchivedIds);

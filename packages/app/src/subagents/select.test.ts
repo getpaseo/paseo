@@ -179,21 +179,16 @@ describe("selectSubagentsForParent", () => {
       kind: "upsert",
       subagent: { ...subagent, status: "completed" },
     });
-    const snapshot = useProviderSubagentStore.getState();
-    const descriptors = new Map(snapshot.descriptors);
-    Object.defineProperty(descriptors, Symbol.iterator, {
-      value() {
-        throw new Error("Selection scanned all parents");
-      },
-    });
-    const updated = selectProviderSubagentsForParent({ ...snapshot, descriptors }, params, true);
-    expect(updated.map(({ status }) => status)).toEqual(["completed"]);
-
     const previous = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
       subagent: { ...subagent, id: "other", parentAgentId: "parent-b" },
     });
+    const snapshot = useProviderSubagentStore.getState();
+    const descriptors = { get: snapshot.descriptors.get.bind(snapshot.descriptors) };
+    const updated = selectProviderSubagentsForParent({ ...snapshot, descriptors }, params, true);
+    expect(updated.map(({ status }) => status)).toEqual(["completed"]);
+
     const other = { ...params, parentAgentId: "parent-b" };
     expect(selectProviderSubagentsForParent(previous, other, true)).toEqual([]);
     expect(
