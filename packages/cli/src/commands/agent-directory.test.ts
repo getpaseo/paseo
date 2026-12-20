@@ -37,7 +37,15 @@ function directory() {
       createdAt: "2025-12-02",
       id: "updated",
       cwd: "/other",
-      status: "idle",
+      status: "running",
+      updatedAt: "2026-01-03",
+    },
+    {
+      ...defaults,
+      createdAt: "2025-12-01T12:00Z",
+      id: "alpha",
+      cwd: "/old",
+      status: "running",
       updatedAt: "2026-01-03",
     },
     {
@@ -87,7 +95,7 @@ function directory() {
   };
 }
 it.each([
-  { options: { all: true }, ids: ["outside", "z-agent"] },
+  { options: { all: true }, ids: ["alpha", "updated", "outside", "z-agent"] },
   { options: { cwd: "/topic" }, ids: ["z-agent"] },
 ])("interrupts running agents across pages for $options", async ({ options, ids }) => {
   const { connect, cancelled } = directory();

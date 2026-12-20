@@ -1,6 +1,10 @@
 import type { Command } from "commander";
 import { basename } from "node:path";
-import { type AgentDirectoryClient, fetchAllAgents } from "../../utils/agent-directory.js";
+import {
+  type AgentDirectoryClient,
+  compareAgentsByUpdate,
+  fetchAllAgents,
+} from "../../utils/agent-directory.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { shortenHomePath } from "../../utils/paths.js";
 import { resolveRepositoryDirectory } from "./repository-directory.js";
@@ -105,10 +109,7 @@ export async function listWorktrees(
 async function worktreeAgents(client: AgentDirectoryClient) {
   const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });
 
-  // Restore the directory's update order before resolving shared worktree paths.
-  agents.sort(
-    (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id),
-  );
+  agents.sort(compareAgentsByUpdate);
   const worktreeAgentMap = new Map<string, string>();
   for (const agent of agents) {
     worktreeAgentMap.set(agent.cwd, agent.id.slice(0, 7));

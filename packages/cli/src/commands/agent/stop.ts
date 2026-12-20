@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import {
   type AgentLookupClient,
+  compareAgentsByUpdate,
   fetchAllAgents,
   parseAgentSelection,
 } from "../../utils/agent-directory.js";
@@ -119,6 +120,7 @@ async function runningAgentIds(
 
   if (selection.kind !== "id") {
     const agents = await fetchAllAgents(client, { filter: { statuses: ["running"] } });
+    agents.sort(compareAgentsByUpdate);
     for (const agent of agents) {
       if (selection.kind === "all" || isSameOrDescendantPath(selection.cwd, agent.cwd)) {
         runningIds.push(agent.id);
