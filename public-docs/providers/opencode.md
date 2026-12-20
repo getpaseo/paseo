@@ -36,7 +36,7 @@ Paseo shows OpenCode agents as modes.
 | Build | Allows edits and tool execution.                |
 | Plan  | Read-only planning. OpenCode avoids file edits. |
 
-Primary agents that you define in OpenCode appear in the same list.
+Custom agents you define in OpenCode appear in the same list: OpenCode v1 includes non-hidden `primary` and `all` agents, and OpenCode v2 includes non-hidden agents whose `mode` is not `subagent`. To pair a global custom mode with role instructions and permissions in an agent profile, see [Pair custom modes with role instructions and permissions](/docs/agent-profiles#pair-custom-modes-with-role-instructions-and-permissions).
 
 ## See also
 

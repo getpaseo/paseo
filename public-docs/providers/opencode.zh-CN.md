@@ -34,7 +34,7 @@ Paseo 将 OpenCode 的 Agent 显示为模式。
 | Build | 允许编辑文件和执行工具。            |
 | Plan  | 只读规划。OpenCode 会避免编辑文件。 |
 
-你在 OpenCode 中定义的主 Agent 也会出现在同一个列表中。
+你在 OpenCode 中定义的自定义 Agent 也会出现在同一个列表中：OpenCode v1 包含未隐藏的 `primary` 和 `all` Agent，OpenCode v2 包含未隐藏且 `mode` 不是 `subagent` 的 Agent。如需将全局自定义模式与角色指令和权限组合为 Agent 配置，请参阅[将自定义模式与角色指令和权限结合](/docs/agent-profiles#pair-custom-modes-with-role-instructions-and-permissions)。
 
 ## 另请参阅 {#see-also}
 
