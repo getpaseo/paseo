@@ -113,8 +113,12 @@ function InboxItem({ currentScreen, openScreen }) {
 }
 
 export default function contribute(plugin) {
-  plugin.addScreen({ id: "inbox", title: "Inbox", icon: "Inbox", Component: Inbox });
-  plugin.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem });
+  const removeScreen = plugin.addScreen({ id: "inbox", title: "Inbox", icon: "Inbox", Component: Inbox });
+  const removeItem = plugin.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem });
+  return () => {
+    removeItem();
+    removeScreen();
+  };
 }`;
 
 function switcherScreenRowTestId(screenId: string): string {
