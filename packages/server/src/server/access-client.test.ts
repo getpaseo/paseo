@@ -190,19 +190,15 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       accountId: aliceAccountId!,
       metadata: { unixUser: "alice" },
     });
-    const managerView = await ownerClient.listAccessAccounts();
-    expect(managerView.accounts.find((acc) => acc.id === aliceAccountId)).toMatchObject({
-      service: false,
-      metadata: { unixUser: "alice" },
-    });
+    const accountsList = await ownerClient.listAccessAccounts();
+    const aliceEntry = accountsList.accounts.find((acc) => acc.id === aliceAccountId);
+    expect(aliceEntry).toMatchObject({ service: false, metadata: { unixUser: "alice" } });
     const aliceView = await aliceReconnectClient.listAccessAccounts();
     expect(aliceView.accounts.find((acc) => acc.id === aliceAccountId)).not.toHaveProperty(
       "metadata",
     );
 
-    // List accounts and revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
-    const accountsList = await ownerClient.listAccessAccounts();
-    const aliceEntry = accountsList.accounts.find((acc) => acc.id === aliceAccountId);
+    // Revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
     expect(aliceEntry?.credentials).toHaveLength(1);
     const aliceCredId = aliceEntry!.credentials![0]!.id;
 

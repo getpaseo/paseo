@@ -672,7 +672,7 @@ export class AccessService {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
-    const includeSensitive = caller.permissions.includes("access.manage");
+    const includeSensitive = this.managesAccess(caller);
     return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
@@ -681,22 +681,17 @@ export class AccessService {
     { accountId, ...patch }: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
   ): { account: AccessAccountEntry; permissionsChanged: boolean } {
     const targetAccountId = this.authorizeAccountEdit(caller, accountId);
-    if (patch.permissions !== undefined) {
-      if (!caller.permissions.includes("access.manage")) {
-        throw new AccessError(
-          "permission_denied",
-          "Updating account permissions requires access.manage permission",
-        );
-      }
-      this.enforcePermissionCeiling(caller.permissions, patch.permissions);
-    }
-    // Plugins read metadata to decide how an account is treated, so editing your own takes it too.
-    if (patch.metadata !== undefined) {
+    // Permissions and metadata both decide how an account is treated (plugins read metadata), so
+    // changing either takes access.manage, even on your own account.
+    if (patch.permissions !== undefined || patch.metadata !== undefined) {
       this.requireManagePermission(caller);
+    }
+    if (patch.permissions !== undefined) {
+      this.enforcePermissionCeiling(caller.permissions, patch.permissions);
     }
 
     const result = this.store.updateAccount(targetAccountId, patch);
-    const account = caller.permissions.includes("access.manage")
+    const account = this.managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
@@ -792,7 +787,7 @@ export class AccessService {
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
     const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (caller.permissions.includes("access.manage")) {
+    if (this.managesAccess(caller)) {
       if (credentialAccountId !== null) {
         this.requireOwnerToTouchOwner(caller, credentialAccountId);
       }
@@ -965,8 +960,12 @@ export class AccessService {
     );
   }
 
+  private managesAccess(caller: AccessCallerContext): boolean {
+    return caller.permissions.includes("access.manage");
+  }
+
   private requireManagePermission(caller: AccessCallerContext): void {
-    if (!caller.permissions.includes("access.manage")) {
+    if (!this.managesAccess(caller)) {
       throw new AccessError("permission_denied", "Operation requires access.manage permission");
     }
   }
