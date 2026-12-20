@@ -8,7 +8,9 @@ import type {
   Ref,
 } from "react";
 import type {
+  Animated,
   StyleProp,
+  View,
   ViewStyle,
   ScrollView as NativeScrollView,
   ScrollViewProps,
@@ -83,6 +85,38 @@ export interface StreamedTextProps extends Omit<TextProps, "children"> {
 }
 /** Plain assistant text with host-owned streaming pacing and typography. */
 export declare const StreamedText: ComponentType<StreamedTextProps>;
+
+export interface TimelineStickyScroll {
+  /**
+   * Vertical scroll offset of the agent timeline, in points. Driven directly on
+   * the native UI thread on iOS and Android so transforms derived from it move
+   * in the same frame as the scrolling content.
+   */
+  readonly scrollY: Animated.Value;
+  /**
+   * Visual-top clearance above the timeline content (such as a floating mobile
+   * header), in points.
+   */
+  readonly topInset: number;
+  /**
+   * Calls `done` with the top edge of `node` in the timeline scroll content's
+   * coordinate space, in points.
+   */
+  locate(node: View, done: (top: number) => void): void;
+  /**
+   * Subscribes to layout shifts that can move a row in the timeline without
+   * triggering a layout event on the row itself (history prepends, other rows
+   * resizing, or header inset changes). Returns an unsubscribe function.
+   */
+  subscribe(listener: () => void): () => void;
+}
+
+/**
+ * Returns the enclosing agent timeline's scroll state for sticky controls inside
+ * a timeline renderer, or `null` outside an agent timeline. Undefined in apps
+ * older than this API.
+ */
+export declare function useTimelineScroll(): TimelineStickyScroll | null;
 
 export interface ShortcutProps {
   /** The id of an action this plugin added. */
