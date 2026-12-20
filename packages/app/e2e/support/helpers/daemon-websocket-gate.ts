@@ -18,6 +18,7 @@ export interface ClientRequest {
   requestId?: unknown;
   query?: unknown;
   workspaceId?: unknown;
+  workspaceIds?: unknown;
   filter?: { archivedOnly?: unknown };
   direction?: unknown;
   subscribe?: unknown;
@@ -36,6 +37,8 @@ export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
 export interface ClientRequestRouteHandle {
   /** Releases held requests onto the server and returns their non-null request IDs. */
   release(): string[];
+  /** Stops matching new requests on this route. */
+  remove(): void;
   /** Resolves once at least one held request (optionally carrying a `requestId`) is buffered. */
   waitForHeldRequest(options?: { requireRequestId?: boolean }): Promise<void>;
   /** Resolves once the server reply for `requestId` has been forwarded to the browser socket. */
@@ -435,7 +438,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
   type InternalClientRequestRouteHandle = ClientRequestRouteHandle & {
     heldCount(): number;
-    remove(): void;
   };
   const addClientRequestRoute = (
     decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
