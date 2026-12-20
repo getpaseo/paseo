@@ -6,7 +6,6 @@ import {
   createHostResolver,
   createToolHosts,
   HostObservationError,
-  type HostObservation,
   type HostOperations,
 } from "./index.js";
 
@@ -165,6 +164,18 @@ function makeCompatAgentRecord(
   };
 }
 
+function serverInfo(serverId: string, features: Record<string, boolean>) {
+  return {
+    type: "status",
+    payload: { status: "server_info", serverId, hostname: null, version: null, features },
+  };
+}
+function agentsResponse(requestId: unknown, entries: unknown[], subscriptionId?: string) {
+  return {
+    type: "fetch_agents_response",
+    payload: { requestId, entries, pageInfo: emptyPage, subscriptionId },
+  };
+}
 async function connectCompatDiscoveryHost(options: {
   serverId?: string;
   features?: Record<string, boolean>;
@@ -186,10 +197,7 @@ async function connectCompatDiscoveryHost(options: {
       socket.onmessage?.({
         data: JSON.stringify({
           type: "session",
-          message: {
-            type: "status",
-            payload: { status: "server_info", serverId, hostname: null, version: null, features },
-          },
+          message: serverInfo(serverId, features),
         }),
       });
       return;
@@ -216,30 +224,26 @@ async function connectCompatDiscoveryHost(options: {
       socket.onmessage?.({
         data: JSON.stringify({
           type: "session",
-          message: {
-            type: "fetch_agents_response",
-            payload: {
-              requestId: frame.message.requestId,
-              entries: (options.agents ?? []).map((agent) => ({
-                agent,
-                project: {
-                  projectKey: "proj_compat",
-                  projectName: "Compat",
-                  workspaceName: "compat-ws",
-                  checkout: {
-                    cwd: agent.cwd,
-                    isGit: false,
-                    currentBranch: null,
-                    remoteUrl: null,
-                    worktreeRoot: null,
-                    isPaseoOwnedWorktree: false,
-                    mainRepoRoot: null,
-                  },
+          message: agentsResponse(
+            frame.message.requestId,
+            (options.agents ?? []).map((agent) => ({
+              agent,
+              project: {
+                projectKey: "proj_compat",
+                projectName: "Compat",
+                workspaceName: "compat-ws",
+                checkout: {
+                  cwd: agent.cwd,
+                  isGit: false,
+                  currentBranch: null,
+                  remoteUrl: null,
+                  worktreeRoot: null,
+                  isPaseoOwnedWorktree: false,
+                  mainRepoRoot: null,
                 },
-              })),
-              pageInfo: emptyPage,
-            },
-          },
+              },
+            })),
+          ),
         }),
       });
       return;
@@ -1469,6 +1473,10 @@ test.each([
 );
 
 function remoteObservationHarness(holdTimelineSubscription = false) {
+  let directoryReads = 0;
+  const unexpectedLocal = () => {
+    throw new Error("Unexpected local observation");
+  };
   let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
   let dropRoute: () => void = () => {};
   const timelineRequested = Promise.withResolvers<void>();
@@ -1476,10 +1484,30 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
 
   const toolHosts = createToolHosts(
     {
-      list: async () => ({
-        self: { serverId: "origin", label: "Origin" },
-        hosts: hostStatus === "removed" ? [] : [{ serverId: "srv_remote", status: hostStatus }],
-      }),
+      list: async () => {
+        directoryReads++;
+        return {
+          self: { serverId: "origin", label: "Origin" },
+          hosts:
+            hostStatus === "removed"
+              ? []
+              : [
+                  {
+                    registrationId: "remote",
+                    serverId: "srv_remote",
+                    status: hostStatus,
+                    label: null,
+                    source: { id: "manual", key: "remote" },
+                    metadata: {},
+                    enabled: true,
+                    targetDescription: "Remote",
+                    lastOnlineAt: null,
+                    nextRetryAt: null,
+                    error: null,
+                  },
+                ],
+        };
+      },
       openRoute: async ({ frame, ended }) => {
         let closed = false;
         const reply = (message: object) => {
@@ -1497,16 +1525,9 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
               typeof data === "string" ? data : new TextDecoder().decode(data),
             ) as { type: string; message?: Record<string, unknown> };
             if (envelope.type === "hello") {
-              reply({
-                type: "status",
-                payload: {
-                  status: "server_info",
-                  serverId: "srv_remote",
-                  hostname: null,
-                  version: null,
-                  features: { ownedSubscriptions: true, backgroundWorkspaces: true },
-                },
-              });
+              reply(
+                serverInfo("srv_remote", { ownedSubscriptions: true, backgroundWorkspaces: true }),
+              );
               return;
             }
             const msg = envelope.message;
@@ -1524,15 +1545,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
                 });
               }
             } else if (msg.type === "fetch_agents_request") {
-              reply({
-                type: "fetch_agents_response",
-                payload: {
-                  requestId: msg.requestId,
-                  subscriptionId: "sub_agents_1",
-                  entries: [],
-                  pageInfo: emptyPage,
-                },
-              });
+              reply(agentsResponse(msg.requestId, [], "sub_agents_1"));
             } else if (msg.type === "fetch_agent_request") {
               reply({
                 type: "fetch_agent_response",
@@ -1561,16 +1574,17 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
           },
         };
       },
-    } as never,
+    },
     [],
   );
 
   return {
     resolver: createHostObservationResolver({
       serverId: "origin",
-      local: {} as HostObservation,
+      local: { wait: unexpectedLocal, observe: unexpectedLocal },
       hosts: () => toolHosts,
     }),
+    directoryReads: () => directoryReads,
     timelineRequested: timelineRequested.promise,
     setHostStatus: (next: typeof hostStatus) => {
       hostStatus = next;
@@ -1606,10 +1620,7 @@ test.each([
         expect((await host.wait("ag_remote_1", lifetime.signal)).status).toBe("idle");
         h.setHostStatus(status);
         h.dropRoute();
-        const result = await Promise.race([
-          firstError.promise,
-          new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 1000)),
-        ]);
+        const result = await firstError.promise;
         await release();
         return result;
       },
@@ -1638,13 +1649,7 @@ test("remote observation rejects when the routed connection drops during subscri
       await h.timelineRequested;
       h.setHostStatus("offline");
       h.dropRoute();
-      return Promise.race([
-        observing.then(
-          () => "resolved",
-          (error: unknown) => error,
-        ),
-        new Promise<string>((resolve) => setTimeout(() => resolve("timed_out"), 1000)),
-      ]);
+      return observing.catch((error: unknown) => error);
     },
     lifetime.signal,
   );
@@ -1658,6 +1663,7 @@ test("remote observation does not report an error when aborted cleanly", async (
   const lifetime = new AbortController();
   const errors: unknown[] = [];
 
+  let readsBeforeAbort = 0;
   await h.resolver.use(
     "srv_remote",
     async (host) => {
@@ -1667,12 +1673,14 @@ test("remote observation does not report an error when aborted cleanly", async (
         lifetime.signal,
         (error) => errors.push(error),
       );
+      readsBeforeAbort = h.directoryReads();
       lifetime.abort();
+      h.dropRoute();
       await release();
     },
     lifetime.signal,
   );
 
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.directoryReads()).toBe(readsBeforeAbort);
   expect(errors).toEqual([]);
 });

@@ -2559,57 +2559,69 @@ test(
   },
 );
 
+async function subscribedRemoteChild(
+  initialPrompt: string,
+  b: Awaited<ReturnType<typeof daemon>>,
+  connection: string,
+) {
+  const parentPrompts: string[] = [];
+  const a = await daemon({
+    mcpEnabled: true,
+    logger: completionLogger(),
+    agentClients: createTestAgentClients({
+      onStartTurn: (prompt) => {
+        if (String(prompt).includes('kind="agent-notification"'))
+          parentPrompts.push(String(prompt));
+      },
+    }),
+  });
+  const origin = await api(a);
+  const destination = await api(b);
+  const saved = await origin.paseo.hosts.add({ connection, label: "Remote B" });
+  const directory = await online(origin.paseo);
+  const serverId = directory.hosts[0]!.serverId!;
+  const workspace = await origin.paseo.workspaces.create({
+    source: { kind: "directory", path: a.workDir },
+  });
+  const remoteWorkspace = await destination.paseo.workspaces.create({
+    source: { kind: "directory", path: b.workDir },
+  });
+  const parent = await workspace.agents.create({
+    config: { provider: "claude/claude-test", modeId: "full-access" },
+    title: "Parent",
+  });
+  const mcp = new Client({ name: "reconnect-parent", version: "1" });
+  cleanup.push(() => mcp.close());
+  await mcp.connect(mcpTransport(a, parent.id));
+
+  const created = await mcp.callTool({
+    name: "create_agent",
+    arguments: {
+      serverId,
+      workspaceId: remoteWorkspace.id,
+      provider: "claude/claude-test",
+      title: "Remote Child",
+      initialPrompt,
+      settings: { modeId: "full-access" },
+    },
+  });
+  expect(created.isError).not.toBe(true);
+  const childId = (created.structuredContent as { agentId: string }).agentId;
+
+  return { parentPrompts, a, origin, destination, saved, serverId, mcp, childId };
+}
+
 test.each(["removed", "disabled"] as const)(
   "%s remote destination handles durable subscription appropriately (removed cleans up, disabled retries until back online)",
   { timeout: 30000 },
   async (availability) => {
-    const parentPrompts: string[] = [];
     const finish = Promise.withResolvers<void>();
     cleanup.push(async () => finish.resolve());
-    const a = await daemon({
-      mcpEnabled: true,
-      logger: completionLogger(),
-      agentClients: createTestAgentClients({
-        onStartTurn: (prompt) => {
-          if (String(prompt).includes('kind="agent-notification"'))
-            parentPrompts.push(String(prompt));
-        },
-      }),
-    });
     const b = await daemon({
       agentClients: createTestAgentClients({ beforeTurnComplete: () => finish.promise }),
     });
-    const origin = await api(a);
-    const destination = await api(b);
-    const saved = await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
-    const directory = await online(origin.paseo);
-    const serverId = directory.hosts[0]!.serverId!;
-    const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.workDir },
-    });
-    const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.workDir },
-    });
-    const parent = await workspace.agents.create({
-      config: { provider: "claude/claude-test", modeId: "full-access" },
-      title: "Parent",
-    });
-    const mcp = new Client({ name: "removed-host-parent", version: "1" });
-    cleanup.push(() => mcp.close());
-    await mcp.connect(mcpTransport(a, parent.id));
-    const response = await mcp.callTool({
-      name: "create_agent",
-      arguments: {
-        serverId,
-        workspaceId: remoteWorkspace.id,
-        provider: "claude/claude-test",
-        title: "Child",
-        initialPrompt: "Held work",
-        settings: { modeId: "full-access" },
-      },
-    });
-    expect(response.isError).not.toBe(true);
-    const childId = (response.structuredContent as { agentId: string }).agentId;
+    const { parentPrompts, a, origin, destination, saved, serverId, childId } =
+      await subscribedRemoteChild("Held work", b, `127.0.0.1:${b.port}`);
     if (availability === "removed") {
       await origin.paseo.hosts.remove(saved.registrationId);
       await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
@@ -2648,61 +2660,22 @@ test(
   "durable remote subscription recovers after physical link drop once initial turn has settled",
   { timeout: 30000 },
   async () => {
-    const parentPrompts: string[] = [];
-    const a = await daemon({
-      mcpEnabled: true,
-      logger: completionLogger(),
-      agentClients: createTestAgentClients({
-        onStartTurn: (prompt) => {
-          if (String(prompt).includes('kind="agent-notification"'))
-            parentPrompts.push(String(prompt));
-        },
-      }),
-    });
     const b = await daemon({ agentClients: createTestAgentClients() });
     const wire = await hostWire(b);
-    const origin = await api(a);
-    const destination = await api(b);
-    const saved = await origin.paseo.hosts.add({ connection: wire.connection, label: "Remote B" });
-    const directory = await online(origin.paseo);
-    const serverId = directory.hosts[0]!.serverId!;
-    const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.workDir },
-    });
-    const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.workDir },
-    });
-    const parent = await workspace.agents.create({
-      config: { provider: "claude/claude-test", modeId: "full-access" },
-      title: "Parent",
-    });
-    const mcp = new Client({ name: "reconnect-parent", version: "1" });
-    cleanup.push(() => mcp.close());
-    await mcp.connect(mcpTransport(a, parent.id));
-
-    const created = await mcp.callTool({
-      name: "create_agent",
-      arguments: {
-        serverId,
-        workspaceId: remoteWorkspace.id,
-        provider: "claude/claude-test",
-        title: "Remote Child",
-        initialPrompt: "Respond with exactly: TURN_ONE_MARKER",
-        settings: { modeId: "full-access" },
-      },
-    });
-    expect(created.isError).not.toBe(true);
-    const childId = (created.structuredContent as { agentId: string }).agentId;
-
+    const { parentPrompts, a, origin, destination, saved, serverId, mcp, childId } =
+      await subscribedRemoteChild("Respond with exactly: TURN_ONE_MARKER", b, wire.connection);
     // Wait for Turn 1 to settle so the initial wait_for_finish RPC has resolved.
     await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
     expect(parentPrompts[0]).toContain('event="finished"');
     expect(parentPrompts[0]).toContain("TURN_ONE_MARKER");
     let turn1Token: string | null | undefined;
+    let subscriptionId: string | undefined;
     await expect
       .poll(
         async () => {
-          turn1Token = (await readSavedSubscriptions(a.paseoHome))[0]?.lastNotifiedTurnId;
+          const [row] = await readSavedSubscriptions(a.paseoHome);
+          subscriptionId = row?.id;
+          turn1Token = row?.lastNotifiedTurnId;
           return turn1Token;
         },
         { timeout: 10000 },
@@ -2731,10 +2704,16 @@ test(
     expect(parentPrompts[1]).toContain('event="finished"');
     expect(parentPrompts[1]).toContain("TURN_TWO_AFTER_LINK_DROP");
     await expect
-      .poll(async () => (await readSavedSubscriptions(a.paseoHome))[0]?.lastNotifiedTurnId, {
-        timeout: 10000,
-      })
-      .not.toBe(turn1Token);
+      .poll(
+        async () => {
+          const token = (await readSavedSubscriptions(a.paseoHome)).find(
+            (row) => row.id === subscriptionId,
+          )?.lastNotifiedTurnId;
+          return Boolean(token && token !== turn1Token);
+        },
+        { timeout: 10000 },
+      )
+      .toBe(true);
 
     // 2. Disable the host while Turn 3 starts and finishes completely offline, then re-enable;
     // the reconnected watch must catch up the missed Turn 3 completion via fromInitial.

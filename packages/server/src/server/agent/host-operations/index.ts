@@ -119,7 +119,7 @@ export interface ToolHosts {
  * passes the permissions of the caller's credential (or default permissions when auth is off).
  */
 export function createToolHosts(
-  hosts: ConnectedHosts,
+  hosts: Pick<ConnectedHosts, "list" | "openRoute">,
   permissions: readonly DaemonPermission[],
 ): ToolHosts {
   return {
@@ -821,6 +821,12 @@ function remoteObservation(client: DaemonClient): HostObservation {
         },
         error: onError,
       });
+      const release = async () => {
+        unsubscribeConnectionStatus();
+        unsubscribe();
+        unsubscribeAgentUpdates();
+        await Promise.allSettled([observation.release(), agentsObservation.release()]);
+      };
       try {
         await Promise.race([
           Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]),
@@ -829,19 +835,11 @@ function remoteObservation(client: DaemonClient): HostObservation {
         if (!disconnectError) await Promise.race([refresh(), disconnected]);
         if (disconnectError) throw disconnectError;
         ready = true;
+        return release;
       } catch (error) {
-        unsubscribeConnectionStatus();
-        unsubscribe();
-        unsubscribeAgentUpdates();
-        await Promise.allSettled([observation.release(), agentsObservation.release()]);
+        await release();
         throw error;
       }
-      return async () => {
-        unsubscribeConnectionStatus();
-        unsubscribe();
-        unsubscribeAgentUpdates();
-        await Promise.allSettled([observation.release(), agentsObservation.release()]);
-      };
     },
     wait: (agentId, signal) => {
       const close = () => void client.close();
