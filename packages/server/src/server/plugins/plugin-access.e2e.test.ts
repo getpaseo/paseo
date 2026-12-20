@@ -63,12 +63,12 @@ const privilegedDefault = defineRpc({
 const manageExternal = defineRpc({
   name: "manage-external",
   permissions: ["daemon.manage"],
-  input: z.object({
-    op: z.enum(["upsert", "revoke", "evict"]),
-    subject: z.string().optional(),
-    accountId: z.string().optional(),
-    sessionId: z.string().optional(),
-  }),
+  input: z.discriminatedUnion("op", [
+    z.object({ op: z.literal("upsert"), subject: z.string() }),
+    z.object({ op: z.literal("revoke"), accountId: z.string() }),
+    z.object({ op: z.literal("evict"), accountId: z.string() }),
+    z.object({ op: z.literal("evict-session"), sessionId: z.string() }),
+  ]),
   output: z.object({
     accountId: z.string().optional(),
     revoked: z.boolean().optional(),
@@ -79,8 +79,12 @@ const manageExternal = defineRpc({
 const callerEvents = defineSubscription({
   name: "caller-events",
   permissions: ["workspace.read"],
-  input: z.object({}),
-  event: z.object({ accountId: z.string(), seq: z.number() }),
+  input: z.object({ agentId: z.string() }),
+  event: z.object({
+    accountId: z.string(),
+    seq: z.number(),
+    writeError: z.string().nullable().optional(),
+  }),
 });
 
 const writeEvents = defineSubscription({
@@ -194,28 +198,36 @@ export default function contribute(server: PluginServerContext) {
     if (input.op === "upsert") {
       const res = await server.paseo.access.accounts.upsertExternal({
         provider: "scim",
-        subject: input.subject ?? "user-1",
+        subject: input.subject,
         label: "External User",
         permissions: ["workspace.read", "workspace.write"],
       });
       return { accountId: res.id };
     }
     if (input.op === "revoke") {
-      const res = await server.paseo.access.accounts.revoke(input.accountId!);
+      const res = await server.paseo.access.accounts.revoke(input.accountId);
       return { revoked: res.revoked };
     }
-    const res = await server.paseo.access.sessions.evict(
-      input.sessionId ? { sessionId: input.sessionId } : { accountId: input.accountId! },
-    );
+    if (input.op === "evict-session") {
+      const res = await server.paseo.access.sessions.evict({ sessionId: input.sessionId });
+      return { evicted: res.evicted };
+    }
+    const res = await server.paseo.access.sessions.evict({ accountId: input.accountId });
     return { evicted: res.evicted };
   });
 
-  server.handle(callerEvents, async (_input, ctx) => {
+  server.handle(callerEvents, async ({ agentId }, ctx) => {
     let seq = 1;
     await ctx.push({ accountId: ctx.account.id, seq });
     const pushNext = async () => {
       seq += 1;
-      await ctx.push({ accountId: ctx.account.id, seq });
+      let writeError: string | null = null;
+      try {
+        await ctx.paseo.agents.ref(agentId).send("Should fail after narrowing");
+      } catch (error) {
+        writeError = error instanceof Error ? error.message : String(error);
+      }
+      await ctx.push({ accountId: ctx.account.id, seq, writeError });
     };
     pushers.add(pushNext);
     await new Promise<void>((resolve) => {
@@ -389,7 +401,7 @@ export default function contribute(server: PluginServerContext) {
     // 5. Subscriptions receive caller account; narrowing closes only the disallowed stream
     // with a terminal error while the retained stream stays active until eviction.
     const readEvents: unknown[] = [];
-    const sub = collaborator.observePluginRpc("access-guard", "caller-events", {});
+    const sub = collaborator.observePluginRpc("access-guard", "caller-events", { agentId });
     sub.subscribe({
       snapshot: () => undefined,
       update: (event) => readEvents.push(event),
@@ -435,7 +447,11 @@ export default function contribute(server: PluginServerContext) {
         expect.objectContaining({
           type: "plugin.rpc.event",
           payload: expect.objectContaining({
-            event: { accountId: aliceStatus.currentAccount.id, seq: 2 },
+            event: {
+              accountId: aliceStatus.currentAccount.id,
+              seq: 2,
+              writeError: expect.stringMatching(/not authorized|access_denied/i),
+            },
           }),
         }),
       );
@@ -517,18 +533,32 @@ export default function contribute(server: PluginServerContext) {
             account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
           }),
           expect.objectContaining({
+            hook: "access.denied.after",
+            event: expect.objectContaining({
+              operation: "send_agent_message_request",
+              requirement: {
+                kind: "any_permission",
+                permissions: ["workspace.write", "hub.execute"],
+              },
+            }),
+            account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
+            origin: expect.objectContaining({ transport: "direct" }),
+          }),
+          expect.objectContaining({
             hook: "access.account.change.after",
             event: expect.objectContaining({ action: "created", accountId: upserted.accountId }),
             account: expect.objectContaining({ id: "plugin:access-guard", service: true }),
+            origin: expect.objectContaining({ transport: "plugin" }),
           }),
           expect.objectContaining({
             hook: "access.account.change.after",
             event: expect.objectContaining({ action: "revoked", accountId: upserted.accountId }),
             account: expect.objectContaining({ id: "plugin:access-guard", service: true }),
+            origin: expect.objectContaining({ transport: "plugin" }),
           }),
           expect.objectContaining({
             hook: "access.session.close.after",
-            event: expect.objectContaining({ reason: "Session evicted by access manager" }),
+            event: expect.objectContaining({ reason: "evicted" }),
             account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
           }),
         ]),

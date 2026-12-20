@@ -123,10 +123,9 @@ export interface PluginScopedSessionIdentity {
 }
 
 export interface PluginRpcCaller {
-  account: PluginAccount;
-  origin: PluginCallOrigin;
-  hasPermission(permission: DaemonPermission): boolean;
-  scopedSession: PluginScopedSessionIdentity;
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
+  readonly scopedSession: Omit<PluginScopedSessionIdentity, "permissions">;
 }
 
 interface PluginCallScope {
@@ -917,13 +916,19 @@ export class PluginRuntime {
         ? loaded.methodPermissions.get(method)
         : loaded.subscriptionPermissions.get(method);
     if (!permissions) {
-      if (caller && !DEFAULT_PLUGIN_RPC_PERMISSIONS.some((p) => caller.hasPermission(p))) {
+      if (
+        caller &&
+        !DEFAULT_PLUGIN_RPC_PERMISSIONS.some((p) => caller.account.permissions.includes(p))
+      ) {
         throw new PluginAccessDeniedError(pluginId, method, DEFAULT_PLUGIN_RPC_PERMISSIONS);
       }
       const label = kind === "rpc" ? "RPC" : "subscription";
       throw new Error(`Plugin ${pluginId} does not contribute ${label} ${method}`);
     }
-    if (caller && !permissions.some((permission) => caller.hasPermission(permission))) {
+    if (
+      caller &&
+      !permissions.some((permission) => caller.account.permissions.includes(permission))
+    ) {
       throw new PluginAccessDeniedError(pluginId, method, permissions);
     }
     return { loaded, requiredPermissions: permissions };
@@ -933,7 +938,7 @@ export class PluginRuntime {
     const id = randomUUID();
     loaded.callScopes.set(id, {
       id,
-      caller: caller.scopedSession,
+      caller: { ...caller.scopedSession, permissions: caller.account.permissions },
       socket: null,
       attaching: null,
       pendingFrames: [],

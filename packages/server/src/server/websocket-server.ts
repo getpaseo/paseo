@@ -154,6 +154,7 @@ import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
 import { sharedSuspendGapDetector, SuspendGapDetector } from "../utils/suspend-gap-detector.js";
 import type {
   PluginAccessAuthMethod,
+  PluginAccessSessionCloseReason,
   PluginAccount,
   PluginCallOrigin,
 } from "@getpaseo/plugin/server";
@@ -3674,6 +3675,7 @@ export class VoiceAssistantWebSocketServer {
           this.evictAccountSessions(event.accountId, {
             closeReason: "Account revoked",
             logReason: "Session evicted after daemon account revoked",
+            auditReason: "revoked",
           }),
         );
         return;
@@ -3687,6 +3689,7 @@ export class VoiceAssistantWebSocketServer {
               pending.admission?.credentialId === event.credentialId,
             closeReason: "Credential revoked",
             logReason: "Session evicted after device credential revoked",
+            auditReason: "revoked",
             broadcastServerInfo: true,
           }),
         );
@@ -3740,6 +3743,7 @@ export class VoiceAssistantWebSocketServer {
           pending.admission?.authMethod === "unprotected",
         closeReason: "Authentication required",
         logReason: "Session evicted after daemon protection enabled",
+        auditReason: "policy_changed",
         broadcastServerInfo: true,
       });
     }
@@ -3755,6 +3759,7 @@ export class VoiceAssistantWebSocketServer {
           pending.admission?.authMethod === "unprotected",
         closeReason: "Authentication required",
         logReason: "Relay session evicted after relay authentication required",
+        auditReason: "policy_changed",
         broadcastServerInfo: true,
       });
     }
@@ -3797,7 +3802,6 @@ export class VoiceAssistantWebSocketServer {
     return {
       account,
       origin,
-      hasPermission: (permission) => effectivePermissions.includes(permission),
       scopedSession: {
         principalId: connection.principalId,
         accountId: connection.accountId,
@@ -3805,7 +3809,6 @@ export class VoiceAssistantWebSocketServer {
         credentialId: connection.credentialId,
         provenDevice: connection.provenDevice,
         authMethod: connection.authMethod,
-        permissions: effectivePermissions,
         permissionCeiling: connection.permissionCeiling,
         parentSessionId: connection.session.getSessionId(),
         transport,
@@ -3859,6 +3862,9 @@ export class VoiceAssistantWebSocketServer {
     if (connection.lifecycle === "ephemeral-plugin" && connection.transportOverride) {
       return connection.transportOverride;
     }
+    if (connection.authMethod === "plugin") {
+      return "plugin";
+    }
     if (connection.authMethod === "local_credential") {
       return "local_ipc";
     }
@@ -3900,6 +3906,7 @@ export class VoiceAssistantWebSocketServer {
       shouldEvictPending: (ws, pending) => !this.isProtectedPendingExempt(ws, pending),
       closeReason: options.closeReason,
       logReason: "Session evicted after daemon password change",
+      auditReason: "policy_changed",
       broadcastServerInfo: true,
     });
   }
@@ -3915,7 +3922,11 @@ export class VoiceAssistantWebSocketServer {
 
   private evictAccountSessions(
     accountId: string,
-    options: { closeReason: string; logReason: string },
+    options: {
+      closeReason: string;
+      logReason: string;
+      auditReason: PluginAccessSessionCloseReason;
+    },
   ): Promise<number> {
     this.networkTunnel.revokePrincipal(accountId);
     return this.evictSessionsMatching({
@@ -3925,6 +3936,7 @@ export class VoiceAssistantWebSocketServer {
         pending.admission?.accountId === accountId || pending.admission?.principalId === accountId,
       closeReason: options.closeReason,
       logReason: options.logReason,
+      auditReason: options.auditReason,
       broadcastServerInfo: true,
     });
   }
@@ -3938,6 +3950,7 @@ export class VoiceAssistantWebSocketServer {
       return this.evictAccountSessions(target.accountId, {
         closeReason: "Session evicted",
         logReason: "Session evicted by access manager",
+        auditReason: "evicted",
       });
     }
     const matched = this.snapshotSessionConnections().filter(
@@ -3952,6 +3965,7 @@ export class VoiceAssistantWebSocketServer {
     await this.evictConnections(matched, {
       closeReason: "Session evicted",
       logReason: "Session evicted by access manager",
+      auditReason: "evicted",
       broadcastServerInfo: true,
     });
     return matched.filter((connection) => !isScopedPluginConnection(connection)).length;
@@ -3962,6 +3976,7 @@ export class VoiceAssistantWebSocketServer {
     shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
     closeReason: string;
     logReason: string;
+    auditReason: PluginAccessSessionCloseReason;
     broadcastServerInfo?: boolean;
   }): Promise<number> {
     const evictedConnections = this.snapshotSessionConnections().filter(options.shouldEvict);
@@ -3974,6 +3989,7 @@ export class VoiceAssistantWebSocketServer {
       shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
       closeReason: string;
       logReason: string;
+      auditReason: PluginAccessSessionCloseReason;
       broadcastServerInfo?: boolean;
     },
   ): Promise<number> {
@@ -3999,7 +4015,9 @@ export class VoiceAssistantWebSocketServer {
       this.detachEvictedSessionConnection(connection, options.closeReason);
     }
     const cleanups = await Promise.allSettled(
-      evictedConnections.map((connection) => this.cleanupConnection(connection, options.logReason)),
+      evictedConnections.map((connection) =>
+        this.cleanupConnection(connection, options.logReason, options.auditReason),
+      ),
     );
 
     if (options.broadcastServerInfo !== false) {
@@ -4157,12 +4175,12 @@ export class VoiceAssistantWebSocketServer {
     if (connection.sockets.size === 0) {
       if (connection.lifecycle === "ephemeral-plugin") {
         this.pluginSockets.delete(ws);
-        await this.cleanupConnection(connection, "Plugin session disconnected");
+        await this.cleanupConnection(connection, "Plugin session disconnected", "disconnect");
         this.finishPluginSocketCleanup(ws);
         return;
       }
       if (connection.session.isRouted()) {
-        await this.cleanupConnection(connection, "Routed session disconnected");
+        await this.cleanupConnection(connection, "Routed session disconnected", "disconnect");
         return;
       }
       // Shutdown owns cleanup of reconnectable sessions, including sockets closed by close().
@@ -4176,7 +4194,11 @@ export class VoiceAssistantWebSocketServer {
           return;
         }
         connection.externalDisconnectCleanupTimeout = null;
-        void this.cleanupConnection(connection, "Client disconnected (grace timeout)");
+        void this.cleanupConnection(
+          connection,
+          "Client disconnected (grace timeout)",
+          "disconnect",
+        );
       }, EXTERNAL_SESSION_DISCONNECT_GRACE_MS);
       connection.externalDisconnectCleanupTimeout = timeout;
 
@@ -4206,7 +4228,7 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    await this.cleanupConnection(connection, "Client disconnected");
+    await this.cleanupConnection(connection, "Client disconnected", "disconnect");
     this.finishPluginSocketCleanup(ws);
   }
 
@@ -4220,6 +4242,7 @@ export class VoiceAssistantWebSocketServer {
   private async cleanupConnection(
     connection: SessionConnection,
     logMessage: string,
+    auditReason: PluginAccessSessionCloseReason,
   ): Promise<void> {
     this.incrementRuntimeCounter("sessionCleanup");
     if (connection.lifecycle === "reconnectable" && connection.externalDisconnectCleanupTimeout) {
@@ -4249,7 +4272,7 @@ export class VoiceAssistantWebSocketServer {
         "access.session.close.after",
         {
           sessionId: connection.session.getSessionId(),
-          reason: logMessage,
+          reason: auditReason,
         },
         {
           account: resolvePluginActorAccount(this.accessService, connection.accountId),

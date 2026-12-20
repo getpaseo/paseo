@@ -21,6 +21,13 @@ export interface PluginAccount {
   readonly metadata: Readonly<Record<string, JsonValue>>;
 }
 
+/** Stable lifecycle reason reported by `access.session.close.after`. */
+export type PluginAccessSessionCloseReason =
+  | "disconnect"
+  | "evicted"
+  | "revoked"
+  | "policy_changed";
+
 /** Structured rule that denied a request in `access.denied.after`. */
 export type PluginAccessRequirement =
   | { readonly kind: "any_permission"; readonly permissions: readonly DaemonPermission[] }

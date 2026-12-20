@@ -8,6 +8,7 @@ export type {
 export type {
   PluginAccessAuthMethod,
   PluginAccessRequirement,
+  PluginAccessSessionCloseReason,
   PluginAccount,
   PluginCallOrigin,
 } from "./access.js";

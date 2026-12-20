@@ -141,10 +141,13 @@ export function mapAccessChangeToAuditHook(event: AccessChangeEvent):
 }
 
 function originFromActor(
-  actor: { sessionId?: string; transport?: "local_ipc" | "direct" | "relay" } | undefined,
+  actor:
+    | { sessionId?: string; transport?: "local_ipc" | "direct" | "relay" | "plugin" }
+    | undefined,
 ): PluginCallOrigin {
   if (!actor) return EMPTY_PLUGIN_ORIGIN;
-  const origin: { sessionId?: string; transport?: "local_ipc" | "direct" | "relay" } = {};
+  const origin: { sessionId?: string; transport?: "local_ipc" | "direct" | "relay" | "plugin" } =
+    {};
   if (actor.sessionId !== undefined) origin.sessionId = actor.sessionId;
   if (actor.transport !== undefined) origin.transport = actor.transport;
   return origin;

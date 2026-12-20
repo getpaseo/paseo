@@ -10,6 +10,7 @@ import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
 import type {
   PluginAccessAuthMethod,
   PluginAccessRequirement,
+  PluginAccessSessionCloseReason,
   PluginAccount,
   PluginCallOrigin,
 } from "./access.js";
@@ -238,7 +239,7 @@ export interface PluginHookEvents {
       };
   "access.session.close.after": {
     sessionId: string;
-    reason: string;
+    reason: PluginAccessSessionCloseReason;
   };
   "access.account.change.after":
     | {

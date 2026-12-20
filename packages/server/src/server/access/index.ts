@@ -116,8 +116,8 @@ interface AccountRevocation {
   revoked: boolean;
 }
 
-/** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
-export type AccessTransport = "local_ipc" | "direct" | "relay";
+/** How a caller reached the daemon: local IPC, TCP, relay, or a plugin service socket. */
+export type AccessTransport = "local_ipc" | "direct" | "relay" | "plugin";
 
 export type AccessSessionEvictTarget =
   | { kind: "account"; accountId: string }
