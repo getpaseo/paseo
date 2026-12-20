@@ -197,8 +197,8 @@ export function scopeAllowsProject(
   if (scope.pathPrefixes !== undefined) {
     if (!project.path || !scopeAllowsPath(scope, project.path)) return false;
   }
-  if (scope.workspaceIds !== undefined && scope.projectIds === undefined) {
-    if (!project.hasAllowedWorkspace) return false;
+  if (scope.workspaceIds !== undefined && !project.hasAllowedWorkspace) {
+    return false;
   }
   return true;
 }

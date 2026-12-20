@@ -206,21 +206,32 @@ describe("runAccessAdmission", () => {
   });
 });
 
+function makeTestResolver(
+  authorization: SessionAuthorization,
+  overrides?: Partial<Parameters<typeof createSessionScopeResolver>[0]>,
+) {
+  return createSessionScopeResolver({
+    authorization,
+    listProjects: async () => [],
+    listWorkspaces: async () => [],
+    getAgent: async () => undefined,
+    getAgentSync: () => undefined,
+    getAgentsByHandle: async () => [],
+    listActiveWorkspaceIdsForProject: async () => [],
+    getTerminal: () => undefined,
+    getScheduleTarget: async () => undefined,
+    ...overrides,
+  });
+}
+
 describe("filterOutboundScope worktree lists", () => {
   test("drops linked worktrees outside allowed pathPrefixes", async () => {
     const root = await makeTempRoot("paseo-wt-scope-");
     const allowedWt = path.join(root, "repo-a");
     const siblingWt = path.join(root, "repo-b");
-    const resolver = createSessionScopeResolver({
-      authorization: new SessionAuthorization(["workspace.read"], { pathPrefixes: [allowedWt] }),
-      listProjects: async () => [],
-      listWorkspaces: async () => [],
-      getAgent: async () => undefined,
-      getAgentSync: () => undefined,
-      getAgentByHandle: async () => undefined,
-      getTerminal: () => undefined,
-      getScheduleTarget: async () => undefined,
-    });
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["workspace.read"], { pathPrefixes: [allowedWt] }),
+    );
 
     const paseoList = filterOutboundScope(
       {
@@ -274,19 +285,24 @@ describe("filterOutboundScope worktree lists", () => {
     ).toEqual([allowedWt]);
   });
 
-  test("fails closed on unimported resume handles and missing import targets", async () => {
+  test("fails closed on unimported/conflicting resume handles, missing import targets, disjoint projectIds+workspaceIds, and partial project removal", async () => {
     const root = await makeTempRoot("paseo-resume-scope-");
     const allowedDir = path.join(root, "dirA");
-    const resolver = createSessionScopeResolver({
-      authorization: new SessionAuthorization(["agent.create"], { pathPrefixes: [allowedDir] }),
-      listProjects: async () => [],
-      listWorkspaces: async () => [],
-      getAgent: async () => undefined,
-      getAgentSync: () => undefined,
-      getAgentByHandle: async () => undefined,
-      getTerminal: () => undefined,
-      getScheduleTarget: async () => undefined,
-    });
+    const deniedDir = path.join(root, "dirB");
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["agent.create", "workspace.manage"], {
+        pathPrefixes: [allowedDir],
+      }),
+      {
+        getAgentsByHandle: async (handle) =>
+          handle.sessionId === "conflicting-session"
+            ? [
+                { workspaceId: "wsA", cwd: allowedDir },
+                { workspaceId: "wsB", cwd: deniedDir },
+              ]
+            : [],
+      },
+    );
 
     const resumeUnknown = await checkInboundScope(
       {
@@ -299,6 +315,20 @@ describe("filterOutboundScope worktree lists", () => {
     );
     expect(resumeUnknown.allowed).toBe(false);
 
+    const resumeConflicting = await checkInboundScope(
+      {
+        type: "resume_agent_request",
+        requestId: "r-resume-conflict",
+        handle: {
+          provider: "claude",
+          sessionId: "conflicting-session",
+          nativeHandle: "allowed-native",
+        },
+      },
+      resolver,
+    );
+    expect(resumeConflicting.allowed).toBe(false);
+
     const importMissingTarget = await checkInboundScope(
       {
         type: "import_agent_request",
@@ -309,5 +339,34 @@ describe("filterOutboundScope worktree lists", () => {
       resolver,
     );
     expect(importMissingTarget.allowed).toBe(false);
+
+    // Adding projectIds: [pB] to workspaceIds: [wsA] must NOT grant access to project pB.
+    const disjointAuth = new SessionAuthorization(["workspace.read"], {
+      workspaceIds: ["wsA"],
+      projectIds: ["pB"],
+    });
+    expect(disjointAuth.allowsProject({ id: "pB", hasAllowedWorkspace: false })).toBe(false);
+    expect(disjointAuth.allowsProject({ id: "pB" })).toBe(false);
+    expect(disjointAuth.allowsProject({ id: "pB", hasAllowedWorkspace: true })).toBe(true);
+
+    // Project removal must fail closed when the project also contains an out-of-scope workspace.
+    const projectResolver = makeTestResolver(
+      new SessionAuthorization(["workspace.manage"], { workspaceIds: ["wsA"] }),
+      {
+        listProjects: async () => [{ id: "pShared", path: root }],
+        listWorkspaces: async () => [
+          { id: "wsA", projectId: "pShared", cwd: allowedDir },
+          { id: "wsB", projectId: "pShared", cwd: deniedDir },
+        ],
+        listActiveWorkspaceIdsForProject: async () => ["wsA", "wsB"],
+      },
+    );
+    await projectResolver.refresh();
+    expect(projectResolver.allowsProjectId("pShared")).toBe(true);
+    const removeShared = await checkInboundScope(
+      { type: "project.remove.request", requestId: "r-rm", projectId: "pShared" },
+      projectResolver,
+    );
+    expect(removeShared.allowed).toBe(false);
   });
 });

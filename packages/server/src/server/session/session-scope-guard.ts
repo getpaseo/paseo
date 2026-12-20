@@ -21,7 +21,8 @@ export interface SessionScopeResolver {
   getWorkspace(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
   getAgentSync(agentId: string): ScopedLocationTarget | undefined;
-  getAgentByHandle(handle: AgentPersistenceHandle): Promise<ScopedLocationTarget | undefined>;
+  getAgentsByHandle(handle: AgentPersistenceHandle): Promise<readonly ScopedLocationTarget[]>;
+  listActiveWorkspaceIdsForProject(projectId: string): Promise<readonly string[]>;
   getTerminal(terminalId: string): ScopedLocationTarget | undefined;
   getScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined>;
   allowsProjectId(projectId: string): boolean;
@@ -46,7 +47,8 @@ export interface SessionScopeResolverDeps {
   peekWorkspaceSync?(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
   getAgentSync(agentId: string): ScopedLocationTarget | undefined;
-  getAgentByHandle(handle: AgentPersistenceHandle): Promise<ScopedLocationTarget | undefined>;
+  getAgentsByHandle(handle: AgentPersistenceHandle): Promise<readonly ScopedLocationTarget[]>;
+  listActiveWorkspaceIdsForProject(projectId: string): Promise<readonly string[]>;
   getTerminal(terminalId: string): ScopedLocationTarget | undefined;
   getScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined>;
 }
@@ -182,7 +184,8 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     getWorkspace,
     getAgent: deps.getAgent,
     getAgentSync: deps.getAgentSync,
-    getAgentByHandle: deps.getAgentByHandle,
+    getAgentsByHandle: deps.getAgentsByHandle,
+    listActiveWorkspaceIdsForProject: deps.listActiveWorkspaceIdsForProject,
     getTerminal: deps.getTerminal,
     getScheduleTarget: deps.getScheduleTarget,
     allowsProjectId,
@@ -325,8 +328,8 @@ async function checkResumeAgent(
   if (msg.overrides?.cwd && !ctx.allowsRawPath(msg.overrides.cwd)) {
     return deny(`Path ${msg.overrides.cwd} is outside session scope`);
   }
-  const existing = msg.handle ? await ctx.getAgentByHandle(msg.handle) : undefined;
-  if (!existing || !ctx.allowsLocationSync(existing)) {
+  const matches = msg.handle ? await ctx.getAgentsByHandle(msg.handle) : [];
+  if (matches.length === 0 || matches.some((agent) => !ctx.allowsLocationSync(agent))) {
     return deny("Agent persistence handle is outside session scope");
   }
   return ALLOW;
@@ -342,6 +345,28 @@ type InboundChecker<T extends SessionInboundMessage["type"]> =
 
 const loc = (msg: TypedLocationTarget, ctx: SessionScopeResolver) =>
   checkTypedLocation(msg, ctx, false);
+
+const checkAgentCreate = (
+  msg: InboundOf<"create_agent_request"> | InboundOf<"agent.create.request">,
+  ctx: SessionScopeResolver,
+) =>
+  checkTypedLocation(
+    { workspaceId: msg.workspaceId, cwd: msg.config.cwd, callerAgentId: msg.callerAgentId },
+    ctx,
+    true,
+  );
+
+const isTerminalVisible = (
+  terminal: { id: string; cwd?: string },
+  ctx: SessionScopeResolver,
+  fallbackWorkspaceId?: string,
+): boolean => {
+  const resolved = ctx.getTerminal(terminal.id);
+  return ctx.allowsLocationSync({
+    workspaceId: resolved?.workspaceId ?? fallbackWorkspaceId,
+    cwd: resolved?.cwd ?? terminal.cwd,
+  });
+};
 
 const fsSingle = (msg: { cwd: string; path?: string }, ctx: SessionScopeResolver) =>
   ctx.allowsCwdAndOptionalRelative(msg.cwd, msg.path)
@@ -469,18 +494,8 @@ export const INBOUND_SCOPE_CHECKERS: {
     if (!agents.allowed) return agents;
     return checkAllIds(msg.terminalIds, (id) => ctx.allowsTerminalId(id), "Terminal");
   },
-  create_agent_request: (msg, ctx) =>
-    checkTypedLocation(
-      { workspaceId: msg.workspaceId, cwd: msg.config.cwd, callerAgentId: msg.callerAgentId },
-      ctx,
-      true,
-    ),
-  "agent.create.request": (msg, ctx) =>
-    checkTypedLocation(
-      { workspaceId: msg.workspaceId, cwd: msg.config.cwd, callerAgentId: msg.callerAgentId },
-      ctx,
-      true,
-    ),
+  create_agent_request: checkAgentCreate,
+  "agent.create.request": checkAgentCreate,
   // Enforced in Session.handleCreationSubscription once the snapshot is resolved.
   "creation.subscribe.request": "unrestricted",
   create_paseo_worktree_request: loc,
@@ -586,7 +601,13 @@ export const INBOUND_SCOPE_CHECKERS: {
   "project.icon.set.request": loc,
   "project.list.request": "unrestricted",
   "project.suggestions.request": "unrestricted",
-  "project.remove.request": loc,
+  "project.remove.request": async (msg, ctx) => {
+    if (!ctx.allowsProjectId(msg.projectId)) {
+      return deny(`Project ${msg.projectId} is outside session scope`);
+    }
+    const workspaceIds = await ctx.listActiveWorkspaceIdsForProject(msg.projectId);
+    return checkAllIds(workspaceIds, (id) => ctx.allowsWorkspaceId(id), "Workspace");
+  },
   "project.rename.request": loc,
   project_icon_request: loc,
   "provider.installation.inspect.request": "unrestricted",
@@ -1005,13 +1026,7 @@ const OUTBOUND_FILTERS: {
     ...msg,
     payload: {
       ...msg.payload,
-      terminals: msg.payload.terminals.filter((terminal) => {
-        const resolved = ctx.getTerminal(terminal.id);
-        return ctx.allowsLocationSync({
-          workspaceId: resolved?.workspaceId,
-          cwd: resolved?.cwd ?? terminal.cwd,
-        });
-      }),
+      terminals: msg.payload.terminals.filter((terminal) => isTerminalVisible(terminal, ctx)),
     },
   }),
   "loop/inspect/response": "unrestricted",
@@ -1168,13 +1183,9 @@ const OUTBOUND_FILTERS: {
       ...msg,
       payload: {
         ...msg.payload,
-        terminals: msg.payload.terminals.filter((terminal) => {
-          const resolved = ctx.getTerminal(terminal.id);
-          return ctx.allowsLocationSync({
-            workspaceId: resolved?.workspaceId ?? workspaceId,
-            cwd: resolved?.cwd ?? terminal.cwd,
-          });
-        }),
+        terminals: msg.payload.terminals.filter((terminal) =>
+          isTerminalVisible(terminal, ctx, workspaceId),
+        ),
       },
     };
   },

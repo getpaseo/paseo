@@ -3397,7 +3397,7 @@ export class Session {
         const stored = await this.agentStorage.get(agentId);
         return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
       },
-      getAgentByHandle: async (handle) => {
+      getAgentsByHandle: async (handle) => {
         const matches = (candidate: {
           provider: string;
           persistence?: { sessionId?: string; nativeHandle?: string } | null;
@@ -3406,13 +3406,21 @@ export class Session {
           (candidate.persistence?.sessionId === handle.sessionId ||
             (handle.nativeHandle !== undefined &&
               candidate.persistence?.nativeHandle === handle.nativeHandle));
+        const results: Array<{ workspaceId?: string | null; cwd: string }> = [];
         for (const live of this.agentManager.listAgents()) {
-          if (matches(live)) return { workspaceId: live.workspaceId, cwd: live.cwd };
+          if (matches(live)) results.push({ workspaceId: live.workspaceId, cwd: live.cwd });
         }
         for (const stored of await this.agentStorage.listAll()) {
-          if (matches(stored)) return { workspaceId: stored.workspaceId, cwd: stored.cwd };
+          if (matches(stored)) results.push({ workspaceId: stored.workspaceId, cwd: stored.cwd });
         }
-        return undefined;
+        return results;
+      },
+      listActiveWorkspaceIdsForProject: async (projectId) => {
+        const project = await this.projectRegistry.get(projectId);
+        const resolvedProjectId = project?.projectId ?? projectId;
+        return (await this.workspaceRegistry.listActive())
+          .filter((ws) => ws.projectId === resolvedProjectId && !ws.archivedAt)
+          .map((ws) => ws.workspaceId);
       },
       getTerminal: (terminalId) => {
         const terminal = this.terminalManager?.getTerminal(terminalId);
