@@ -569,6 +569,14 @@ export const ptBR: TranslationResources = {
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Importar sessão",
     searchPlaceholder: "Buscar sessões...",
+    batch: {
+      importAll: "Importar tudo",
+      importSelected: "Importar seleção",
+      selected: "Selecionadas: {{count}}",
+      progress: "Importando... Processadas: {{count}}",
+      imported: "Importadas: {{count}}",
+      failed: "Falhas: {{count}}",
+    },
     scope: {
       host: "Sessões em {{host}}",
       workspace: "Este workspace",

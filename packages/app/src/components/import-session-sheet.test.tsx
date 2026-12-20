@@ -108,6 +108,7 @@ vi.mock("@/components/ui/combobox", () => ({
 
 interface SheetSearchProps {
   onChange: (value: string) => void;
+  editable?: boolean;
   placeholder?: string;
   testID?: string;
 }
@@ -118,7 +119,12 @@ function SheetSearchInput({ search }: { search: SheetSearchProps }) {
     [search],
   );
   return (
-    <input data-testid={search.testID} placeholder={search.placeholder} onChange={handleChange} />
+    <input
+      data-testid={search.testID}
+      placeholder={search.placeholder}
+      onChange={handleChange}
+      disabled={search.editable === false}
+    />
   );
 }
 
@@ -127,6 +133,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
     visible,
     header,
     children,
+    footer,
     testID,
   }: {
     visible: boolean;
@@ -137,6 +144,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
       search?: { onChange: (value: string) => void; placeholder?: string; testID?: string };
     };
     children: ReactNode;
+    footer?: ReactNode;
     testID?: string;
   }) =>
     visible ? (
@@ -146,6 +154,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
         {header?.actions}
         {header?.search ? <SheetSearchInput search={header.search} /> : null}
         {children}
+        {footer}
       </section>
     ) : null,
   SheetHeaderIconButton: ({
@@ -573,6 +582,226 @@ describe("ImportSessionSheet", () => {
         limit: 15,
       });
     });
+  });
+
+  it("imports just the checked rows in the current workspace without navigating", async () => {
+    const entries = createPageOfEntries(3);
+    const importAgent = vi.fn(async () => createImportedAgentSnapshot("imported"));
+    const onClose = vi.fn();
+    const onImportedAgent = vi.fn();
+    const onImported = vi.fn();
+    renderSheet(
+      {
+        fetchRecentProviderSessions: async () => ({ requestId: "list", entries }),
+        importAgent,
+      },
+      {
+        workspaceId: "ws-current",
+        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+        onClose,
+        onImported,
+        onImportedAgent,
+      },
+    );
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Session 0" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Session 2" }));
+    screen.getByText("2 selected");
+    expect(importAgent).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Import selected"));
+
+    await screen.findByText("Imported: 2");
+    const target = { providerId: "claude", cwd: "/repo/paseo", workspaceId: "ws-current" };
+    expect(importAgent.mock.calls).toEqual([
+      [{ ...target, providerHandleId: "thread-0" }],
+      [{ ...target, providerHandleId: "thread-2" }],
+    ]);
+    expect(screen.queryByText("Import selected")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onImportedAgent).not.toHaveBeenCalled();
+    expect(onImported).not.toHaveBeenCalled();
+  });
+
+  it("imports older matches for just the active filter and clears selections on scope changes", async () => {
+    const imported: string[] = [];
+    const fetchRecentProviderSessions = vi.fn<DaemonClient["fetchRecentProviderSessions"]>(
+      async (options) => ({
+        requestId: "list",
+        entries:
+          options?.providers?.[0] === "claude"
+            ? createPageOfEntries(options.limit === 200 ? 17 : 1)
+            : [createProviderSessionEntry({ providerId: "codex", title: "Other provider" })],
+      }),
+    );
+    renderSheet(
+      {
+        fetchRecentProviderSessions,
+        importAgent: async (request) => {
+          if (!("providerHandleId" in request)) throw new Error("Expected a provider handle");
+          imported.push(request.providerHandleId);
+          return createImportedAgentSnapshot(request.providerHandleId);
+        },
+      },
+      {
+        snapshot: {
+          supportsSnapshot: true,
+          entries: [createSnapshotEntry("claude"), createSnapshotEntry("codex")],
+        },
+      },
+    );
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Other provider" }));
+    fireEvent.click(screen.getByTestId("import-session-filter-trigger"));
+    fireEvent.click(screen.getByTestId("import-session-filter-claude"));
+    expect(screen.queryByText("Import selected")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Session 0" }));
+    fireEvent.change(screen.getByTestId("import-session-search"), { target: { value: "invoice" } });
+    expect(screen.queryByText("Import selected")).toBeNull();
+    fireEvent.click(screen.getByText("Import all"));
+    expect(imported).toEqual([]);
+    await waitFor(() =>
+      expect(fetchRecentProviderSessions).toHaveBeenCalledWith({
+        providers: ["claude"],
+        query: "invoice",
+        cwd: "/repo/paseo",
+        limit: 15,
+      }),
+    );
+    fireEvent.click(await screen.findByText("Import all"));
+    await screen.findByText("Imported: 17");
+    expect(
+      fetchRecentProviderSessions.mock.calls.filter(([request]) => request?.limit === 200),
+    ).toEqual([[{ providers: ["claude"], query: "invoice", cwd: "/repo/paseo", limit: 200 }]]);
+    expect(imported).toHaveLength(17);
+    expect(imported.at(-1)).toBe("thread-16");
+  });
+
+  it("shows progress, blocks duplicate submissions and retries only the failed session", async () => {
+    const attempted: string[] = [];
+    const entries = createPageOfEntries(3);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderSheet(
+      {
+        fetchRecentProviderSessions: async () => ({
+          requestId: "list",
+          entries: entries.filter((row) => !attempted.includes(row.providerHandleId)),
+        }),
+        importAgent: async (request) => {
+          if (!("providerHandleId" in request)) throw new Error("Expected a provider handle");
+          attempted.push(request.providerHandleId);
+          if (attempted.length === 2) {
+            await pending;
+            throw new Error("Session unavailable");
+          }
+          return createImportedAgentSnapshot(request.providerHandleId);
+        },
+      },
+      { snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] } },
+    );
+    fireEvent.click(await screen.findByText("Import all"));
+    await screen.findByText("Importing... 1 processed");
+    expect(screen.getByTestId("import-session-search").hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByText("Import all"));
+    fireEvent.click(screen.getByText("Session 2"));
+    release();
+    await screen.findByText("Failed: 1");
+    await screen.findByText("Session 1: Session unavailable");
+    expect(attempted).toEqual(["thread-0", "thread-1", "thread-2"]);
+    fireEvent.click(screen.getByText("Retry"));
+    await screen.findByText("Imported: 1");
+    expect(attempted).toEqual(["thread-0", "thread-1", "thread-2", "thread-1"]);
+    expect(screen.queryByText("Failed: 1")).toBeNull();
+  });
+
+  it("can import older sessions even when the initial preview has no visible rows", async () => {
+    const importAgent = vi.fn(async () => createImportedAgentSnapshot("older"));
+    renderSheet(
+      {
+        fetchRecentProviderSessions: async (request) => ({
+          requestId: "list",
+          entries:
+            request?.limit === 200 && !importAgent.mock.calls.length ? createPageOfEntries(1) : [],
+        }),
+        importAgent,
+      },
+      { snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] } },
+    );
+    await screen.findByTestId("import-session-empty-state");
+    fireEvent.click(screen.getByText("Import all"));
+    await screen.findByText("Imported: 1");
+    expect(importAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a repeated short listing and skips prior successes on retry", async () => {
+    let recovered = false;
+    const entries = createPageOfEntries(2);
+    const importAgent = vi.fn(async () => createImportedAgentSnapshot("imported"));
+    renderSheet(
+      {
+        fetchRecentProviderSessions: async () => ({
+          requestId: "list",
+          entries:
+            recovered && importAgent.mock.calls.length >= 2
+              ? []
+              : entries.slice(0, recovered ? 2 : 1),
+        }),
+        importAgent,
+      },
+      { snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] } },
+    );
+    fireEvent.click(await screen.findByText("Import all"));
+    await screen.findByText("Could not load Claude Code sessions");
+    recovered = true;
+    fireEvent.click(screen.getByTestId("import-session-retry-batch"));
+    await waitFor(() => expect(screen.queryByText("Failed: 1")).toBeNull());
+    await screen.findByText("Imported: 1");
+    expect(importAgent).toHaveBeenCalledTimes(2);
+    expect(importAgent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerHandleId: "thread-1" }),
+    );
+  });
+
+  it("stops after the current request and keeps it locked across closing and reopening", async () => {
+    const entries = createPageOfEntries(3);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const importAgent = vi.fn(async () => {
+      await pending;
+      return createImportedAgentSnapshot("imported");
+    });
+    const client = createRecentSessionsClient(
+      async () => ({ requestId: "list", entries }),
+      importAgent,
+    );
+    const queryClient = new QueryClient();
+    applyHostMocks({
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+    });
+    const sheet = (visible: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <ImportSessionSheet
+          visible={visible}
+          serverId="server-1"
+          client={client}
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(sheet(true));
+    fireEvent.click(await screen.findByText("Import all"));
+    await waitFor(() => expect(importAgent).toHaveBeenCalledTimes(1));
+    rerender(sheet(false));
+    rerender(sheet(true));
+    const row = await screen.findByTestId("import-session-session-claude-thread-0");
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    release();
+    await waitFor(() => expect(row.getAttribute("aria-disabled")).not.toBe("true"));
+    expect(importAgent).toHaveBeenCalledTimes(1);
   });
 
   it("imports a selected session by provider handle and reports the imported agent", async () => {

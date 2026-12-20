@@ -572,6 +572,14 @@ export const ar: TranslationResources = {
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "جلسة الاستيراد",
     searchPlaceholder: "البحث في الجلسات...",
+    batch: {
+      importAll: "استيراد الكل",
+      importSelected: "استيراد المحدد",
+      selected: "المحدد: {{count}}",
+      progress: "جارٍ الاستيراد... تمت معالجة {{count}}",
+      imported: "تم استيراد: {{count}}",
+      failed: "تعذر استيراد: {{count}}",
+    },
     scope: {
       host: "الجلسات على {{host}}",
       workspace: "مساحة العمل هذه",

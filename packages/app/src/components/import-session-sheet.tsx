@@ -24,6 +24,12 @@ import {
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { CheckboxRow } from "@/components/ui/checkbox";
+import {
+  runImportBatch,
+  type ImportBatchResult,
+  type ImportBatchTarget,
+} from "@/components/import-session-batch";
 import { ImportSessionList } from "@/components/import-session-list";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
@@ -44,6 +50,7 @@ import {
   type DirectoryProject,
   formatDirectoryLabel,
   getPromptPreview,
+  getSessionRowKey,
   getSessionTitle,
   hasMoreSessions,
   resolveDirectoryLabel,
@@ -272,10 +279,12 @@ function ScopeSubtitle({
   hostLabel,
   isScoped,
   onShowAll,
+  disabled,
 }: {
   hostLabel: string;
   isScoped: boolean;
   onShowAll: () => void;
+  disabled: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -290,6 +299,7 @@ function ScopeSubtitle({
           variant="ghost"
           size="sm"
           onPress={onShowAll}
+          disabled={disabled}
           testID="import-session-show-all"
           style={styles.subtitleAction}
         >
@@ -312,12 +322,64 @@ function SheetEmptyState({ title }: { title: string }) {
   );
 }
 
+function BatchResult({
+  result,
+  providerLabels,
+  disabled,
+  onRetry,
+}: {
+  result: ImportBatchResult;
+  providerLabels: ReadonlyMap<string, string>;
+  disabled: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  const failedCount = result.failedEntries.length + result.failedProviders.length;
+  const item = result.failedEntries[0];
+  const listing = result.failedProviders[0];
+  let detail: string | null = null;
+  if (item) {
+    detail = `${getSessionTitle(item.entry)}: ${item.message}`;
+  } else if (listing) {
+    const label = t("importSession.status.failedProvider", {
+      provider: providerLabels.get(listing.provider) ?? listing.provider,
+    });
+    detail = listing.message ? `${label}: ${listing.message}` : label;
+  }
+  return (
+    <>
+      <View style={styles.errorContent} accessibilityLiveRegion="polite">
+        <Text style={styles.statusText}>
+          {t("importSession.batch.imported", { count: result.imported })}
+        </Text>
+        {failedCount > 0 ? (
+          <>
+            <Text style={styles.errorText}>
+              {t("importSession.batch.failed", { count: failedCount })}
+            </Text>
+            <Text style={styles.errorDetail} numberOfLines={2} selectable>
+              {detail}
+            </Text>
+          </>
+        ) : null}
+      </View>
+      {failedCount > 0 ? (
+        <Button onPress={onRetry} disabled={disabled} testID="import-session-retry-batch">
+          {t("common.actions.retry")}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function ImportSessionSheetRow({
   serverId,
   entry,
   disabled,
   importing,
   folder,
+  checked,
+  onToggle,
   onImportSession,
 }: {
   serverId: string | null;
@@ -326,6 +388,8 @@ function ImportSessionSheetRow({
   importing: boolean;
   /** The row's directory, shown only when rows can come from more than one. */
   folder: string | null;
+  checked: boolean;
+  onToggle: (key: string) => void;
   onImportSession: (entry: FetchRecentProviderSessionEntry) => void;
 }) {
   const { theme } = useUnistyles();
@@ -340,6 +404,7 @@ function ImportSessionSheetRow({
   const handlePress = useCallback(() => {
     onImportSession(entry);
   }, [entry, onImportSession]);
+  const handleToggle = useCallback(() => onToggle(getSessionRowKey(entry)), [entry, onToggle]);
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.row,
@@ -350,42 +415,54 @@ function ImportSessionSheetRow({
   );
 
   return (
-    <Pressable
-      disabled={disabled}
-      onPress={handlePress}
-      accessibilityRole="button"
-      accessibilityState={accessibilityState}
-      style={pressableStyle}
-      testID={`import-session-session-${entry.providerId}-${entry.providerHandleId}`}
-    >
-      <View style={styles.rowIconWrap}>
-        <ProviderIcon size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-      </View>
-      <View style={styles.rowContent}>
-        <View style={styles.rowHeader}>
-          <Text style={styles.rowTitle} numberOfLines={1}>
-            {title}
-          </Text>
-          {importing ? (
-            <Text style={styles.rowMeta}>{t("importSession.row.importing")}</Text>
-          ) : (
-            <ImportSessionActivityTime date={entry.lastActivityAt} />
-          )}
+    <View style={styles.selectableRow}>
+      <CheckboxRow
+        checked={checked}
+        disabled={disabled}
+        onToggle={handleToggle}
+        accessibilityLabel={title}
+        testID={`import-session-check-${entry.providerId}-${entry.providerHandleId}`}
+        style={styles.checkbox}
+      >
+        {null}
+      </CheckboxRow>
+      <Pressable
+        disabled={disabled}
+        onPress={handlePress}
+        accessibilityRole="button"
+        accessibilityState={accessibilityState}
+        style={pressableStyle}
+        testID={`import-session-session-${entry.providerId}-${entry.providerHandleId}`}
+      >
+        <View style={styles.rowIconWrap}>
+          <ProviderIcon size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
         </View>
-        <Text style={styles.rowPreview} numberOfLines={2}>
-          {promptPreview}
-        </Text>
-        {folder ? (
-          <Text
-            style={styles.rowFolder}
-            numberOfLines={1}
-            testID={`import-session-row-folder-${entry.providerId}-${entry.providerHandleId}`}
-          >
-            {folder}
+        <View style={styles.rowContent}>
+          <View style={styles.rowHeader}>
+            <Text style={styles.rowTitle} numberOfLines={1}>
+              {title}
+            </Text>
+            {importing ? (
+              <Text style={styles.rowMeta}>{t("importSession.row.importing")}</Text>
+            ) : (
+              <ImportSessionActivityTime date={entry.lastActivityAt} />
+            )}
+          </View>
+          <Text style={styles.rowPreview} numberOfLines={2}>
+            {promptPreview}
           </Text>
-        ) : null}
-      </View>
-    </Pressable>
+          {folder ? (
+            <Text
+              style={styles.rowFolder}
+              numberOfLines={1}
+              testID={`import-session-row-folder-${entry.providerId}-${entry.providerHandleId}`}
+            >
+              {folder}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+    </View>
   );
 }
 
@@ -394,22 +471,18 @@ function ImportSessionActivityTime({ date }: { date: string }) {
   return <Text style={styles.rowMeta}>{label}</Text>;
 }
 
-function getSessionRowKey(entry: FetchRecentProviderSessionEntry): string {
-  return `${entry.providerId}:${entry.providerHandleId}`;
-}
-
 function hasListHeader(
   input: SheetStatusMessagesProps & {
-    showFilter: boolean;
+    showToolbar: boolean;
     hasProviderErrors: boolean;
   },
 ): boolean {
   return (
-    input.showFilter ||
+    input.showToolbar ||
     !input.isClientReady ||
     input.isSnapshotUnsupported ||
     input.hasNoImportableProviders ||
-    (input.isLoadingSessions && !input.hasRows) ||
+    input.isLoadingSessions ||
     input.importErrored ||
     input.hasProviderErrors
   );
@@ -421,11 +494,14 @@ function SessionRows({
   header,
   listHeader,
   listFooter,
+  footer,
   serverId,
   entries,
   disabled,
   importingSessionKey,
   resolveFolder,
+  selectedKeys,
+  onToggle,
   onImportSession,
 }: {
   visible: boolean;
@@ -433,11 +509,14 @@ function SessionRows({
   header: SheetHeader;
   listHeader: ReactNode;
   listFooter: ReactNode;
+  footer: ReactNode;
   serverId: string | null;
   entries: ReadonlyArray<FetchRecentProviderSessionEntry>;
   disabled: boolean;
   importingSessionKey: string | null;
   resolveFolder: (entry: FetchRecentProviderSessionEntry) => string | null;
+  selectedKeys: ReadonlySet<string>;
+  onToggle: (key: string) => void;
   onImportSession: (entry: FetchRecentProviderSessionEntry) => void;
 }) {
   // Keep short results content-sized; only long lists need a bounded viewport.
@@ -451,10 +530,20 @@ function SessionRows({
         disabled={disabled}
         importing={importingSessionKey === getSessionRowKey(entry)}
         folder={resolveFolder(entry)}
+        checked={selectedKeys.has(getSessionRowKey(entry))}
+        onToggle={onToggle}
         onImportSession={onImportSession}
       />
     ),
-    [serverId, disabled, importingSessionKey, resolveFolder, onImportSession],
+    [
+      serverId,
+      disabled,
+      importingSessionKey,
+      resolveFolder,
+      selectedKeys,
+      onToggle,
+      onImportSession,
+    ],
   );
   const renderItem = useCallback(
     (item: FetchRecentProviderSessionEntry) => (
@@ -476,6 +565,7 @@ function SessionRows({
       visible={visible}
       onClose={onClose}
       header={header}
+      footer={footer}
       testID="import-session-sheet"
       desktopMaxWidth={560}
       desktopHeight={virtualized ? "85%" : undefined}
@@ -706,35 +796,40 @@ export function ImportSessionSheet({
     [filterOptionIcons],
   );
 
+  const importOne = async (entry: FetchRecentProviderSessionEntry) => {
+    if (!client) {
+      throw new Error(t("workspace.terminal.hostDisconnected"));
+    }
+    if (!entry.cwd) {
+      throw new Error("Session is missing a working directory");
+    }
+    const target = resolveImportTarget({
+      entryCwd: entry.cwd,
+      workspaceCwd: cwd,
+      workspaceId,
+      isScopedListing: scopeCwd !== null,
+      newWorkspace,
+    });
+    const agent = await client.importAgent({
+      providerId: entry.providerId,
+      providerHandleId: entry.providerHandleId,
+      cwd: entry.cwd,
+      ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+      ...(target.newWorkspace ? { newWorkspace: true } : {}),
+    });
+    return { agent, crossWorkspace: target.crossWorkspace };
+  };
+
   const importMutation = useMutation({
     mutationFn: async (entry: FetchRecentProviderSessionEntry) => {
-      if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      if (!entry.cwd) {
-        throw new Error("Session is missing a working directory");
-      }
-      const target = resolveImportTarget({
-        entryCwd: entry.cwd,
-        workspaceCwd: cwd,
-        workspaceId,
-        isScopedListing: scopeCwd !== null,
-        newWorkspace,
-      });
-      const agent = await client.importAgent({
-        providerId: entry.providerId,
-        providerHandleId: entry.providerHandleId,
-        cwd: entry.cwd,
-        ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
-        ...(target.newWorkspace ? { newWorkspace: true } : {}),
-      });
+      const { agent, crossWorkspace } = await importOne(entry);
       // A pending import keeps the listing and navigation from the host it was sent to.
       void queryClient.invalidateQueries({
         queryKey: sessionsQueryRoot,
         refetchType: "none",
       });
       onClose();
-      if (target.crossWorkspace) {
+      if (crossWorkspace) {
         onImported?.(agent);
       } else {
         onImportedAgent?.(agent.id);
@@ -742,10 +837,95 @@ export function ImportSessionSheet({
     },
   });
 
-  const importingSessionKey =
-    importMutation.isPending && importMutation.variables
-      ? `${importMutation.variables.providerId}:${importMutation.variables.providerHandleId}`
-      : null;
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(new Set());
+  const selectedEntries = useMemo(
+    () => visibleEntries.filter((entry) => selectedKeys.has(getSessionRowKey(entry))),
+    [visibleEntries, selectedKeys],
+  );
+  const [completed, setCompleted] = useState(0);
+  const activeBatch = useRef<AbortController | null>(null);
+  const batchMutation = useMutation({
+    mutationFn: async (target: ImportBatchTarget & { signal: AbortSignal }) => {
+      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
+      const result = await runImportBatch({
+        ...target,
+        client,
+        cwd: scopeCwd,
+        query,
+        importOne,
+        onProgress: setCompleted,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["recent-provider-sessions", serverId] });
+      return target.signal.aborted ? null : result;
+    },
+    onSettled: (_data, _error, target) => {
+      if (activeBatch.current?.signal === target.signal) activeBatch.current = null;
+    },
+  });
+  const { reset: resetBatch, mutate: importBatch } = batchMutation;
+  const { reset: resetSingle } = importMutation;
+  const isImporting = importMutation.isPending || batchMutation.isPending;
+  const searchPending = supportsSearch && searchInput.trim() !== query;
+  const importDisabled = !client || isImporting || searchPending;
+  const importingSessionKey = importMutation.isPending
+    ? getSessionRowKey(importMutation.variables)
+    : null;
+
+  useEffect(() => {
+    setSelectedKeys(new Set());
+    // Closing stops queued work, but the host may still be importing one row.
+    if (!activeBatch.current) resetBatch();
+    return () => {
+      activeBatch.current?.abort();
+    };
+  }, [visible, serverId, workspaceId, scopeCwd, selectedProvider, searchInput, resetBatch]);
+
+  const handleToggle = useCallback(
+    (key: string) => {
+      resetBatch();
+      setSelectedKeys((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    },
+    [resetBatch],
+  );
+
+  const startBatch = useCallback(
+    (target: ImportBatchTarget) => {
+      if (activeBatch.current) return;
+      const controller = new AbortController();
+      activeBatch.current = controller;
+      resetSingle();
+      setCompleted(0);
+      setSelectedKeys(new Set());
+      importBatch({ ...target, signal: controller.signal });
+    },
+    [importBatch, resetSingle],
+  );
+
+  const handleImportAll = useCallback(() => {
+    startBatch({
+      entries: [],
+      providers: selectedProvider === ALL_FILTER_VALUE ? filterProviders : [selectedProvider],
+    });
+  }, [startBatch, selectedProvider, filterProviders]);
+
+  const handleImportSelected = useCallback(() => {
+    startBatch({ entries: selectedEntries, providers: [] });
+  }, [startBatch, selectedEntries]);
+
+  const result = batchMutation.data;
+  const handleRetryBatch = useCallback(() => {
+    if (!result) return;
+    startBatch({
+      entries: result.failedEntries.map(({ entry }) => entry),
+      providers: result.failedProviders.map(({ provider }) => provider),
+      previousImports: result.importedKeys,
+    });
+  }, [result, startBatch]);
 
   const handleImportSession = useCallback(
     (entry: FetchRecentProviderSessionEntry) => {
@@ -800,12 +980,14 @@ export function ImportSessionSheet({
           hostLabel={hostLabel}
           isScoped={scopeCwd !== null}
           onShowAll={handleShowAll}
+          disabled={isImporting}
         />
       ),
       ...(supportsSearch
         ? {
             search: {
               onChange: setSearchInput,
+              editable: !isImporting,
               placeholder: t("importSession.searchPlaceholder"),
               // The compact sheet keeps its content mounted while hidden, so the
               // field has to be told to drop the text the state already dropped.
@@ -820,11 +1002,22 @@ export function ImportSessionSheet({
           label={t("importSession.actions.refresh")}
           onPress={handleRefresh}
           busy={isRefreshing}
+          disabled={isImporting}
           testID="import-session-refresh"
         />
       ),
     }),
-    [handleRefresh, handleShowAll, hostLabel, isRefreshing, scopeCwd, supportsSearch, t, visible],
+    [
+      handleRefresh,
+      handleShowAll,
+      hostLabel,
+      isRefreshing,
+      isImporting,
+      scopeCwd,
+      supportsSearch,
+      t,
+      visible,
+    ],
   );
 
   const isSnapshotUnsupported = requiresHostUpgrade;
@@ -854,9 +1047,11 @@ export function ImportSessionSheet({
     providerLabelById,
   });
   const showFilter = filterProviders.length > 1;
+  // An empty preview can still have older matches beyond the first scan.
+  const showImportAll = allQueriesSettled || visibleEntries.length > 0;
   const showLoadMore = hasMoreSessions(queries, pageLimit);
   const showListHeader = hasListHeader({
-    showFilter,
+    showToolbar: showFilter || showImportAll,
     isClientReady: Boolean(client),
     isSnapshotUnsupported,
     hasNoImportableProviders,
@@ -869,38 +1064,54 @@ export function ImportSessionSheet({
     () =>
       showListHeader ? (
         <View style={styles.listHeaderContent}>
-          {showFilter ? (
-            <View ref={filterAnchorRef} collapsable={false} style={styles.filterTriggerWrap}>
-              <Pressable
-                onPress={handleFilterOpen}
-                style={filterTriggerStyle}
-                testID="import-session-filter-trigger"
-                accessibilityRole="button"
-                accessibilityLabel={`Filter: ${selectedProviderLabel}`}
-              >
-                {selectedProvider === ALL_FILTER_VALUE ? (
-                  <Layers size={14} color={theme.colors.foregroundMuted} />
-                ) : (
-                  <SelectedProviderIcon size={14} color={theme.colors.foregroundMuted} />
-                )}
-                <Text style={styles.filterTriggerText} numberOfLines={1}>
-                  {selectedProviderLabel}
-                </Text>
-                <ChevronDown size={14} color={theme.colors.foregroundMuted} />
-              </Pressable>
-              <Combobox
-                options={filterComboboxOptions}
-                value={selectedProvider}
-                onSelect={handleFilterSelect}
-                renderOption={renderFilterOption}
-                searchable={false}
-                title="Filter by provider"
-                open={isFilterOpen}
-                onOpenChange={setIsFilterOpen}
-                anchorRef={filterAnchorRef}
-                desktopPlacement="bottom-start"
-                desktopPreventInitialFlash
-              />
+          {showFilter || showImportAll ? (
+            <View style={styles.toolbar}>
+              {showFilter ? (
+                <View ref={filterAnchorRef} collapsable={false} style={styles.filterTriggerWrap}>
+                  <Pressable
+                    disabled={isImporting}
+                    onPress={handleFilterOpen}
+                    style={filterTriggerStyle}
+                    testID="import-session-filter-trigger"
+                    accessibilityRole="button"
+                    accessibilityLabel={`Filter: ${selectedProviderLabel}`}
+                  >
+                    {selectedProvider === ALL_FILTER_VALUE ? (
+                      <Layers size={14} color={theme.colors.foregroundMuted} />
+                    ) : (
+                      <SelectedProviderIcon size={14} color={theme.colors.foregroundMuted} />
+                    )}
+                    <Text style={styles.filterTriggerText} numberOfLines={1}>
+                      {selectedProviderLabel}
+                    </Text>
+                    <ChevronDown size={14} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                  <Combobox
+                    options={filterComboboxOptions}
+                    value={selectedProvider}
+                    onSelect={handleFilterSelect}
+                    renderOption={renderFilterOption}
+                    searchable={false}
+                    title="Filter by provider"
+                    open={isFilterOpen}
+                    onOpenChange={setIsFilterOpen}
+                    anchorRef={filterAnchorRef}
+                    desktopPlacement="bottom-start"
+                    desktopPreventInitialFlash
+                  />
+                </View>
+              ) : null}
+              {showImportAll ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={importDisabled || (visibleEntries.length === 0 && query.length > 0)}
+                  onPress={handleImportAll}
+                  testID="import-session-import-all"
+                >
+                  {t("importSession.batch.importAll")}
+                </Button>
+              ) : null}
             </View>
           ) : null}
           <SheetStatusMessages
@@ -919,6 +1130,12 @@ export function ImportSessionSheet({
     [
       showListHeader,
       showFilter,
+      showImportAll,
+      query,
+      handleImportAll,
+      isImporting,
+      importDisabled,
+      t,
       filterTriggerStyle,
       handleFilterOpen,
       selectedProvider,
@@ -947,7 +1164,7 @@ export function ImportSessionSheet({
             <Button
               variant="ghost"
               onPress={handleLoadMore}
-              disabled={isRefreshing}
+              disabled={isRefreshing || isImporting}
               testID="import-session-load-more"
             >
               {t("importSession.actions.loadMore")}
@@ -957,8 +1174,64 @@ export function ImportSessionSheet({
         {showEmptyState ? <SheetEmptyState title={emptyStateTitle} /> : null}
       </>
     ),
-    [showLoadMore, handleLoadMore, isRefreshing, t, showEmptyState, emptyStateTitle],
+    [showLoadMore, handleLoadMore, isRefreshing, isImporting, t, showEmptyState, emptyStateTitle],
   );
+  const footer = useMemo(() => {
+    if (batchMutation.isPending) {
+      return (
+        <>
+          <Text style={styles.statusText} accessibilityLiveRegion="polite">
+            {t("importSession.batch.progress", { count: completed })}
+          </Text>
+          <Button variant="ghost" onPress={onClose}>
+            {t("common.actions.cancel")}
+          </Button>
+        </>
+      );
+    }
+    if (batchMutation.error) {
+      return <Text style={styles.errorText}>{batchMutation.error.message}</Text>;
+    }
+    if (result) {
+      return (
+        <BatchResult
+          result={result}
+          providerLabels={providerLabelById}
+          disabled={importDisabled}
+          onRetry={handleRetryBatch}
+        />
+      );
+    }
+    if (selectedEntries.length === 0) return null;
+    return (
+      <>
+        <Text style={styles.statusText}>
+          {t("importSession.batch.selected", { count: selectedEntries.length })}
+        </Text>
+        <Button
+          variant="default"
+          disabled={importDisabled || isRefreshing}
+          onPress={handleImportSelected}
+          testID="import-session-import-selected"
+        >
+          {t("importSession.batch.importSelected")}
+        </Button>
+      </>
+    );
+  }, [
+    batchMutation.isPending,
+    batchMutation.error,
+    completed,
+    result,
+    providerLabelById,
+    importDisabled,
+    handleRetryBatch,
+    selectedEntries.length,
+    isRefreshing,
+    handleImportSelected,
+    onClose,
+    t,
+  ]);
   return (
     <SessionRows
       visible={visible}
@@ -966,9 +1239,12 @@ export function ImportSessionSheet({
       header={header}
       listHeader={listHeader}
       listFooter={listFooter}
+      footer={footer}
       serverId={serverId}
       entries={visibleEntries}
-      disabled={importMutation.isPending}
+      disabled={importDisabled}
+      selectedKeys={selectedKeys}
+      onToggle={handleToggle}
       importingSessionKey={importingSessionKey}
       resolveFolder={resolveFolder}
       onImportSession={handleImportSession}
@@ -992,8 +1268,16 @@ const styles = StyleSheet.create((theme) => ({
   subtitleAction: {
     marginHorizontal: -theme.spacing[2],
   },
-  filterTriggerWrap: {
+  toolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
     paddingBottom: theme.spacing[2],
+  },
+  filterTriggerWrap: {
+    flex: 1,
+    minWidth: 0,
   },
   filterTrigger: {
     flexDirection: "row",
@@ -1050,13 +1334,23 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[2],
     alignItems: "center",
   },
+  selectableRow: {
+    flexDirection: "row",
+    marginHorizontal: -theme.spacing[2],
+  },
+  checkbox: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[3],
+    borderRadius: theme.borderRadius.lg,
+  },
   row: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[2],
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
-    marginHorizontal: -theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
   },
   rowHovered: {
@@ -1108,6 +1402,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   statusText: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },

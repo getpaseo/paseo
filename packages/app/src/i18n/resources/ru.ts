@@ -572,6 +572,14 @@ export const ru: TranslationResources = {
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Импортировать сессию",
     searchPlaceholder: "Поиск сессий...",
+    batch: {
+      importAll: "Импортировать все",
+      importSelected: "Импортировать выбранные",
+      selected: "Выбрано: {{count}}",
+      progress: "Импорт... Обработано: {{count}}",
+      imported: "Импортировано: {{count}}",
+      failed: "Ошибок: {{count}}",
+    },
     scope: {
       host: "Сессии на {{host}}",
       workspace: "Это рабочее пространство",

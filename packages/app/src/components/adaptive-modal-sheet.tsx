@@ -59,6 +59,7 @@ export const FULL_SHEET_SNAP_POINTS = ["92%"];
 
 export interface SheetHeaderSearch {
   onChange: (value: string) => void;
+  editable?: boolean;
   onFocus?: () => void;
   onBlur?: () => void;
   resetKey?: string | number;
@@ -504,6 +505,7 @@ export function SheetHeaderView({
           <EditingTextInput
             ref={search.inputRef}
             style={styles.searchInput}
+            editable={search.editable}
             placeholder={search.placeholder ?? t("common.actions.search")}
             resetKey={search.resetKey}
             onChangeText={handleSearchChange}
@@ -545,6 +547,7 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
           <EditingTextInput
             ref={header.search.inputRef}
             style={styles.searchInput}
+            editable={header.search.editable}
             placeholder={header.search.placeholder ?? t("common.actions.search")}
             resetKey={header.search.resetKey}
             onChangeText={header.search.onChange}

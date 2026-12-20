@@ -564,6 +564,14 @@ export const zhCN: TranslationResources = {
     chooseHostTitle: "从主机导入",
     title: "导入会话",
     searchPlaceholder: "搜索会话...",
+    batch: {
+      importAll: "全部导入",
+      importSelected: "导入所选会话",
+      selected: "已选择 {{count}} 个",
+      progress: "正在导入... 已处理 {{count}} 个",
+      imported: "已导入 {{count}} 个",
+      failed: "失败 {{count}} 个",
+    },
     scope: {
       host: "{{host}} 上的会话",
       workspace: "此工作区",

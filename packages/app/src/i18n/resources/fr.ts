@@ -570,6 +570,14 @@ export const fr: TranslationResources = {
     chooseHostTitle: "Importer depuis un hôte",
     title: "Importer une session",
     searchPlaceholder: "Rechercher des sessions…",
+    batch: {
+      importAll: "Tout importer",
+      importSelected: "Importer la sélection",
+      selected: "Sélection : {{count}}",
+      progress: "Importation… Sessions traitées : {{count}}",
+      imported: "Sessions importées : {{count}}",
+      failed: "Échecs : {{count}}",
+    },
     scope: {
       host: "Sessions sur {{host}}",
       workspace: "Cet espace de travail",

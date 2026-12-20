@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
+import { runImportBatch } from "@/components/import-session-batch";
 import {
   aggregateSessionEntries,
   ALL_FILTER_VALUE,
@@ -47,6 +48,127 @@ function settled(
     isPending: false,
   };
 }
+
+describe("runImportBatch", () => {
+  it("re-lists after imports to reach older matches beyond the largest page", async () => {
+    const sessions = Array.from({ length: 201 }, (_, index) =>
+      entry({ providerHandleId: `thread-${index}` }),
+    );
+    const imported: string[] = [];
+    const fetchRecentProviderSessions = vi.fn(async () => ({
+      requestId: "listing",
+      entries: sessions.slice(imported.length, imported.length + 200),
+    }));
+    const result = await runImportBatch({
+      client: { fetchRecentProviderSessions },
+      providers: ["claude"],
+      entries: [],
+      cwd: "/repo/paseo",
+      query: "invoice",
+      importOne: async (row) => {
+        imported.push(row.providerHandleId);
+      },
+      onProgress: vi.fn(),
+    });
+
+    expect(imported).toHaveLength(201);
+    expect(new Set(imported).size).toBe(201);
+    expect(imported.at(-1)).toBe("thread-200");
+    expect(result.imported).toBe(201);
+    const request = { cwd: "/repo/paseo", query: "invoice", providers: ["claude"], limit: 200 };
+    expect(fetchRecentProviderSessions.mock.calls).toEqual([[request], [request]]);
+  });
+
+  it("stops on a repeated full page and reports both transport and provider failures", async () => {
+    const page = Array.from({ length: 200 }, (_, i) => entry({ providerHandleId: String(i) }));
+    const fetchRecentProviderSessions = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        requestId: "failed",
+        entries: [],
+        providerErrors: [{ provider: "pi", message: "unavailable" }],
+      })
+      .mockResolvedValueOnce({ requestId: "first", entries: page })
+      .mockResolvedValueOnce({ requestId: "stale", entries: page })
+      .mockResolvedValue({ requestId: "end", entries: [] });
+    const result = await runImportBatch({
+      client: { fetchRecentProviderSessions },
+      providers: ["codex", "pi", "claude"],
+      entries: [],
+      cwd: null,
+      query: "",
+      importOne: vi.fn(),
+      onProgress: vi.fn(),
+    });
+
+    expect(result.imported).toBe(200);
+    expect(fetchRecentProviderSessions).toHaveBeenCalledTimes(4);
+    expect(result.failedProviders).toEqual([
+      { provider: "codex", message: "offline" },
+      { provider: "pi", message: "unavailable" },
+      { provider: "claude", message: null },
+    ]);
+
+    fetchRecentProviderSessions.mockResolvedValueOnce({ requestId: "still-stale", entries: page });
+    const retryImport = vi.fn();
+    await runImportBatch({
+      client: { fetchRecentProviderSessions },
+      providers: ["claude"],
+      entries: [],
+      previousImports: result.importedKeys,
+      cwd: null,
+      query: "",
+      importOne: retryImport,
+      onProgress: vi.fn(),
+    });
+    expect(retryImport).not.toHaveBeenCalled();
+  });
+
+  it("finds older sessions when excluded metadata made the first page short", async () => {
+    const older = entry({ providerHandleId: "older" });
+    const fetchRecentProviderSessions = vi
+      .fn()
+      .mockResolvedValueOnce({ requestId: "first", entries: [entry()] })
+      .mockResolvedValueOnce({ requestId: "next", entries: [older] })
+      .mockResolvedValue({ requestId: "empty", entries: [] });
+    const imported: string[] = [];
+    await runImportBatch({
+      client: { fetchRecentProviderSessions },
+      providers: ["claude"],
+      entries: [],
+      cwd: null,
+      query: "",
+      importOne: async (row) => {
+        imported.push(row.providerHandleId);
+      },
+      onProgress: vi.fn(),
+    });
+    expect(imported).toEqual(["thread-1", "older"]);
+  });
+
+  it("continues after an item failure, keeping just that entry for retry", async () => {
+    const first = entry();
+    const failed = entry({ providerHandleId: "bad" });
+    const last = entry({ providerId: "codex" });
+    const imported: FetchRecentProviderSessionEntry[] = [];
+    const result = await runImportBatch({
+      client: { fetchRecentProviderSessions: vi.fn() },
+      entries: [first, failed, first, last],
+      providers: [],
+      cwd: null,
+      query: "",
+      importOne: async (row) => {
+        if (row === failed) throw new Error("file missing");
+        imported.push(row);
+      },
+      onProgress: vi.fn(),
+    });
+
+    expect(imported).toEqual([first, last]);
+    expect(result.failedEntries).toEqual([{ entry: failed, message: "file missing" }]);
+  });
+});
 
 describe("resolveProvidersToFetch", () => {
   it("returns null when the daemon does not support provider snapshots", () => {

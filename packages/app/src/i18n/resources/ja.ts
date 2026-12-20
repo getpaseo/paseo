@@ -570,6 +570,14 @@ export const ja: TranslationResources = {
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "セッションをインポート",
     searchPlaceholder: "セッションを検索...",
+    batch: {
+      importAll: "すべてインポート",
+      importSelected: "選択項目をインポート",
+      selected: "{{count}} 件を選択中",
+      progress: "インポート中... {{count}} 件処理済み",
+      imported: "インポート済み: {{count}} 件",
+      failed: "失敗: {{count}} 件",
+    },
     scope: {
       host: "{{host}} のセッション",
       workspace: "このワークスペース",

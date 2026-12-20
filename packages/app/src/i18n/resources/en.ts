@@ -563,6 +563,14 @@ export const en = {
     title: "Import session",
     chooseHostTitle: "Import from host",
     searchPlaceholder: "Search sessions...",
+    batch: {
+      importAll: "Import all",
+      importSelected: "Import selected",
+      selected: "{{count}} selected",
+      progress: "Importing... {{count}} processed",
+      imported: "Imported: {{count}}",
+      failed: "Failed: {{count}}",
+    },
     scope: {
       host: "Sessions on {{host}}",
       workspace: "This workspace",

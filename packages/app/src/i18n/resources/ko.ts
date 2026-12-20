@@ -565,6 +565,14 @@ export const ko: TranslationResources = {
     chooseHostTitle: "호스트에서 가져오기",
     title: "세션 가져오기",
     searchPlaceholder: "세션 검색...",
+    batch: {
+      importAll: "모두 가져오기",
+      importSelected: "선택 항목 가져오기",
+      selected: "{{count}}개 선택됨",
+      progress: "가져오는 중... {{count}}개 처리됨",
+      imported: "가져온 항목: {{count}}개",
+      failed: "실패: {{count}}개",
+    },
     scope: {
       host: "{{host}}의 세션",
       workspace: "이 워크스페이스",

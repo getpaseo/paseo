@@ -13,7 +13,8 @@ export const ALL_FILTER_VALUE = "__all__";
  * ranking would drift as sessions move; refetching a larger page cannot. 200 is
  * the protocol ceiling on `limit`.
  */
-const PAGE_LIMITS: readonly number[] = [PER_PROVIDER_LIMIT, 45, 90, 200];
+export const MAX_PER_PROVIDER_LIMIT = 200;
+const PAGE_LIMITS: readonly number[] = [PER_PROVIDER_LIMIT, 45, 90, MAX_PER_PROVIDER_LIMIT];
 
 export function nextPageLimit(limit: number): number {
   return PAGE_LIMITS.find((candidate) => candidate > limit) ?? limit;
@@ -77,6 +78,10 @@ export function buildProviderLabelMap(
   return map;
 }
 
+export function getSessionRowKey(entry: FetchRecentProviderSessionEntry): string {
+  return `${entry.providerId}:${entry.providerHandleId}`;
+}
+
 export function aggregateSessionEntries(
   queries: ReadonlyArray<SessionsQueryResult>,
 ): FetchRecentProviderSessionEntry[] {
@@ -85,7 +90,7 @@ export function aggregateSessionEntries(
   for (const query of queries) {
     if (!query.data?.response) continue;
     for (const entry of query.data.response.entries) {
-      const key = `${entry.providerId}:${entry.providerHandleId}`;
+      const key = getSessionRowKey(entry);
       if (seen.has(key)) continue;
       seen.add(key);
       collected.push(entry);

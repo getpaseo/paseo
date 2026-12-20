@@ -530,6 +530,12 @@ test("large import lists keep mounted rows bounded and remain scrollable", async
       await flow.openWorkspace(scenario.project.workspaceId, { width, height: 844 });
       await flow.openGlobally();
       const rows = page.locator('[data-testid^="import-session-session-"]');
+      const checkbox = (index: number) =>
+        page.getByTestId(
+          `import-session-check-claude-virtualized-${String(index).padStart(3, "0")}`,
+        );
+      await checkbox(0).click();
+      await expect(page.getByTestId("import-session-import-selected")).toBeVisible();
       const scrollToEnd = async (end = true) => {
         // Scroll the body's real overflow element. Virtual rows need not exist yet.
         await rows.first().evaluate((row, atEnd) => {
@@ -558,6 +564,8 @@ test("large import lists keep mounted rows bounded and remain scrollable", async
         ).toBeInViewport({ timeout: 500 });
       }).toPass({ timeout: 10_000 });
       await expect.poll(() => rows.count()).toBeLessThan(100);
+      await checkbox(199).click();
+      await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath(`virtualized-${width}.png`) });
       if (width === 1280) {
         const row = (index: number) =>
@@ -569,11 +577,16 @@ test("large import lists keep mounted rows bounded and remain scrollable", async
           await expect(row(0)).toBeInViewport({ timeout: 500 });
         }).toPass({ timeout: 10_000 });
         await row(0).focus();
+        await expect(checkbox(0)).toBeChecked();
         for (let index = 1; index <= 30; index += 1) {
+          await page.keyboard.press("Tab");
+          await expect(checkbox(index)).toBeFocused();
           await page.keyboard.press("Tab");
           await expect(row(index)).toBeFocused();
         }
         for (let index = 29; index >= 15; index -= 1) {
+          await page.keyboard.press("Shift+Tab");
+          await expect(checkbox(index + 1)).toBeFocused();
           await page.keyboard.press("Shift+Tab");
           await expect(row(index)).toBeFocused();
         }
