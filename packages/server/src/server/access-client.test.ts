@@ -3,7 +3,7 @@ import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createMemoryDeviceKeyStore } from "@getpaseo/client";
+import { createMemoryDeviceKeyStore, createPaseoApi, DaemonRpcError } from "@getpaseo/client";
 import {
   DaemonClient,
   DaemonConnectionError,
@@ -295,5 +295,204 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const inviteErr = await badInviteClient.connect().catch((caught: unknown) => caught);
     expect(inviteErr).toBeInstanceOf(DaemonHelloRejectedError);
     expect((inviteErr as DaemonHelloRejectedError).reason).toBe("invalid_invite");
+  });
+
+  test("paseo.access.accounts.upsertExternal, accounts.revoke, and sessions.evict work live over WebSocket", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const serverId = daemon.daemon.getServerId();
+
+    const waitForDisconnect = (client: DaemonClient) =>
+      new Promise<void>((resolve) => {
+        const unsub = client.subscribeConnectionStatus((state) => {
+          if (state.status === "disconnected") {
+            unsub();
+            resolve();
+          }
+        });
+      });
+
+    const connectMobileClient = async (opts: {
+      clientId: string;
+      deviceKeyStore: ReturnType<typeof createMemoryDeviceKeyStore>;
+      deviceLabel: string;
+      invite?: string;
+    }) => {
+      const client = new DaemonClient({
+        url: wsUrl,
+        clientId: opts.clientId,
+        clientType: "mobile",
+        deviceKeyStore: opts.deviceKeyStore,
+        deviceLabel: opts.deviceLabel,
+        ...(opts.invite ? { invite: opts.invite, serverId } : {}),
+        reconnect: { enabled: false },
+      });
+      clients.push(client);
+      await client.connect();
+      return client;
+    };
+
+    const ownerClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_owner_paseo_access",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      deviceLabel: "Owner",
+      reconnect: { enabled: false },
+    });
+    clients.push(ownerClient);
+    await ownerClient.connect();
+    const ownerApi = createPaseoApi(ownerClient);
+    await ownerApi.access.setPolicy({ mode: "protected" });
+
+    // Upsert external account (create) and invite Ada onto it
+    const ada = await ownerApi.access.accounts.upsertExternal({
+      provider: "okta",
+      subject: "usr_ada",
+      label: "Ada",
+      permissions: ["workspace.read"],
+      metadata: { unixUser: "ada" },
+    });
+    expect(ada.id).toMatch(/^acc_/);
+    expect(ada.permissions).toEqual(["workspace.read"]);
+    expect(ada.metadata).toEqual({ unixUser: "ada" });
+
+    const adaInvite = await ownerApi.access.invitations.create({
+      targetKind: "existing_account",
+      targetAccountId: ada.id,
+    });
+    const adaKeyStore = createMemoryDeviceKeyStore();
+    const adaClient = await connectMobileClient({
+      clientId: "cid_ada_live",
+      deviceKeyStore: adaKeyStore,
+      deviceLabel: "Ada Laptop",
+      invite: adaInvite.token,
+    });
+    const adaApi = createPaseoApi(adaClient);
+
+    // Before upgrade, workspace.write is denied
+    await expect(adaClient.createNetworkTunnelTicket()).rejects.toMatchObject({
+      code: "access_denied",
+    });
+
+    // Upsert external account live-updates Ada's active session permissions without disconnect
+    const upgraded = await ownerApi.access.accounts.upsertExternal({
+      provider: "okta",
+      subject: "usr_ada",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { unixUser: "ada", team: "core" },
+    });
+    expect(upgraded.id).toBe(ada.id);
+    expect(upgraded.label).toBe("Ada Lovelace");
+
+    await expect
+      .poll(
+        async () => {
+          try {
+            return (await adaClient.createNetworkTunnelTicket()).ticket;
+          } catch (err) {
+            if (err instanceof DaemonRpcError && err.code === "access_denied") {
+              return null;
+            }
+            throw err;
+          }
+        },
+        { timeout: 10_000 },
+      )
+      .toEqual(expect.any(String));
+
+    // Create a delegated manager who CANNOT evict owner sessions, but CAN evict Ada
+    const manager = await ownerApi.access.accounts.upsertExternal({
+      provider: "okta",
+      subject: "usr_mgr",
+      label: "Manager",
+      permissions: ["access.manage", "daemon.read", "workspace.read"],
+    });
+    const mgrInvite = await ownerApi.access.invitations.create({
+      targetKind: "existing_account",
+      targetAccountId: manager.id,
+    });
+    const mgrClient = await connectMobileClient({
+      clientId: "cid_mgr_live",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      deviceLabel: "Manager Laptop",
+      invite: mgrInvite.token,
+    });
+    const mgrApi = createPaseoApi(mgrClient);
+
+    const sessionsBefore = await ownerApi.access.sessions.list();
+    const ownerSession = sessionsBefore.find((s) => s.accountId === "owner");
+    const adaSession = sessionsBefore.find((s) => s.accountId === ada.id);
+    expect(ownerSession).toBeDefined();
+    expect(adaSession).toBeDefined();
+
+    await expect(mgrApi.access.sessions.evict({ accountId: "owner" })).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+    await expect(
+      mgrApi.access.sessions.evict({ sessionId: ownerSession!.sessionId }),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+
+    // Evict Ada's session by sessionId via manager -> disconnects immediately
+    const adaDisconnected1 = waitForDisconnect(adaClient);
+    await expect(
+      mgrApi.access.sessions.evict({ sessionId: adaSession!.sessionId }),
+    ).resolves.toEqual({ evicted: 1 });
+    await adaDisconnected1;
+    const hasAdaSession = async () => {
+      const list = await ownerApi.access.sessions.list();
+      return list.some((s) => s.accountId === ada.id);
+    };
+    await expect.poll(hasAdaSession, { timeout: 10_000 }).toBe(false);
+    // Grace-period session is already gone
+    await expect(
+      ownerApi.access.sessions.evict({ sessionId: adaSession!.sessionId }),
+    ).resolves.toEqual({ evicted: 0 });
+
+    // Ada reconnects with her enrolled device key, then sessions.evict({ accountId }) disconnects her
+    const adaClient2 = await connectMobileClient({
+      clientId: "cid_ada_live_2",
+      deviceKeyStore: adaKeyStore,
+      deviceLabel: "Ada Laptop",
+    });
+    const adaDisconnected2 = waitForDisconnect(adaClient2);
+    await expect(ownerApi.access.sessions.evict({ accountId: ada.id })).resolves.toEqual({
+      evicted: 1,
+    });
+    await adaDisconnected2;
+
+    // Ada reconnects again, then accounts.revoke disconnects her immediately and blocks reconnect
+    const adaClient3 = await connectMobileClient({
+      clientId: "cid_ada_live_3",
+      deviceKeyStore: adaKeyStore,
+      deviceLabel: "Ada Laptop",
+    });
+    const adaDisconnected3 = waitForDisconnect(adaClient3);
+    await expect(ownerApi.access.accounts.revoke(ada.id)).resolves.toEqual({ revoked: true });
+    await adaDisconnected3;
+
+    // Revoked external account cannot be reactivated without allowReactivate: true
+    await expect(
+      ownerApi.access.accounts.upsertExternal({
+        provider: "okta",
+        subject: "usr_ada",
+        label: "Ada",
+        permissions: ["workspace.read"],
+      }),
+    ).rejects.toMatchObject({ code: "account_revoked" });
+
+    const reactivated = await ownerApi.access.accounts.upsertExternal({
+      provider: "okta",
+      subject: "usr_ada",
+      label: "Ada Rejoined",
+      permissions: ["workspace.read"],
+      allowReactivate: true,
+    });
+    expect(reactivated.id).toBe(ada.id);
+    expect(reactivated.label).toBe("Ada Rejoined");
+
+    await adaApi.dispose();
+    await mgrApi.dispose();
+    await ownerApi.dispose();
   });
 });

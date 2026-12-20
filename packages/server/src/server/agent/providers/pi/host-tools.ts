@@ -63,7 +63,7 @@ export function serializePiPaseoTools(catalog: PaseoToolCatalog): PiSerializedPa
     parameters: normalizePiToolParameters(serializePaseoToolInputParameters(tool)),
     // Empty JSON Schema `{}` renders as `Promise<unknown>` in Pi codemode so schema-less
     // tools resolve to `structuredContent` when present and fall back to text when absent.
-    outputSchema: serializePaseoToolOutputSchema(tool) ?? {},
+    outputSchema: serializePaseoToolOutputSchema(tool.inlineImageOutput ?? tool) ?? {},
     exposure: DIRECT_PASEO_TOOL_NAMES.has(tool.name) ? "direct" : "deferred",
   }));
 }
@@ -210,7 +210,8 @@ export class PiPaseoToolBridge {
       throw new PiToolBridgeClientError({ status: 400, message: "Invalid tool name encoding" });
     }
 
-    if (!this.catalog.getTool(toolName)) {
+    const tool = this.catalog.getTool(toolName);
+    if (!tool) {
       throw new PiToolBridgeClientError({
         status: 404,
         message: `Paseo tool not found: ${toolName}`,
@@ -239,7 +240,18 @@ export class PiPaseoToolBridge {
       ) {
         return;
       }
-      sendJson({ response, status: 200, body: addModelVisibleStructuredContent(result) });
+      const modelVisible = addModelVisibleStructuredContent(result);
+      const bodyPayload =
+        tool.inlineImageOutput && modelVisible.isError !== true
+          ? {
+              ...modelVisible,
+              structuredContent: tool.inlineImageOutput.projectStructuredContent({
+                content: modelVisible.content,
+                structuredContent: modelVisible.structuredContent,
+              }),
+            }
+          : modelVisible;
+      sendJson({ response, status: 200, body: bodyPayload });
     } finally {
       response.off("close", onResponseClose);
       this.pendingControllers.delete(controller);

@@ -25,7 +25,12 @@ import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-sou
 import { readPluginManifest } from "./manifest.js";
 import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
-import { PluginRuntime, type PluginWorktreeManagerRuntime } from "./runtime.js";
+import {
+  PluginRuntime,
+  type PluginRpcCaller,
+  type PluginWorktreeManagerRuntime,
+} from "./runtime.js";
+export type { PluginRpcCaller };
 import type { PluginRuntimeSubscription } from "./runtime-subscription.js";
 import { BuiltinPluginLoader, type BuiltinPlugin } from "./builtin/index.js";
 import type {
@@ -52,7 +57,13 @@ interface PluginRuntimePort {
   callTool?: PluginRuntime["callTool"];
   authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
-  hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
+  hasHook?: (name: string) => boolean;
+  authenticateAccess?: PluginRuntime["authenticateAccess"];
+  checkAccessAdmitBefore?: PluginLifecycle["checkAccessAdmitBefore"];
+  checkAccessPolicyBefore?: PluginLifecycle["checkAccessPolicyBefore"];
+  checkAccessInvitationBefore?: PluginLifecycle["checkAccessInvitationBefore"];
+  evaluatePermissionBefore?: PluginLifecycle["evaluatePermissionBefore"];
+  checkAgentMessageBefore?: PluginLifecycle["checkAgentMessageBefore"];
   drainEvents?: PluginRuntime["drainEvents"];
   before?: PluginLifecycle["before"];
   wait?: PluginLifecycle["wait"];
@@ -62,7 +73,7 @@ interface PluginRuntimePort {
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
   restoreWorktree?: PluginWorktreeManagerRuntime["restoreWorktree"];
   catalog: PluginRuntime["catalog"];
-  invoke(pluginId: string, method: string, input: unknown): Promise<unknown>;
+  invokeWithPermissions: PluginRuntime["invokeWithPermissions"];
   startSubscription: PluginRuntime["startSubscription"];
   getLogs(pluginId: string): PluginLogEntry[];
   clearLogs(pluginId: string): void;
@@ -169,6 +180,7 @@ export class PluginService {
       new PluginRuntime(logger, daemonVersion, {
         authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
+        isPluginRequired: (pluginId) => this.isEnabledRequired(pluginId),
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);
@@ -199,17 +211,82 @@ export class PluginService {
     });
   }
 
-  hasHook(name: Parameters<PluginLifecycle["emit"]>[0]): boolean {
+  hasHook(name: string): boolean {
     return this.runtime.hasHook?.(name) ?? false;
   }
 
-  readonly emit: PluginLifecycle["emit"] = (name, event) => {
-    this.runtime.emit?.(name, event);
+  needsAdmissionCheck(): boolean {
+    return (
+      this.hasHook("access.admit.before") ||
+      this.requiredRestarts.size > 0 ||
+      this.requiredFailureReported
+    );
+  }
+
+  readonly authenticateAccess: PluginRuntime["authenticateAccess"] = async (connection) => {
+    await this.waitForRequiredPluginsReady();
+    if (!this.runtime.authenticateAccess) return { type: "abstain" };
+    return this.runtime.authenticateAccess(connection);
   };
 
-  readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
+  readonly checkAccessAdmitBefore: NonNullable<PluginLifecycle["checkAccessAdmitBefore"]> = async (
+    request,
+    context,
+  ) => {
     await this.waitForRequiredPluginsReady();
-    if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
+    if (this.runtime.checkAccessAdmitBefore) {
+      return this.runtime.checkAccessAdmitBefore(request, context);
+    }
+    const expiresAt = request.expiresAt ? Date.parse(request.expiresAt) : undefined;
+    return {
+      kind: "allow",
+      permissions: request.permissions,
+      ...(expiresAt !== undefined && Number.isFinite(expiresAt) ? { expiresAt } : {}),
+      ...(request.sessionMetadata !== undefined
+        ? { sessionMetadata: { ...request.sessionMetadata } }
+        : {}),
+    };
+  };
+
+  readonly checkAccessPolicyBefore: NonNullable<PluginLifecycle["checkAccessPolicyBefore"]> =
+    async (request, context) => {
+      await this.waitForRequiredPluginsReady();
+      return (await this.runtime.checkAccessPolicyBefore?.(request, context)) ?? { allowed: true };
+    };
+
+  readonly checkAccessInvitationBefore: NonNullable<
+    PluginLifecycle["checkAccessInvitationBefore"]
+  > = async (request, context) => {
+    await this.waitForRequiredPluginsReady();
+    return (
+      (await this.runtime.checkAccessInvitationBefore?.(request, context)) ?? { allowed: true }
+    );
+  };
+
+  readonly evaluatePermissionBefore: NonNullable<PluginLifecycle["evaluatePermissionBefore"]> =
+    async (payload, context) => {
+      await this.waitForRequiredPluginsReady();
+      return (
+        (await this.runtime.evaluatePermissionBefore?.(payload, context)) ?? {
+          type: "passthrough",
+        }
+      );
+    };
+
+  readonly checkAgentMessageBefore: NonNullable<PluginLifecycle["checkAgentMessageBefore"]> =
+    async (request, context) => {
+      await this.waitForRequiredPluginsReady();
+      return (await this.runtime.checkAgentMessageBefore?.(request, context)) ?? { allowed: true };
+    };
+
+  readonly emit: PluginLifecycle["emit"] = (name, event, context) => {
+    this.runtime.emit?.(name, event, context);
+  };
+
+  readonly openSession: PluginSessionsRuntime["openSession"] = async (request, caller) => {
+    await this.waitForRequiredPluginsReady();
+    if (this.runtime.sessionAttachments)
+      return this.runtime.sessionAttachments.open(request, caller);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
 
@@ -248,18 +325,18 @@ export class PluginService {
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
 
-  readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
-    await this.runtime.wait?.(name, payload);
+  readonly wait: PluginLifecycle["wait"] = async (name, payload, context) => {
+    await this.runtime.wait?.(name, payload, context);
   };
 
   async drainEvents(): Promise<void> {
     await this.runtime.drainEvents?.();
   }
 
-  readonly before: PluginLifecycle["before"] = async (name, request) => {
+  readonly before: PluginLifecycle["before"] = async (name, request, context) => {
     await this.waitForRequiredPluginsReady();
     if (this.runtime.before) {
-      return this.runtime.before(name, request);
+      return this.runtime.before(name, request, context);
     }
     return request;
   };
@@ -815,12 +892,22 @@ export class PluginService {
     });
   }
 
-  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
-    return this.runtime.invoke(pluginId, method, input);
+  invokePluginRpc(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller: PluginRpcCaller,
+  ): ReturnType<PluginRuntime["invokeWithPermissions"]> {
+    return this.runtime.invokeWithPermissions(pluginId, method, input, caller);
   }
 
-  subscribePluginRpc(pluginId: string, method: string, input: unknown): PluginRuntimeSubscription {
-    return this.runtime.startSubscription(pluginId, method, input);
+  subscribePluginRpc(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller: PluginRpcCaller,
+  ): PluginRuntimeSubscription {
+    return this.runtime.startSubscription(pluginId, method, input, caller);
   }
 
   async stopAllPlugins(): Promise<void> {

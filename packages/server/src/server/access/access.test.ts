@@ -245,6 +245,7 @@ describe("AccessService", () => {
       kind: "rejected",
       reason: "invalid_invite",
       message: expect.any(String),
+      authMethod: "invite",
     });
   });
 
@@ -1443,6 +1444,12 @@ describe("AccessService", () => {
         accountId: alice.accountId,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: ownerCaller.accountId,
+          provenDevice: undefined,
+          transport: ownerCaller.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1548,5 +1555,419 @@ describe("AccessService", () => {
       });
     }
     await expect(upload(valid)).resolves.toMatchObject({ accountId: alice.accountId });
+  });
+
+  test("migrates v2 access tables to v3 preserving accounts, credentials, and invitations and enforcing unique external subjects", async () => {
+    const dir = await createTempDir("paseo-access-v3-mig-");
+    try {
+      const dbPath = path.join(dir, "state.db");
+      const logger = pino({ level: "silent" });
+      const v2Schema = {
+        name: accessSchema.name,
+        migrations: accessSchema.migrations.slice(0, 2),
+      };
+      const v2Db = openDaemonDatabase({ path: dbPath, modules: [v2Schema], logger });
+      const legacyPubKey = Buffer.from(ed25519.keygen().publicKey).toString("base64");
+      try {
+        v2Db.write((sql) => {
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, avatar_revision, metadata_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "acc_legacy",
+            0,
+            "Legacy User",
+            JSON.stringify(["workspace.read"]),
+            null,
+            JSON.stringify({ team: "core" }),
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+          sql.run(
+            "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "cred_legacy",
+            "acc_legacy",
+            "ed25519",
+            legacyPubKey,
+            "Legacy Laptop",
+            "cli",
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+          sql.run(
+            "INSERT INTO pairing_invitations (id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "inv_legacy",
+            "hash_legacy_123",
+            "existing_account",
+            "acc_legacy",
+            "Legacy User",
+            null,
+            "2099-01-01T00:00:00.000Z",
+            "owner",
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+        });
+      } finally {
+        v2Db.close();
+      }
+
+      const v3Schema = {
+        name: accessSchema.name,
+        migrations: accessSchema.migrations.slice(0, 3),
+      };
+      const v3Db = openDaemonDatabase({ path: dbPath, modules: [v3Schema], logger });
+      try {
+        const versionRow = v3Db.read((sql) =>
+          sql.get<{ version: number }>(
+            "SELECT version FROM schema_versions WHERE module = ?",
+            accessSchema.name,
+          ),
+        );
+        expect(versionRow?.version).toBe(3);
+
+        const legacyAccount = v3Db.read((sql) =>
+          sql.get<{
+            label: string;
+            metadata_json: string;
+            external_provider: string | null;
+            external_subject: string | null;
+          }>(
+            "SELECT label, metadata_json, external_provider, external_subject FROM accounts WHERE id = ?",
+            "acc_legacy",
+          ),
+        );
+        expect(legacyAccount).toEqual({
+          label: "Legacy User",
+          metadata_json: JSON.stringify({ team: "core" }),
+          external_provider: null,
+          external_subject: null,
+        });
+
+        const legacyCred = v3Db.read((sql) =>
+          sql.get<{ account_id: string; public_key_b64: string }>(
+            "SELECT account_id, public_key_b64 FROM device_credentials WHERE id = ?",
+            "cred_legacy",
+          ),
+        );
+        expect(legacyCred).toEqual({ account_id: "acc_legacy", public_key_b64: legacyPubKey });
+
+        const legacyInvite = v3Db.read((sql) =>
+          sql.get<{ target_account_id: string; created_by_account_id: string }>(
+            "SELECT target_account_id, created_by_account_id FROM pairing_invitations WHERE id = ?",
+            "inv_legacy",
+          ),
+        );
+        expect(legacyInvite).toEqual({
+          target_account_id: "acc_legacy",
+          created_by_account_id: "owner",
+        });
+
+        // Partial index allows multiple local accounts with NULL external columns
+        v3Db.write((sql) => {
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "acc_local_2",
+            0,
+            "Local 2",
+            JSON.stringify(["workspace.read"]),
+            "{}",
+            "2026-01-01T00:00:00.000Z",
+          );
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, metadata_json, created_at, external_provider, external_subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "acc_ext_1",
+            0,
+            "Ext 1",
+            JSON.stringify(["workspace.read"]),
+            "{}",
+            "2026-01-02T00:00:00.000Z",
+            "okta",
+            "sub-1",
+          );
+        });
+
+        const insertDuplicateExternal = () =>
+          v3Db.write((sql) => {
+            sql.run(
+              "INSERT INTO accounts (id, service, label, permissions_json, metadata_json, created_at, external_provider, external_subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              "acc_ext_2",
+              0,
+              "Duplicate Ext",
+              JSON.stringify(["workspace.read"]),
+              "{}",
+              "2026-01-03T00:00:00.000Z",
+              "okta",
+              "sub-1",
+            );
+          });
+        expect(insertDuplicateExternal).toThrow(
+          /UNIQUE constraint failed: accounts\.external_provider, accounts\.external_subject/,
+        );
+      } finally {
+        v3Db.close();
+      }
+    } finally {
+      await removeTempDir(dir);
+    }
+  });
+
+  test("upserts external accounts atomically with ceiling, owner, revocation, and session eviction guards", async () => {
+    const { service } = await createHarness({ password: "secret" });
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
+
+    const created = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada",
+      permissions: ["workspace.read"],
+      metadata: { team: "core" },
+    });
+    expect(created.created).toBe(true);
+    expect(created.account.metadata).toEqual({ team: "core" });
+    expect(events).toEqual([
+      {
+        kind: "account_created",
+        accountId: created.account.id,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    const updated = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "platform" },
+    });
+    expect(updated.created).toBe(false);
+    expect(updated.permissionsChanged).toBe(true);
+    expect(updated.account.id).toBe(created.account.id);
+    expect(updated.account.label).toBe("Ada Lovelace");
+    expect(updated.account.metadata).toEqual({ team: "platform" });
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: true,
+        permissionsChanged: true,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    // Reordering identical permissions and repeating the existing label agree across both writers
+    const reorderedUpdate = service.updateAccount(LOCAL_OWNER, {
+      accountId: created.account.id,
+      label: "Ada Lovelace",
+      permissions: ["workspace.write", "workspace.read"],
+    });
+    expect(reorderedUpdate.permissionsChanged).toBe(false);
+    const reorderedUpsert = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    expect(reorderedUpsert.permissionsChanged).toBe(false);
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: false,
+        permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: false,
+        permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    // Non-manager cannot upsert or evict
+    const readerCaller = {
+      accountId: created.account.id,
+      permissions: ["workspace.read"] as const,
+      transport: "direct" as const,
+    };
+    expect(() =>
+      service.upsertExternalAccount(readerCaller, {
+        provider: "github",
+        subject: "99",
+        label: "Other",
+        permissions: ["workspace.read"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
+    expect(() => service.authorizeSessionEvict(readerCaller, [created.account.id])).toThrowError(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+
+    // Manager ceiling, target parsing, and owner guard
+    const manager = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "mgr",
+      label: "Manager",
+      permissions: ["access.manage", "workspace.read"],
+    });
+    const managerCaller = {
+      accountId: manager.account.id,
+      permissions: ["access.manage", "workspace.read"] as const,
+      transport: "direct" as const,
+    };
+    expect(() =>
+      service.upsertExternalAccount(managerCaller, {
+        provider: "github",
+        subject: "escalate",
+        label: "Escalate",
+        permissions: ["daemon.manage"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
+    expect(() => service.parseSessionEvictTarget({})).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    expect(() =>
+      service.parseSessionEvictTarget({ sessionId: "s1", accountId: "acc_1" }),
+    ).toThrowError(expect.objectContaining({ code: "invalid_input" }));
+    expect(service.parseSessionEvictTarget({ accountId: "acc_1" })).toEqual({
+      kind: "account",
+      accountId: "acc_1",
+    });
+    expect(service.parseSessionEvictTarget({ sessionId: "s1" })).toEqual({
+      kind: "session",
+      sessionId: "s1",
+    });
+    expect(() => service.authorizeSessionEvict(managerCaller, ["owner"])).toThrowError(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+    expect(() => service.authorizeSessionEvict(managerCaller, [created.account.id])).not.toThrow();
+
+    // Revoked external account cannot silently reactivate unless allowReactivate is true
+    await service.revokeAccount(LOCAL_OWNER, created.account.id);
+    expect(() =>
+      service.upsertExternalAccount(LOCAL_OWNER, {
+        provider: "github",
+        subject: "42",
+        label: "Ada",
+        permissions: ["workspace.read"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "account_revoked" }));
+
+    const reactivated = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Back",
+      permissions: ["workspace.read"],
+      allowReactivate: true,
+    });
+    expect(reactivated.account.id).toBe(created.account.id);
+    expect(reactivated.account.label).toBe("Ada Back");
+    expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
+  });
+
+  test("resolveAccount strictly intersects live DB permissions with the session ceiling and respects revocation", async () => {
+    const { service } = await createHarness();
+    expect(service.resolveAccount("missing")).toBeNull();
+
+    const { account } = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "ceiling-user",
+      label: "Alice",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "ops" },
+    });
+
+    // Ceiling narrows permissions without widening them.
+    expect(service.resolveAccount(account.id, ["workspace.read", "daemon.manage"])).toMatchObject({
+      id: account.id,
+      service: false,
+      label: "Alice",
+      permissions: ["workspace.read"],
+      metadata: { team: "ops" },
+    });
+
+    // Live narrowing takes effect even when ceiling still contains the removed permission.
+    service.updateAccount(LOCAL_OWNER, {
+      accountId: account.id,
+      permissions: ["workspace.read"],
+    });
+    expect(
+      service.resolveAccount(account.id, ["workspace.read", "workspace.write"])?.permissions,
+    ).toEqual(["workspace.read"]);
+
+    // Revocation clears effective permissions even when a ceiling is supplied.
+    await service.revokeAccount(LOCAL_OWNER, account.id);
+    const revoked = service.resolveAccount(account.id, ["workspace.read", "workspace.write"]);
+    expect(revoked?.revokedAt).not.toBeNull();
+    expect(revoked?.permissions).toEqual([]);
+  });
+
+  test("AccessSession.promptAuthor skips service accounts", async () => {
+    const { service } = await createHarness();
+    const { AccessSession } = await import("./session.js");
+    const { SessionDelivery } = await import("../session/owned-subscriptions/index.js");
+
+    service.ensureServiceAccount({
+      id: "plugin:helper",
+      label: "helper",
+      permissions: OWNER_PERMISSIONS,
+      metadata: { pluginId: "helper" },
+    });
+    // Even after creating an invitation, a service account is not a human chat author.
+    service.createInvitation(
+      { accountId: "plugin:helper", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
+      {
+        targetKind: "new_account",
+        targetLabel: "Guest",
+        targetPermissions: ["workspace.read"],
+      },
+    );
+
+    const delivery = new SessionDelivery(() => {});
+    const serviceSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "plugin:helper", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(serviceSession.promptAuthor()).toBeUndefined();
+
+    const ownerSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "owner", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(ownerSession.promptAuthor()).toMatchObject({ accountId: "owner", label: "Owner" });
   });
 });

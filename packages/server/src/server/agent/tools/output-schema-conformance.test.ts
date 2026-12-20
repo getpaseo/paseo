@@ -5,6 +5,13 @@ import {
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { Client as McpClientV1 } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport as InMemoryTransportV1 } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  BROWSER_AUTOMATION_COMMAND_NAMES,
+  type BrowserAutomationCommandName,
+  type BrowserAutomationDialogEvent,
+  type BrowserAutomationErrorCode,
+  type BrowserAutomationResult,
+} from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { StoredSchedule } from "@getpaseo/protocol/schedule/types";
 import { afterAll, describe, expect, test } from "vitest";
@@ -12,7 +19,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
-import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
+import { BrowserToolsBroker, type BrowserHostClient } from "../../browser-tools/broker.js";
 import {
   createPersistedWorkspaceRecord,
   type PersistedProjectRecord,
@@ -40,6 +47,7 @@ import {
 } from "./paseo-tool-serialization.js";
 import type { AgentSession } from "../agent-sdk-types.js";
 import { BUILTIN_TOOL_METADATA, isToolAllowedInScope } from "./tool-metadata.js";
+import type { PaseoToolDefinition } from "./types.js";
 
 const SERVER_ID = "server-local";
 const CALLER_AGENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -67,6 +75,8 @@ function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): Idl
     activeForegroundTurnId: null,
     activeTurnId: null,
     activeTurnStartedAt: null,
+    turnCallers: new Map(),
+    permissionCallers: new Map(),
     pendingTurnClaim: null,
     currentModeId: "default",
     availableModes: [{ id: "default", label: "Default" }],
@@ -161,7 +171,143 @@ function createStoredSchedule(overrides: Partial<StoredSchedule> = {}): StoredSc
   };
 }
 
-function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToolHostDependencies {
+const BROWSER_COMMAND_RESULTS = {
+  list_tabs: {
+    command: "list_tabs",
+    tabs: [
+      {
+        browserId: BROWSER_ID,
+        workspaceId: WORKSPACE_ID,
+        url: "https://example.com",
+        title: "Example",
+        isActive: true,
+        isLoading: false,
+      },
+    ],
+  },
+  new_tab: {
+    command: "new_tab",
+    browserId: BROWSER_ID,
+    workspaceId: WORKSPACE_ID,
+    url: "https://example.com",
+  },
+  snapshot: {
+    command: "snapshot",
+    browserId: BROWSER_ID,
+    workspaceId: WORKSPACE_ID,
+    url: "https://example.com",
+    title: "Example",
+    format: "aria-yaml",
+    snapshot: '- document "Example"',
+    truncated: false,
+    stats: { nodeCount: 1, refCount: 0, textLength: 7 },
+  },
+  click: { command: "click", browserId: BROWSER_ID, ref: "@e1" },
+  fill: { command: "fill", browserId: BROWSER_ID, ref: "@e1" },
+  wait: { command: "wait", browserId: BROWSER_ID, matched: "text" },
+  type: { command: "type", browserId: BROWSER_ID, ref: "@e1" },
+  keypress: { command: "keypress", browserId: BROWSER_ID, key: "Enter" },
+  navigate: { command: "navigate", browserId: BROWSER_ID, url: "https://example.com" },
+  back: { command: "back", browserId: BROWSER_ID },
+  forward: { command: "forward", browserId: BROWSER_ID },
+  reload: { command: "reload", browserId: BROWSER_ID },
+  screenshot: {
+    command: "screenshot",
+    browserId: BROWSER_ID,
+    mimeType: "image/png",
+    dataBase64: "iVBORw0KGgo=",
+    width: 640,
+    height: 480,
+  },
+  upload: { command: "upload", browserId: BROWSER_ID, ref: "@e1", filePaths: ["/tmp/a.txt"] },
+  select: { command: "select", browserId: BROWSER_ID, ref: "@e1", value: "us" },
+  hover: { command: "hover", browserId: BROWSER_ID, ref: "@e1" },
+  drag: { command: "drag", browserId: BROWSER_ID, sourceRef: "@e1", targetRef: "@e2" },
+  logs: {
+    command: "logs",
+    browserId: BROWSER_ID,
+    console: [{ level: "info", message: "ready", timestamp: 10 }],
+    network: [{ url: "https://example.com", type: "document", startTime: 1, duration: 2 }],
+  },
+  evaluate: {
+    command: "evaluate",
+    browserId: BROWSER_ID,
+    resultJson: '"ok"',
+    truncated: false,
+  },
+  scroll: { command: "scroll", browserId: BROWSER_ID, ref: "@e1", deltaX: 0, deltaY: 120 },
+  resize: { command: "resize", browserId: BROWSER_ID, width: 1024, height: 768 },
+  close_tab: { command: "close_tab", browserId: BROWSER_ID },
+} satisfies {
+  [C in BrowserAutomationCommandName]: Extract<BrowserAutomationResult, { command: C }>;
+};
+
+const SAMPLE_DIALOGS: BrowserAutomationDialogEvent[] = [
+  { type: "alert", message: "Heads up", action: "accepted", timestamp: 123 },
+];
+
+interface BrowserBrokerFixtureOptions {
+  hostError?: {
+    code: BrowserAutomationErrorCode;
+    message: string;
+    retryable: boolean;
+  };
+  dialogs?: BrowserAutomationDialogEvent[];
+  registerSecondHost?: boolean;
+}
+
+function createBrowserToolsBrokerFixture(
+  options: BrowserBrokerFixtureOptions = {},
+): BrowserToolsBroker {
+  const broker = new BrowserToolsBroker({
+    createRequestId: () => "req-browser-conformance",
+  });
+  const createHostClient = (id: string, label: string): BrowserHostClient => ({
+    id,
+    hostKind: "desktop",
+    label,
+    supportedCommands: BROWSER_AUTOMATION_COMMAND_NAMES,
+    sendBrowserAutomationRequest: (request) => {
+      if (options.hostError) {
+        broker.receiveResponse(
+          {
+            type: "browser.automation.execute.response",
+            payload: {
+              requestId: request.requestId,
+              ok: false,
+              error: options.hostError,
+              ...(options.dialogs ? { dialogs: options.dialogs } : {}),
+            },
+          },
+          [id],
+        );
+        return;
+      }
+      broker.receiveResponse(
+        {
+          type: "browser.automation.execute.response",
+          payload: {
+            requestId: request.requestId,
+            ok: true,
+            result: BROWSER_COMMAND_RESULTS[request.command.command],
+            ...(options.dialogs ? { dialogs: options.dialogs } : {}),
+          },
+        },
+        [id],
+      );
+    },
+  });
+  broker.registerClient(createHostClient("host-1", "MacBook Pro"));
+  if (options.registerSecondHost) {
+    broker.registerClient(createHostClient("host-2", "Linux Desktop"));
+  }
+  return broker;
+}
+
+function createConformanceDeps(options?: {
+  archiveBlocked?: boolean;
+  browser?: BrowserBrokerFixtureOptions;
+}): PaseoToolHostDependencies {
   const callerAgent = createAgent(CALLER_AGENT_ID);
   const targetAgent = createAgent(TARGET_AGENT_ID, {
     pendingPermissions: new Map([
@@ -250,6 +396,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     createAgent: async () => targetAgent,
     setAgentMode: async () => null,
     updateAgentMetadata: async () => {},
+    getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
@@ -275,6 +422,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     | "createAgent"
     | "setAgentMode"
     | "updateAgentMetadata"
+    | "getActiveCaller"
     | "archiveAgentForClient"
     | "cancelAgentRun"
     | "closeAgent"
@@ -453,33 +601,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     }),
   } satisfies Pick<ToolHosts, "directory"> as unknown as ToolHosts;
 
-  const browserToolsBroker = {
-    listBrowserHosts: () => [],
-    execute: async (input) => {
-      if (input.command.command === "screenshot") {
-        return {
-          requestId: "req-shot-1",
-          ok: true as const,
-          result: {
-            command: "screenshot" as const,
-            browserId: BROWSER_ID,
-            mimeType: "image/png" as const,
-            dataBase64: "iVBORw0KGgo=",
-            width: 640,
-            height: 480,
-          },
-        };
-      }
-      return {
-        requestId: "req-list-1",
-        ok: true as const,
-        result: { command: "list_tabs" as const, tabs: [] },
-      };
-    },
-  } satisfies Pick<
-    BrowserToolsBroker,
-    "listBrowserHosts" | "execute"
-  > as unknown as BrowserToolsBroker;
+  const browserToolsBroker = createBrowserToolsBrokerFixture(options?.browser);
 
   const workspaceArchive = {
     archive: async () =>
@@ -554,6 +676,29 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
 
 const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
   speak: { text: "Hello world" },
+  browser_list_hosts: {},
+  browser_list_tabs: {},
+  browser_new_tab: { url: "https://example.com" },
+  browser_snapshot: { browserId: BROWSER_ID },
+  browser_click: { browserId: BROWSER_ID, ref: "@e1" },
+  browser_fill: { browserId: BROWSER_ID, ref: "@e1", value: "Ada" },
+  browser_wait: { browserId: BROWSER_ID, text: "Ready" },
+  browser_type: { browserId: BROWSER_ID, ref: "@e1", text: "Ada" },
+  browser_keypress: { browserId: BROWSER_ID, key: "Enter" },
+  browser_navigate: { browserId: BROWSER_ID, url: "https://example.com" },
+  browser_back: { browserId: BROWSER_ID },
+  browser_forward: { browserId: BROWSER_ID },
+  browser_reload: { browserId: BROWSER_ID },
+  browser_screenshot: { browserId: BROWSER_ID },
+  browser_upload: { browserId: BROWSER_ID, ref: "@e1", filePaths: ["/tmp/a.txt"] },
+  browser_hover: { browserId: BROWSER_ID, ref: "@e1" },
+  browser_select: { browserId: BROWSER_ID, ref: "@e1", value: "us" },
+  browser_drag: { browserId: BROWSER_ID, sourceRef: "@e1", targetRef: "@e2" },
+  browser_logs: { browserId: BROWSER_ID },
+  browser_evaluate: { browserId: BROWSER_ID, function: "() => 'ok'" },
+  browser_scroll: { browserId: BROWSER_ID, ref: "@e1", deltaX: 0, deltaY: 120 },
+  browser_resize: { browserId: BROWSER_ID, width: 1024, height: 768 },
+  browser_close_tab: { browserId: BROWSER_ID },
   list_hosts: {},
   create_workspace: { isolation: "local", path: REPO_CWD, title: "New WS" },
   list_workspaces: {},
@@ -618,14 +763,46 @@ const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
 };
 
 const EXPECTED_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
-  .filter(([, meta]) => meta.group !== "browser" && isToolAllowedInScope(meta.scope, "agent"))
+  .filter(([, meta]) => isToolAllowedInScope(meta.scope, "agent"))
   .map(([name]) => name)
   .sort();
+
+const WORKSPACE_BROWSER_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
+  .filter(
+    ([name, meta]) =>
+      meta.group === "browser" &&
+      name !== "browser_list_hosts" &&
+      isToolAllowedInScope(meta.scope, "agent"),
+  )
+  .map(([name]) => name)
+  .sort();
+
+function assertOutputSchemaConforms(
+  name: string,
+  tool: Pick<PaseoToolDefinition, "outputSchema">,
+  payload: unknown,
+): void {
+  expect(tool.outputSchema, `${name} missing outputSchema`).toBeDefined();
+  const zodSchema = toPaseoToolOutputZodSchema(tool.outputSchema!);
+  const zodCheck = zodSchema.safeParse(payload);
+  expect(
+    zodCheck.success,
+    zodCheck.success ? undefined : `${name}: Zod failed: ${zodCheck.error.message}`,
+  ).toBe(true);
+
+  const serialized = serializePaseoToolOutputSchema(tool);
+  expect(serialized, `${name}: serialized outputSchema was undefined`).toBeDefined();
+  const validate = conformanceAjv.getValidator(
+    serialized as Parameters<AjvJsonSchemaValidator["getValidator"]>[0],
+  );
+  const ajvCheck = validate(payload);
+  expect(ajvCheck.valid, `${name}: AJV failed: ${ajvCheck.errorMessage}`).toBe(true);
+}
 
 const conformanceAjv = new AjvJsonSchemaValidator();
 
 describe("Paseo built-in tool output schema conformance", () => {
-  test("fixture table covers every non-browser built-in tool", () => {
+  test("fixture table covers every built-in agent tool", () => {
     expect(Object.keys(TOOL_INPUTS).sort()).toEqual(EXPECTED_TOOL_NAMES);
   });
 
@@ -649,23 +826,255 @@ describe("Paseo built-in tool output schema conformance", () => {
       if (name === "rename_workspace") {
         expect(result.structuredContent).toMatchObject({ title: "Renamed WS" });
       }
+      if (name === "browser_list_hosts") {
+        expect(result.structuredContent).toMatchObject({
+          browserHosts: [
+            { browserHostId: expect.any(String), label: "MacBook Pro", canOpenTabs: true },
+          ],
+        });
+      }
+      if (WORKSPACE_BROWSER_TOOL_NAMES.includes(name)) {
+        const expectedCommand = name.slice("browser_".length);
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          result: { command: expectedCommand },
+        });
+      }
+      if (name === "browser_list_tabs") {
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          result: {
+            command: "list_tabs",
+            tabs: [
+              expect.objectContaining({
+                browserHost: {
+                  browserHostId: expect.any(String),
+                  label: "MacBook Pro",
+                  canOpenTabs: true,
+                },
+              }),
+            ],
+          },
+        });
+      }
+      if (name === "browser_new_tab") {
+        expect(result.structuredContent).toMatchObject({
+          ok: true,
+          result: {
+            command: "new_tab",
+            browserHost: {
+              browserHostId: expect.any(String),
+              label: "MacBook Pro",
+              canOpenTabs: true,
+            },
+          },
+        });
+      }
+      if (name === "browser_screenshot") {
+        expect(result.structuredContent).not.toHaveProperty("image");
+        expect(JSON.stringify(result.structuredContent ?? {})).not.toContain("dataBase64");
+      }
 
-      const zodSchema = toPaseoToolOutputZodSchema(tool!.outputSchema!);
-      const zodCheck = zodSchema.safeParse(result.structuredContent);
-      expect(
-        zodCheck.success,
-        zodCheck.success ? undefined : `${name}: Zod failed: ${zodCheck.error.message}`,
-      ).toBe(true);
-
-      const serialized = serializePaseoToolOutputSchema(tool!);
-      expect(serialized, `${name}: serialized outputSchema was undefined`).toBeDefined();
-      const validate = conformanceAjv.getValidator(
-        serialized as Parameters<AjvJsonSchemaValidator["getValidator"]>[0],
-      );
-      const ajvCheck = validate(result.structuredContent);
-      expect(ajvCheck.valid, `${name}: AJV failed: ${ajvCheck.errorMessage}`).toBe(true);
+      assertOutputSchemaConforms(name, tool!, result.structuredContent);
     },
   );
+
+  test.each(WORKSPACE_BROWSER_TOOL_NAMES)(
+    "%s returns ok: false structured error valid under both Zod and AJV",
+    async (name) => {
+      const catalog = createPaseoToolCatalog(
+        createConformanceDeps({
+          browser: {
+            hostError: {
+              code: "browser_timeout",
+              message: "Timed out waiting for browser host.",
+              retryable: true,
+            },
+            dialogs: SAMPLE_DIALOGS,
+          },
+        }),
+      );
+      const tool = catalog.getTool(name);
+      expect(tool, `${name} missing from catalog`).toBeDefined();
+      expect(tool?.outputSchema, `${name} missing outputSchema`).toBeDefined();
+
+      const serialized = serializePaseoToolOutputSchema(tool!) as {
+        type?: unknown;
+        oneOf?: unknown[];
+      };
+      expect(serialized.type).toBe("object");
+      expect(Array.isArray(serialized.oneOf)).toBe(true);
+      expect(serialized.oneOf).toHaveLength(2);
+
+      const result = await catalog.executeTool(name, TOOL_INPUTS[name]);
+      expect(result.structuredContent).toMatchObject({
+        ok: false,
+        error: {
+          code: "browser_timeout",
+          message: "Timed out waiting for browser host.",
+          retryable: true,
+        },
+        dialogs: SAMPLE_DIALOGS,
+      });
+
+      assertOutputSchemaConforms(name, tool!, result.structuredContent);
+    },
+  );
+
+  test("browser_new_tab browser_host_ambiguous error with browserHosts validates under Zod and AJV", async () => {
+    const catalog = createPaseoToolCatalog(
+      createConformanceDeps({
+        browser: { registerSecondHost: true },
+      }),
+    );
+    const tool = catalog.getTool("browser_new_tab");
+    expect(tool).toBeDefined();
+    expect(tool?.outputSchema).toBeDefined();
+
+    const result = await catalog.executeTool("browser_new_tab", {});
+    expect(result.structuredContent).toMatchObject({
+      ok: false,
+      error: {
+        code: "browser_host_ambiguous",
+        browserHosts: [
+          expect.objectContaining({ label: "MacBook Pro", canOpenTabs: true }),
+          expect.objectContaining({ label: "Linux Desktop", canOpenTabs: true }),
+        ],
+      },
+    });
+    assertOutputSchemaConforms("browser_new_tab", tool!, result.structuredContent);
+  });
+
+  test("browser tool schemas preserve discriminated ok branches and strip screenshot dataBase64", () => {
+    const catalog = createPaseoToolCatalog(createConformanceDeps());
+    const shotTool = catalog.getTool("browser_screenshot")!;
+    const shotZod = toPaseoToolOutputZodSchema(shotTool.outputSchema!);
+    const shotValidate = conformanceAjv.getValidator(
+      serializePaseoToolOutputSchema(shotTool) as Parameters<
+        AjvJsonSchemaValidator["getValidator"]
+      >[0],
+    );
+
+    const leakedScreenshot = {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: BROWSER_ID,
+        mimeType: "image/png",
+        dataBase64: "iVBORw0KGgo=",
+        width: 640,
+        height: 480,
+      },
+      context: {},
+    };
+    expect(shotZod.safeParse(leakedScreenshot).success).toBe(false);
+    expect(shotValidate(leakedScreenshot).valid).toBe(false);
+
+    const mixedBranch = {
+      ok: true,
+      error: { code: "browser_timeout", message: "bad", retryable: true },
+      context: {},
+    };
+    expect(shotZod.safeParse(mixedBranch).success).toBe(false);
+    expect(shotValidate(mixedBranch).valid).toBe(false);
+  });
+
+  test("browser_screenshot inlineImageOutput conforms under Zod and AJV without leaking dataBase64", async () => {
+    const okCatalog = createPaseoToolCatalog(createConformanceDeps());
+    const okTool = okCatalog.getTool("browser_screenshot")!;
+    expect(okTool.inlineImageOutput).toBeDefined();
+
+    const okRaw = await okCatalog.executeTool("browser_screenshot", TOOL_INPUTS.browser_screenshot);
+    const okRawSnapshot = structuredClone(okRaw);
+    expect(okRaw.structuredContent).not.toHaveProperty("image");
+
+    const okProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: okRaw.content,
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(okRaw).toEqual(okRawSnapshot);
+    expect(okProjected).toMatchObject({
+      ok: true,
+      result: { command: "screenshot", browserId: BROWSER_ID, mimeType: "image/png" },
+      image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    });
+    expect(JSON.stringify((okProjected as { result: unknown }).result)).not.toContain("dataBase64");
+
+    assertOutputSchemaConforms(
+      "browser_screenshot.inlineImageOutput(ok)",
+      okTool.inlineImageOutput!,
+      okProjected,
+    );
+
+    const inlineValidate = conformanceAjv.getValidator(
+      serializePaseoToolOutputSchema(okTool.inlineImageOutput!) as Parameters<
+        AjvJsonSchemaValidator["getValidator"]
+      >[0],
+    );
+    const leakedResultBase64 = {
+      ...(okProjected as Record<string, unknown>),
+      result: {
+        ...(okProjected as { result: Record<string, unknown> }).result,
+        dataBase64: "iVBORw0KGgo=",
+      },
+    };
+    expect(
+      toPaseoToolOutputZodSchema(okTool.inlineImageOutput!.outputSchema).safeParse(
+        leakedResultBase64,
+      ).success,
+    ).toBe(false);
+    expect(inlineValidate(leakedResultBase64).valid).toBe(false);
+
+    const noImageProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: [{ type: "text", text: "metadata only" }],
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(noImageProjected).toEqual(okRawSnapshot.structuredContent);
+    expect(noImageProjected).not.toHaveProperty("image");
+
+    const nonPngProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/jpeg" }],
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(nonPngProjected).toEqual(okRawSnapshot.structuredContent);
+    expect(nonPngProjected).not.toHaveProperty("image");
+
+    const errorCatalog = createPaseoToolCatalog(
+      createConformanceDeps({
+        browser: {
+          hostError: {
+            code: "browser_timeout",
+            message: "Timed out waiting for browser host.",
+            retryable: true,
+          },
+          dialogs: SAMPLE_DIALOGS,
+        },
+      }),
+    );
+    const errorTool = errorCatalog.getTool("browser_screenshot")!;
+    const errorRaw = await errorCatalog.executeTool(
+      "browser_screenshot",
+      TOOL_INPUTS.browser_screenshot,
+    );
+    const errorRawSnapshot = structuredClone(errorRaw);
+    const errorProjected = errorTool.inlineImageOutput!.projectStructuredContent({
+      content: errorRaw.content,
+      structuredContent: errorRaw.structuredContent,
+    });
+    expect(errorRaw).toEqual(errorRawSnapshot);
+    expect(errorProjected).toEqual(errorRawSnapshot.structuredContent);
+    assertOutputSchemaConforms(
+      "browser_screenshot.inlineImageOutput(error)",
+      errorTool.inlineImageOutput!,
+      errorProjected,
+    );
+
+    const errorWithImage = {
+      ...(errorProjected as Record<string, unknown>),
+      image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    };
+    expect(inlineValidate(errorWithImage).valid).toBe(false);
+  });
 
   test("list_providers explicitly declares status and error in its serialized outputSchema", async () => {
     const catalog = createPaseoToolCatalog(createConformanceDeps());
