@@ -673,6 +673,118 @@ export class AccessStore {
     });
   }
 
+  upsertExternalAccount(
+    input: {
+      provider: string;
+      subject: string;
+      label: string;
+      service?: boolean;
+      permissions: readonly DaemonPermission[];
+      metadata?: Record<string, JsonValue>;
+      allowReactivate?: boolean;
+    },
+    authorizeExistingAccount?: (accountId: string) => void,
+  ): {
+    account: AccessAccountEntry;
+    created: boolean;
+    reactivated: boolean;
+    labelChanged: boolean;
+    permissionsChanged: boolean;
+  } {
+    const provider = input.provider.trim();
+    const subject = input.subject.trim();
+    const label = input.label.trim();
+    const permissions = [...new Set(input.permissions)];
+    if (!provider || !subject || !label || permissions.length === 0) {
+      throw new AccessError(
+        "invalid_input",
+        "provider, subject, label, and at least one permission are required",
+      );
+    }
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => {
+      const existing = sql.get<AccountRow>(
+        `${SELECT_ACCOUNTS} WHERE external_provider = ? AND external_subject = ?`,
+        provider,
+        subject,
+      );
+
+      if (existing) {
+        authorizeExistingAccount?.(existing.id);
+        if (existing.id === "owner") {
+          throw new AccessError("permission_denied", "Only the owner can modify the owner account");
+        }
+        const wasRevoked = existing.revoked_at !== null;
+        if (wasRevoked && input.allowReactivate !== true) {
+          throw new AccessError("account_revoked", "Account is revoked");
+        }
+        const nextService = input.service === undefined ? existing.service : Number(input.service);
+        const previousPermissions = resolveAccountPermissions(existing);
+        const permissionsChanged =
+          wasRevoked ||
+          previousPermissions.length !== permissions.length ||
+          previousPermissions.some((perm) => !permissions.includes(perm));
+        const labelChanged = existing.label !== label;
+        const nextMetadata = applyRecordPatch<JsonValue>(
+          parseMetadataJson(existing.metadata_json),
+          input.metadata ?? {},
+        );
+        sql.run(
+          "UPDATE accounts SET label = ?, service = ?, permissions_json = ?, metadata_json = ?, revoked_at = NULL WHERE id = ?",
+          label,
+          nextService,
+          JSON.stringify(permissions),
+          JSON.stringify(nextMetadata),
+          existing.id,
+        );
+        const credentials = sql
+          .all<CredentialRow>(
+            "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
+              "FROM device_credentials WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC",
+            existing.id,
+          )
+          .map(toCredentialSummary);
+        return {
+          account: toManagerEntry(
+            { ...existing, label, service: nextService },
+            { permissions, metadata: nextMetadata, credentials },
+          ),
+          created: false,
+          reactivated: wasRevoked,
+          labelChanged,
+          permissionsChanged,
+        };
+      }
+
+      const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
+      const serviceFlag = input.service === true ? 1 : 0;
+      const metadata = applyRecordPatch<JsonValue>({}, input.metadata ?? {});
+      sql.run(
+        "INSERT INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, external_provider, external_subject, created_at, revoked_at) " +
+          "VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL)",
+        newAccountId,
+        serviceFlag,
+        label,
+        JSON.stringify(permissions),
+        JSON.stringify(metadata),
+        provider,
+        subject,
+        nowIso,
+      );
+      const inserted = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
+      if (!inserted) {
+        throw new Error("Failed to read inserted external account");
+      }
+      return {
+        account: toManagerEntry(inserted, { permissions, metadata, credentials: [] }),
+        created: true,
+        reactivated: false,
+        labelChanged: false,
+        permissionsChanged: false,
+      };
+    });
+  }
+
   resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {

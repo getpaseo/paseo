@@ -210,6 +210,41 @@ export const AccessAccountRevokeResponseSchema = z.object({
   }),
 });
 
+export const AccessAccountUpsertExternalRequestSchema = z.object({
+  type: z.literal("access.account.upsert_external.request"),
+  requestId: z.string(),
+  provider: z.string().trim().min(1).max(128),
+  subject: z.string().trim().min(1).max(256),
+  label: z.string().trim().min(1).max(128),
+  service: z.boolean().optional(),
+  permissions: z.array(DaemonPermissionSchema).min(1).max(32),
+  metadata: EntityMetadataSchema.optional(),
+  allowReactivate: z.boolean().optional(),
+});
+
+export const AccessAccountUpsertExternalResponseSchema = z.object({
+  type: z.literal("access.account.upsert_external.response"),
+  payload: z.object({
+    requestId: z.string(),
+    account: AccessAccountEntrySchema,
+  }),
+});
+
+export const AccessSessionEvictRequestSchema = z.object({
+  type: z.literal("access.session.evict.request"),
+  requestId: z.string(),
+  sessionId: z.string().min(1).optional(),
+  accountId: z.string().min(1).optional(),
+});
+
+export const AccessSessionEvictResponseSchema = z.object({
+  type: z.literal("access.session.evict.response"),
+  payload: z.object({
+    requestId: z.string(),
+    evicted: z.number().int().nonnegative(),
+  }),
+});
+
 export const AccessCredentialRevokeRequestSchema = z.object({
   type: z.literal("access.credential.revoke.request"),
   requestId: z.string(),
@@ -298,3 +333,11 @@ export type AccessInvitationListRequest = z.infer<typeof AccessInvitationListReq
 export type AccessInvitationListResponse = z.infer<typeof AccessInvitationListResponseSchema>;
 export type AccessInvitationRevokeRequest = z.infer<typeof AccessInvitationRevokeRequestSchema>;
 export type AccessInvitationRevokeResponse = z.infer<typeof AccessInvitationRevokeResponseSchema>;
+export type AccessAccountUpsertExternalRequest = z.infer<
+  typeof AccessAccountUpsertExternalRequestSchema
+>;
+export type AccessAccountUpsertExternalResponse = z.infer<
+  typeof AccessAccountUpsertExternalResponseSchema
+>;
+export type AccessSessionEvictRequest = z.infer<typeof AccessSessionEvictRequestSchema>;
+export type AccessSessionEvictResponse = z.infer<typeof AccessSessionEvictResponseSchema>;

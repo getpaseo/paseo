@@ -187,6 +187,7 @@ import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   isValidEd25519PublicKeyB64,
+  type AccessCallerContext,
   type AccessCallerIdentity,
   type AccessChallenge,
   type AccessService,
@@ -653,6 +654,7 @@ interface SocketSessionOptions {
   principalId: string;
   accountId?: string;
   getAccessCallerContext?: SessionOptions["getAccessCallerContext"];
+  onAccessSessionEvict?: SessionOptions["onAccessSessionEvict"];
   onAccessPolicyApplied?: SessionOptions["onAccessPolicyApplied"];
   sourceId?: string;
   clientId: string;
@@ -2153,6 +2155,7 @@ export class VoiceAssistantWebSocketServer {
         return this.handleSessionSetDaemonPassword(connection, input);
       },
       getAccessCallerContext: () => (connection ? this.accessCallerOf(connection) : {}),
+      onAccessSessionEvict: (caller, target) => this.evictAccessSessions(caller, target),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
@@ -2248,6 +2251,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       accessService: this.accessService,
       getAccessCallerContext: options.getAccessCallerContext,
+      onAccessSessionEvict: options.onAccessSessionEvict,
       onAccessPolicyApplied: options.onAccessPolicyApplied,
       connectedHosts: this.connectedHosts,
       tunnelManager: this.tunnelManager ?? undefined,
@@ -3654,6 +3658,47 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  private async evictAccessSessions(
+    caller: AccessCallerContext,
+    target: { sessionId?: string; accountId?: string },
+  ): Promise<number> {
+    if (target.accountId !== undefined) {
+      this.accessService?.assertCallerMayEvictAccount(caller, target.accountId);
+      this.networkTunnel.revokePrincipal(target.accountId);
+      return this.evictSessionsMatching({
+        shouldEvict: (connection) => connection.accountId === target.accountId,
+        shouldEvictPending: (_ws, pending) => pending.admission?.accountId === target.accountId,
+        closeReason: "Session evicted",
+        logReason: "Session evicted by access manager",
+        broadcastServerInfo: true,
+      });
+    }
+    const targetSessionId = target.sessionId;
+    if (targetSessionId === undefined) {
+      return 0;
+    }
+    const matching = new Set<SessionConnection>([
+      ...this.sessions.values(),
+      ...this.externalSessionsByKey.values(),
+    ]);
+    for (const connection of matching) {
+      if (connection.session.getSessionId() !== targetSessionId) {
+        continue;
+      }
+      if (connection.accountId !== undefined) {
+        this.accessService?.assertCallerMayEvictAccount(caller, connection.accountId);
+      } else if (connection.principalId === "owner") {
+        this.accessService?.assertCallerMayEvictAccount(caller, "owner");
+      }
+    }
+    return this.evictSessionsMatching({
+      shouldEvict: (connection) => connection.session.getSessionId() === targetSessionId,
+      closeReason: "Session evicted",
+      logReason: "Session evicted by access manager",
+      broadcastServerInfo: true,
+    });
+  }
+
   private async evictSessionsMatching(options: {
     shouldEvict: (connection: SessionConnection) => boolean;
     shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
@@ -4324,6 +4369,8 @@ export class VoiceAssistantWebSocketServer {
           this.socketViaSessionIds.set(socket, connection.session.getSessionId());
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
+            accountId: connection.accountId,
+            accountLabel: connection.accountLabel,
             permissions,
             authMethod: connection.authMethod,
           });

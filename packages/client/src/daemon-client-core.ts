@@ -187,6 +187,7 @@ import type {
   AccessAccountAvatarSetResponse,
   AccessAccountEntry,
   AccessAccountRevokeResponse,
+  AccessAccountUpsertExternalResponse,
   AccessAccountUpdateRequest,
   AccessAccountUpdateResponse,
   AccessAvatarSource,
@@ -198,6 +199,7 @@ import type {
   AccessInvitationRequest,
   AccessMode,
   AccessPolicySetResponse,
+  AccessSessionEvictResponse,
   AccessStatusGetResponse,
   WSHelloChallengeMessage,
 } from "@getpaseo/protocol/messages";
@@ -783,12 +785,14 @@ export type AccessStatusResult = AccessStatusGetResponse["payload"];
 export type AccessPolicySetResult = AccessPolicySetResponse["payload"];
 export type AccessAccountUpdateResult = AccessAccountUpdateResponse["payload"];
 export type AccessAccountRevokeResult = AccessAccountRevokeResponse["payload"];
+export type AccessAccountUpsertExternalResult = AccessAccountUpsertExternalResponse["payload"];
 export type AccessCredentialRevokeResult = AccessCredentialRevokeResponse["payload"];
 export type AccessAccountAvatarSetResult = AccessAccountAvatarSetResponse["payload"];
 export type AccessAccountAvatarGetResult = AccessAccountAvatarGetResponse["payload"];
 export type AccessInvitationCreateResult = AccessInvitationCreateResponse["payload"];
 export type AccessInvitationListResult = AccessInvitationListResponse["payload"];
 export type AccessInvitationRevokeResult = AccessInvitationRevokeResponse["payload"];
+export type AccessSessionEvictResult = AccessSessionEvictResponse["payload"];
 
 export interface DaemonClientTrace {
   isEnabled(): boolean;
@@ -7619,6 +7623,50 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"access.invitation.revoke.response">({
       requestId,
       message: { type: "access.invitation.revoke.request", invitationId },
+    });
+  }
+
+  async upsertExternalAccessAccount(
+    input: {
+      provider: string;
+      subject: string;
+      label: string;
+      service?: boolean;
+      permissions: readonly DaemonPermission[];
+      metadata?: Record<string, JsonValue>;
+      allowReactivate?: boolean;
+    },
+    requestId?: string,
+  ): Promise<AccessAccountUpsertExternalResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.upsert_external.response">({
+      requestId,
+      message: {
+        type: "access.account.upsert_external.request",
+        provider: input.provider,
+        subject: input.subject,
+        label: input.label,
+        ...(input.service !== undefined ? { service: input.service } : {}),
+        permissions: [...input.permissions],
+        ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+        ...(input.allowReactivate !== undefined ? { allowReactivate: input.allowReactivate } : {}),
+      },
+    });
+  }
+
+  async evictAccessSessions(
+    target: { sessionId: string } | { accountId: string },
+    requestId?: string,
+  ): Promise<AccessSessionEvictResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.session.evict.response">({
+      requestId,
+      message: {
+        type: "access.session.evict.request",
+        ...("sessionId" in target
+          ? { sessionId: target.sessionId }
+          : { accountId: target.accountId }),
+      },
     });
   }
 

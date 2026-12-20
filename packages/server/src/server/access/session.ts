@@ -41,6 +41,10 @@ export interface AccessSessionOptions {
   caller: () => AccessCallerContext;
   logger: Logger;
   onPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
+  onSessionEvict?: (
+    caller: AccessCallerContext,
+    target: { sessionId?: string; accountId?: string },
+  ) => Promise<number> | number;
 }
 
 export class AccessSession {
@@ -50,6 +54,7 @@ export class AccessSession {
   private readonly caller: AccessSessionOptions["caller"];
   private readonly logger: Logger;
   private readonly onPolicyApplied: AccessSessionOptions["onPolicyApplied"];
+  private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
 
   constructor(options: AccessSessionOptions) {
     this.accessService = options.accessService;
@@ -58,6 +63,7 @@ export class AccessSession {
     this.caller = options.caller;
     this.logger = options.logger;
     this.onPolicyApplied = options.onPolicyApplied;
+    this.onSessionEvict = options.onSessionEvict;
   }
 
   /**
@@ -249,9 +255,49 @@ export class AccessSession {
         });
         return;
       }
+      case "access.account.upsert_external.request": {
+        const result = this.accessService.upsertExternalAccount(caller, {
+          provider: message.provider,
+          subject: message.subject,
+          label: message.label,
+          service: message.service,
+          permissions: message.permissions,
+          metadata: message.metadata,
+          allowReactivate: message.allowReactivate,
+        });
+        this.emit({
+          type: "access.account.upsert_external.response",
+          payload: {
+            requestId: message.requestId,
+            account: result.account,
+          },
+        });
+        return;
+      }
+      case "access.session.evict.request":
+        await this.evictSessions(message, caller);
+        return;
       default:
         return assertNever(message);
     }
+  }
+
+  private async evictSessions(
+    message: AccessRequest<"access.session.evict.request">,
+    caller: AccessCallerContext,
+  ): Promise<void> {
+    const target: { sessionId?: string; accountId?: string } = {};
+    if (message.sessionId !== undefined) target.sessionId = message.sessionId;
+    if (message.accountId !== undefined) target.accountId = message.accountId;
+    this.accessService.authorizeSessionEvict(caller, target);
+    const evicted = this.onSessionEvict ? await this.onSessionEvict(caller, target) : 0;
+    this.emit({
+      type: "access.session.evict.response",
+      payload: {
+        requestId: message.requestId,
+        evicted,
+      },
+    });
   }
 
   private listAccounts(

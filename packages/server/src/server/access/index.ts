@@ -1,4 +1,5 @@
 import { randomBytes as nodeCryptoRandomBytes } from "node:crypto";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { Logger } from "pino";
 import type {
   AccessAccountEntry,
@@ -759,6 +760,59 @@ export class AccessService {
     });
     this.emit({ kind: "accounts_changed" });
     return { account, permissionsChanged: result.permissionsChanged };
+  }
+
+  upsertExternalAccount(
+    caller: AccessCallerContext,
+    input: {
+      provider: string;
+      subject: string;
+      label: string;
+      service?: boolean;
+      permissions: readonly DaemonPermission[];
+      metadata?: Record<string, JsonValue>;
+      allowReactivate?: boolean;
+    },
+  ): { account: AccessAccountEntry; created: boolean; permissionsChanged: boolean } {
+    this.requireManagePermission(caller);
+    this.enforcePermissionCeiling(caller.permissions, input.permissions);
+    const result = this.store.upsertExternalAccount(input, (accountId) => {
+      this.requireOwnerToTouchOwner(caller, accountId);
+    });
+    if (!result.created) {
+      this.emit({
+        kind: "account_updated",
+        accountId: result.account.id,
+        labelChanged: result.labelChanged,
+        permissionsChanged: result.permissionsChanged,
+      });
+    }
+    this.emit({ kind: "accounts_changed" });
+    return {
+      account: result.account,
+      created: result.created,
+      permissionsChanged: result.permissionsChanged,
+    };
+  }
+
+  authorizeSessionEvict(
+    caller: AccessCallerContext,
+    target: { sessionId?: string; accountId?: string },
+  ): void {
+    this.requireManagePermission(caller);
+    const hasSessionId = typeof target.sessionId === "string" && target.sessionId.length > 0;
+    const hasAccountId = typeof target.accountId === "string" && target.accountId.length > 0;
+    if (hasSessionId === hasAccountId) {
+      throw new AccessError("invalid_input", "Specify exactly one of sessionId or accountId");
+    }
+    if (target.accountId) {
+      this.requireOwnerToTouchOwner(caller, target.accountId);
+    }
+  }
+
+  assertCallerMayEvictAccount(caller: AccessCallerContext, targetAccountId: string): void {
+    this.requireManagePermission(caller);
+    this.requireOwnerToTouchOwner(caller, targetAccountId);
   }
 
   async setAccountAvatar(

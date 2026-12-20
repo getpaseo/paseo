@@ -61,6 +61,14 @@ ALTER TABLE accounts ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE accounts DROP COLUMN kind;
 `;
 
+const SCHEMA_V3 = `
+ALTER TABLE accounts ADD COLUMN external_provider TEXT;
+ALTER TABLE accounts ADD COLUMN external_subject TEXT;
+CREATE UNIQUE INDEX idx_accounts_external_subject
+  ON accounts (external_provider, external_subject)
+  WHERE external_provider IS NOT NULL AND external_subject IS NOT NULL;
+`;
+
 /** The daemon access, accounts, device credentials, and pairing invitations schema. */
 export const accessSchema: SchemaModule = {
   name: "access",
@@ -83,6 +91,9 @@ export const accessSchema: SchemaModule = {
     {
       up: (sql) => sql.exec(SCHEMA_V2),
       breaking: true,
+    },
+    {
+      up: (sql) => sql.exec(SCHEMA_V3),
     },
   ],
 };

@@ -1,7 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { buildDeviceAuthTranscript, createMemoryDeviceKeyStore } from "./index.js";
+import { buildDeviceAuthTranscript, createMemoryDeviceKeyStore, createPaseoApi } from "./index.js";
 import {
   DaemonClient,
   DaemonConnectionError,
@@ -801,5 +801,293 @@ describe("DaemonClient device authentication and access SDK", () => {
     client.observeAccessAccounts((snap) => seenAccountCounts.push(snap.accounts.length));
 
     await expect.poll(() => seenAccountCounts).toEqual([1, 2]);
+  });
+
+  it("exposes paseo.access control-plane helpers including upsertExternal and sessions.evict", async () => {
+    const fake = createFakeDeviceAuthTransport({
+      onSession(msg, send) {
+        if (msg.type === "access.status.get.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.status.get.response",
+              payload: {
+                requestId: msg.requestId,
+                policy: {
+                  mode: "protected",
+                  relayRequiresAuth: true,
+                  updatedAt: "2026-01-01T00:00:00.000Z",
+                },
+                currentAccount: {
+                  id: "owner",
+                  service: false,
+                  label: "Owner",
+                  avatarRevision: null,
+                  permissions: ["access.manage", "workspace.read"],
+                },
+              },
+            },
+          });
+        }
+        if (msg.type === "access.policy.set.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.policy.set.response",
+              payload: {
+                requestId: msg.requestId,
+                policy: {
+                  mode: "protected",
+                  relayRequiresAuth: true,
+                  updatedAt: "2026-01-01T00:00:00.000Z",
+                },
+                enrolledCredentialId: null,
+                disconnectedSessionCount: 0,
+              },
+            },
+          });
+        }
+        if (msg.type === "access.accounts.list.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.accounts.list.response",
+              payload: {
+                requestId: msg.requestId,
+                ...(msg.observe ? { subscriptionId: "sub_acc" } : {}),
+                accounts: [
+                  {
+                    id: "owner",
+                    service: false,
+                    label: "Owner",
+                    avatarRevision: null,
+                    permissions: ["access.manage"],
+                    metadata: {},
+                    createdAt: "2026-01-01T00:00:00.000Z",
+                    credentials: [],
+                  },
+                ],
+                invitations: [],
+              },
+            },
+          });
+        }
+        if (msg.type === "access.account.upsert_external.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.account.upsert_external.response",
+              payload: {
+                requestId: msg.requestId,
+                account: {
+                  id: "acc_ext",
+                  service: Boolean(msg.service),
+                  label: String(msg.label),
+                  permissions: msg.permissions as Array<"workspace.read">,
+                  avatarRevision: null,
+                  metadata: (msg.metadata as Record<string, string>) ?? {},
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                  credentials: [],
+                },
+              },
+            },
+          });
+        }
+        if (msg.type === "access.account.update.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.account.update.response",
+              payload: {
+                requestId: msg.requestId,
+                account: {
+                  id: String(msg.accountId),
+                  service: false,
+                  label: String(msg.label ?? "Ada"),
+                  permissions: ["workspace.read"],
+                  avatarRevision: null,
+                  metadata: {},
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                  credentials: [],
+                },
+              },
+            },
+          });
+        }
+        if (msg.type === "access.account.revoke.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.account.revoke.response",
+              payload: {
+                requestId: msg.requestId,
+                accountId: String(msg.accountId),
+                revoked: true,
+              },
+            },
+          });
+        }
+        if (msg.type === "access.credential.revoke.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.credential.revoke.response",
+              payload: {
+                requestId: msg.requestId,
+                credentialId: String(msg.credentialId),
+                revoked: true,
+              },
+            },
+          });
+        }
+        if (msg.type === "access.invitation.create.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.invitation.create.response",
+              payload: {
+                requestId: msg.requestId,
+                invitation: {
+                  id: "inv_1",
+                  targetKind: "new_account",
+                  targetAccountId: null,
+                  targetLabel: "Bob",
+                  targetPermissions: ["workspace.read"],
+                  expiresAt: "2026-01-02T00:00:00.000Z",
+                  createdByAccountId: "owner",
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                },
+                token: "paseo_inv_token",
+              },
+            },
+          });
+        }
+        if (msg.type === "access.invitation.list.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.invitation.list.response",
+              payload: { requestId: msg.requestId, invitations: [] },
+            },
+          });
+        }
+        if (msg.type === "access.invitation.revoke.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.invitation.revoke.response",
+              payload: {
+                requestId: msg.requestId,
+                invitationId: String(msg.invitationId),
+                revoked: true,
+              },
+            },
+          });
+        }
+        if (msg.type === "daemon.clients.list.request") {
+          send({
+            type: "session",
+            message: {
+              type: "daemon.clients.list.response",
+              payload: {
+                requestId: msg.requestId,
+                sessions: [
+                  {
+                    sessionId: "sess_1",
+                    principalId: "acc_ext",
+                    accountId: "acc_ext",
+                    accountLabel: "Ada",
+                    isCurrentSession: false,
+                    name: "CLI",
+                    platform: "linux",
+                    clientType: "cli",
+                    appVersion: null,
+                    transport: "direct",
+                    connectedAt: "2026-01-01T00:00:00.000Z",
+                    servesHostLink: false,
+                    authMethod: "device_key",
+                    permissions: ["workspace.read"],
+                    socketCount: 1,
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (msg.type === "access.session.evict.request") {
+          send({
+            type: "session",
+            message: {
+              type: "access.session.evict.response",
+              payload: { requestId: msg.requestId, evicted: 2 },
+            },
+          });
+        }
+        if (msg.type === "subscription.release.request") {
+          send({
+            type: "session",
+            message: {
+              type: "subscription.release.response",
+              payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
+            },
+          });
+        }
+      },
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_access_sdk",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    await client.connect();
+
+    const paseo = createPaseoApi(client);
+    const status = await paseo.access.status();
+    expect(status.currentAccount.id).toBe("owner");
+    const policy = await paseo.access.setPolicy({ mode: "protected", relayRequiresAuth: true });
+    expect(policy.mode).toBe("protected");
+
+    const listed = await paseo.access.accounts.list();
+    expect(listed.accounts).toHaveLength(1);
+    const observedCounts: number[] = [];
+    const unobserve = paseo.access.accounts.observe((snap) => {
+      observedCounts.push(snap.accounts.length);
+    });
+    await expect.poll(() => observedCounts, { timeout: 10_000 }).toEqual([1]);
+    unobserve();
+
+    const upserted = await paseo.access.accounts.upsertExternal({
+      provider: "okta",
+      subject: "usr_1",
+      label: "Ada",
+      permissions: ["workspace.read"],
+      metadata: { role: "eng" },
+    });
+    expect(upserted.id).toBe("acc_ext");
+    expect(upserted.label).toBe("Ada");
+    expect(upserted.metadata).toEqual({ role: "eng" });
+
+    const updated = await paseo.access.accounts.update("acc_ext", { label: "Ada M." });
+    expect(updated.label).toBe("Ada M.");
+
+    expect(await paseo.access.credentials.revoke("cred_1")).toEqual({ revoked: true });
+    const invite = await paseo.access.invitations.create({
+      targetKind: "new_account",
+      targetLabel: "Bob",
+      targetPermissions: ["workspace.read"],
+    });
+    expect(invite.token).toBe("paseo_inv_token");
+    expect(await paseo.access.invitations.list()).toEqual([]);
+    expect(await paseo.access.invitations.revoke("inv_1")).toEqual({ revoked: true });
+
+    const sessions = await paseo.access.sessions.list();
+    expect(sessions).toHaveLength(1);
+    expect(await paseo.access.sessions.evict({ accountId: "acc_ext" })).toEqual({ evicted: 2 });
+    expect(await paseo.access.sessions.evict({ sessionId: "sess_1" })).toEqual({ evicted: 2 });
+    expect(await paseo.access.accounts.revoke("acc_ext")).toEqual({ revoked: true });
+    await paseo.dispose();
   });
 });
