@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stampFile, withBracketedStamp } from "./file-stamp.js";
 import { parseGitdirMarkerPayload } from "./git-dir-layout.js";
 import { ownRetainedString } from "./own-retained-string.js";
-import { bufferHasPackedRefWithPrefix } from "./packed-refs.js";
+import { bufferHasPackedRefWithPrefix, scanPackedRefsBufferForRef } from "./packed-refs.js";
 import { isSafeRefName, trimGitSpace } from "./ref-name.js";
 
 function makeFixedNow(value: number): () => number {
@@ -137,5 +137,62 @@ describe("git-metadata internal primitives", () => {
       "utf8",
     );
     expect(bufferHasPackedRefWithPrefix(withReplace, "refs/replace/")).toBe(true);
+  });
+
+  it("scans packed-refs buffers backward with exact last-match-wins and edge-case parity", () => {
+    const oidA = "a".repeat(40);
+    const oidB = "b".repeat(40);
+    const oidUpper = "C".repeat(40);
+    const buf = Buffer.from(
+      [
+        `  ${oidA} refs/heads/first-indented`,
+        `# ${oidA} refs/heads/commented`,
+        `${oidA} refs/heads/dup`,
+        `^${oidB}`,
+        `${oidUpper} refs/heads/dup  `,
+        `${oidA} refs/heads/dup-suffix`,
+        `not-an-oid refs/heads/bad`,
+        `${oidA} refs/heads/bad-then-good`,
+        `not-an-oid refs/heads/bad-then-good`,
+        `${oidB} refs/heads/good-then-bad`,
+        `not-an-oid refs/heads/good-then-bad`,
+        `${oidA} refs/heads/nb\u00a0`,
+        `${oidB} refs/heads/no-eol`,
+      ].join("\r\n"),
+      "utf8",
+    );
+
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/first-indented")).toEqual({
+      kind: "oid",
+      oid: oidA,
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/commented")).toEqual({ kind: "missing" });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/dup")).toEqual({
+      kind: "oid",
+      oid: "c".repeat(40),
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/dup-suffix")).toEqual({
+      kind: "oid",
+      oid: oidA,
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/bad")).toEqual({ kind: "invalid_format" });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/bad-then-good")).toEqual({
+      kind: "invalid_format",
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/good-then-bad")).toEqual({
+      kind: "invalid_format",
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/nb\u00a0")).toEqual({
+      kind: "oid",
+      oid: oidA,
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/nb")).toEqual({ kind: "missing" });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/no-eol")).toEqual({
+      kind: "oid",
+      oid: oidB,
+    });
+    expect(scanPackedRefsBufferForRef(buf, "refs/heads/missing")).toEqual({ kind: "missing" });
+    expect(bufferHasPackedRefWithPrefix(buf, "refs/heads/commented")).toBe(false);
+    expect(bufferHasPackedRefWithPrefix(buf, "refs/heads/no-eol")).toBe(true);
   });
 });
