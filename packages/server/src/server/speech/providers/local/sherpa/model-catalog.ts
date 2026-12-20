@@ -356,6 +356,25 @@ export const SHERPA_ONNX_MODEL_CATALOG = {
       tokens: "tokens.txt",
     },
   },
+  "giga-am-v4-ru-en": {
+    kind: "stt-offline",
+    label: "GigaAM v4 (Russian and English)",
+    description: "Russian and English transcription with punctuation and code-switching.",
+    languages: ["ru", "en"],
+    downloadSizeBytes: 166_999_918,
+    sha256: "e4221f872c942dd8b552df3c855eb7a7a01ab11893a0aceae7578bef2b5b2b23",
+    ...releaseArchive(
+      "asr-models",
+      "sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28",
+    ),
+    engine: {
+      family: "transducer",
+      encoder: "encoder.int8.onnx",
+      decoder: "decoder.onnx",
+      joiner: "joiner.onnx",
+      tokens: "tokens.txt",
+    },
+  },
   "parakeet-tdt-ctc-0.6b-ja-int8": {
     kind: "stt-offline",
     label: "Parakeet (Japanese)",
