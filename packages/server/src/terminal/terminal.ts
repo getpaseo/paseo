@@ -26,8 +26,8 @@ import {
 } from "./paseo-cli-path.js";
 import { writePrivateFileAtomicSync } from "../server/private-files.js";
 import {
-  findExecutable,
   findExecutableWithoutProbing,
+  resolveWindowsExecutableForSpawn,
 } from "../executable-resolution/executable-resolution.js";
 import { signalProcessTree } from "../utils/tree-kill.js";
 import {
@@ -310,7 +310,7 @@ export async function resolveTerminalSpawnCommand(
     options.cwd && /[\\/]/.test(command) ? win32.resolve(options.cwd, command) : command;
   const resolved = options.resolveExecutable
     ? await options.resolveExecutable(target)
-    : await findExecutable(target, { env: options.env, probe: false });
+    : await resolveWindowsExecutableForSpawn(target, options.env);
   if (!resolved) throw new TerminalCommandNotFoundError(command);
 
   // `.cmd`/`.bat` shims are batch scripts that conpty's CreateProcess cannot

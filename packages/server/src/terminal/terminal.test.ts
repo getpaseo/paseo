@@ -352,6 +352,75 @@ describe("createTerminal", () => {
     },
   );
 
+  it.runIf(isPlatform("win32"))(
+    "rechecks a missing Windows spawn target after installation",
+    async () => {
+      const cwd = createManagedTempDir("terminal install ");
+      const exe = join(cwd, "late.exe");
+      const options = { cwd, env: { PATH: cwd, LOCALAPPDATA: cwd } };
+      await expect(resolveTerminalSpawnCommand(exe, [], options)).rejects.toThrow(
+        "command not found",
+      );
+      writeFileSync(exe, "");
+      expect(await resolveTerminalSpawnCommand(exe, [], options)).toEqual({
+        command: exe,
+        args: [],
+      });
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "rechecks Windows spawn priority when a new executable appears",
+    async () => {
+      const cwd = createManagedTempDir("terminal priority ");
+      const first = join(cwd, "first");
+      mkdirSync(first);
+      const options = {
+        cwd,
+        env: { PATH: [first, cwd].join(delimiter), PATHEXT: ".exe", LOCALAPPDATA: cwd },
+      };
+      writeFileSync(join(cwd, "fixture.exe"), "");
+      expect((await resolveTerminalSpawnCommand("fixture", [], options)).command).toBe(
+        join(cwd, "fixture.exe"),
+      );
+      writeFileSync(join(first, "fixture.exe"), "");
+      expect((await resolveTerminalSpawnCommand("fixture", [], options)).command).toBe(
+        join(first, "fixture.exe"),
+      );
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "matches an explicit Windows spawn filename even when PATHEXT omits EXE",
+    async () => {
+      const cwd = createManagedTempDir("terminal exact ");
+      const options = { cwd, env: { PATH: cwd, PATHEXT: ".CMD", LOCALAPPDATA: cwd } };
+      writeFileSync(join(cwd, "fixture.exe.cmd"), "");
+      await expect(resolveTerminalSpawnCommand("fixture.exe", [], options)).rejects.toThrow(
+        "command not found",
+      );
+      const exe = join(cwd, "fixture.exe");
+      writeFileSync(exe, "");
+      expect(await resolveTerminalSpawnCommand("fixture.exe", [], options)).toEqual({
+        command: exe,
+        args: [],
+      });
+    },
+  );
+
+  it.runIf(isPlatform("win32"))(
+    "keeps the WinGet fallback for a bare Windows spawn command",
+    async () => {
+      const cwd = createManagedTempDir("terminal winget ");
+      const folder = join(cwd, "Microsoft", "WinGet", "Packages", "Test.Tool");
+      mkdirSync(folder, { recursive: true });
+      const exe = join(folder, "fixture.exe");
+      writeFileSync(exe, "");
+      const options = { cwd, env: { PATH: cwd, LOCALAPPDATA: cwd } };
+      expect((await resolveTerminalSpawnCommand("fixture", [], options)).command).toBe(exe);
+    },
+  );
+
   it("routes resolved .cmd shims through cmd.exe on Windows", async () => {
     const resolved = await resolveTerminalSpawnCommand("claude", ["--foo"], {
       platform: "win32",
