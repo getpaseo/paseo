@@ -512,20 +512,9 @@
               "server/creation/index.test.ts": ["mkdtemp", "rm"],
               "server/daemon-client.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-config-store.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
               "server/daemon-e2e/agent-archive.native.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/agent-message-behaviors.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/agent-operations.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/agent-refresh-rehydrates-timeline.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
               "server/daemon-e2e/agent-reload.native.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/agent-rpc-durability.e2e.test.ts": ["mkdtempSync", "rm"],
-              "server/daemon-e2e/agent-unarchive.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/auto-archive-unrelated-github-merge.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -535,8 +524,6 @@
                 "rmSync"
               ],
               "server/daemon-e2e/change-request-watch.github.real.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/checkout-pr-merge.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/checkout-ship.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/claude-autonomous-wake-simple.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -546,15 +533,6 @@
                 "rmSync"
               ],
               "server/daemon-e2e/claude-finish-notification-background-wake.real.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
-              "server/daemon-e2e/claude-history-other-project-dir.e2e.test.ts": [
-                "mkdtempSync",
-                "rmSync"
-              ],
-              "server/daemon-e2e/claude-live-usage.e2e.test.ts": ["mkdtempSync"],
-              "server/daemon-e2e/claude-provider-config-dir-history.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
               ],
@@ -580,17 +558,9 @@
               "server/daemon-e2e/codex-goal-mid-turn.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/codex-model-reset.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/codex-steer-starting.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/connection-offer.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/daemon-restart-resume.e2e.test.ts": [
-                "mkdtemp",
-                "mkdtempSync",
-                "rm",
-                "rmSync"
-              ],
               "server/daemon-e2e/fork-background-work.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/git-diff-bottleneck.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/images.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/mcp-server.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/model-resolution-on-init.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -641,9 +611,6 @@
               ],
               "server/daemon-e2e/oversized-timeline.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/peer-message-permissions.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/permissions-claude.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/permissions-codex.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/persistence.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/pi-autonomous-send.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/pi-paseo-tools.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/pi-rewind.real.e2e.test.ts": [
@@ -654,7 +621,6 @@
               ],
               "server/daemon-e2e/pi-voice-speak.real.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/pi.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/project-becomes-git.e2e.test.ts": ["mkdtempSync", "rm"],
               "server/daemon-e2e/provider-subagent-archive.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/real-provider-test-config.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/relay-transport.e2e.test.ts": ["mkdtemp", "rm"],
@@ -684,13 +650,10 @@
               ],
               "server/daemon-e2e/streaming.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/terminal-byte-headless-parity.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/terminal.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/timeline-reconnect-contract.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
               ],
-              "server/daemon-e2e/timeline-window.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/tool-calls.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/two-cycle-resume.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/ui-action-stress.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/user-message-contract.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
