@@ -326,19 +326,23 @@ function directoryListingResponseKey(directoryPath: string): string {
   return `directory-listing-response:${directoryPath}`;
 }
 
-function matchesDirectoryListingResponse(
-  message: ClientRequest | null,
-  directoryPath: string,
-): boolean {
+function readDirectoryListingPath(message: ClientRequest | null): string | null {
   if (
     message?.type !== "file_explorer_response" ||
     !message.payload ||
     typeof message.payload !== "object"
   ) {
-    return false;
+    return null;
   }
   const payload = message.payload as { mode?: unknown; path?: unknown };
-  return payload.mode === "list" && payload.path === directoryPath;
+  return payload.mode === "list" && typeof payload.path === "string" ? payload.path : null;
+}
+
+function matchesDirectoryListingResponse(
+  message: ClientRequest | null,
+  directoryPath: string,
+): boolean {
+  return readDirectoryListingPath(message) === directoryPath;
 }
 
 function agentUpdateKey(agentId: string, status: string): string {
@@ -462,19 +466,18 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     }
     return false;
   };
-  const recordForwardedDirectoryListing = (serverMessage: ClientRequest | null): void => {
-    if (
-      serverMessage?.type !== "file_explorer_response" ||
-      !serverMessage.payload ||
-      typeof serverMessage.payload !== "object"
-    ) {
-      return;
-    }
-    const payload = serverMessage.payload as { mode?: unknown; path?: unknown };
-    if (payload.mode !== "list" || typeof payload.path !== "string") return;
-    const waiters = forwardedDirectoryListingWaiters.get(payload.path);
+  const deliverServerFrames = (
+    browser: WebSocketRoute,
+    frames: Array<string | Buffer>,
+    serverMessage: ClientRequest | null,
+  ): void => {
+    sendWsFrames(browser, frames);
+    recordResponseRequestId(serverMessage);
+    const listingPath = readDirectoryListingPath(serverMessage);
+    if (!listingPath) return;
+    const waiters = forwardedDirectoryListingWaiters.get(listingPath);
     if (!waiters) return;
-    forwardedDirectoryListingWaiters.delete(payload.path);
+    forwardedDirectoryListingWaiters.delete(listingPath);
     for (const resolve of waiters) resolve();
   };
   const recordResponseRequestId = (serverMessage: ClientRequest | null): void => {
@@ -865,9 +868,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         return;
       if (holdReadyFileUpdate(ws, outbound.frames, fileMessage)) return;
       try {
-        sendWsFrames(ws, outbound.frames);
-        recordResponseRequestId(outbound.message);
-        recordForwardedDirectoryListing(outbound.message);
+        deliverServerFrames(ws, outbound.frames, outbound.message);
       } catch {
         activeSockets.delete(ws);
       }
@@ -875,7 +876,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   });
 
   const sendHeldServerMessage = (heldServerMessage: HeldServerMessage): void => {
-    sendWsFrames(heldServerMessage.browser, heldServerMessage.frames);
+    deliverServerFrames(
+      heldServerMessage.browser,
+      heldServerMessage.frames,
+      readSessionMessage(heldServerMessage.text),
+    );
     for (const follower of heldServerMessage.agentStreamFollowers) {
       sendWsFrames(heldServerMessage.browser, follower);
     }
