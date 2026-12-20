@@ -305,13 +305,10 @@ export async function expectTerminalCloseControl(
   state: "shown" | "hidden",
 ): Promise<void> {
   const close = page.getByTestId(`workspace-terminal-close-${terminalId}`);
+  // Playwright's toBeVisible counts a fully transparent control as visible; the user does not.
   await expect
-    .poll(
-      async () =>
-        close.evaluate(
-          (element) => getComputedStyle((element as HTMLElement).parentElement!).opacity,
-        ),
-      { message: `terminal close control should be ${state}` },
-    )
-    .toBe(state === "shown" ? "1" : "0");
+    .poll(() => close.evaluate((element) => element.checkVisibility({ opacityProperty: true })), {
+      message: `terminal close control should be ${state}`,
+    })
+    .toBe(state === "shown");
 }
