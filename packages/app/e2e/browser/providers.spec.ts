@@ -834,28 +834,25 @@ const TIMEOUT_PICKERS = [
   { name: "compact", width: 390, openModelList: openCompactModelPage },
 ];
 
-const timeoutTest = test.extend<object, { e2eDaemonConfig: Record<string, unknown> | undefined }>({
-  e2eDaemonConfig: [
-    {
-      version: 1,
-      agents: {
-        catalogRefreshTimeoutMs: 2000,
-        providers: {
-          "picker-timeout": {
-            extends: "pi",
-            label: "Pi timeout",
-            enabled: true,
-            command: [
-              process.execPath,
-              path.resolve("e2e/fixtures/fake-pi-rpc.mjs"),
-              "--stall-model-discovery",
-            ],
-          },
+const timeoutTest = test.extend({
+  e2eDaemonConfig: {
+    version: 1,
+    agents: {
+      catalogRefreshTimeoutMs: 2000,
+      providers: {
+        "picker-timeout": {
+          extends: "pi",
+          label: "Pi timeout",
+          enabled: true,
+          command: [
+            process.execPath,
+            path.resolve("e2e/fixtures/fake-pi-rpc.mjs"),
+            "--stall-model-discovery",
+          ],
         },
       },
     },
-    { scope: "worker" },
-  ],
+  },
 });
 
 timeoutTest.describe("model discovery timeout", () => {
