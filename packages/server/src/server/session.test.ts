@@ -492,6 +492,22 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
+    getPluginRpcCaller: () => ({
+      account: {
+        id: "owner",
+        service: false,
+        label: "Owner",
+        permissions: options.permissions ?? OWNER_PERMISSIONS,
+        metadata: {},
+      },
+      origin: { transport: "local_ipc" },
+      scopedSession: {
+        principalId: "owner",
+        accountId: "owner",
+        authMethod: "local_credential",
+        transport: "local_ipc",
+      },
+    }),
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);

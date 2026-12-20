@@ -61,7 +61,7 @@ export class SessionAuthorization {
   }
 
   allowsInbound(message: Pick<SessionInboundMessage, "type">): boolean {
-    return this.allows(requiredPermissionForInbound(message.type));
+    return this.checkInbound(message).allowed;
   }
 
   checkInbound(

@@ -16,7 +16,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { PluginService } from "./index.js";
+import { PluginService, type PluginRpcCaller } from "./index.js";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import {
   bindTestSessionHost,
   createPluginTestService as createService,
@@ -33,6 +34,22 @@ import {
 import { runGitCommand } from "../../utils/run-git-command.js";
 
 const roots: string[] = [];
+const testOwnerCaller: PluginRpcCaller = {
+  account: {
+    id: "owner",
+    service: false,
+    label: "Owner",
+    permissions: OWNER_PERMISSIONS,
+    metadata: {},
+  },
+  origin: { transport: "local_ipc" },
+  scopedSession: {
+    principalId: "owner",
+    accountId: "owner",
+    authMethod: "local_credential",
+    transport: "local_ipc",
+  },
+};
 type TestPluginRuntime = NonNullable<ConstructorParameters<typeof PluginService>[3]["runtime"]>;
 
 const emptyUsageRuntime = {
@@ -1189,7 +1206,8 @@ export default function contribute(server: PluginServerContext) {
           await service.enablePlugin(id);
           expect(await service.reloadPlugin(id)).toMatchObject({ status: "running" });
           expect(
-            (await service.invokePluginRpc(id, "settings.preferences.read", {})).output,
+            (await service.invokePluginRpc(id, "settings.preferences.read", {}, testOwnerCaller))
+              .output,
           ).toMatchObject({
             status: "ready",
             values: { message: "keep my settings" },
@@ -1623,9 +1641,9 @@ export default function contribute(plugin: unknown) {
       await store.patch({ pluginsEnabled: false });
 
       expect(service.catalog()).toEqual([]);
-      await expect(service.invokePluginRpc("second", "anything", {})).rejects.toThrow(
-        "Plugin is not available",
-      );
+      await expect(
+        service.invokePluginRpc("second", "anything", {}, testOwnerCaller),
+      ).rejects.toThrow("Plugin is not available");
       await store.patch({ pluginsEnabled: true });
       expect(service.catalog()).toEqual([]);
       finishCleanup();

@@ -373,7 +373,7 @@ import {
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { SessionAuthorization, type DaemonPermission } from "./authorization/index.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
-import type { PluginAccessRequirement } from "@getpaseo/plugin/server";
+import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
 import { PluginAccessDeniedError, type PluginRpcCaller } from "./plugins/runtime.js";
 import { EMPTY_PLUGIN_ORIGIN, resolvePluginActorAccount } from "./plugins/access-audit.js";
 
@@ -589,6 +589,7 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 export interface SessionOptions {
   accessService?: AccessService;
   getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
+  getAuditOrigin?: () => PluginCallOrigin;
   getPluginRpcCaller?: () => PluginRpcCaller;
   onAccessSessionEvict?: (
     caller: AccessCallerContext,
@@ -973,6 +974,7 @@ export class Session {
   private readonly authorization: SessionAuthorization;
   private readonly accessService: SessionOptions["accessService"];
   private readonly getAccessCallerContext: SessionOptions["getAccessCallerContext"];
+  private readonly getAuditOrigin: SessionOptions["getAuditOrigin"];
   private readonly getPluginRpcCaller: SessionOptions["getPluginRpcCaller"];
   private appVersion: string | null;
   private clientCapabilities: ReadonlySet<ClientCapability>;
@@ -1175,6 +1177,7 @@ export class Session {
     this.authorization = new SessionAuthorization(permissions);
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
+    this.getAuditOrigin = options.getAuditOrigin;
     this.getPluginRpcCaller = options.getPluginRpcCaller;
 
     this.appVersion = appVersion ?? null;
@@ -3274,12 +3277,14 @@ export class Session {
     if (!this.pluginRuntime) return;
     const caller = this.getAccessCallerContext?.();
     const account = resolvePluginActorAccount(this.accessService, caller?.accountId);
-    const origin = caller
-      ? {
-          ...(caller.sessionId !== undefined ? { sessionId: caller.sessionId } : {}),
-          ...(caller.transport !== undefined ? { transport: caller.transport } : {}),
-        }
-      : EMPTY_PLUGIN_ORIGIN;
+    const origin =
+      this.getAuditOrigin?.() ??
+      (caller
+        ? {
+            ...(caller.sessionId !== undefined ? { sessionId: caller.sessionId } : {}),
+            ...(caller.transport !== undefined ? { transport: caller.transport } : {}),
+          }
+        : EMPTY_PLUGIN_ORIGIN);
     this.pluginRuntime.emit("access.denied.after", event, { account, origin });
   }
 
@@ -3703,6 +3708,7 @@ export class Session {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
       const caller = this.getPluginRpcCaller?.();
+      if (!caller) throw new Error("Missing plugin RPC caller identity");
       return this.pluginRuntime
         .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
         .then(({ output, requiredPermissions }) =>
@@ -3747,6 +3753,7 @@ export class Session {
   ): Promise<void> {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
     const caller = this.getPluginRpcCaller?.();
+    if (!caller) throw new Error("Missing plugin RPC caller identity");
     const subscription = this.pluginRuntime.subscribePluginRpc(
       request.pluginId,
       request.method,

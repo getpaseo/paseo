@@ -71,7 +71,7 @@ export class PluginSubscriptionHandlers {
 
   start(
     message: SubscribeRequest,
-    paseo: PaseoApi,
+    paseo: PaseoApi | (() => Promise<{ paseo: PaseoApi; dispose: () => Promise<void> }>),
     options?: { dispose?: () => Promise<void> },
   ): void {
     const { requestId, subscriptionId } = message;
@@ -96,6 +96,51 @@ export class PluginSubscriptionHandlers {
       return;
     }
     const controller = new AbortController();
+    const active: ActiveSubscription = { controller, dispose: options?.dispose };
+    this.active.set(subscriptionId, active);
+    if (typeof paseo !== "function") {
+      this.runRegistered(message, registered, parsed.data, active, paseo);
+      return;
+    }
+    const opening = paseo()
+      .then(
+        (scoped) => {
+          if (controller.signal.aborted || this.active.get(subscriptionId) !== active) {
+            this.disposeSubscription(scoped.dispose);
+            return undefined;
+          }
+          active.dispose = scoped.dispose;
+          this.runRegistered(message, registered, parsed.data, active, scoped.paseo);
+          return undefined;
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || this.active.get(subscriptionId) !== active) {
+            return undefined;
+          }
+          this.active.delete(subscriptionId);
+          controller.abort();
+          this.channel.send({ type: "error", requestId, error: describeError(error) });
+          return undefined;
+        },
+      )
+      .finally(() => {
+        this.pendingSetups.delete(opening);
+      });
+    this.pendingSetups.add(opening);
+  }
+
+  private runRegistered(
+    message: SubscribeRequest,
+    registered: {
+      contract: PluginSubscriptionContract;
+      handler: PluginSubscriptionHandler;
+    },
+    input: unknown,
+    active: ActiveSubscription,
+    paseo: PaseoApi,
+  ): void {
+    const { requestId, subscriptionId } = message;
+    const { controller } = active;
     const { signal } = controller;
     let acknowledge = () => {};
     const acknowledged = new Promise<void>((resolve) => {
@@ -111,11 +156,9 @@ export class PluginSubscriptionHandlers {
       if (signal.aborted) return;
       await this.channel.sendAndWait({ type: "subscription.event", subscriptionId, event });
     };
-    const active: ActiveSubscription = { controller, dispose: options?.dispose };
-    this.active.set(subscriptionId, active);
     let result: unknown;
     try {
-      result = registered.handler(parsed.data, {
+      result = registered.handler(input, {
         paseo,
         account: message.account ?? SYSTEM_PLUGIN_ACCOUNT,
         origin: message.origin ?? EMPTY_PLUGIN_ORIGIN,
@@ -125,7 +168,7 @@ export class PluginSubscriptionHandlers {
     } catch (error) {
       this.active.delete(subscriptionId);
       controller.abort();
-      this.disposeSubscription(options?.dispose);
+      this.disposeSubscription(active.dispose);
       this.channel.send({ type: "error", requestId, error: describeError(error) });
       return;
     }

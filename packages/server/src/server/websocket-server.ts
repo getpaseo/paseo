@@ -687,6 +687,7 @@ interface SocketSessionOptions {
   pluginId?: string;
   accountId?: string;
   getAccessCallerContext?: SessionOptions["getAccessCallerContext"];
+  getAuditOrigin?: SessionOptions["getAuditOrigin"];
   getPluginRpcCaller?: SessionOptions["getPluginRpcCaller"];
   onAccessSessionEvict?: SessionOptions["onAccessSessionEvict"];
   onAccessPolicyApplied?: SessionOptions["onAccessPolicyApplied"];
@@ -1725,9 +1726,7 @@ export class VoiceAssistantWebSocketServer {
     for (const connection of this.snapshotSessionConnections()) {
       if (connection.principalId === principalId) {
         connection.session.setPermissions(
-          connection.permissionCeiling
-            ? permissions.filter((permission) => connection.permissionCeiling!.includes(permission))
-            : permissions,
+          intersectPermissions(permissions, connection.permissionCeiling),
         );
       }
     }
@@ -2244,6 +2243,7 @@ export class VoiceAssistantWebSocketServer {
         return this.handleSessionSetDaemonPassword(connection, input);
       },
       getAccessCallerContext: () => (connection ? this.accessCallerOf(connection) : {}),
+      getAuditOrigin: () => (connection ? this.auditOriginOf(connection) : EMPTY_PLUGIN_ORIGIN),
       getPluginRpcCaller: () => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
@@ -2357,6 +2357,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       accessService: this.accessService,
       getAccessCallerContext: options.getAccessCallerContext,
+      getAuditOrigin: options.getAuditOrigin,
       getPluginRpcCaller: options.getPluginRpcCaller,
       onAccessSessionEvict: options.onAccessSessionEvict,
       onAccessPolicyApplied: options.onAccessPolicyApplied,
@@ -3772,14 +3773,11 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private pluginRpcCallerOf(connection: SessionConnection): PluginRpcCaller {
-    const resolved =
-      connection.accountId && this.accessService
-        ? this.accessService.resolveAccount(connection.accountId, connection.permissionCeiling)
-        : null;
-    const effectivePermissions =
-      connection.accountId && this.accessService
-        ? (resolved?.permissions ?? [])
-        : intersectPermissions(connection.session.getPermissions(), connection.permissionCeiling);
+    const { resolved, permissions: effectivePermissions } = this.resolveEffectiveCallerPermissions({
+      accountId: connection.accountId,
+      permissionCeiling: connection.permissionCeiling,
+      fallbackPermissions: connection.session.getPermissions(),
+    });
     const account: PluginAccount = resolved
       ? toPluginAccount(resolved)
       : {
@@ -4559,14 +4557,33 @@ export class VoiceAssistantWebSocketServer {
     closeSocket();
   }
 
-  private resolveScopedPermissions(caller: PluginScopedSessionIdentity): DaemonPermission[] {
-    if (caller.accountId && this.accessService) {
-      return (
-        this.accessService.resolveAccount(caller.accountId, caller.permissionCeiling)
-          ?.permissions ?? []
+  private resolveEffectiveCallerPermissions(identity: {
+    accountId?: string;
+    permissionCeiling?: readonly DaemonPermission[];
+    fallbackPermissions: readonly DaemonPermission[];
+  }): {
+    resolved: ReturnType<AccessService["resolveAccount"]>;
+    permissions: DaemonPermission[];
+  } {
+    if (identity.accountId && this.accessService) {
+      const resolved = this.accessService.resolveAccount(
+        identity.accountId,
+        identity.permissionCeiling,
       );
+      return { resolved, permissions: resolved?.permissions ?? [] };
     }
-    return intersectPermissions(caller.permissions, caller.permissionCeiling);
+    return {
+      resolved: null,
+      permissions: intersectPermissions(identity.fallbackPermissions, identity.permissionCeiling),
+    };
+  }
+
+  private resolveScopedPermissions(caller: PluginScopedSessionIdentity): DaemonPermission[] {
+    return this.resolveEffectiveCallerPermissions({
+      accountId: caller.accountId,
+      permissionCeiling: caller.permissionCeiling,
+      fallbackPermissions: caller.permissions,
+    }).permissions;
   }
 
   private isAnyPluginSocket(ws: WebSocketLike): boolean {

@@ -224,7 +224,6 @@ export function createPluginWorker(options: {
   let initializedPluginId = "";
   let initializedAppVersion = "";
   const scopedApis = new Set<{ dispose(): Promise<void> }>();
-  const pendingSubscriptionScopes = new Set<string>();
   let stopping = false;
   function send(message: PluginProcessMessage): void {
     channel.send(message);
@@ -880,7 +879,6 @@ export function createPluginWorker(options: {
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
     await authenticationClosed;
     await releaseSubscriptions;
-    pendingSubscriptionScopes.clear();
     await Promise.all([...scopedApis].map((scope) => scope.dispose()));
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
@@ -998,7 +996,6 @@ export function createPluginWorker(options: {
     message: Extract<PluginProcessRequest, { type: "subscribe" | "unsubscribe" }>,
   ): void {
     if (message.type === "unsubscribe") {
-      pendingSubscriptionScopes.delete(message.subscriptionId);
       subscriptions.release(message.subscriptionId);
       return;
     }
@@ -1011,22 +1008,7 @@ export function createPluginWorker(options: {
       return;
     }
     const callScopeId = message.callScopeId;
-    pendingSubscriptionScopes.add(message.subscriptionId);
-    void openScopedPaseo(callScopeId).then(
-      (scoped) => {
-        if (stopping || !pendingSubscriptionScopes.delete(message.subscriptionId)) {
-          void scoped.dispose();
-          return undefined;
-        }
-        subscriptions.start(message, scoped.paseo, { dispose: () => scoped.dispose() });
-        return undefined;
-      },
-      (error) => {
-        pendingSubscriptionScopes.delete(message.subscriptionId);
-        send({ type: "error", requestId: message.requestId, error: describeError(error) });
-        return undefined;
-      },
-    );
+    subscriptions.start(message, () => openScopedPaseo(callScopeId));
   }
 
   /** Handles a provider's status, catalogue key and installation requests; false for others. */

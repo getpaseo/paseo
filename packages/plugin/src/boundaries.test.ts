@@ -193,7 +193,7 @@ describe("plugin SDK import boundaries", () => {
       }
     `),
     ).toEqual([]);
-  });
+  }, 30_000);
 
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(

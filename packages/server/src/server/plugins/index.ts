@@ -823,7 +823,7 @@ export class PluginService {
     pluginId: string,
     method: string,
     input: unknown,
-    caller?: PluginRpcCaller,
+    caller: PluginRpcCaller,
   ): ReturnType<PluginRuntime["invokeWithPermissions"]> {
     return this.runtime.invokeWithPermissions(pluginId, method, input, caller);
   }
@@ -832,7 +832,7 @@ export class PluginService {
     pluginId: string,
     method: string,
     input: unknown,
-    caller?: PluginRpcCaller,
+    caller: PluginRpcCaller,
   ): PluginRuntimeSubscription {
     return this.runtime.startSubscription(pluginId, method, input, caller);
   }
