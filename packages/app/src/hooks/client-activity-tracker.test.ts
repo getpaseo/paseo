@@ -67,6 +67,7 @@ function buildTracker(
     initialFocusedAgentId: overrides.initialFocusedAgentId ?? "agent-1",
     initialFocusedTerminalId: overrides.initialFocusedTerminalId ?? null,
     initialAppVisible: overrides.initialAppVisible ?? true,
+    initialAppFocused: overrides.initialAppFocused ?? true,
     now: clock.now,
     onAppResumed: overrides.onAppResumed,
   });
@@ -250,6 +251,32 @@ describe("client activity tracker", () => {
       appVisible: true,
       appVisibilityChangedAt: new Date(START_MS + 1_000).toISOString(),
     });
+  });
+
+  it("losing focus sends a heartbeat right away and leaves visibility unchanged", () => {
+    let resumes = 0;
+    const { tracker, client, clock } = buildTracker({ onAppResumed: () => (resumes += 1) });
+    tracker.maybeSendImmediateHeartbeat();
+    client.reset();
+
+    clock.advance(1_000);
+    tracker.notifyAppFocus(false);
+
+    expect(client.recordedHeartbeats).toHaveLength(1);
+    expect(client.latest()).toMatchObject({
+      appVisible: true,
+      appFocused: false,
+      appVisibilityChangedAt: new Date(START_MS).toISOString(),
+      lastActivityAt: new Date(START_MS).toISOString(),
+    });
+
+    tracker.notifyAppFocus(true);
+
+    expect(client.latest()).toMatchObject({
+      appFocused: true,
+      lastActivityAt: new Date(START_MS + 1_000).toISOString(),
+    });
+    expect(resumes).toBe(0);
   });
 
   it("treats no-op visibility transitions as no change", () => {

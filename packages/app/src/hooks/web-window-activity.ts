@@ -1,4 +1,4 @@
-import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { getIsAppVisible, getIsWindowFocused } from "@/utils/app-visibility";
 import type { ClientActivityTracker } from "./client-activity-tracker";
 
 export type WebWindowEvent =
@@ -11,7 +11,8 @@ export type WebWindowEvent =
   | "touchstart";
 
 export interface WebWindowPort {
-  isActivelyVisible(): boolean;
+  isVisible(): boolean;
+  isFocused(): boolean;
   subscribe(event: WebWindowEvent, listener: () => void): () => void;
 }
 
@@ -20,7 +21,8 @@ const PASSIVE_EVENTS: ReadonlySet<WebWindowEvent> = new Set(["pointerdown", "whe
 
 export function createBrowserWindowPort(): WebWindowPort {
   return {
-    isActivelyVisible: () => getIsAppActivelyVisible(),
+    isVisible: () => getIsAppVisible(),
+    isFocused: getIsWindowFocused,
     subscribe(event, listener) {
       const target: EventTarget = event === "visibilitychange" ? document : window;
       target.addEventListener(
@@ -43,19 +45,24 @@ export function bindWebWindowActivity(
   };
 
   const handleVisibilityChange = () => {
-    tracker.notifyAppVisibility(port.isActivelyVisible());
+    tracker.notifyAppVisibility(port.isVisible());
+  };
+
+  const handleFocusChange = () => {
+    tracker.notifyAppFocus(port.isFocused());
   };
 
   const handleWindowFocus = () => {
-    handleVisibilityChange();
+    handleFocusChange();
     handleUserActivity();
   };
 
   handleVisibilityChange();
+  handleFocusChange();
   const unsubscribes = [
     port.subscribe("visibilitychange", handleVisibilityChange),
     port.subscribe("focus", handleWindowFocus),
-    port.subscribe("blur", handleVisibilityChange),
+    port.subscribe("blur", handleFocusChange),
     ...USER_ACTIVITY_EVENTS.map((event) => port.subscribe(event, handleUserActivity)),
   ];
 

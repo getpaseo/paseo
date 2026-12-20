@@ -14,16 +14,19 @@ import {
 const START_MS = new Date("2026-04-19T10:00:00.000Z").getTime();
 
 interface FakeWebWindow extends WebWindowPort {
-  activelyVisible: boolean;
+  visible: boolean;
+  focused: boolean;
   emit(event: WebWindowEvent): void;
   listenerCount(): number;
 }
 
-function createFakeWebWindow(input: { activelyVisible: boolean }): FakeWebWindow {
+function createFakeWebWindow(input: { visible: boolean; focused: boolean }): FakeWebWindow {
   const listeners = new Map<WebWindowEvent, Set<() => void>>();
   const fake: FakeWebWindow = {
-    activelyVisible: input.activelyVisible,
-    isActivelyVisible: () => fake.activelyVisible,
+    visible: input.visible,
+    focused: input.focused,
+    isVisible: () => fake.visible,
+    isFocused: () => fake.focused,
     subscribe(event, listener) {
       const eventListeners = listeners.get(event) ?? new Set();
       eventListeners.add(listener);
@@ -57,7 +60,15 @@ function createRecordingHeartbeatClient(): RecordingHeartbeatClient {
   };
 }
 
-function bindToFakeWindow(input: { trackerVisible: boolean; windowVisible: boolean }): {
+interface WindowState {
+  visible: boolean;
+  focused: boolean;
+}
+
+const WATCHING: WindowState = { visible: true, focused: true };
+const UNFOCUSED: WindowState = { visible: true, focused: false };
+
+function bindToFakeWindow(input: { tracker: WindowState; window: WindowState }): {
   client: RecordingHeartbeatClient;
   webWindow: FakeWebWindow;
   clock: { now(): number; advance(ms: number): void };
@@ -76,42 +87,44 @@ function bindToFakeWindow(input: { trackerVisible: boolean; windowVisible: boole
     deviceType: "web",
     initialFocusedAgentId: "agent-1",
     initialFocusedTerminalId: null,
-    initialAppVisible: input.trackerVisible,
+    initialAppVisible: input.tracker.visible,
+    initialAppFocused: input.tracker.focused,
     now: clock.now,
   });
-  const webWindow = createFakeWebWindow({ activelyVisible: input.windowVisible });
+  const webWindow = createFakeWebWindow(input.window);
   const dispose = bindWebWindowActivity(tracker, webWindow);
   return { client, webWindow, clock, dispose };
 }
 
 describe("web window activity", () => {
-  it("a window blur while the page stays visible reports the app as not visible right away", () => {
+  it("a window blur while the page stays visible reports only lost focus, right away", () => {
     const { client, webWindow, clock } = bindToFakeWindow({
-      trackerVisible: true,
-      windowVisible: true,
+      tracker: WATCHING,
+      window: WATCHING,
     });
 
     clock.advance(1_000);
-    webWindow.activelyVisible = false;
+    webWindow.focused = false;
     webWindow.emit("blur");
 
     expect(client.recordedHeartbeats).toEqual([
       expect.objectContaining({
         focusedAgentId: "agent-1",
-        appVisible: false,
-        appVisibilityChangedAt: new Date(START_MS + 1_000).toISOString(),
+        appVisible: true,
+        appFocused: false,
+        appVisibilityChangedAt: new Date(START_MS).toISOString(),
       }),
     ]);
   });
 
-  it("a window focus reports the app as visible again right away", () => {
+  it("a window focus reports the app as focused again right away", () => {
     const { client, webWindow, clock } = bindToFakeWindow({
-      trackerVisible: false,
-      windowVisible: false,
+      tracker: UNFOCUSED,
+      window: UNFOCUSED,
     });
 
     clock.advance(1_000);
-    webWindow.activelyVisible = true;
+    webWindow.focused = true;
     webWindow.emit("focus");
 
     const focusedAt = new Date(START_MS + 1_000).toISOString();
@@ -119,15 +132,15 @@ describe("web window activity", () => {
       expect.objectContaining({
         focusedAgentId: "agent-1",
         appVisible: true,
-        appVisibilityChangedAt: focusedAt,
+        appFocused: true,
         lastActivityAt: focusedAt,
       }),
-      expect.objectContaining({ appVisible: true, lastActivityAt: focusedAt }),
+      expect.objectContaining({ appFocused: true, lastActivityAt: focusedAt }),
     ]);
   });
 
-  it("a blur that leaves focus inside the page keeps the app visible", () => {
-    const { client, webWindow } = bindToFakeWindow({ trackerVisible: true, windowVisible: true });
+  it("a blur that leaves focus inside the page keeps the app focused", () => {
+    const { client, webWindow } = bindToFakeWindow({ tracker: WATCHING, window: WATCHING });
 
     webWindow.emit("blur");
 
@@ -135,30 +148,32 @@ describe("web window activity", () => {
   });
 
   it("hiding the page reports the app as not visible right away", () => {
-    const { client, webWindow } = bindToFakeWindow({ trackerVisible: true, windowVisible: true });
+    const { client, webWindow } = bindToFakeWindow({ tracker: WATCHING, window: WATCHING });
 
-    webWindow.activelyVisible = false;
+    webWindow.visible = false;
     webWindow.emit("visibilitychange");
 
     expect(client.recordedHeartbeats).toEqual([expect.objectContaining({ appVisible: false })]);
   });
 
-  it("binding reports the window's current visibility right away", () => {
-    const { client } = bindToFakeWindow({ trackerVisible: true, windowVisible: false });
+  it("binding reports the window's current focus right away", () => {
+    const { client } = bindToFakeWindow({ tracker: WATCHING, window: UNFOCUSED });
 
-    expect(client.recordedHeartbeats).toEqual([expect.objectContaining({ appVisible: false })]);
+    expect(client.recordedHeartbeats).toEqual([
+      expect.objectContaining({ appVisible: true, appFocused: false }),
+    ]);
   });
 
   it("binding to a window that matches the tracker sends nothing", () => {
-    const { client } = bindToFakeWindow({ trackerVisible: true, windowVisible: true });
+    const { client } = bindToFakeWindow({ tracker: WATCHING, window: WATCHING });
 
     expect(client.recordedHeartbeats).toEqual([]);
   });
 
   it("pointer, key, wheel and touch input record user activity", () => {
     const { client, webWindow, clock } = bindToFakeWindow({
-      trackerVisible: true,
-      windowVisible: true,
+      tracker: WATCHING,
+      window: WATCHING,
     });
 
     for (const event of ["pointerdown", "keydown", "wheel", "touchstart"] as const) {
@@ -173,13 +188,13 @@ describe("web window activity", () => {
 
   it("disposing removes every window listener", () => {
     const { client, webWindow, dispose } = bindToFakeWindow({
-      trackerVisible: true,
-      windowVisible: true,
+      tracker: WATCHING,
+      window: WATCHING,
     });
     expect(webWindow.listenerCount()).toBe(7);
 
     dispose();
-    webWindow.activelyVisible = false;
+    webWindow.focused = false;
     webWindow.emit("blur");
     webWindow.emit("pointerdown");
 

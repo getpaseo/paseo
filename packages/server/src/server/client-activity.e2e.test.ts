@@ -217,6 +217,33 @@ describe("client activity tracking", () => {
       expect(attention.shouldNotify).toBe(true);
     }, 120000);
 
+    test("notification when the app is visible on the agent but its window is unfocused", async () => {
+      client1 = await createClient();
+
+      const agent = await createAgent({
+        client: client1,
+        title: "Window Unfocused Test",
+      });
+
+      client1.sendHeartbeat({
+        deviceType: "web",
+        focusedAgentId: agent.id,
+        lastActivityAt: new Date().toISOString(),
+        appVisible: true,
+        appFocused: false,
+      });
+
+      await new Promise((r) => setTimeout(r, 100));
+
+      const attentionPromise = waitForAttentionRequired(client1, agent.id);
+      await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
+
+      const attention = await attentionPromise;
+
+      expect(attention.reason).toBe("finished");
+      expect(attention.shouldNotify).toBe(true);
+    }, 120000);
+
     test("push fallback when activity is stale beyond the presence threshold", async () => {
       client1 = await createClient();
 

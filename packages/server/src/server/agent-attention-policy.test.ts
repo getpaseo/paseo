@@ -9,6 +9,7 @@ import {
 function state(overrides: Partial<ClientPresenceState>): ClientPresenceState {
   return {
     appVisible: true,
+    appFocused: true,
     focusedAgentId: null,
     focusedTerminalId: null,
     lastActivityAtMs: null,
@@ -73,6 +74,30 @@ describe("computeNotificationPlan", () => {
       }),
     ).toEqual({ inAppRecipientIndex: 0, shouldPush: false, suppressedByFocus: false });
   });
+
+  it.each([
+    { kind: "agent", id: "target-1" },
+    { kind: "terminal", id: "target-1" },
+  ] as const)(
+    "notifies a visible client showing the $kind while its window is unfocused",
+    (target) => {
+      const unfocused = state({
+        appFocused: false,
+        focusedAgentId: target.kind === "agent" ? target.id : null,
+        focusedTerminalId: target.kind === "terminal" ? target.id : null,
+        lastActivityAtMs: presentAtMs,
+      });
+
+      expect(
+        computeNotificationPlan({
+          allStates: [unfocused],
+          focusTarget: target,
+          pushEligible: true,
+          nowMs,
+        }),
+      ).toEqual({ inAppRecipientIndex: 0, shouldPush: false, suppressedByFocus: false });
+    },
+  );
 
   it("treats present clients focused on different agents as eligible", () => {
     expect(

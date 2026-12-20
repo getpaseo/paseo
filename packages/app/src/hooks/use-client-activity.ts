@@ -4,7 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getIsElectron, isWeb, isNative } from "@/constants/platform";
 import { readDesktopSystemIdleTimeMs } from "@/desktop/electron/idle";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
-import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { getIsAppVisible, getIsWindowFocused } from "@/utils/app-visibility";
 import {
   type ClientActivityTracker,
   createClientActivityTracker,
@@ -24,7 +24,7 @@ interface ClientActivityOptions {
 /**
  * Handles client activity reporting:
  * - Heartbeat sending every 15 seconds
- * - App visibility tracking
+ * - App visibility and window focus tracking
  * - Records lastActivityAt only on real user activity (not on heartbeat)
  */
 export function useClientActivity({
@@ -53,7 +53,8 @@ export function useClientActivity({
       deviceType: isWeb ? "web" : "mobile",
       initialFocusedAgentId: focusedAgentId,
       initialFocusedTerminalId: focusedTerminalId,
-      initialAppVisible: getIsAppActivelyVisible(),
+      initialAppVisible: getIsAppVisible(),
+      initialAppFocused: getIsWindowFocused(),
       now: () => Date.now(),
       onAppResumed: (awayMs) => onAppResumedRef.current?.(awayMs),
     });
@@ -63,7 +64,7 @@ export function useClientActivity({
   // Track app visibility via AppState (native).
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
-      const { changed } = tracker.notifyAppVisibility(getIsAppActivelyVisible(nextState));
+      const { changed } = tracker.notifyAppVisibility(getIsAppVisible(nextState));
       if (!changed) tracker.sendHeartbeat();
     });
     return () => subscription.remove();
@@ -78,7 +79,7 @@ export function useClientActivity({
     });
   }, [tracker]);
 
-  // Track user activity and visibility on web.
+  // Track user activity, visibility and window focus on web.
   useEffect(() => {
     if (isNative) return;
     if (typeof document === "undefined") return;

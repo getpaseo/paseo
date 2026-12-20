@@ -3779,6 +3779,9 @@ export const ClientHeartbeatMessageSchema = z.object({
   focusedTerminalId: z.string().nullable().optional().default(null),
   lastActivityAt: z.string(),
   appVisible: z.boolean(),
+  // Input focus, separate from `appVisible`: a visible window can be behind the app in use.
+  // COMPAT(appFocusHeartbeat): added in v0.23.0, make required after 2027-06-20 once old clients no longer send heartbeats without window focus.
+  appFocused: z.boolean().optional(),
   appVisibilityChangedAt: z.string().optional(),
 });
 
