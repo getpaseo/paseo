@@ -12,13 +12,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  useWindowDimensions,
-  type GestureResponderEvent,
-} from "react-native";
+import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import AlertCircle from "lucide-react-native/icons/circle-alert";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
@@ -121,15 +115,7 @@ function ButtonIcon({ view, icon }: { view: ButtonView; icon: PluginButtonIcon }
 
 /** A composer pill that opens its button's menu or popover above it. */
 function ComposerMenuPill({ ref, onPress, disabled, accessibilityState, ...props }: PillProps) {
-  const trigger = useMenuTrigger({ ref, disabled: Boolean(disabled) });
-  const { onPress: toggle } = trigger;
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      onPress?.(event);
-      toggle();
-    },
-    [onPress, toggle],
-  );
+  const trigger = useMenuTrigger({ ref, disabled: Boolean(disabled), onPress });
   const state = useMemo(
     () => ({ ...accessibilityState, expanded: trigger.open }),
     [accessibilityState, trigger.open],
@@ -141,7 +127,7 @@ function ComposerMenuPill({ ref, onPress, disabled, accessibilityState, ...props
       ref={trigger.ref}
       disabled={disabled}
       accessibilityState={state}
-      onPress={handlePress}
+      onPress={trigger.onPress}
     />
   );
 }
@@ -410,7 +396,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
   );
   return (
     <MenuRoot compactMode="sheet" open={entry.open} onOpenChange={setOpen}>
-      <Tooltip enabledOnMobile={false}>
+      <Tooltip enabledOnDesktop={!entry.open} enabledOnMobile={false}>
         <TooltipTrigger asChild>{trigger}</TooltipTrigger>
         <TooltipContent>
           <Text style={styles.tooltipLabel}>{button.title}</Text>
@@ -756,7 +742,7 @@ const styles = StyleSheet.create((theme) => ({
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
-  composerPill: { maxWidth: 160 },
+  composerPill: { maxWidth: 240 },
   label: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted, flexShrink: 1 },
   icon: {
     width: 16,

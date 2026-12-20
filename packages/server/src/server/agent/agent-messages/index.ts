@@ -1,9 +1,11 @@
 export {
   formatAgentMessage,
+  getNotificationOnlySourceAgentIds,
   isNotificationOnlyPrompt,
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,
+  prepareAuthoredMessage,
   projectAgentMessages,
   formatSystemNotificationPrompt,
   type AgentPromptSource,

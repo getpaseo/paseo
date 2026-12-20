@@ -11,7 +11,10 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { isOrderGesture, observeOrderIntents, reportOrderError, type OrderIntent } from "./intents";
 import { createOrderMove } from "./move";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import {
+  buildWorkspaceStructure,
+  type WorkspaceStructureProject,
+} from "@/projects/workspace-structure";
 import { collectAllTabs, collectAllPanes } from "@/stores/workspace-layout-actions";
 import {
   OrderReplica,
@@ -202,7 +205,7 @@ class SharedOrderingController {
     if (this.applying || isOrderGesture()) return;
     this.applying = true;
     try {
-      let workspaceProjects: ReturnType<typeof buildWorkspaceStructureProjects> | undefined;
+      let workspaceProjects: WorkspaceStructureProject[] | undefined;
       for (const record of records) {
         const scope = record.scope;
         if (scope.kind === "tabs") {
@@ -238,14 +241,14 @@ class SharedOrderingController {
         }
         // Resolve display identity through the same project boundary as the sidebar.
         // Only Manual reads this cache; Created/Last prompt retain their host order.
-        workspaceProjects ??= buildWorkspaceStructureProjects({
+        workspaceProjects ??= buildWorkspaceStructure({
           sessions: Object.entries(useSessionStore.getState().sessions).map(([id, session]) => ({
             serverId: id,
             projects: session.projects.values(),
             workspaces: session.workspaces.values(),
           })),
           workspaceSort: "manual",
-        });
+        }).projects;
         const project = workspaceProjects.find((candidate) =>
           candidate.hosts.some(
             (host) => host.serverId === serverId && host.projectId === scope.projectId,
@@ -455,6 +458,9 @@ class SharedOrderingController {
           const id = ids.get(key);
           return id ? [id] : [];
         });
+      // The gesture reports the visible rows before and after the drag. A row the shared record
+      // has never stored still had a slot on screen, so publishing from the stored order alone
+      // would drop the move that crossed it.
       const before = projectOrder(intent.before);
       const after = projectOrder(intent.after);
       if (ordersEqual(before, after)) return;
@@ -463,7 +469,7 @@ class SharedOrderingController {
         return;
       }
       const scope: OrderScope =
-        intent.kind === "pinned"
+        intent.kind === "pinned" || moved.projectId === null
           ? { kind: "pinned" }
           : { kind: "workspaces", projectId: moved.projectId };
       if (!this.hosts.has(serverId) || this.hosts.get(serverId)!.deviceRevision === null)

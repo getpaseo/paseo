@@ -19,6 +19,7 @@ export function useExplorerGeometry({
       ? resolveExplorerSidebarWidth({ requestedWidth: previewWidth, containerWidth, minWidth })
       : width;
   const sizes = resolveExplorerSidebarDockSizes({ requestedWidth, containerWidth, minWidth });
+  const readContainerWidth = useCallback(() => containerWidth, [containerWidth]);
   const preview = useCallback(
     (_id: string, next: number[]) => {
       setPreviewWidth(
@@ -57,7 +58,7 @@ export function useExplorerGeometry({
           groupId="explorer-sidebar"
           index={0}
           sizes={sizes}
-          containerSize={containerWidth}
+          readContainerSize={readContainerWidth}
           onPreviewResizeSplit={preview}
           onResizeSplit={commit}
         />

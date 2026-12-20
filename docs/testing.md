@@ -136,9 +136,13 @@ The packaged smoke catches it after merge. PRs need the fast dependency-closure 
 
 `packages/highlight/src/__tests__/dependency-closure.test.ts` replicates the packer's traversal statically and runs with the normal unit tests. It is scoped to `@getpaseo/highlight` on purpose: that tree is small and pure, so the check is exact. Running the same walk over `@getpaseo/server` produces dozens of false positives from optional dependencies loaded behind `try`/`catch`.
 
-Prefer a `@lezer/*` grammar. When a language only ships inside an editor extension, vendor the grammar into `packages/highlight/src/<lang>/` — see `svelte/`, `nix/`, and `csharp/`.
+The same file requires `@pierre/highlights` to be the only dependency of `@getpaseo/highlight`, and follows real imports from its entry points: `./rules` and `./themes` reach no package, so mobile can import them.
+
+The web editor's grammars live in `packages/app/src/file-panels/source/editor/language/`, which only `.web` files import. That keeps Lezer and CodeMirror out of the daemon, CLI, and mobile bundles. When adding an editor language, prefer a `@lezer/*` grammar. When a language only ships inside an editor extension, vendor the parser into `grammars/<lang>/` under that directory — see `svelte/`, `nix/`, and `csharp/`.
 
 ### Desktop browser regression
+
+On Linux, install `xvfb` and `xauth`. The full suite also requires `xdotool`. The Ctrl+W test uses `xdotool` to send native keystrokes to Electron on a private Xvfb display.
 
 The desktop browser E2E launches an isolated real daemon, Metro, and Electron app. It forces workspace LRU eviction to reparent the original tab and replace its guest `WebContents`, then makes one MCP call each for tab listing, snapshot, and click against that original browser id. A final MCP wait proves the real target page received the click.
 

@@ -263,4 +263,24 @@ describe("agent directory reconciliation", () => {
 
     expect(result[0]?.agent.lastUsage).toEqual({ inputTokens: 10, outputTokens: 5 });
   });
+
+  it("keeps an agent with no project projectless through a buffered upsert", () => {
+    const projectless: FetchAgentsEntry = { agent: snapshot("scratch", "idle"), project: null };
+    const result = reconcileAgentDirectory({
+      snapshot: [projectless],
+      deltas: [
+        {
+          kind: "upsert",
+          agent: { ...snapshot("scratch", "running"), updatedAt: "2026-07-12T11:00:00.000Z" },
+          project: null,
+        },
+        { kind: "upsert", agent: snapshot("new-scratch", "idle"), project: null },
+      ],
+    });
+
+    expect(result.map(({ agent, project }) => [agent.id, agent.status, project])).toEqual([
+      ["scratch", "running", null],
+      ["new-scratch", "idle", null],
+    ]);
+  });
 });

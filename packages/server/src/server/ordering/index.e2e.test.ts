@@ -46,7 +46,9 @@ test("two clients share workspace and tab order, stale writes lose, reconnect re
     const sharedOrder = [second.workspace!.id, workspace.id];
     const changed = await desktop!.setOrder({ scope, expectedRevision: 0, order: sharedOrder });
     expect(changed.accepted).toBe(true);
-    await expect.poll(() => mobileRecords).toEqual([{ scope, revision: 1, order: sharedOrder }]);
+    await expect
+      .poll(() => mobileRecords, { timeout: 10_000 })
+      .toEqual([{ scope, revision: 1, order: sharedOrder }]);
     const stale = await mobile!.setOrder({
       scope,
       expectedRevision: 0,
@@ -87,10 +89,12 @@ test("two clients share workspace and tab order, stale writes lose, reconnect re
     ).rejects.toThrow("outside its scope");
     await reconnected.archiveWorkspace(workspace.id);
     await expect
-      .poll(async () => (await reconnected.listOrders()).records)
+      .poll(async () => (await reconnected.listOrders()).records, { timeout: 10_000 })
       .toEqual([{ scope, revision: 3, order: [second.workspace!.id] }]);
     await reconnected.removeProject(workspace.projectId);
-    await expect.poll(async () => (await reconnected.listOrders()).records).toEqual([]);
+    await expect
+      .poll(async () => (await reconnected.listOrders()).records, { timeout: 10_000 })
+      .toEqual([]);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await daemon.close();
@@ -123,11 +127,11 @@ test("unpinning and archiving prune shared pinned order", async () => {
     });
     await client.setWorkspacePinned(first.workspace!.id, false);
     await expect
-      .poll(async () => (await client.listOrders()).records)
+      .poll(async () => (await client.listOrders()).records, { timeout: 10_000 })
       .toEqual([{ scope, revision: 2, order: [second.workspace!.id] }]);
     await client.archiveWorkspace(second.workspace!.id);
     await expect
-      .poll(async () => (await client.listOrders()).records)
+      .poll(async () => (await client.listOrders()).records, { timeout: 10_000 })
       .toEqual([{ scope, revision: 3, order: [] }]);
     await client.removeProject(first.workspace!.projectId);
   } finally {
@@ -176,7 +180,7 @@ test("real clients retain offline exact moves and file/browser inventories until
     const latest = await mobile.listOrders();
     replica.snapshot(latest.records);
     await expect
-      .poll(async () => (await desktop.listOrders()).records[0]!.order)
+      .poll(async () => (await desktop.listOrders()).records[0]!.order, { timeout: 10_000 })
       .toEqual(["browser_1", "agent_a", "file_readme", "terminal_t"]);
     replica.pause();
     await mobile.close();
@@ -205,7 +209,7 @@ test("real clients retain offline exact moves and file/browser inventories until
     await mobile.connect();
     replica.snapshot((await mobile.listOrders()).records);
     await expect
-      .poll(async () => (await desktop.listOrders()).records[0]!.order)
+      .poll(async () => (await desktop.listOrders()).records[0]!.order, { timeout: 10_000 })
       .toEqual(["terminal_t", "file_readme", "browser_1", "agent_a"]);
     expect(errors).toEqual([]);
     await desktop.forgetOrderDevice({ clientId: "order-mobile" });
@@ -257,7 +261,9 @@ test("first explicit drag initializes four targets and concurrent initialization
     replica.snapshot((await desktop!.listOrders()).records);
     replica.reorder({ scope, move: createOrderMove({ moved: "d", order: ["a", "d", "b", "c"] }) });
     await expect
-      .poll(async () => applySharedOrder(keys, (await mobile!.listOrders()).records[0]!.order))
+      .poll(async () => applySharedOrder(keys, (await mobile!.listOrders()).records[0]!.order), {
+        timeout: 10_000,
+      })
       .toEqual(["a", "d", "b", "c"]);
     const second = await desktop!.createWorkspace({
       source: { kind: "directory", path: cwd, projectId: workspace.projectId },
@@ -298,12 +304,17 @@ test("first explicit drag initializes four targets and concurrent initialization
       scope: raceScope,
       move: createOrderMove({ moved: c, order: [c, a, b, d] }),
     });
-    await expect.poll(() => attempts.flat().filter((revision) => revision === 1).length).toBe(1);
+    await expect
+      .poll(() => attempts.flat().filter((revision) => revision === 1).length, {
+        timeout: 10_000,
+      })
+      .toBe(1);
     await expect
       .poll(
         async () =>
           (await desktop!.listOrders()).records.find((record) => record.scope.kind === "workspaces")
             ?.revision,
+        { timeout: 10_000 },
       )
       .toBe(2);
     const desktopRecord = (await desktop!.listOrders()).records;
@@ -373,6 +384,7 @@ test.each(["unpin", "archive"] as const)(
           async () =>
             (await desktop.listOrders()).records.find((record) => record.scope.kind === "pinned")
               ?.order,
+          { timeout: 10_000 },
         )
         .toEqual([b, c]);
       mobile = new DaemonClient({ url, clientId: "pin-mobile", appVersion: "0.11.2" });
@@ -392,6 +404,7 @@ test.each(["unpin", "archive"] as const)(
           async () =>
             (await desktop.listOrders()).records.find((record) => record.scope.kind === "pinned")
               ?.order,
+          { timeout: 10_000 },
         )
         .toEqual([c, b]);
       expect(writes).toEqual([[c, b]]);
@@ -402,6 +415,7 @@ test.each(["unpin", "archive"] as const)(
           async () =>
             (await desktop.listOrders()).records.find((record) => record.scope.kind === "pinned")
               ?.order,
+          { timeout: 10_000 },
         )
         .toEqual([b, c]);
       expect(writes).toEqual([

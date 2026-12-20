@@ -3,31 +3,24 @@ import {
   startIsolatedHostDaemon,
   type IsolatedHostDaemon,
 } from "../../app/e2e/support/helpers/isolated-host-daemon";
-import { connectDaemonClient } from "../../app/e2e/support/helpers/daemon-client-loader";
+import { reloadPreservingHostRegistry } from "../../app/e2e/support/helpers/hosts";
 import {
-  closePairDeviceModal,
-  declineRelay,
-  enableRelayAndExpectFailure,
-  enableRelayAndExpectOffer,
+  cancelPairOrInviteSheet,
+  closePairOrInviteSheet,
+  submitInvite,
+  enableRelayInPairOrInvite,
   expectDaemonPidUnchanged,
+  expectEnableRelayFailure,
   expectPairingOffer,
-  expectPairingDisconnected,
-  expectRelayUpdateRequired,
-  expectRelayConsent,
-  openPairDeviceModal,
-  openRelaySecurityDocs,
+  expectRelayOffInPairOrInvite,
+  expectNoAddressToShare,
+  expectHostHasNoInvitations,
+  observeDaemonConfigWrites,
   observePairingOfferRequests,
+  openPairOrInviteSheet,
   prepareLocalPairingHost,
-  reloadAndOpenPairDevice,
-  retryRelayAndExpectFailure,
-  switchPairDeviceToHost,
+  selectDevicesHost,
 } from "../../app/e2e/support/helpers/pair-device";
-
-interface RelayConfigDaemonClient {
-  close(): Promise<void>;
-  connect(): Promise<void>;
-  patchDaemonConfig(config: { relay: { enabled: boolean } }): Promise<unknown>;
-}
 
 test.describe("local device relay pairing", () => {
   let relayOffDaemon: IsolatedHostDaemon;
@@ -70,37 +63,17 @@ test.describe("local device relay pairing", () => {
     ]);
   });
 
-  test("asks for consent and creates no QR when declined", async ({ page }) => {
+  test("offers to turn relay on and creates no invite when cancelled", async ({ page }) => {
     await prepareLocalPairingHost(page, relayOffDaemon);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
-    await declineRelay(page);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
+    await cancelPairOrInviteSheet(page);
+    await expectHostHasNoInvitations(relayOffDaemon);
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
   });
 
-  test("opens relay security documentation through the desktop opener", async ({ page }) => {
-    await prepareLocalPairingHost(page, relayOffDaemon);
-    await openPairDeviceModal(page);
-    await openRelaySecurityDocs(page);
-  });
-
-  test("shows an actionable error when the daemon disconnects", async ({ page }) => {
-    const daemon = await startIsolatedHostDaemon("pair-device-disconnect", {
-      mutableRelay: { enabled: false },
-    });
-    try {
-      await prepareLocalPairingHost(page, daemon);
-      await openPairDeviceModal(page);
-      await expectRelayConsent(page);
-      await daemon.close();
-      await expectPairingDisconnected(page);
-    } finally {
-      await daemon.close();
-    }
-  });
-
-  test("pairs a device through the selected remote host", async ({ page }) => {
+  test("invites through the selected remote host", async ({ page }) => {
     await prepareLocalPairingHost(page, relayOffDaemon, [
       {
         serverId: relayEnabledDaemon.serverId,
@@ -108,72 +81,63 @@ test.describe("local device relay pairing", () => {
         endpoint: `127.0.0.1:${relayEnabledDaemon.port}`,
       },
     ]);
-    await switchPairDeviceToHost(page, relayEnabledDaemon.serverId);
-    await openPairDeviceModal(page);
-    await expectPairingOffer(page);
+    await selectDevicesHost(page, relayEnabledDaemon.serverId);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, relayEnabledDaemon);
+    await closePairOrInviteSheet(page);
   });
 
-  test("enables relay live and keeps the saved offer after reload", async ({ page }) => {
+  test("turns relay on live and invites again after reload", async ({ page }) => {
     const daemonPid = relayEnableDaemon.getPid();
     await prepareLocalPairingHost(page, relayEnableDaemon);
-    await openPairDeviceModal(page);
-    await enableRelayAndExpectOffer(page);
+    await openPairOrInviteSheet(page);
+    await enableRelayInPairOrInvite(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, relayEnableDaemon);
     expectDaemonPidUnchanged(daemonPid, relayEnableDaemon.getPid());
-    await closePairDeviceModal(page);
-    await reloadAndOpenPairDevice(page);
-    await expectPairingOffer(page);
+    await closePairOrInviteSheet(page);
+    await reloadPreservingHostRegistry(page);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, relayEnableDaemon);
+    await closePairOrInviteSheet(page);
   });
 
-  test("keeps consent actionable when a launch override rejects enable", async ({ page }) => {
+  test("keeps relay actionable when a launch override rejects enable", async ({ page }) => {
+    const configWrites = observeDaemonConfigWrites(page, relayOverrideDaemon);
     await prepareLocalPairingHost(page, relayOverrideDaemon);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
-    await enableRelayAndExpectFailure(page);
-    await retryRelayAndExpectFailure(page);
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
+    await expectEnableRelayFailure(page, configWrites);
+    await expectEnableRelayFailure(page, configWrites);
   });
 
-  test("keeps consent actionable when relay transport startup fails", async ({ page }) => {
+  test("keeps relay actionable when relay transport startup fails", async ({ page }) => {
+    const configWrites = observeDaemonConfigWrites(page, invalidRelayDaemon);
     await prepareLocalPairingHost(page, invalidRelayDaemon);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
-    await enableRelayAndExpectFailure(page, "Invalid host:port");
-    await retryRelayAndExpectFailure(page, "Invalid host:port");
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
+    await expectEnableRelayFailure(page, configWrites, "Invalid host:port");
+    await expectEnableRelayFailure(page, configWrites, "Invalid host:port");
   });
 
-  test("shows an offer immediately when relay is already enabled", async ({ page }) => {
+  test("invites immediately when relay is already enabled", async ({ page }) => {
     await prepareLocalPairingHost(page, relayEnabledDaemon);
-    await openPairDeviceModal(page);
-    await expectPairingOffer(page);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, relayEnabledDaemon);
+    await closePairOrInviteSheet(page);
   });
 
-  test("refreshes the mounted offer when another client disables relay", async ({ page }) => {
-    const daemon = await startIsolatedHostDaemon("pair-device-live-config-push", {
-      mutableRelay: { enabled: true },
-    });
-    const client = await connectDaemonClient<RelayConfigDaemonClient>({
-      clientIdPrefix: "pair-device-live-config-push",
-      port: daemon.port,
-    });
-    try {
-      await prepareLocalPairingHost(page, daemon);
-      await openPairDeviceModal(page);
-      await expectPairingOffer(page);
-      await client.patchDaemonConfig({ relay: { enabled: false } });
-      await expectRelayConsent(page);
-    } finally {
-      await client.close();
-      await daemon.close();
-    }
-  });
-
-  test("asks for a host update when live relay config is unsupported", async ({
+  test("offers no invite when the host cannot report an address", async ({
     page,
     relayConfigOutdatedDaemon,
   }) => {
     const expectNoUnsupportedRequest = observePairingOfferRequests(page, relayConfigOutdatedDaemon);
     await prepareLocalPairingHost(page, relayConfigOutdatedDaemon);
-    await openPairDeviceModal(page);
-    await expectRelayUpdateRequired(page);
+    await openPairOrInviteSheet(page);
+    await expectNoAddressToShare(page);
     expectNoUnsupportedRequest();
   });
 });

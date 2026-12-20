@@ -250,8 +250,15 @@ export class ManagedPluginSources {
       );
       assertRegistryArtifactIdentity(current.identity, resolved.artifact);
       target = resolved.target;
-      const revision = target.kind === "npm" ? target.version : target.commit;
-      outcome = revision === current.currentRevision ? "current" : "update";
+      outcome =
+        target.kind === "npm"
+          ? npmUpdateOutcome(target.version, current.currentRevision, selection)
+          : await gitUpdateOutcome(
+              location.sourceRoot,
+              target.commit,
+              current.currentRevision,
+              selection,
+            );
     } else if (current.identity.kind === "npm") {
       target = {
         kind: "npm",
@@ -273,7 +280,12 @@ export class ManagedPluginSources {
           selection?.kind === "git" ? selection.ref : undefined,
         ),
       };
-      outcome = target.commit === current.currentRevision ? "current" : "update";
+      outcome = await gitUpdateOutcome(
+        location.sourceRoot,
+        target.commit,
+        current.currentRevision,
+        selection,
+      );
     }
     const links = reviewLinks(current, target);
     return {
@@ -684,4 +696,23 @@ function npmUpdateOutcome(
   if (comparison === 0) return "current";
   if (comparison < 0 && !selection) return "installed-newer";
   return "update";
+}
+
+async function gitUpdateOutcome(
+  checkoutRoot: string,
+  targetCommit: string,
+  currentCommit: string,
+  selection: PluginUpdateSelection | undefined,
+): Promise<PluginUpdatePreview["outcome"]> {
+  if (targetCommit === currentCommit) return "current";
+  if (selection) return "update";
+  const result = await runGitCommand(
+    ["merge-base", "--is-ancestor", "--", targetCommit, currentCommit],
+    {
+      cwd: checkoutRoot,
+      envOverlay: { ...GIT_ENV, GIT_NO_LAZY_FETCH: "1" },
+      acceptExitCodes: [0, 1, 128],
+    },
+  );
+  return result.exitCode === 0 ? "installed-newer" : "update";
 }

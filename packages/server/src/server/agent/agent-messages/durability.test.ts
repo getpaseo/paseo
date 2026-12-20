@@ -2,6 +2,7 @@ import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
@@ -100,7 +101,12 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         }
       : sqliteStore;
   const { store, settle } = trackWrites(baseStore);
-  const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
+  const sent: Array<{
+    ids: readonly string[];
+    behavior: string;
+    prompt: AgentPromptInput;
+    authors: ReadonlyMap<string, UserMessageAuthor>;
+  }> = [];
   const withdrawn: string[] = [];
   const withdrawnEvents: Array<{ recipientId: string; id: string; reason: string }> = [];
   const purgedClearedIds: Array<{ recipientId: string; ids: readonly string[] }> = [];
@@ -145,6 +151,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         prompt: request.prompt,
+        authors: request.authorsByMessageId,
       });
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
@@ -156,7 +163,11 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
   });
   delivery.onWithdrawn((event) => {
     withdrawn.push(event.id);
-    withdrawnEvents.push(event as { recipientId: string; id: string; reason: string });
+    withdrawnEvents.push({
+      recipientId: event.recipientId,
+      id: event.id,
+      reason: event.reason,
+    });
   });
   return {
     delivery,
@@ -220,6 +231,47 @@ test("admission refuses an empty message and a full queue, and saves neither", a
   );
   expect(await daemon.saved("parent")).toHaveLength(MAX_AGENT_QUEUE_DEPTH);
   await daemon.delivery.close();
+});
+
+test("people's queued messages keep their authors across a restart, and agents' never gain one", async () => {
+  const home = await createHome();
+  const owner = { accountId: "owner", label: "Owner", avatarRevision: null };
+  const alex = { accountId: "acct_alex", label: "Alex", avatarRevision: "custom:abc" };
+  const first = openDaemon(home, { running: true });
+  await first.delivery.enqueue({
+    recipientId: "parent",
+    messageId: "from-owner",
+    text: "a",
+    author: owner,
+  });
+  await first.delivery.enqueue({
+    recipientId: "parent",
+    messageId: "from-alex",
+    text: "b",
+    author: alex,
+  });
+  await queue(first.delivery, "from-peer");
+  await first.delivery.close();
+
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
+  expect((await second.saved("parent")).map(({ id }) => id)).toEqual([
+    "from-owner",
+    "from-alex",
+    "from-peer",
+  ]);
+  expect(
+    (await second.delivery.list("parent")).items.map(({ id, author }) => ({ id, author })),
+  ).toEqual([
+    { id: "from-owner", author: owner },
+    { id: "from-alex", author: alex },
+    { id: "from-peer", author: undefined },
+  ]);
+  await second.endTurn();
+  await second.tick();
+  const authors = new Map(second.sent.flatMap((dispatch) => [...dispatch.authors]));
+  expect(Object.fromEntries(authors)).toEqual({ "from-owner": owner, "from-alex": alex });
+  await second.delivery.close();
 });
 
 test("a retried admission is the same message, and a reused id for another request is refused", async () => {

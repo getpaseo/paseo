@@ -8,6 +8,8 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 export interface SidebarOrderGestureOptions {
   userInitiated: true;
   movedKey: string;
+  /** The visible rows as they stood when the drag began; the shared record reproduces them. */
+  beforeVisibleKeys: string[];
 }
 
 export interface SetPinnedWorkspaceOrderInput {
@@ -182,7 +184,7 @@ export const useSidebarOrderStore = create<SidebarOrderStoreState>()(
             {
               kind: "pinned",
               moved: options.movedKey,
-              before: get().pinnedWorkspaceOrder,
+              before: options.beforeVisibleKeys,
               after: keys,
             },
             update,
@@ -207,7 +209,7 @@ export const useSidebarOrderStore = create<SidebarOrderStoreState>()(
             {
               kind: "workspaces",
               moved: gesture.movedKey,
-              before: get().getWorkspaceOrder(projectViewKey),
+              before: gesture.beforeVisibleKeys,
               after: keys,
             },
             update,

@@ -400,6 +400,51 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Composer pill item inbox is not a component");
   });
 
+  it("exposes the footer icon kit, validates registrations, and releases ids on cleanup", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "footer-icon",
+      bundle(`
+        const ui = require("@getpaseo/plugin/client/ui");
+        const remove = plugin.addSidebarFooterIcon({ id: "inbox", title: "Inbox", Component: ui.SidebarFooterIcon });
+        remove();
+        plugin.addSidebarFooterIcon({ id: "inbox", title: "New inbox", Component: ui.SidebarFooterIcon });
+      `),
+    );
+    expect(plugin.sidebarItems.footer).toMatchObject([
+      { id: "inbox", title: "New inbox", presentation: "icon", Component: expect.any(Function) },
+    ]);
+    await plugin.cleanup();
+    expect(plugin.sidebarItems.footer).toEqual([]);
+
+    const item = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addSidebarFooterIcon({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "footer-icon",
+        bundle(`
+          function Item() { return null; }
+          plugin.addSidebarFooterIcon({ id: "inbox", title: "One", Component: Item });
+          plugin.addSidebarFooterIcon({ id: "inbox", title: "Two", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate sidebar footer item: inbox");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "footer-icon",
+        item(`id: "Inbox", title: "Inbox", Component: Item`),
+      ),
+    ).toThrow("Invalid sidebar footer item id: Inbox");
+    expect(() =>
+      evaluatePluginClientBundle("footer-icon", item(`id: "inbox", title: " ", Component: Item`)),
+    ).toThrow("Sidebar item inbox has no title");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "footer-icon",
+        item(`id: "inbox", title: "Inbox", Component: "Item"`),
+      ),
+    ).toThrow("Sidebar item inbox is not a component");
+  });
+
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
     const plugin = evaluatePluginClientBundle(
       "example",

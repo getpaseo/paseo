@@ -61,6 +61,12 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@gorhom/portal",
     patchPrefix: "@gorhom+portal+",
   },
+  // Pressable's nested hover listeners capture pointerenter.relatedTarget, which can
+  // retain an evicted workspace. Remove once useHover releases both listeners on leave.
+  {
+    nodeModulesPath: "node_modules/react-native-web",
+    patchPrefix: "react-native-web+",
+  },
   // Backport of React 19.3.0 to the development builds: clear each render timing after reporting
   // it. The browser keeps every performance measure for the life of the page, so a development
   // session held millions of them and gigabytes of memory. Remove when react-dom is >= 19.3.0.
@@ -103,6 +109,10 @@ const patchedPackages = [
   // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
   // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
   // LongPressGestureHandler hunks at >= 2.33.0.
+  // Android touch handoff: when the root starts intercepting, cancel the views that received the
+  // touch through Android's own dispatch, also when interception starts on UP or a system CANCEL,
+  // so text never long-presses behind an opened drawer. Covered by InterceptedTouchCancelTest.
+  // No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",
@@ -151,6 +161,13 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",
   },
+  // GPUI's V8 has no streams, and the highlight engine extends TransformStream as soon as it is
+  // imported. Paseo pushes code into the tokenizer and never pipes through it. Remove when GPUI
+  // provides TransformStream or the engine no longer requires it at import.
+  {
+    nodeModulesPath: "node_modules/@pierre/highlights",
+    patchPrefix: "@pierre+highlights+",
+  },
   // Backport of https://github.com/mermaid-js/mermaid/pull/8459 (lexer half): a flowchart label
   // with an "@" parses. The patch header has the details. Remove when the app uses mermaid 12.
   {
@@ -173,6 +190,11 @@ const patchedPackages = [
   // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
   // machine delays that message past 5 s, and the program then exits with code -1 before it
   // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
+  // Check both root-hoisted and server-nested installs so workspace hoisting does not skip it.
+  {
+    nodeModulesPath: "node_modules/node-pty",
+    patchPrefix: "node-pty+",
+  },
   {
     nodeModulesPath: "packages/server/node_modules/node-pty",
     patchPrefix: "node-pty+",

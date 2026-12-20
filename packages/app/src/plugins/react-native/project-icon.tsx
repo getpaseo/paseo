@@ -41,9 +41,9 @@ export function ProjectIcon({
         };
       }
       for (const workspace of session.workspaces.values()) {
-        if (workspace.projectId === projectId) {
+        if (workspace.projectId === projectId && workspace.projectRootPath !== null) {
           return {
-            name: workspace.projectDisplayName,
+            name: workspace.projectDisplayName ?? projectId,
             rootPath: workspace.projectRootPath,
             projectKey: workspace.project?.projectKey ?? null,
             customIconRevision: workspace.projectCustomIconRevision ?? null,

@@ -1,3 +1,4 @@
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -46,10 +47,45 @@ import type {
   RefreshProvidersSnapshotResponseMessage,
   SessionOutboundMessage,
   WorkspaceDescriptorPayload,
+  WorkspaceArchiveWarning,
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
-export { DaemonRpcError } from "./daemon-client.js";
+export {
+  DaemonRpcError,
+  buildDeviceAuthTranscript,
+  createMemoryDeviceKeyStore,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+  deriveEd25519PublicKeyB64,
+  generateDeviceKeypair,
+  parseDeviceKeypairJson,
+  serializeDeviceKeypairJson,
+  signDeviceAuthChallenge,
+  type AccessAccountsSnapshot,
+  type DeviceKeypair,
+  type DeviceKeyStore,
+} from "./daemon-client.js";
+export type {
+  AccessAccountAvatarGetResponse,
+  AccessAccountAvatarSetResponse,
+  AccessAccountEntry,
+  AccessAccountRevokeResponse,
+  AccessAccountSummary,
+  AccessAccountUpdateResponse,
+  AccessAvatarPayload,
+  AccessAvatarSource,
+  AccessCredentialRevokeResponse,
+  AccessCredentialSummary,
+  AccessInvitationCreateResponse,
+  AccessInvitationListResponse,
+  AccessInvitationRevokeResponse,
+  AccessInvitationSummary,
+  AccessInvitationTargetKind,
+  AccessMode,
+  AccessPolicy,
+  AccessPolicySetResponse,
+  AccessStatusGetResponse,
+} from "@getpaseo/protocol/access";
 export {
   AgentQueueCollection,
   ARCHIVE_HEAD_LIMIT,
@@ -142,6 +178,12 @@ export interface PaseoClientConfig {
   appVersion?: string;
   runtimeGeneration?: number | null;
   password?: string;
+  deviceKeyStore?: DaemonClientConfig["deviceKeyStore"];
+  deviceLabel?: DaemonClientConfig["deviceLabel"];
+  invite?: DaemonClientConfig["invite"];
+  onInviteConsumed?: DaemonClientConfig["onInviteConsumed"];
+  serverId?: DaemonClientConfig["serverId"];
+  pinnedDaemonPublicKeyB64?: DaemonClientConfig["pinnedDaemonPublicKeyB64"];
   authHeader?: string;
   suppressSendErrors?: boolean;
   logger?: PaseoLogger;
@@ -212,11 +254,23 @@ export type PaseoWorkspaceCreateOptions = Omit<
   onEvent?: (snapshot: CreationSnapshot) => void;
 };
 
+/** What archiving would destroy or interrupt. `plugin` is set when a plugin reported it. */
+export type PaseoArchiveWarning = WorkspaceArchiveWarning;
+
+export interface PaseoWorkspaceArchiveOptions {
+  /** Archive even when Paseo or a plugin warns. Plugin checks do not run. */
+  force?: boolean;
+  requestId?: string;
+}
+
 export interface PaseoWorkspaceArchiveResult {
   requestId: string;
   workspaceId: string;
+  /** Null when the archive did not happen; `warnings` then says why when it was blocked. */
   archivedAt: string | null;
   error: string | null;
+  /** Present when warnings blocked the archive. Nothing was changed; pass `force` to proceed. */
+  warnings?: PaseoArchiveWarning[];
 }
 
 export type PaseoWorkspaceUpdate = Extract<
@@ -249,7 +303,10 @@ export interface PaseoWorkspaceHandle {
     baseRef: string;
     requestId?: string;
   }): Promise<{ baseRef: string | null }>;
-  archive(requestId?: string): Promise<PaseoWorkspaceArchiveResult>;
+  archive(options?: PaseoWorkspaceArchiveOptions): Promise<PaseoWorkspaceArchiveResult>;
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15.
+  /** @deprecated Pass `{ requestId }` instead. */
+  archive(requestId: string | undefined): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Subscribes to already-emitted daemon workspace_update events for this id.
    * This returns a local unsubscribe function; it does not own app cache state or
@@ -280,7 +337,13 @@ export interface PaseoWorkspaceActions {
   create(options: PaseoWorkspaceCreateOptions): Promise<PaseoWorkspaceHandle>;
   archive(
     workspace: string | PaseoWorkspaceHandle,
-    requestId?: string,
+    options?: PaseoWorkspaceArchiveOptions,
+  ): Promise<PaseoWorkspaceArchiveResult>;
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15.
+  /** @deprecated Pass `{ requestId }` instead. */
+  archive(
+    workspace: string | PaseoWorkspaceHandle,
+    requestId: string | undefined,
   ): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Local event subscription over the low-level driver's workspace_update stream.
@@ -673,6 +736,7 @@ export interface PaseoConfigActions {
 
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
+  readonly authentication: DaemonClient["authentication"];
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
   readonly terminals: PaseoTerminalActions;
@@ -693,6 +757,8 @@ export interface PaseoClient extends PaseoApi {
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
   const daemonClient = new DaemonClient({
     ...config,
+    // The SDK's archive returns warnings and takes `force`, so it asks the daemon to check.
+    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true, ...config.capabilities },
     clientId: config.clientId ?? createGeneratedClientId(),
     clientType: "cli",
   });
@@ -945,8 +1011,10 @@ export function createPaseoApi(
         }
         return createWorkspaceHandle(result.workspace);
       },
-      archive: (workspace, requestId) =>
-        daemonClient.archiveWorkspace(resolveWorkspaceId(workspace), requestId),
+      archive: (
+        workspace: string | PaseoWorkspaceHandle,
+        options?: PaseoWorkspaceArchiveOptions | string,
+      ) => archiveWorkspace(daemonClient, resolveWorkspaceId(workspace), options),
       subscribe: listenWorkspaces,
     },
     agents: {
@@ -954,6 +1022,25 @@ export function createPaseoApi(
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
       subscribe: listenAgents,
+    },
+    authentication: {
+      ...daemonClient.authentication,
+      observeSources: (options) =>
+        own(() =>
+          daemonClient.authentication.observeSources({
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
+      observeAttempt: (id, options) =>
+        own(() =>
+          daemonClient.authentication.observeAttempt(id, {
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
     },
     providers: {
       listModels: (provider, options) => daemonClient.listProviderModels(provider, options),
@@ -1063,8 +1150,8 @@ function createWorkspaceHandleFactory(
         }),
       setBaseBranch: (options) =>
         daemonClient.setWorkspaceBaseBranch({ ...options, workspaceId: id }),
-      archive: async (requestId) => {
-        const result = await daemonClient.archiveWorkspace(id, requestId);
+      archive: async (options?: PaseoWorkspaceArchiveOptions | string) => {
+        const result = await archiveWorkspace(daemonClient, id, options);
         if (current) {
           current = { ...current, archivingAt: result.archivedAt };
         }
@@ -1371,6 +1458,17 @@ async function openWorkspace(
     throw new Error(result.error ?? `The daemon did not open a workspace for ${options.cwd}`);
   }
   return createWorkspaceHandle(result.workspace);
+}
+
+function archiveWorkspace(
+  daemonClient: DaemonClient,
+  workspaceId: string,
+  options: PaseoWorkspaceArchiveOptions | string | undefined,
+): Promise<PaseoWorkspaceArchiveResult> {
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15. A string is the
+  // deprecated positional request id.
+  const resolved = typeof options === "string" ? { requestId: options } : (options ?? {});
+  return daemonClient.archiveWorkspace(workspaceId, resolved.requestId, { force: resolved.force });
 }
 
 function resolveWorkspaceId(workspace: string | PaseoWorkspaceHandle): string {

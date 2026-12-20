@@ -1,3 +1,4 @@
+import { plantUnclosableTerminalProgram } from "../../../../scripts/test-support/unclosable-terminal.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -10,7 +11,6 @@ import {
   restartDaemonInSettings,
   expectDaemonRestartComplete,
   expectDaemonRestartFailed,
-  plantUnclosableTerminalProgram,
   readWorkerPid,
   openLongLivedTerminal,
   listTerminalIds,
@@ -78,7 +78,7 @@ test("settings restart and close terminals shows the processes it could not clos
   const daemon = await startIsolatedHostDaemon(randomUUID());
   let program: Awaited<ReturnType<typeof plantUnclosableTerminalProgram>> | null = null;
   try {
-    program = await plantUnclosableTerminalProgram(daemon);
+    program = await plantUnclosableTerminalProgram(daemon.paseoHome);
     await openDaemonOverview(page, daemon);
     await restartDaemonInSettings(page, { closeTerminals: true });
     await expectDaemonRestartFailed(page, `pid ${program.pid}`);

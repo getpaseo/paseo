@@ -7,6 +7,7 @@ import {
   pluginFundingLinks,
   pluginHasMediaUrl,
   pluginLocalizedMedia,
+  pluginLocalizedOverview,
   pluginLocalizedText,
   pluginReleasesUrl,
   pluginReportBugUrl,
@@ -81,10 +82,8 @@ export function pluginListing(plugin: Plugin, locale: Locale): PluginListing {
  * of the two.
  */
 export function pluginOverview(plugin: PluginDetail, locale: Locale): LocalizedMarkdown {
-  const translation = plugin.overviewTranslations?.[locale];
-  return translation === undefined
-    ? { raw: plugin.readme, locale: DEFAULT_LOCALE }
-    : { raw: translation, locale };
+  const { overview, localized } = pluginLocalizedOverview(plugin, locale);
+  return { raw: overview, locale: localized ? locale : DEFAULT_LOCALE };
 }
 /** The plugin's first HTTPS image in `locale`, for cards and link previews; videos never stand in for one. */
 export function firstMediaImage(

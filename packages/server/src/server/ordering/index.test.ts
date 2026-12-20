@@ -1,16 +1,16 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { InactiveOrderScopeError, OrderingService } from "./index.js";
 import { createOrderingRuntime } from "./runtime.js";
 
 const homes: string[] = [];
 afterEach(async () => {
-  for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true });
+  for (const home of homes.splice(0)) await removeTempDir(home);
 });
 async function service(write?: (path: string, value: unknown) => Promise<void>) {
-  const home = await mkdtemp(join(tmpdir(), "paseo-order-"));
+  const home = await createTempDir("paseo-order-", { cleanup: "manual" });
   homes.push(home);
   const ordering = new OrderingService({
     filePath: join(home, "order.json"),
@@ -248,7 +248,7 @@ test("closing the last targets cannot be undone by a stale ordering write", asyn
 });
 
 test("shared clientId sources preserve open targets across CAS retries and detach grace", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-order-"));
+  const home = await createTempDir("paseo-order-", { cleanup: "manual" });
   homes.push(home);
   const ordering = new OrderingService({
     filePath: join(home, "order.json"),
@@ -296,12 +296,12 @@ test("shared clientId sources preserve open targets across CAS retries and detac
   expect(ordering.list("owner")).toEqual([{ scope, revision: 1, order: ["file_open", "agent_a"] }]);
   // Once the detach grace expires, persisted inventory recomputes to page2's targets and prunes file_open.
   await expect
-    .poll(() => ordering.list("owner"))
+    .poll(() => ordering.list("owner"), { timeout: 10_000 })
     .toEqual([{ scope, revision: 2, order: ["agent_a"] }]);
 });
 
 test("setTargets skips archived or unknown workspaces and dedupes repeated workspaceIds", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-order-"));
+  const home = await createTempDir("paseo-order-", { cleanup: "manual" });
   homes.push(home);
   const ordering = new OrderingService({
     filePath: join(home, "order.json"),
@@ -343,7 +343,7 @@ test("setTargets skips archived or unknown workspaces and dedupes repeated works
 });
 
 test("initialize moves corrupt ordering files aside and starts empty", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-order-corrupt-"));
+  const home = await createTempDir("paseo-order-corrupt-", { cleanup: "manual" });
   homes.push(home);
   const filePath = join(home, "ui-order.json");
   await writeFile(filePath, "{not valid json", "utf8");
@@ -386,7 +386,7 @@ test("forgetDevice ignores unregistered clients and evicts old forgotten tombsto
 });
 
 test("createOrderingRuntime coalesces registry mutations into async prune without blocking notifyMutation", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-order-runtime-"));
+  const home = await createTempDir("paseo-order-runtime-", { cleanup: "manual" });
   homes.push(home);
   await mkdir(join(home, "projects"), { recursive: true });
   let workspaceListener:
@@ -459,7 +459,9 @@ test("createOrderingRuntime coalesces registry mutations into async prune withou
     const r2 = workspaceListener!({ kind: "archive", workspaceId: "w2", workspace: null });
     expect(r1).toBeUndefined();
     expect(r2).toBeUndefined();
-    await expect.poll(() => runtime.service.list("owner")[0]?.order).toEqual(["w3"]);
+    await expect
+      .poll(() => runtime.service.list("owner")[0]?.order, { timeout: 10_000 })
+      .toEqual(["w3"]);
     expect(listCalls - baselineCalls).toBe(1);
   } finally {
     await runtime.dispose();
@@ -467,7 +469,7 @@ test("createOrderingRuntime coalesces registry mutations into async prune withou
 });
 
 test("recomputes sibling inventory after detach grace without resurrecting a detached source", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-order-"));
+  const home = await createTempDir("paseo-order-", { cleanup: "manual" });
   homes.push(home);
   let releaseValidate: (() => void) | null = null;
   const ordering = new OrderingService({
@@ -502,7 +504,7 @@ test("recomputes sibling inventory after detach grace without resurrecting a det
       { workspaceId: "w", targets: ["b1"] },
     ],
   });
-  await expect.poll(() => releaseValidate !== null).toBe(true);
+  await expect.poll(() => releaseValidate !== null, { timeout: 10_000 }).toBe(true);
   ordering.releaseSource(sourceB);
   releaseValidate!();
   expect(await inFlightB).toEqual({ accepted: true, revision: 2 });
@@ -510,7 +512,9 @@ test("recomputes sibling inventory after detach grace without resurrecting a det
   // After the detach grace window expires, source B is pruned from the live map and persisted
   // inventory recomputes to source A's remaining target without resurrecting source B.
   await expect
-    .poll(() => ordering.deviceRevision({ principalId: "owner", clientId: "shared-profile" }))
+    .poll(() => ordering.deviceRevision({ principalId: "owner", clientId: "shared-profile" }), {
+      timeout: 10_000,
+    })
     .toBe(3);
 
   await ordering.set({

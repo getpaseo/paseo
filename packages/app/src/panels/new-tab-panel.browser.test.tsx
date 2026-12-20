@@ -21,7 +21,9 @@ import {
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore } from "@/stores/session-store";
 import { NewTabLauncherProvider } from "@/workspace-tabs/launcher";
+import { workspaceRef } from "@/workspace/ref";
 import { newTabPanelRegistration } from "./new-tab-panel";
+import { testPane } from "@/test/pane";
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -195,20 +197,11 @@ const PANE_FOCUS_VALUE = {
   focusPane: noop,
 };
 
-const PANE_VALUE = {
-  host: "main" as const,
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
+const PANE = testPane({
+  workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
   tabId: TAB_ID,
-  target: { kind: "new_tab" as const },
-  openTab: noop,
-  openPreferredTarget: noop,
-  closeCurrentTab: noop,
-  retargetCurrentTab: noop,
-  setCurrentTabState: noop,
-  openFileInWorkspace: noop,
-  openImportSheet: noop,
-};
+  target: { kind: "new_tab" },
+});
 
 const LAUNCHER_VALUE = {
   showChanges: true,
@@ -282,7 +275,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
           <I18nextProvider i18n={i18n}>
             <CoreRegistriesProvider>
               <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-                <PaneProvider value={PANE_VALUE}>
+                <PaneProvider {...PANE}>
                   <NewTabLauncherProvider value={LAUNCHER_VALUE}>
                     <NewTabPanel />
                   </NewTabLauncherProvider>
@@ -333,7 +326,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
   function PaneProviders({ children }: { children: React.ReactNode }) {
     return (
       <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-        <PaneProvider value={PANE_VALUE}>
+        <PaneProvider {...PANE}>
           <NewTabLauncherProvider value={LAUNCHER_VALUE}>{children}</NewTabLauncherProvider>
         </PaneProvider>
       </PaneFocusProvider>

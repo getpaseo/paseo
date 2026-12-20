@@ -51,8 +51,11 @@ $PASEO_HOME/
 ├── config.json                          # Daemon configuration
 ├── server-id                            # Stable daemon identifier (plain text, "srv_<base64url>")
 ├── daemon-keypair.json                  # E2EE keypair for relay (mode 0600)
-├── paseo.pid                            # Daemon PID lock file
-├── local-credential                     # Per-run local client credential (mode 0600)
+├── client-keypair.json                  # Device key the CLI and SDK present to a remote daemon
+├── accounts/
+│   └── avatars/{sha256(accountId)}.bin  # Uploaded account avatar images
+├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
+├── worker-owner-endpoint.json           # Worker's ownerEndpoint for supervisors up to v0.21.6, which drop it from paseo.pid (mode 0600)
 ├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
 ├── daemon.log                           # Default log file (path configurable)
 ├── agents/
@@ -186,7 +189,7 @@ Terminal activity contributes to the workspace status bucket **per `workspaceId`
 ## Daemon database
 
 `$PASEO_HOME/paseo.db` is one SQLite file that the daemon opens at startup with `node:sqlite`
-(`packages/server/src/server/database/`). Agent timelines and agent message queues live here. Each store is a
+(`packages/server/src/server/database/`). Agent timelines, agent message queues, and MCP Server tokens live here. Each store is a
 `SchemaModule`: its own table-name prefix and an append-only list of migrations.
 
 - **Migrations.** Startup runs every module's pending migrations in one transaction, so a failed
@@ -224,8 +227,38 @@ every update. See [owned history](timeline-sync.md#owned-history).
 
 `AgentMessageQueueStore` stores undelivered per-recipient messages in `agent_message_queue_items`
 and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
-structured payloads are stored as JSON strings so NUL bytes and lone surrogates round-trip through
-`node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+structured payloads, including the `author` of a person's message, are stored as JSON strings so NUL
+bytes and lone surrogates round-trip through `node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+
+### Agent subscriptions
+
+`agent_subscriptions` stores durable subscriber-to-target notification edges (`subscriber_agent_id`,
+`target_agent_id`, `target_server_id`, `bound_to_parent`, `last_notified_turn_id`). Each edge is
+unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy
+`$PASEO_HOME/finish-subscriptions.json` files are migrated once on startup and renamed to
+`.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+
+### Access
+
+The `access` module stores who may connect. `access_policy` holds the one policy row (open or
+protected, and whether relay connections require authentication). `accounts` holds the owner and
+invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
+Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.
+`device_credentials` holds each
+account's device public keys, never a secret, and `pairing_invitations` holds the SHA-256 hash of
+each single-use invitation token with its target and expiry. Revoking sets `revoked_at` and keeps
+the row. Avatar images live in `accounts/avatars/` because the database stores only their
+revision. See [permissions.md](permissions.md).
+
+### MCP Server tokens
+
+The `mcp_server` module stores Bearer tokens for outside MCP clients in `mcp_server_credentials`:
+the label, the SHA-256 hash of the secret, the permissions as a JSON array, and the created,
+last-used, and expiry times. The plaintext token is never stored. Version 2 adds `auth_kind`
+(`token` for owner-created tokens, `oauth` for apps that signed in) and `redirect_host`, plus
+`mcp_server_oauth_keys`, whose single row holds the key that signs OAuth client IDs. Both changes
+are additive, so an older daemon still reads the file. See
+[mcp-server.md](mcp-server.md#tokens) and [signing key](mcp-server.md#signing-key).
 
 ---
 
@@ -265,7 +298,8 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     agentProfiles: AgentProfile[],        // named agent launch bundles; omitted means none
     cors: { allowedOrigins: string[] },
     relay: { enabled: boolean, endpoint: string, publicEndpoint: string, useTls: boolean, publicUseTls: boolean }, // new homes materialize enabled: false
-    auth: { password: string }    // bcrypt hash, optional
+    auth: { password: string },    // bcrypt hash, optional
+    mcpServer: { enabled: boolean, tunnelProviderId: string | null, publicUrl: string | null, auth: { bearerTokens: boolean, oauth: boolean, defaultPermissions: string[] } } // tokens live in paseo.db
   },
   app: {
     baseUrl: string
@@ -371,7 +405,7 @@ When `daemon.tools` is absent, the daemon reads the legacy `daemon.mcp.injectInt
 session is created, resumed, imported, or reloaded, so configuration changes affect the next
 session rather than an already-running one.
 
-`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/metadata-generation.md](../public-docs/metadata-generation.md#how-a-model-is-chosen).
+`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/configuration.md](../public-docs/configuration.md#model-selection).
 
 ### Git process limits
 
@@ -443,7 +477,7 @@ options from the previous variant.
 
 **Path:** `$PASEO_HOME/schedules/{id}.json`
 
-One file per schedule. ID is 8 hex characters.
+One file per schedule. ID is 8 hex characters. `ScheduleStore` loads this directory once on first access and serves reads from memory, so manual edits to files on disk take effect after a daemon restart.
 
 | Field       | Type                                  | Description                      |
 | ----------- | ------------------------------------- | -------------------------------- |
@@ -540,7 +574,7 @@ Array of workspace records. A workspace is a specific working directory within a
 | `worktreeRoot`                 | `string \| null`                                             | Backing checkout/worktree root. May differ from `cwd` for exact subprojects and remains persisted after the worktree is deleted so restore can reproduce the placement.                       |
 | `baseBranch`                   | `string \| null`                                             | Current base retained across archive and restore. Explicit selections and branch-off creation store exact refs; older records may store branch names. Null means no recorded base.            |
 | `isPaseoOwnedWorktree`         | `boolean`                                                    | Whether Paseo owns and may remove/recreate the backing `worktreeRoot`                                                                                                                         |
-| `isPaseoOwnedDirectory`        | `boolean`                                                    | Whether Paseo allocated `$PASEO_HOME/workspaces/<workspaceId>` for a projectless workspace                                                                                                    |
+| `isPaseoOwnedDirectory`        | `boolean`                                                    | Whether Paseo allocated `$PASEO_HOME/workspaces/<workspaceId>` for a projectless workspace. Archiving deletes that folder and Restore recreates it empty                                      |
 | `mainRepoRoot`                 | `string \| null`                                             | Main repository root for worktree checkouts, independent of both exact `cwd` and backing `worktreeRoot`                                                                                       |
 | `createdAt`                    | `string` (ISO 8601)                                          |                                                                                                                                                                                               |
 | `updatedAt`                    | `string` (ISO 8601)                                          |                                                                                                                                                                                               |
@@ -610,8 +644,10 @@ the server-advertised `workspace.manage` permission.
 Inventory replacement and sorting use independent revisions in the same serialized
 owner. Cleaning a closed target checks the union of the principal's inventories inside
 that commit, so an offline device keeps its targets alive. Scope pruning reads the live
-registry inside the ordering queue. The wire's 4096-key scope limit still fails explicitly
-when that many targets remain held; history is never truncated to fit it.
+registry inside the ordering queue. `OrderingService` enforces the inventory bounds itself:
+at most 4096 workspaces per device and at most 4096 targets per workspace, on both the
+incoming inventory and the merged one. Exceeding either bound fails explicitly; history is
+never truncated to fit it.
 
 ### Workspace label catalog
 
@@ -667,7 +703,6 @@ These small files are not validated as full Zod schemas but are persisted under 
 | `server-id`           | Plain text, e.g. `srv_<base64url>`                             | Stable per-`$PASEO_HOME` daemon ID. Overridable via `PASEO_SERVER_ID` env.        |
 | `daemon-keypair.json` | `{ v: 2, publicKeyB64, secretKeyB64 }` (libsodium box keypair) | E2EE relay identity. Written with mode `0600`. Regenerated if file is unreadable. |
 | `paseo.pid`           | JSON `{ pid, startedAt, ... }`                                 | PID lock; prevents two daemons sharing one `$PASEO_HOME`.                         |
-| `local-credential`    | 32 random bytes encoded as base64url text                      | Rotated before each listen and deleted on shutdown; mode `0600`.                  |
 | `daemon.log`          | Pino log output                                                | Default location; path/rotation configurable via `log.file` in `config.json`.     |
 
 ---

@@ -14,7 +14,7 @@ const SPOTS_OPEN = `${openSpotCount()} of ${SPONSOR_SPOT_COUNT} spots open`;
 
 const PAGES: ReadonlyArray<{ path: string; surface: SponsorSurface }> = [
   { path: "/", surface: "home" },
-  { path: "/docs/connectivity", surface: "docs-footer" },
+  { path: "/docs/server/remote-access", surface: "docs-footer" },
   { path: "/changelog", surface: "footer" },
   { path: "/sponsor", surface: "sponsor-page" },
 ];
@@ -45,7 +45,7 @@ for (const { path, surface } of PAGES) {
 }
 
 test("the docs sponsors sit in one row", async ({ page }) => {
-  await page.goto("/docs/connectivity");
+  await page.goto("/docs/server/remote-access");
 
   const logos = page.getByRole("region", { name: "Sponsors", exact: true }).getByRole("img");
   await expect(logos).toHaveCount(SPONSORS.length);
@@ -56,7 +56,7 @@ test("the docs sponsors sit in one row", async ({ page }) => {
 });
 
 test("the docs right rail holds only the page outline", async ({ page }) => {
-  await page.goto("/docs/plugins/hooks");
+  await page.goto("/docs/reference/plugins");
 
   const outline = page.getByRole("navigation", { name: "On this page" });
   await expect(outline).toBeVisible();
@@ -68,7 +68,7 @@ test("the docs right rail holds only the page outline", async ({ page }) => {
 });
 
 test("the docs footer shows each sponsor's logo and tagline below the page", async ({ page }) => {
-  await page.goto("/docs/connectivity");
+  await page.goto("/docs/server/remote-access");
 
   const main = page.getByRole("main");
   const sponsors = main.getByRole("region", { name: "Sponsors", exact: true });
@@ -94,6 +94,30 @@ test("the homepage invites one more sponsor in a single cell", async ({ page }) 
   await expect(invite).toHaveCount(1);
   await expect(invite).toContainText(SPOTS_OPEN);
 });
+
+// The showcase grid has four columns at 1280px and two at 800px. The strip replaces the invite
+// cell only when the sponsors fill four-column rows, so a sixth sponsor fails the 800px case:
+// the invite cell would start a row alone there.
+for (const width of [1280, 800]) {
+  test(`the homepage invite never starts a sponsor row alone at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+
+    const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
+    const lastSponsor = sponsors.getByRole("link", { name: SPONSORS.at(-1)?.name });
+    const invite = sponsors.getByRole("link", { name: "Become a sponsor" });
+    const lastSponsorTop = await lastSponsor.evaluate((cell) => cell.getBoundingClientRect().top);
+    const placement = await invite.evaluate((cell) => ({
+      top: cell.getBoundingClientRect().top,
+      width: cell.getBoundingClientRect().width,
+      gridWidth: cell.parentElement?.clientWidth,
+    }));
+
+    const sharesLastRow = Math.round(placement.top) === Math.round(lastSponsorTop);
+    const spansGrid = Math.round(placement.width) === placement.gridWidth;
+    expect(sharesLastRow || spansGrid).toBe(true);
+  });
+}
 
 function contributorBand(page: Page) {
   return page.getByRole("list", { name: "Contributors", exact: true });
@@ -171,8 +195,14 @@ test("companies subscribe to a spot from the sponsor page", async ({ page }) => 
   await expect(
     offer.getByText("Logo and tagline in the footer of every docs page", { exact: true }),
   ).toBeVisible();
-  await expect(offer.getByText(/sidebar/i)).toHaveCount(0);
-  await expect(offer.getByText(/announcement/i)).toHaveCount(0);
+  const perks = offer.getByRole("listitem");
+  await expect(perks).toHaveCount(4);
+  await expect(perks.filter({ hasText: /sidebar|announcement|social|discord/i })).toHaveCount(0);
+  await expect(
+    offer.getByText(
+      "Sponsorship covers site and README placement only, not social or Discord announcements.",
+    ),
+  ).toBeVisible();
   await expect(offer.getByRole("link", { name: "mo@paseo.sh" })).toHaveAttribute(
     "href",
     "mailto:mo@paseo.sh?subject=Paseo%20sponsorship",

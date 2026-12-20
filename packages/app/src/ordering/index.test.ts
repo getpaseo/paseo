@@ -16,7 +16,7 @@ import {
 } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { sharedOrdering } from "./index";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import { buildWorkspaceStructure } from "@/projects/workspace-structure";
 import { composeWorkspaceStructure } from "@/stores/session-store-hooks/selectors";
 
 const host = "order-host";
@@ -112,7 +112,11 @@ test("live permission changes grant ordering without reconnecting", async () => 
   client.changePermissions(["workspace.read", "workspace.manage"]);
   useSidebarOrderStore.getState().setPinnedWorkspaceOrder({
     keys: [`${host}:b`, `${host}:a`],
-    gesture: { userInitiated: true, movedKey: `${host}:b` },
+    gesture: {
+      userInitiated: true,
+      movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+    },
   });
   await expect
     .poll(() => client.calls)
@@ -134,7 +138,11 @@ test("live permission changes cancel pending moves and ignore late acknowledgeme
     await sharedOrdering.connect({ serverId: host, client, supported: true, directoryReady: true });
     useSidebarOrderStore.getState().setPinnedWorkspaceOrder({
       keys: [`${host}:b`, `${host}:a`],
-      gesture: { userInitiated: true, movedKey: `${host}:b` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:b`,
+        beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+      },
     });
     await expect.poll(() => client.calls.length).toBe(1);
     client.changePermissions(["workspace.read"]);
@@ -159,7 +167,11 @@ test("live permission changes cancel pending moves and ignore late acknowledgeme
     client.changePermissions(["workspace.read", "workspace.manage"]);
     useSidebarOrderStore.getState().setPinnedWorkspaceOrder({
       keys: [`${host}:a`, `${host}:b`],
-      gesture: { userInitiated: true, movedKey: `${host}:a` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:a`,
+        beforeVisibleKeys: [`${host}:b`, `${host}:a`],
+      },
     });
     await expect
       .poll(() => client.calls.at(-1))
@@ -187,14 +199,22 @@ test("live permission changes fence a move waiting for target inventory", async 
     const store = useSidebarOrderStore.getState();
     store.setPinnedWorkspaceOrder({
       keys: [`${host}:b`, `${host}:a`],
-      gesture: { userInitiated: true, movedKey: `${host}:b` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:b`,
+        beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+      },
     });
     await expect.poll(() => client.targetCalls).toBe(1);
     client.changePermissions(["workspace.read"]);
     client.changePermissions(["workspace.read", "workspace.manage"]);
     store.setPinnedWorkspaceOrder({
       keys: [`${host}:b`, `${host}:a`],
-      gesture: { userInitiated: true, movedKey: `${host}:b` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:b`,
+        beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+      },
     });
     acknowledgeTargets();
     await expect
@@ -262,7 +282,7 @@ test("a cold install restores shared Manual order without overriding automatic w
     },
   });
   expect([...useSessionStore.getState().sessions[host]!.workspaces.keys()]).toEqual(["a", "b"]);
-  const projects = buildWorkspaceStructureProjects({
+  const structure = buildWorkspaceStructure({
     sessions: [
       {
         serverId: host,
@@ -273,11 +293,11 @@ test("a cold install restores shared Manual order without overriding automatic w
     workspaceSort: "created",
   });
   expect(
-    composeWorkspaceStructure({ projects, projectOrder: [] }).projects[0]!.workspaceKeys,
+    composeWorkspaceStructure({ structure, projectOrder: [] }).projects[0]!.workspaceKeys,
   ).toEqual([`${host}:a`, `${host}:b`]);
   expect(
     composeWorkspaceStructure({
-      projects,
+      structure,
       projectOrder: [],
       workspaceOrderByProject: useSidebarOrderStore.getState().workspaceOrderByProject,
     }).projects[0]!.workspaceKeys,
@@ -289,6 +309,7 @@ test("a cold install restores shared Manual order without overriding automatic w
     gesture: {
       userInitiated: true,
       movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
     },
   });
   await expect
@@ -325,7 +346,11 @@ test("Manual reconciliation stays local while an exact workspace gesture publish
   const before = store.getWorkspaceOrder("project-key");
   const after = before.filter((key) => key !== `${host}:a`);
   after.unshift(`${host}:a`);
-  store.setWorkspaceOrder("project-key", after, { userInitiated: true, movedKey: `${host}:a` });
+  store.setWorkspaceOrder("project-key", after, {
+    userInitiated: true,
+    movedKey: `${host}:a`,
+    beforeVisibleKeys: before,
+  });
   await expect
     .poll(() => client.calls)
     .toEqual([
@@ -335,7 +360,11 @@ test("Manual reconciliation stays local while an exact workspace gesture publish
   store.setWorkspaceOrder(
     "project-key",
     [`${host}:a`, `${otherHost}:b`, `${host}:b`, `${otherHost}:a`],
-    { userInitiated: true, movedKey: `${host}:b` },
+    {
+      userInitiated: true,
+      movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:b`, `${host}:a`, `${otherHost}:b`, `${otherHost}:a`],
+    },
   );
   expect(client.calls).toHaveLength(1);
   expect(other.calls).toEqual([]);
@@ -379,6 +408,7 @@ test("offline Manual moves wait for the fresh directory and read-only authority 
   store.setWorkspaceOrder("project-key", [`${host}:a`, `${host}:b`], {
     userInitiated: true,
     movedKey: `${host}:a`,
+    beforeVisibleKeys: [`${host}:b`, `${host}:a`],
   });
   const writer = new FakeClient();
   await sharedOrdering.connect({
@@ -398,6 +428,7 @@ test("offline Manual moves wait for the fresh directory and read-only authority 
   store.setWorkspaceOrder("project-key", [`${host}:b`, `${host}:a`], {
     userInitiated: true,
     movedKey: `${host}:b`,
+    beforeVisibleKeys: [`${host}:a`, `${host}:b`],
   });
   const reader = new FakeClient();
   reader.permissions = ["workspace.read"];
@@ -420,6 +451,7 @@ test("offline Manual moves wait for the fresh directory and read-only authority 
     store.setWorkspaceOrder("project-key", [`${host}:b`, `${host}:a`], {
       userInitiated: true,
       movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
     });
     expect(store.getWorkspaceOrder("project-key")).toEqual([`${host}:a`, `${host}:b`]);
     expect(reader.calls).toEqual([]);
@@ -444,7 +476,11 @@ test.each(["pinned", "workspaces"] as const)(
       directoryReady: true,
     });
     const keys = [`${host}:b`, `${host}:a`];
-    const gesture = { userInitiated: true as const, movedKey: `${host}:a` };
+    const gesture = {
+      userInitiated: true as const,
+      movedKey: `${host}:a`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+    };
     if (kind === "pinned")
       useSidebarOrderStore.getState().setPinnedWorkspaceOrder({ keys, gesture });
     else useSidebarOrderStore.getState().setWorkspaceOrder("project-key", keys, gesture);
@@ -464,6 +500,7 @@ test("a gesture before connect survives the first shared snapshot", async () => 
     gesture: {
       userInitiated: true,
       movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
     },
   });
   await sharedOrdering.connect({ serverId: host, client, supported: true, directoryReady: true });
@@ -501,6 +538,7 @@ test("pinned gestures publish only the moved host; cross-host interleaving stays
     gesture: {
       userInitiated: true,
       movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
     },
   });
   await expect.poll(() => first.calls.length).toBe(1);
@@ -511,6 +549,7 @@ test("pinned gestures publish only the moved host; cross-host interleaving stays
     gesture: {
       userInitiated: true,
       movedKey: `${host}:a`,
+      beforeVisibleKeys: [`${host}:b`, `${host}:a`],
     },
   });
   expect(first.calls).toHaveLength(1);
@@ -631,7 +670,11 @@ test("a read-only reconnect cancels offline moves, projects snapshots and update
         `${serverId}:b`,
         `${serverId}:a`,
       ],
-      gesture: { userInitiated: true, movedKey: `${serverId}:b` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${serverId}:b`,
+        beforeVisibleKeys: [`${serverId}:a`, `${serverId}:b`],
+      },
     });
   }
   const client = new FakeClient();
@@ -692,7 +735,11 @@ test("a read-only reconnect cancels offline moves, projects snapshots and update
     expect(writer.calls).toEqual([]);
     store.setPinnedWorkspaceOrder({
       keys: [`${host}:b`, `${host}:a`, `${otherHost}:b`, `${otherHost}:a`],
-      gesture: { userInitiated: true, movedKey: `${host}:b` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:b`,
+        beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+      },
     });
     await expect
       .poll(() => writer.calls)
@@ -716,7 +763,11 @@ test("unknown connection permissions retain offline moves until an authoritative
   sharedOrdering.disconnect(host);
   useSidebarOrderStore.getState().setPinnedWorkspaceOrder({
     keys: [`${host}:b`, `${host}:a`],
-    gesture: { userInitiated: true, movedKey: `${host}:b` },
+    gesture: {
+      userInitiated: true,
+      movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+    },
   });
   const errors: OrderError[] = [];
   const release = observeOrderErrors((error) => errors.push(error));
@@ -777,11 +828,19 @@ test.each(["unpin", "archive"] as const)(
     const store = useSidebarOrderStore.getState();
     store.setPinnedWorkspaceOrder({
       keys: [`${host}:a`, `${host}:b`, `${host}:c`],
-      gesture: { userInitiated: true, movedKey: `${host}:a` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:a`,
+        beforeVisibleKeys: [`${host}:c`, `${host}:b`, `${host}:a`],
+      },
     });
     store.setPinnedWorkspaceOrder({
       keys: [`${host}:a`, `${host}:c`, `${host}:b`],
-      gesture: { userInitiated: true, movedKey: `${host}:c` },
+      gesture: {
+        userInitiated: true,
+        movedKey: `${host}:c`,
+        beforeVisibleKeys: [`${host}:a`, `${host}:b`, `${host}:c`],
+      },
     });
     const workspaces = new Map(useSessionStore.getState().sessions[host]!.workspaces);
     if (removal === "archive") workspaces.delete("a");
@@ -804,7 +863,11 @@ test.each(["unpin", "archive"] as const)(
         .toEqual([{ scope: { kind: "pinned" }, expectedRevision: 2, order: ["c", "b"] }]);
       store.setPinnedWorkspaceOrder({
         keys: [`${host}:b`, `${host}:c`],
-        gesture: { userInitiated: true, movedKey: `${host}:b` },
+        gesture: {
+          userInitiated: true,
+          movedKey: `${host}:b`,
+          beforeVisibleKeys: [`${host}:c`, `${host}:b`],
+        },
       });
       await expect.poll(() => reconnected.calls.at(-1)?.order).toEqual(["b", "c"]);
       expect(errors).toEqual([{ kind: "removed" }]);
@@ -828,7 +891,11 @@ test("reconnect cache hydration cannot cancel valid offline moves before this co
   sharedOrdering.disconnect(host);
   useSidebarOrderStore.getState().setPinnedWorkspaceOrder({
     keys: [`${host}:b`, `${host}:a`],
-    gesture: { userInitiated: true, movedKey: `${host}:b` },
+    gesture: {
+      userInitiated: true,
+      movedKey: `${host}:b`,
+      beforeVisibleKeys: [`${host}:a`, `${host}:b`],
+    },
   });
   useSessionStore.getState().setWorkspaces(host, new Map());
   useSessionStore.getState().setHasHydratedWorkspaces(host, false);
@@ -1001,4 +1068,37 @@ test("dragging an item past an unpersisted open tab on a saved order retains the
   expect(
     applySharedOrder(["agent_a", "agent_b", "agent_c", "agent_d"], client.calls[0]!.order),
   ).toEqual(["agent_a", "agent_b", "agent_d", "agent_c"]);
+});
+
+test("a drag past a visible row missing from the stored order publishes the crossed row", async () => {
+  // The screen shows `N A B C`: `N` is pinned newest-first and was never persisted, so the stored
+  // order is `A B C`. Dragging `A` before `N` crosses `N`, and the shared record has to carry it.
+  const client = new FakeClient();
+  client.records = [{ scope: { kind: "pinned" }, revision: 1, order: ["a", "b", "c"] }];
+  useSessionStore.getState().initializeSession(host, null);
+  populate();
+  const store = useSessionStore.getState();
+  const base = [...store.sessions[host]!.workspaces.values()][0]!;
+  store.setWorkspaces(
+    host,
+    new Map([
+      ...store.sessions[host]!.workspaces,
+      ["c", { ...base, id: "c", name: "c", pinnedAt: "2026-01-03" }],
+      ["n", { ...base, id: "n", name: "n", pinnedAt: "2026-01-04" }],
+    ]),
+  );
+  useSessionStore.getState().setHasHydratedWorkspaces(host, true);
+  useSidebarOrderStore.setState({ pinnedWorkspaceOrder: [`${host}:a`, `${host}:b`, `${host}:c`] });
+  await sharedOrdering.connect({ serverId: host, client, supported: true, directoryReady: true });
+
+  useSidebarOrderStore.getState().setPinnedWorkspaceOrder({
+    keys: [`${host}:a`, `${host}:n`, `${host}:b`, `${host}:c`],
+    gesture: {
+      userInitiated: true,
+      movedKey: `${host}:a`,
+      beforeVisibleKeys: [`${host}:n`, `${host}:a`, `${host}:b`, `${host}:c`],
+    },
+  });
+
+  await expect.poll(() => client.calls.at(-1)?.order).toEqual(["a", "n", "b", "c"]);
 });
