@@ -36,11 +36,34 @@ interface PendingArchiveAttempt {
   indicatorTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const pendingArchiveAttempts = new Map<string, PendingArchiveAttempt>();
+const pendingArchiveAttempts = new Map<string, Map<string, PendingArchiveAttempt>>();
 const archiveAttemptListeners = new Set<() => void>();
 
-function archiveAttemptKey(workspace: WorkspaceArchiveTarget): string {
-  return JSON.stringify([workspace.serverId, workspace.workspaceId]);
+function getPendingArchiveAttempt(
+  workspace: WorkspaceArchiveTarget,
+): PendingArchiveAttempt | undefined {
+  return pendingArchiveAttempts.get(workspace.serverId)?.get(workspace.workspaceId);
+}
+
+function setPendingArchiveAttempt(
+  workspace: WorkspaceArchiveTarget,
+  entry: PendingArchiveAttempt,
+): void {
+  let serverAttempts = pendingArchiveAttempts.get(workspace.serverId);
+  if (!serverAttempts) {
+    serverAttempts = new Map();
+    pendingArchiveAttempts.set(workspace.serverId, serverAttempts);
+  }
+  serverAttempts.set(workspace.workspaceId, entry);
+}
+
+function deletePendingArchiveAttempt(workspace: WorkspaceArchiveTarget): void {
+  const serverAttempts = pendingArchiveAttempts.get(workspace.serverId);
+  if (!serverAttempts) return;
+  serverAttempts.delete(workspace.workspaceId);
+  if (serverAttempts.size === 0) {
+    pendingArchiveAttempts.delete(workspace.serverId);
+  }
 }
 
 function notifyArchiveAttemptListeners(): void {
@@ -52,7 +75,7 @@ function notifyArchiveAttemptListeners(): void {
  * confirmation dialog is open, so duplicate archive triggers stay locked out.
  */
 export function isWorkspaceArchiveAttemptPending(workspace: WorkspaceArchiveTarget): boolean {
-  return pendingArchiveAttempts.has(archiveAttemptKey(workspace));
+  return getPendingArchiveAttempt(workspace) !== undefined;
 }
 
 /**
@@ -61,7 +84,7 @@ export function isWorkspaceArchiveAttemptPending(workspace: WorkspaceArchiveTarg
  * attempt settles.
  */
 export function isWorkspaceArchiveIndicatorVisible(workspace: WorkspaceArchiveTarget): boolean {
-  return pendingArchiveAttempts.get(archiveAttemptKey(workspace))?.showIndicator === true;
+  return getPendingArchiveAttempt(workspace)?.showIndicator === true;
 }
 
 /** Calls `listener` whenever any workspace's archive attempt starts, updates, or settles. */
@@ -78,8 +101,7 @@ export async function runWorkspaceArchiveAttempt(input: {
   confirm?: (context: WorkspaceArchiveConfirmContext) => Promise<{ force: boolean } | null>;
   archive: (options?: { force: boolean }) => Promise<void>;
 }): Promise<void> {
-  const key = archiveAttemptKey(input.workspace);
-  if (pendingArchiveAttempts.has(key)) return;
+  if (getPendingArchiveAttempt(input.workspace) !== undefined) return;
 
   const entry: PendingArchiveAttempt = {
     phase: "checking",
@@ -88,19 +110,20 @@ export async function runWorkspaceArchiveAttempt(input: {
   };
   if (input.confirm) {
     entry.indicatorTimer = setTimeout(() => {
-      if (pendingArchiveAttempts.get(key) !== entry || entry.phase !== "checking") return;
+      if (getPendingArchiveAttempt(input.workspace) !== entry || entry.phase !== "checking") return;
       entry.indicatorTimer = null;
       entry.showIndicator = true;
       notifyArchiveAttemptListeners();
     }, ARCHIVE_PENDING_INDICATOR_DELAY_MS);
   }
-  pendingArchiveAttempts.set(key, entry);
+  setPendingArchiveAttempt(input.workspace, entry);
   notifyArchiveAttemptListeners();
   try {
     const confirmed = input.confirm
       ? await input.confirm({
           onAwaitingConfirmation: () => {
-            if (pendingArchiveAttempts.get(key) !== entry || entry.phase !== "checking") return;
+            if (getPendingArchiveAttempt(input.workspace) !== entry || entry.phase !== "checking")
+              return;
             if (entry.indicatorTimer !== null) {
               clearTimeout(entry.indicatorTimer);
               entry.indicatorTimer = null;
@@ -121,7 +144,7 @@ export async function runWorkspaceArchiveAttempt(input: {
       clearTimeout(entry.indicatorTimer);
       entry.indicatorTimer = null;
     }
-    pendingArchiveAttempts.delete(key);
+    deletePendingArchiveAttempt(input.workspace);
     notifyArchiveAttemptListeners();
   }
 }

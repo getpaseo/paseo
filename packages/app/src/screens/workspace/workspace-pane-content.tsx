@@ -89,6 +89,61 @@ function useUnchangedTarget(next: WorkspaceTabTarget): WorkspaceTabTarget {
   return held;
 }
 
+function encodeOptionalString(value: string | undefined): string {
+  return value === undefined ? "0:" : `1:${value.length}:${value}`;
+}
+
+function encodePluginParams(params: Record<string, string | number> | undefined): string {
+  if (params === undefined) return "0";
+  let out = "1";
+  for (const key in params) {
+    if (!Object.prototype.hasOwnProperty.call(params, key)) continue;
+    const value = params[key];
+    if (typeof value === "string") {
+      out += `:${key.length}:${key}=s${value.length}:${value}`;
+    } else {
+      out += `:${key.length}:${key}=n${String(value)}`;
+    }
+  }
+  return out;
+}
+
+export function workspaceTabTargetKey(target: WorkspaceTabTarget): string {
+  switch (target.kind) {
+    case "new_tab":
+    case "changes_tree":
+    case "files":
+    case "pull_request":
+      return target.kind;
+    case "agent":
+      return `agent:${target.agentId}`;
+    case "terminal":
+      return `terminal:${target.terminalId}`;
+    case "browser":
+      return `browser:${target.browserId}`;
+    case "setup":
+      return `setup:${target.workspaceId}`;
+    case "commit_diff":
+      return `commit_diff:${target.sha}`;
+    case "provider_subagent":
+      return `provider_subagent:${target.parentAgentId.length}:${target.parentAgentId}:${target.subagentId}`;
+    case "file":
+      return `file:${target.path.length}:${target.path}:${target.lineStart === undefined ? "" : target.lineStart}:${target.lineEnd === undefined ? "" : target.lineEnd}`;
+    case "working_diff":
+      return `working_diff:${encodeOptionalString(target.focusPath)}:${target.focusRequestId === undefined ? "" : target.focusRequestId}`;
+    case "draft":
+      return target.setup === undefined
+        ? `draft:0:${target.draftId}`
+        : `draft:1:${target.draftId.length}:${target.draftId}:${JSON.stringify(target.setup)}`;
+    case "plugin": {
+      const base = `plugin:${target.pluginId.length}:${target.pluginId}:${target.panelId.length}:${target.panelId}:${target.context}`;
+      const contextPart =
+        target.context === "agent" ? `:${target.agentId.length}:${target.agentId}` : "";
+      return `${base}${contextPart}|${encodeOptionalString(target.identityKey)}|${encodePluginParams(target.params)}`;
+    }
+  }
+}
+
 /**
  * Mounts one panel with its pane context. A render error stays inside the panel, so every host
  * (explorer, split pane, compact center, sheet) keeps the rest of the app alive.
@@ -149,6 +204,7 @@ export function WorkspacePaneContent({
   // One element for the life of the panel, so this component's renders stop here and the panel
   // re-renders only for the pane values it reads.
   const panel = useMemo(() => <Component key={key} />, [Component, key]);
+  const targetKey = useMemo(() => workspaceTabTargetKey(target), [target]);
 
   return (
     <RenderProfile id={`WorkspacePaneContent:${target.kind}:${tabId}`}>
@@ -159,7 +215,7 @@ export function WorkspacePaneContent({
         panelRevision={panelRevision}
       >
         <PaneFocusProvider value={paneFocusValue}>
-          <ComposerEditingScope tabId={tabId} targetKey={JSON.stringify(target)}>
+          <ComposerEditingScope tabId={tabId} targetKey={targetKey}>
             <RenderErrorBoundary
               resetKeys={[key, target, state]}
               onError={logPanelRenderError}
