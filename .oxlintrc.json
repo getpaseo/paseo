@@ -975,7 +975,6 @@
               "server/agent/providers/opencode/v2/children.test.ts",
               "server/agent/providers/opencode/v2/permissions.test.ts",
               "server/agent/providers/opencode/v2/streaming.test.ts",
-              "server/agent/providers/opencode/v2/usage.test.ts",
               "server/agent/providers/pi/agent.test.ts",
               "server/agent/providers/pi/extensions/gotgenes-pi-subagents/index.test.ts",
               "server/agent/providers/pi/extensions/index.test.ts",
