@@ -134,13 +134,21 @@ function sidebarViews(
   }
   return {
     expectDefault,
-    /** The built-in list leaves a 10px strip; a plugin's view, which may scroll, 5px. */
-    async expectResizeStripWidth(width: number) {
+    /** What a press reaches where a 10px scrollbar would sit, 7px in from the sidebar's edge. */
+    async expectPressAtScrollbarEdge(reaches: "resize handle" | "view") {
+      const handle = page.getByTestId("left-sidebar-resize-handle");
       await expect
-        .poll(
-          async () => (await page.getByTestId("left-sidebar-resize-handle").boundingBox())?.width,
+        .poll(() =>
+          handle.evaluate((element) => {
+            const strip = element.getBoundingClientRect();
+            const pressed = document.elementFromPoint(
+              strip.right - 7,
+              strip.top + strip.height / 2,
+            );
+            return element.contains(pressed) ? "resize handle" : "view";
+          }),
         )
-        .toBe(width);
+        .toBe(reaches);
     },
     async chooseWorkspaces() {
       await choose("Example workspaces");
