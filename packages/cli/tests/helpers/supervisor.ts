@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isolatedDaemonEnv } from "./daemon-env.ts";
 import { terminateChild } from "./process.ts";
 
 /**
@@ -16,20 +17,10 @@ export function startDevSupervisor(input: { paseoHome: string; listen?: string }
     ["--import", "tsx", "../server/scripts/supervisor-entrypoint.ts", "--dev"],
     {
       cwd: join(import.meta.dirname, "..", ".."),
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-        ),
-        HOME: input.paseoHome,
-        USERPROFILE: input.paseoHome,
-        PASEO_HOME: input.paseoHome,
-        PASEO_LISTEN: input.listen ?? "127.0.0.1:0",
-        PASEO_RELAY_ENABLED: "false",
-        PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
-        PASEO_DICTATION_ENABLED: "0",
-        PASEO_VOICE_MODE_ENABLED: "0",
-        CI: "true",
-      },
+      env: isolatedDaemonEnv({
+        paseoHome: input.paseoHome,
+        listen: input.listen ?? "127.0.0.1:0",
+      }),
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

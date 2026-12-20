@@ -19,6 +19,7 @@ import { join } from "path";
 import { fileURLToPath } from "url";
 import { ChildProcess, spawn } from "child_process";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { envWithoutPaseo } from "./daemon-env.ts";
 
 export interface TestDaemonContext {
   /** Available local port for test daemon (never 6767) */
@@ -259,11 +260,7 @@ export async function startTestDaemon(options?: {
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
     cwd: options?.cwd,
     env: {
-      ...Object.fromEntries(
-        Object.entries(options?.baseEnv ?? process.env).filter(
-          ([key]) => !key.startsWith("PASEO_"),
-        ),
-      ),
+      ...envWithoutPaseo(options?.baseEnv),
       ...TEST_DAEMON_ENV_DEFAULTS,
       PASEO_HOME: paseoHome,
       PASEO_LISTEN: `${TEST_DAEMON_HOST}:${requestedPort}`,
@@ -379,9 +376,7 @@ export async function runPaseoCli(
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, ...args], {
       env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-        ),
+        ...envWithoutPaseo(),
         ...TEST_DAEMON_ENV_DEFAULTS,
         PASEO_HOME: ctx.paseoHome,
         ...options?.env,

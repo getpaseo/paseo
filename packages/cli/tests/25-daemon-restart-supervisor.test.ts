@@ -19,7 +19,6 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance, isSameDaemonInstance } from "@getpaseo/server/daemon-control";
-import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { getAvailablePort } from "./helpers/network.ts";
 import { isProcessRunning, waitUntil } from "./helpers/process.ts";
 import { startDevSupervisor } from "./helpers/supervisor.ts";
@@ -179,8 +178,6 @@ import('node:fs').then(({appendFileSync}) => {
   await client?.close();
   await supervisorProcess?.dispose();
   if (workerPid && isProcessRunning(workerPid)) process.kill(workerPid, "SIGKILL");
-
-  await runLocalPaseo(["daemon", "stop", "--home", paseoHome, "--force"]);
   await rm(paseoHome, { recursive: true, force: true });
 }
 

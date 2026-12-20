@@ -84,7 +84,6 @@ try {
   console.log("✓ stop leaves supervised daemon stopped (no respawn)\n");
 } finally {
   await supervisor.dispose();
-  await runLocalPaseo(["daemon", "stop", "--home", paseoHome, "--force"]);
   await rm(paseoHome, { recursive: true, force: true });
 }
 

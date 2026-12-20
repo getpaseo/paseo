@@ -19,15 +19,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { connectToDaemon } from "../src/utils/client.js";
+import { envWithoutPaseo, isolatedDaemonEnv } from "./helpers/daemon-env.ts";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { getAvailablePort } from "./helpers/network.ts";
 import { isProcessRunning, terminateChild, waitUntil } from "./helpers/process.ts";
-
-const daemonEnv = {
-  PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
-  PASEO_DICTATION_ENABLED: "0",
-  PASEO_VOICE_MODE_ENABLED: "0",
-};
 
 async function withHome(name: string, run: (home: string) => Promise<void>): Promise<void> {
   console.log(`Case: ${name}`);
@@ -41,10 +36,7 @@ async function withHome(name: string, run: (home: string) => Promise<void>): Pro
 }
 
 async function paseo(home: string, args: string[]) {
-  const result = await runLocalPaseo([...args, "--home", home, "--json"], {
-    ...daemonEnv,
-    PASEO_HOME: home,
-  });
+  const result = await runLocalPaseo([...args, "--home", home, "--json"], { PASEO_HOME: home });
   assert.strictEqual(
     result.exitCode,
     0,
@@ -78,7 +70,7 @@ function spawnBystander(home: string, args: string[] = []) {
         `setTimeout(() => {}, 120_000);`,
       ...args,
     ],
-    { env: { ...process.env, PASEO_HOME: home }, stdio: "ignore" },
+    { env: { ...envWithoutPaseo(), PASEO_HOME: home }, stdio: "ignore" },
   );
   const { pid } = child;
   assert(pid, "bystander process should have a pid");
@@ -137,14 +129,7 @@ await withHome("a dead owner's reachable worker is left running", async (home) =
     ["--import", "tsx", "../server/src/server/daemon-worker.ts"],
     {
       cwd: join(import.meta.dirname, ".."),
-      env: {
-        ...process.env,
-        ...daemonEnv,
-        PASEO_HOME: home,
-        PASEO_LISTEN: host,
-        PASEO_RELAY_ENABLED: "false",
-        CI: "true",
-      },
+      env: isolatedDaemonEnv({ paseoHome: home, listen: host }),
       stdio: "ignore",
     },
   );
@@ -186,7 +171,7 @@ if (process.platform !== "win32") {
     const descendant = `
       process.on("SIGTERM", () => {});
       require("node:fs").writeFileSync(${JSON.stringify(childPidPath)}, String(process.pid));
-      setInterval(() => {}, 1000);
+      setTimeout(() => {}, 120_000);
     `;
     const owner = spawn(
       process.execPath,
