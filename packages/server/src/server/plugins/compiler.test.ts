@@ -711,6 +711,21 @@ export default function contribute() { return title(" plugin "); }`;
     expect(Buffer.byteLength(clientBundle)).toBeLessThan(Buffer.byteLength(serverBundle) * 0.9);
   });
 
+  it.each([
+    ["key = 1", "(k=>()=>from[k])(key2)"],
+    ["key = 1, key2 = 2, from = 3", "(k=>()=>from2[k])(key3)"],
+  ])("captures renamed interop bindings for plugin globals %s", async (bindings, getter) => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.client,
+      `import * as host from "react-native";
+export const ${bindings};
+export default function contribute() { return [host.first, host.second]; }`,
+    );
+    const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
+    expect(clientBundle).toContain(getter);
+  });
+
   it("keeps distinct host exports lazy with per-key closures when minifying in the worker", async () => {
     const entries = await createSplitPlugin();
     await writeFile(
