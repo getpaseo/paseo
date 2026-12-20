@@ -8,6 +8,7 @@ import {
   type SyncResponsePayload,
   type SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import { afterEach, describe, expect, test } from "vitest";
 // The daemon side of these proofs is the server's own sync code; the client never ships it.
@@ -704,7 +705,7 @@ interface PendingRequest {
 }
 
 /** A SyncHost whose settlements the test orders by hand, so response order is deterministic. */
-function createDeferredHost() {
+function createDeferredHost({ updateType: boundUpdateType }: { updateType: string }) {
   const requests: PendingRequest[] = [];
   const subscriptions = new OwnedSubscriptions({
     release: async () => {},
@@ -738,11 +739,12 @@ function createDeferredHost() {
      * continuation, generation checks, any commit) has drained.
      */
     flush: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
-    emitLive(frame: SyncUpdatePayload<unknown>, updateType: string = TestTimeline.updateType) {
-      subscriptions.receive({
-        type: updateType,
-        payload: frame,
-      } as Parameters<OwnedSubscriptions["receive"]>[0]);
+    emitLive(frame: SyncUpdatePayload<unknown>) {
+      // Single cast at this seam: the bound test updateTypes ("test.timeline.update",
+      // "test.items.update") are not members of the production SessionOutboundMessage
+      // union. receive() routes only by payload.subscriptionId, and the registry
+      // observer filters by the bound updateType, so the frame reaches its store.
+      subscriptions.receive({ type: boundUpdateType, payload: frame } as SessionOutboundMessage);
     },
     reconnect(registry: SyncedStoreRegistry) {
       subscriptions.disconnected();
@@ -802,7 +804,7 @@ const liveFrame = (
 });
 
 async function startStore(options: { persistence?: SyncPersistence; first?: number } = {}) {
-  const fake = createDeferredHost();
+  const fake = createDeferredHost({ updateType: TestTimeline.updateType });
   const registry = new SyncedStoreRegistry({
     host: fake.host,
     ...(options.persistence ? { persistence: options.persistence } : {}),
@@ -920,7 +922,7 @@ describe("pending hold bound", () => {
   }
 
   async function startPendingStore() {
-    const fake = createDeferredHost();
+    const fake = createDeferredHost({ updateType: TestItems.updateType });
     const registry = new SyncedStoreRegistry({
       host: fake.host,
       backoff: { initialMs: 5, maxMs: 5 },
@@ -946,13 +948,10 @@ describe("pending hold bound", () => {
     fake: PendingStoreContext["fake"],
     store: PendingStoreContext["store"],
   ): Promise<{ firstCatchUp: PendingRequest }> {
-    fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "flood-0" }), TestItems.updateType);
+    fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "flood-0" }));
     const firstCatchUp = await fake.request(2);
     for (let index = 1; index < MAX_PENDING_FRAMES; index += 1) {
-      fake.emitLive(
-        liveItemsFrame("e2", 100 + index, 101 + index, { id: `flood-${index}` }),
-        TestItems.updateType,
-      );
+      fake.emitLive(liveItemsFrame("e2", 100 + index, 101 + index, { id: `flood-${index}` }));
     }
     // Exactly MAX_PENDING_FRAMES frames held: still inside the budget.
     expect(store.getSnapshot().status).toBe("ready");
@@ -962,7 +961,6 @@ describe("pending hold bound", () => {
       liveItemsFrame("e2", 100 + MAX_PENDING_FRAMES, 101 + MAX_PENDING_FRAMES, {
         id: `flood-${MAX_PENDING_FRAMES}`,
       }),
-      TestItems.updateType,
     );
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
@@ -995,10 +993,24 @@ describe("pending hold bound", () => {
     const { firstCatchUp } = await floodToError(fake, store);
     expect(ids()).toEqual(["seed"]);
 
-    // Releasing the held request must not resurrect the flood (generation guard in catchUp).
-    firstCatchUp.resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
+    // Record every published snapshot before releasing the held response, so a
+    // stale publish would be seen here even if the retry later overwrote it.
+    const observed: string[][] = [];
+    const unsubscribe = store.subscribe(() => {
+      observed.push(ids());
+    });
+    cleanups.push(unsubscribe);
+
+    // Releasing the held request must not resurrect the flood (generation guard in catchUp):
+    // its distinct [old-row] snapshot is dropped before it can ever publish.
+    firstCatchUp.resolve(itemsSnapshotResponse("e2", 100, [{ id: "old-row" }]));
+    await fake.flush();
+    expect(observed.flat()).not.toContain("old-row");
     // The backoff retry resubscribes and re-syncs from the cursor snapshot, without flood ids.
     await recoverFromFlood(fake, store, ids);
+    expect(ids()).toEqual(["base"]);
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(observed.flat()).not.toContain("old-row");
   });
 
   test("fails instead of holding pending bytes without bound while catch-up is in flight", async () => {
@@ -1008,7 +1020,6 @@ describe("pending hold bound", () => {
     // before retention and before any catch-up starts, so nothing accumulates.
     fake.emitLive(
       liveItemsFrame("e2", 100, 101, { id: "big-0", text: "x".repeat(MAX_PENDING_BYTES + 1) }),
-      TestItems.updateType,
     );
 
     expect(store.getSnapshot().status).toBe("error");
@@ -1027,14 +1038,14 @@ describe("pending hold bound", () => {
     const frames = framesSummingToBytes(16, MAX_PENDING_BYTES, "€");
     expect(frames.reduce((sum, frame) => sum + framedBytes(frame), 0)).toBe(MAX_PENDING_BYTES);
     for (const frame of frames) {
-      fake.emitLive(frame, TestItems.updateType);
+      fake.emitLive(frame);
     }
     // Total == budget exactly: held, no failure.
     expect(store.getSnapshot().status).toBe("ready");
 
     // Any further frame exceeds the budget by its whole JSON envelope, not by one
     // byte; the exact +1-byte case is covered by the following test.
-    fake.emitLive(liveItemsFrame("e2", 16, 17, { id: "over", text: "x" }), TestItems.updateType);
+    fake.emitLive(liveItemsFrame("e2", 16, 17, { id: "over", text: "x" }));
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
@@ -1050,17 +1061,73 @@ describe("pending hold bound", () => {
     const frames = framesSummingToBytes(16, MAX_PENDING_BYTES + 1, "€");
     expect(frames.reduce((sum, frame) => sum + framedBytes(frame), 0)).toBe(MAX_PENDING_BYTES + 1);
     for (const frame of frames.slice(0, -1)) {
-      fake.emitLive(frame, TestItems.updateType);
+      fake.emitLive(frame);
     }
     // Still under budget before the crossing frame.
     expect(store.getSnapshot().status).toBe("ready");
 
-    fake.emitLive(frames.at(-1)!, TestItems.updateType);
+    fake.emitLive(frames.at(-1)!);
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
 
     await recoverFromFlood(fake, store, ids);
+  });
+
+  test("reuses byte capacity freed when replay consumes the head during catch-up", async () => {
+    const { fake, store, ids } = await startPendingStore();
+
+    // Exact byte accounting (ASCII padding is 1 byte per char, so framedBytes is
+    // exact): head + tail held = 4,000,000 of the 4,194,304 budget, leaving
+    // 194,304 free. Consuming the head in replay frees its 2,000,000 bytes, so a
+    // new frame of 194,304 + 2,000,000 = 2,194,304 fits only after consumption.
+    const headBytes = 2_000_000;
+    const tailBytes = 2_000_000;
+    const preConsumeFreeBytes = MAX_PENDING_BYTES - headBytes - tailBytes;
+    const postConsumeFreeBytes = MAX_PENDING_BYTES - tailBytes;
+    expect(postConsumeFreeBytes).toBe(preConsumeFreeBytes + headBytes);
+
+    const sizedFrame = (prevSeq: number, seq: number, id: string, targetBytes: number) => {
+      const base = liveItemsFrame("e2", prevSeq, seq, { id, text: "" });
+      const pad = targetBytes - framedBytes(base);
+      expect(pad).toBeGreaterThanOrEqual(0);
+      const frame = liveItemsFrame("e2", prevSeq, seq, { id, text: "x".repeat(pad) });
+      expect(framedBytes(frame)).toBe(targetBytes);
+      return frame;
+    };
+
+    const head = sizedFrame(100, 101, "held-0", headBytes);
+    const tail = sizedFrame(200, 201, "held-1", tailBytes);
+    expect(framedBytes(head) + framedBytes(tail)).toBe(headBytes + tailBytes);
+
+    // Both frames are held behind the e2 gap; the first starts the catch-up read.
+    fake.emitLive(head);
+    const gapRead = await fake.request(2);
+    fake.emitLive(tail);
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(ids()).toEqual(["seed"]);
+
+    // The gap read aligns only the head: replay applies held-0 (100 -> 101) and
+    // frees its bytes, then stops at held-1, whose prevSeq 200 is still a gap.
+    // The catch-up flight issuing its next pass (request 3) proves replay ran.
+    gapRead.resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
+    await fake.request(3);
+    expect(ids()).toEqual(["base", "held-0"]);
+    expect(store.getSnapshot().status).toBe("ready");
+
+    // This frame fits only thanks to the head's freed bytes: it exceeds the
+    // pre-consume free space but fills the post-consume budget exactly.
+    const refill = sizedFrame(201, 202, "held-2", postConsumeFreeBytes);
+    expect(framedBytes(refill)).toBeGreaterThan(preConsumeFreeBytes);
+    expect(framedBytes(tail) + framedBytes(refill)).toBe(MAX_PENDING_BYTES);
+    fake.emitLive(refill);
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(ids()).toEqual(["base", "held-0"]);
+
+    // The hold is now exactly full again, so any further frame breaches it.
+    fake.emitLive(liveItemsFrame("e2", 202, 203, { id: "held-3", text: "x" }));
+    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().error?.message).toContain("pending");
   });
 
   test("drops a stale late catch-up response after backoff resubscribes to a new snapshot", async () => {
@@ -1097,7 +1164,7 @@ describe("pending hold bound", () => {
     cleanups.push(unsubscribe);
 
     // Out-of-sync frame opens the hold; the catch-up request stays held.
-    fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "held-0" }), TestItems.updateType);
+    fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "held-0" }));
     const firstPage = await fake.request(2);
 
     // First page answers stale (hasNewer): the committed view is now e2@100,
@@ -1107,7 +1174,7 @@ describe("pending hold bound", () => {
 
     // A frame arriving after the stale page committed must be HELD, not
     // applied live: live-applying here would replay held-0 out of order.
-    fake.emitLive(liveItemsFrame("e2", 101, 102, { id: "held-1" }), TestItems.updateType);
+    fake.emitLive(liveItemsFrame("e2", 101, 102, { id: "held-1" }));
 
     // While the hold is open neither held frame is ever visible: every
     // observation so far is exactly the stale page's [base].
