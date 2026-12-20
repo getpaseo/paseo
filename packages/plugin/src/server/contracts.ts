@@ -2,7 +2,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginRpcContract, PluginSubscriptionContract, PluginWireInput } from "../rpc.js";
 import type { PluginCleanup } from "../contracts.js";
-import type { PluginAccount, PluginCallOrigin } from "./access.js";
+import type { AccessAuthenticatorRegistration, PluginAccount, PluginCallOrigin } from "./access.js";
 import type { ProviderRegistration } from "./provider.js";
 import type { UsageSourceRegistration } from "./usage.js";
 import type { PluginLifecycleRegistration } from "./lifecycle.js";
@@ -94,6 +94,7 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
   registerUsageSource(source: UsageSourceRegistration): void;
   registerWorktreeManager(manager: WorktreeManagerRegistration): () => void;
   registerTunnelProvider(provider: TunnelProviderRegistration): () => void;
+  registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void;
   notifications: PluginNotifications;
 }
 

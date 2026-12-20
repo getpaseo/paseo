@@ -9,6 +9,7 @@ export type AccessDenialRequirement =
 
 export type AccessErrorCode =
   | "permission_denied"
+  | "policy_denied"
   | "invalid_input"
   | "account_not_found"
   | "credential_not_found"

@@ -22,6 +22,14 @@ import {
   createWorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import {
+  authenticateAndResolve,
+  finalizeAdmissionWithRefresh,
+  sanitizeAccessHeaders,
+} from "./plugins/access-policy.js";
+import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import type { DaemonCaller } from "./authorization/index.js";
 import express from "express";
@@ -986,13 +994,114 @@ async function assemblePaseoDaemon({
     passwordStore,
     logger: logger.child({ module: "access" }),
   });
+  const admitHttp = async (input: {
+    accountId: string;
+    authMethod: "unprotected" | "header_bearer" | "plugin";
+    permissions: readonly DaemonPermission[];
+    permissionCeiling?: readonly DaemonPermission[];
+    expiresAt?: number;
+    sessionMetadata?: Readonly<Record<string, JsonValue>>;
+  }) => {
+    const combined = await pluginRuntime.checkAccessAdmitBefore(
+      {
+        authMethod: input.authMethod,
+        transport: "http",
+        credentialId: null,
+        resumed: false,
+        permissions: input.permissions,
+        ...(input.expiresAt !== undefined
+          ? { expiresAt: new Date(input.expiresAt).toISOString() }
+          : {}),
+        ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
+      },
+      {
+        account: resolvePluginActorAccount(accessService, input.accountId),
+        origin: {
+          transport: "direct",
+          ...(input.sessionMetadata !== undefined
+            ? { sessionMetadata: input.sessionMetadata }
+            : {}),
+        },
+      },
+    );
+    const finalized = finalizeAdmissionWithRefresh({
+      combined,
+      basePermissionCeiling: input.permissionCeiling,
+      accountId: input.accountId,
+      authMethod: input.authMethod,
+      refresh: (params) => accessService.refreshAdmission(params),
+    });
+    if (finalized.kind === "rejected") {
+      return {
+        allowed: false as const,
+        message: finalized.message ?? finalized.reason,
+        ...(finalized.action ? { action: finalized.action } : {}),
+      };
+    }
+    return { allowed: true as const };
+  };
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),
-
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
     accessService,
+    authorizeHttpWithPlugins: async ({ headers, remoteAddress, peer }) => {
+      const sanitizedHeaders = sanitizeAccessHeaders(headers);
+      const auth = await authenticateAndResolve({
+        connection: {
+          transport: "http",
+          peer,
+          ...(remoteAddress ? { remoteAddress } : {}),
+          ...(typeof headers.host === "string" ? { host: headers.host } : {}),
+          ...(typeof headers.origin === "string" ? { origin: headers.origin } : {}),
+          ...(typeof headers["user-agent"] === "string"
+            ? { userAgent: headers["user-agent"] }
+            : {}),
+          ...(sanitizedHeaders ? { headers: sanitizedHeaders } : {}),
+        },
+        authenticate: (conn) => pluginRuntime.authenticateAccess(conn),
+        resolveIdentity: (identity) => accessService.resolvePluginAuthenticatedAccount(identity),
+      });
+      if (auth.kind === "abstain") return auth;
+      if (auth.kind === "rejected") {
+        return {
+          kind: "rejected",
+          status: auth.status,
+          message: auth.message ?? auth.reason,
+          ...(auth.action ? { action: auth.action } : {}),
+        };
+      }
+      const accountId = auth.admission.accountId ?? auth.admission.principalId;
+      return {
+        kind: "admitted",
+        accountId,
+        permissions: auth.admission.permissions,
+        ...(auth.admission.permissionCeiling !== undefined
+          ? { permissionCeiling: auth.admission.permissionCeiling }
+          : {}),
+        ...(auth.admission.expiresAt !== undefined ? { expiresAt: auth.admission.expiresAt } : {}),
+        ...(auth.admission.sessionMetadata !== undefined
+          ? { sessionMetadata: auth.admission.sessionMetadata }
+          : {}),
+      };
+    },
+    checkHttpAdmitWithPlugins: ({
+      accountId,
+      authMethod,
+      permissions,
+      permissionCeiling,
+      expiresAt,
+      sessionMetadata,
+    }) =>
+      admitHttp({
+        accountId,
+        authMethod,
+        permissions: permissions ?? accessService.resolveAccount(accountId)?.permissions ?? [],
+        ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
+      }),
   };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {

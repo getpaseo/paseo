@@ -17,7 +17,12 @@ import {
   type TunnelManager,
 } from "./tunnels/index.js";
 import type { AccessCallerContext, AccessService } from "./access/index.js";
-import { type AccessPolicyAppliedEvent, AccessSession } from "./access/session.js";
+import {
+  type AccessPolicyAppliedEvent,
+  AccessSession,
+  type AccessSessionOptions,
+} from "./access/session.js";
+import { AccessPolicyError } from "./plugins/access-policy.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { McpServerSession } from "./mcp-server/session.js";
@@ -603,6 +608,8 @@ export interface SessionOptions {
     target: import("./access/index.js").AccessSessionEvictTarget,
   ) => Promise<number> | number;
   onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
+  beforeAccessPolicyChange?: AccessSessionOptions["beforePolicyChange"];
+  beforeAccessInvitationCreate?: AccessSessionOptions["beforeInvitationCreate"];
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   mcpServer?: PaseoMcpServer;
@@ -724,6 +731,8 @@ export interface SessionOptions {
       reportIds?: string[];
     }): Promise<UsageReportEntry[]>;
     listLegacyUsage(): Promise<{ fetchedAt: string; providers: ProviderUsage[] }>;
+    hasHook?: (name: string) => boolean;
+    checkAgentMessageBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAgentMessageBefore"];
   };
   orchestrationSkills?: import("./orchestration-skills/index.js").OrchestrationSkills;
   mcpBaseUrl?: string | null;
@@ -6155,6 +6164,8 @@ export class Session {
       }
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
+      const effectiveAgentId = agentId ?? (hasInitialCreationPrompt(msg) ? uuidv4() : undefined);
+      await this.enforceInitialPromptPolicy(msg, effectiveAgentId, trimmedPrompt, requestedCwd);
       // Reject attachments before provisioning a workspace or worktree.
       const resolvedPrompt =
         preResolvedPrompt ??
@@ -6208,7 +6219,7 @@ export class Session {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));
           },
-          agentId,
+          agentId: effectiveAgentId,
           config: resolvedIntent.config,
           workspaceId: resolvedIntent.intent.workspaceId,
           background: resolvedIntent.background,
@@ -11350,6 +11361,85 @@ export class Session {
     }
   }
 
+  private async describeAgentForMessagePolicy(agentId: string) {
+    const agent = this.agentManager.getAgent(agentId);
+    if (agent) {
+      return {
+        id: agentId,
+        workspaceId: agent.workspaceId ?? null,
+        provider: agent.provider,
+        cwd: agent.cwd,
+        title: agent.config.title ?? null,
+      };
+    }
+    const stored = await this.agentStorage.get(agentId);
+    return {
+      id: agentId,
+      workspaceId: stored?.workspaceId ?? null,
+      provider: stored?.provider ?? "unknown",
+      cwd: stored?.cwd ?? "",
+      title: stored?.title ?? null,
+    };
+  }
+
+  private async enforceInitialPromptPolicy(
+    msg: CreateAgentRequestMessage,
+    agentId: string | undefined,
+    trimmedPrompt: string | undefined,
+    requestedCwd: string,
+  ): Promise<void> {
+    if (!hasInitialCreationPrompt(msg)) return;
+    await this.enforceAgentMessagePolicy({
+      agentId: agentId ?? "",
+      agent: {
+        id: agentId ?? "",
+        workspaceId: msg.workspaceId ?? null,
+        provider: msg.config.provider,
+        cwd: requestedCwd,
+        title: msg.config.title ?? null,
+      },
+      text: trimmedPrompt ?? "",
+      source: msg.callerAgentId ? "agent" : "user",
+      caller: this.currentCaller(msg.callerAgentId),
+    });
+  }
+
+  private async enforceAgentMessagePolicy(input: {
+    agentId: string;
+    agent?: {
+      id: string;
+      workspaceId: string | null;
+      provider: string;
+      cwd: string;
+      title: string | null;
+    };
+    text: string;
+    source: "user" | "agent" | "queue";
+    activeTurnBehavior?: string;
+    messageId?: string;
+    caller?: DaemonCaller;
+  }): Promise<void> {
+    if (!this.pluginRuntime?.checkAgentMessageBefore) {
+      return;
+    }
+    const agent = input.agent ?? (await this.describeAgentForMessagePolicy(input.agentId));
+    const combined = await this.pluginRuntime.checkAgentMessageBefore(
+      {
+        agent,
+        text: input.text,
+        source: input.source,
+        ...(input.activeTurnBehavior !== undefined
+          ? { activeTurnBehavior: input.activeTurnBehavior }
+          : {}),
+        ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+      },
+      input.caller,
+    );
+    if (!combined.allowed) {
+      throw new AccessPolicyError(combined.message);
+    }
+  }
+
   private async prepareAgentMessage(
     agentId: string,
     text: string,
@@ -11452,6 +11542,14 @@ export class Session {
       let switchQueued = false;
       const identity = this.promptIdentity(this.accessSession?.promptAuthor());
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: "user",
+          activeTurnBehavior: msg.activeTurnBehavior,
+          messageId: msg.messageId,
+          caller: identity?.caller,
+        });
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
         const switched = await this.agentMessages.sendDirect(
@@ -11587,6 +11685,14 @@ export class Session {
       messageId: msg.messageId,
       request,
       admit: async () => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: "queue",
+          activeTurnBehavior: "queue",
+          messageId: msg.messageId,
+          caller: identity?.caller,
+        });
         await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
@@ -11664,6 +11770,14 @@ export class Session {
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: msg.sourceAgentId ? "agent" : "queue",
+          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          messageId,
+          caller: identity?.caller,
+        });
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
@@ -11695,6 +11809,14 @@ export class Session {
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: msg.sourceAgentId ? "agent" : "user",
+          activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
+          messageId,
+          caller: identity?.caller,
+        });
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
@@ -12464,6 +12586,8 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
     }),
     logger: options.logger,
     onPolicyApplied: options.onAccessPolicyApplied,
+    beforePolicyChange: options.beforeAccessPolicyChange,
+    beforeInvitationCreate: options.beforeAccessInvitationCreate,
     onSessionEvict: options.onAccessSessionEvict,
     onAccessDenied: (event) =>
       session.emitAccessDenied({

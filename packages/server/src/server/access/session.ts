@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AccessCredentialSummary,
+  AccessInvitationRequest,
   AccessPolicy,
   SessionInboundMessage,
   SessionOutboundMessage,
@@ -45,6 +46,13 @@ export interface AccessSessionOptions {
   caller: () => AccessCallerContext;
   logger: Logger;
   onPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
+  beforePolicyChange?: (input: {
+    previousMode: AccessPolicy["mode"];
+    mode: AccessPolicy["mode"];
+    previousRelayRequiresAuth: boolean;
+    relayRequiresAuth: boolean;
+  }) => Promise<void>;
+  beforeInvitationCreate?: (input: AccessInvitationRequest) => Promise<void>;
   onSessionEvict?: (
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
@@ -63,6 +71,8 @@ export class AccessSession {
   private readonly caller: AccessSessionOptions["caller"];
   private readonly logger: Logger;
   private readonly onPolicyApplied: AccessSessionOptions["onPolicyApplied"];
+  private readonly beforePolicyChange: AccessSessionOptions["beforePolicyChange"];
+  private readonly beforeInvitationCreate: AccessSessionOptions["beforeInvitationCreate"];
   private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
   private readonly onAccessDenied: AccessSessionOptions["onAccessDenied"];
 
@@ -73,6 +83,8 @@ export class AccessSession {
     this.caller = options.caller;
     this.logger = options.logger;
     this.onPolicyApplied = options.onPolicyApplied;
+    this.beforePolicyChange = options.beforePolicyChange;
+    this.beforeInvitationCreate = options.beforeInvitationCreate;
     this.onSessionEvict = options.onSessionEvict;
     this.onAccessDenied = options.onAccessDenied;
   }
@@ -154,29 +166,9 @@ export class AccessSession {
         });
         return;
       }
-      case "access.policy.set.request": {
-        const applied = this.accessService.setPolicy(caller, {
-          mode: message.mode,
-          relayRequiresAuth: message.relayRequiresAuth,
-        });
-        const disconnectedSessionCount = this.onPolicyApplied
-          ? await this.onPolicyApplied({
-              previousPolicy: applied.previousPolicy,
-              policy: applied.policy,
-              enrolledCredential: applied.enrolledCredential,
-            })
-          : 0;
-        this.emit({
-          type: "access.policy.set.response",
-          payload: {
-            requestId: message.requestId,
-            policy: applied.policy,
-            enrolledCredentialId: applied.enrolledCredential?.id ?? null,
-            disconnectedSessionCount,
-          },
-        });
+      case "access.policy.set.request":
+        await this.setPolicy(message, caller);
         return;
-      }
       case "access.accounts.list.request":
         this.listAccounts(message, caller);
         return;
@@ -239,23 +231,9 @@ export class AccessSession {
         });
         return;
       }
-      case "access.invitation.create.request": {
-        const created = this.accessService.createInvitation(caller, {
-          targetKind: message.targetKind,
-          targetAccountId: message.targetAccountId,
-          targetLabel: message.targetLabel,
-          targetPermissions: message.targetPermissions,
-          expiresInMs: message.expiresInMs,
-        });
-        this.emit({
-          type: "access.invitation.create.response",
-          payload: {
-            requestId: message.requestId,
-            ...created,
-          },
-        });
+      case "access.invitation.create.request":
+        await this.createInvitation(message, caller);
         return;
-      }
       case "access.invitation.list.request": {
         const invitations = this.accessService.listInvitations(caller);
         this.emit({
@@ -296,6 +274,58 @@ export class AccessSession {
       default:
         return assertNever(message);
     }
+  }
+
+  private async setPolicy(
+    message: AccessRequest<"access.policy.set.request">,
+    caller: AccessCallerContext,
+  ): Promise<void> {
+    if (this.beforePolicyChange) {
+      await this.beforePolicyChange(
+        this.accessService.previewPolicy({
+          mode: message.mode,
+          relayRequiresAuth: message.relayRequiresAuth,
+        }),
+      );
+    }
+    const applied = this.accessService.setPolicy(caller, {
+      mode: message.mode,
+      relayRequiresAuth: message.relayRequiresAuth,
+    });
+    const disconnectedSessionCount = this.onPolicyApplied
+      ? await this.onPolicyApplied({
+          previousPolicy: applied.previousPolicy,
+          policy: applied.policy,
+          enrolledCredential: applied.enrolledCredential,
+        })
+      : 0;
+    this.emit({
+      type: "access.policy.set.response",
+      payload: {
+        requestId: message.requestId,
+        policy: applied.policy,
+        enrolledCredentialId: applied.enrolledCredential?.id ?? null,
+        disconnectedSessionCount,
+      },
+    });
+  }
+
+  private async createInvitation(
+    message: AccessRequest<"access.invitation.create.request">,
+    caller: AccessCallerContext,
+  ): Promise<void> {
+    const { type: _type, requestId, ...request } = message;
+    if (this.beforeInvitationCreate) {
+      await this.beforeInvitationCreate(request);
+    }
+    const created = this.accessService.createInvitation(caller, request);
+    this.emit({
+      type: "access.invitation.create.response",
+      payload: {
+        requestId,
+        ...created,
+      },
+    });
   }
 
   private async evictSessions(

@@ -4,6 +4,7 @@ import {
   type DaemonPermission,
 } from "@getpaseo/protocol/daemon-permissions";
 import type {
+  PluginAccessConnection,
   PluginAccount,
   PluginCallOrigin,
   PluginHookAgent,
@@ -298,6 +299,13 @@ export type PluginProcessRequest =
   | { type: "tunnel.status.cancel"; requestId: string }
   | { type: "tunnel.open"; exposureId: string; providerId: string; target: TunnelTarget }
   | { type: "tunnel.close"; exposureId: string }
+  | {
+      type: "access.authenticate";
+      requestId: string;
+      authenticatorId: string;
+      connection: PluginAccessConnection;
+    }
+  | { type: "access.authenticate.cancel"; requestId: string }
   | { type: "usage.fetch"; requestId: string; sourceId: string; input: unknown }
   | { type: "usage.discover"; requestId: string; sourceId: string; scope: UsageScope }
   | {
@@ -358,6 +366,10 @@ export type PluginProcessMessage =
       tunnelProviders: PluginTunnelProviderMetadata[];
     }
   | {
+      type: "access_authenticators.changed";
+      ids: string[];
+    }
+  | {
       type: "ready";
       methods: string[];
       subscriptions?: string[];
@@ -369,6 +381,7 @@ export type PluginProcessMessage =
       hooks?: string[];
       worktreeManager?: PluginWorktreeManagerCapabilities | null;
       tunnelProviders?: PluginTunnelProviderMetadata[];
+      accessAuthenticators?: string[];
     }
   | { type: "tunnel.event"; exposureId: string; event: TunnelEvent }
   | { type: "tunnel.closed"; exposureId: string; error?: string }
@@ -414,6 +427,7 @@ const pluginCallOriginSchema = z
     agentId: z.string().optional(),
     scheduleId: z.string().optional(),
     transport: z.enum(["local_ipc", "direct", "relay", "hub", "plugin"]).optional(),
+    sessionMetadata: z.record(z.string(), z.custom<JsonValue>()).optional(),
   })
   .strict();
 
@@ -424,6 +438,28 @@ const worktreeManagerCapabilitiesSchema = z
   .object({
     hasRemove: z.boolean(),
     hasRestore: z.boolean(),
+  })
+  .strict();
+
+const pluginAccessConnectionSchema: z.ZodType<PluginAccessConnection> = z
+  .object({
+    transport: z.enum(["direct", "tailscale", "relay", "http"]),
+    peer: z.enum(["loopback", "local_ipc", "external"]),
+    remoteAddress: z.string().optional(),
+    host: z.string().optional(),
+    origin: z.string().optional(),
+    userAgent: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    auth: z
+      .object({
+        kind: z.literal("plugin"),
+        pluginId: z.string().optional(),
+        payload: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict()
+      .optional(),
+    clientId: z.string().optional(),
+    clientType: z.string().optional(),
   })
   .strict();
 
@@ -672,6 +708,17 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
     z.object({ type: z.literal("tunnel.close"), exposureId: z.string().min(1) }).strict(),
     z
       .object({
+        type: z.literal("access.authenticate"),
+        requestId: z.string().min(1),
+        authenticatorId: z.string().min(1),
+        connection: pluginAccessConnectionSchema,
+      })
+      .strict(),
+    z
+      .object({ type: z.literal("access.authenticate.cancel"), requestId: z.string().min(1) })
+      .strict(),
+    z
+      .object({
         type: z.literal("usage.fetch"),
         requestId: z.string(),
         sourceId: z.string(),
@@ -787,6 +834,12 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
       .strict(),
     z
       .object({
+        type: z.literal("access_authenticators.changed"),
+        ids: z.array(z.string().min(1)),
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("ready"),
         methods: z.array(z.string()),
         subscriptions: z.array(z.string()).optional(),
@@ -798,6 +851,7 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         hooks: hooksSchema.optional(),
         worktreeManager: worktreeManagerCapabilitiesSchema.nullable().optional(),
         tunnelProviders: z.array(tunnelProviderMetadataSchema).optional(),
+        accessAuthenticators: z.array(z.string().min(1)).optional(),
       })
       .strict(),
     z

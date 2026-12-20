@@ -30,7 +30,28 @@ import {
   type ProviderStatus,
   type ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
+import {
+  applyAdmissionStateToRequest,
+  combineAdmissionDecisions,
+  combinePermissionDecisions,
+  combinePolicyGateDecisions,
+  decisionHookParsers,
+  toAdmissionState,
+  type CombinedAdmissionDenied,
+  type CombinedAdmissionResult,
+  type CombinedPermissionDecisionResult,
+  type CombinedPolicyGateResult,
+  type PluginDecisionHookName,
+  parseAccessAuthenticatorResult,
+} from "./access-policy.js";
 import type {
+  PluginAccessAdmitRequest,
+  PluginAccessAuthResult,
+  PluginAccessConnection,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAgentMessageBeforeRequest,
+  PluginHookChecks,
   PluginHookEvents,
   PluginHookAgent,
   PluginHookWorkspace,
@@ -239,6 +260,7 @@ interface LoadedPlugin {
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
+  accessAuthenticators: string[];
   providers: readonly PluginProviderMetadata[];
   usageSources: readonly PluginUsageSourceMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
@@ -308,6 +330,7 @@ interface PluginRuntimeDependencies {
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
+  isPluginRequired?: (pluginId: string) => boolean;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
 }
@@ -1069,9 +1092,193 @@ export class PluginRuntime {
     };
   }
 
-  hasHook(name: keyof PluginHookEvents): boolean {
+  hasHook(name: string): boolean {
     for (const loaded of this.plugins.values()) if (loaded.hooks.includes(name)) return true;
     return false;
+  }
+
+  /**
+   * Invokes registered access authenticators in deterministic `(pluginId, authenticatorId)` order.
+   * Returns the first non-`abstain` result. Required plugin errors fail closed; optional plugins
+   * log and abstain.
+   */
+  async authenticateAccess(connection: PluginAccessConnection): Promise<PluginAccessAuthResult> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.accessAuthenticators.length > 0)
+      .sort((left, right) => left.id.localeCompare(right.id));
+    for (const loaded of plugins) {
+      const ids = [...loaded.accessAuthenticators].sort();
+      for (const authenticatorId of ids) {
+        try {
+          const output = await this.request(loaded, {
+            type: "access.authenticate",
+            requestId: randomUUID(),
+            authenticatorId,
+            connection,
+          });
+          const result = parseAccessAuthenticatorResult(output);
+          if (result.type !== "abstain") {
+            return result;
+          }
+        } catch (error) {
+          const detail = describeError(error);
+          this.appendLog(
+            loaded.id,
+            "stderr",
+            `Access authenticator ${authenticatorId} failed: ${detail}`,
+          );
+          if (this.dependencies.isPluginRequired?.(loaded.id)) {
+            return {
+              type: "rejected",
+              reason: "plugin_auth_required",
+              message: "Required access authenticator failed",
+            };
+          }
+        }
+      }
+    }
+    return { type: "abstain" };
+  }
+
+  private async requestPluginDecisions<Name extends PluginDecisionHookName>(
+    loaded: LoadedPlugin,
+    name: Name,
+    input: PluginHookChecks[Name]["payload"],
+    context: PluginLifecycleEmitContext | undefined,
+  ): Promise<Array<Exclude<PluginHookChecks[Name]["result"], void>>> {
+    const parse = decisionHookParsers[name] as (raw: unknown) => PluginHookChecks[Name]["result"];
+    const output = await this.request(loaded, {
+      type: "hook",
+      requestId: randomUUID(),
+      name,
+      input,
+      ...callerFields(context),
+    });
+    if (!Array.isArray(output)) {
+      throw new Error(`Expected array of decisions from lifecycle hook ${name}`);
+    }
+    const parsedList: Array<Exclude<PluginHookChecks[Name]["result"], void>> = [];
+    for (const item of output) {
+      const parsed = parse(item);
+      if (parsed !== undefined) {
+        parsedList.push(parsed as Exclude<PluginHookChecks[Name]["result"], void>);
+      }
+    }
+    return parsedList;
+  }
+
+  private async collectDecisionHook<Name extends PluginDecisionHookName>(
+    name: Name,
+    input: PluginHookChecks[Name]["payload"],
+    context: PluginLifecycleEmitContext | undefined,
+    onRequiredError: () => Exclude<PluginHookChecks[Name]["result"], void>,
+  ): Promise<Array<Exclude<PluginHookChecks[Name]["result"], void>>> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes(name))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const decisions: Array<Exclude<PluginHookChecks[Name]["result"], void>> = [];
+    for (const loaded of plugins) {
+      try {
+        decisions.push(...(await this.requestPluginDecisions(loaded, name, input, context)));
+      } catch (error) {
+        const detail = describeError(error);
+        this.appendLog(loaded.id, "stderr", `Lifecycle hook ${name} failed: ${detail}`);
+        if (this.dependencies.isPluginRequired?.(loaded.id)) {
+          decisions.push(onRequiredError());
+        }
+      }
+    }
+    return decisions;
+  }
+
+  async checkAccessAdmitBefore(
+    request: PluginAccessAdmitRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedAdmissionResult | CombinedAdmissionDenied> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes("access.admit.before"))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    let state = toAdmissionState(request);
+    for (const loaded of plugins) {
+      const currentRequest = applyAdmissionStateToRequest(request, state);
+      try {
+        const pluginDecisions = await this.requestPluginDecisions(
+          loaded,
+          "access.admit.before",
+          { request: currentRequest },
+          context,
+        );
+        const combined = combineAdmissionDecisions(state, pluginDecisions);
+        if (combined.kind === "deny") return combined;
+        state = combined;
+      } catch (error) {
+        const detail = describeError(error);
+        this.appendLog(loaded.id, "stderr", `Lifecycle hook access.admit.before failed: ${detail}`);
+        if (this.dependencies.isPluginRequired?.(loaded.id)) {
+          return {
+            kind: "deny",
+            reason: "plugin_auth_required",
+            message: "Required access admission hook failed",
+          };
+        }
+      }
+    }
+    if (state.expiresAt !== undefined && state.expiresAt <= Date.now()) {
+      return { kind: "deny", reason: "plugin_auth_required", message: "Session expired" };
+    }
+    return state;
+  }
+
+  async checkAccessPolicyBefore(
+    request: PluginAccessPolicyChangeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
+      "access.policy.before",
+      { request },
+      context,
+      () => ({ type: "deny", message: "Required access policy hook failed" }),
+    );
+    return combinePolicyGateDecisions(decisions, "Access policy change blocked by policy");
+  }
+
+  async checkAccessInvitationBefore(
+    request: PluginAccessInvitationRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
+      "access.invitation.before",
+      { request },
+      context,
+      () => ({ type: "deny", message: "Required invitation policy hook failed" }),
+    );
+    return combinePolicyGateDecisions(decisions, "Invitation operation blocked by policy");
+  }
+
+  async evaluatePermissionBefore(
+    payload: PluginHookPayload<"agent.permission.before">,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPermissionDecisionResult> {
+    const decisions = await this.collectDecisionHook(
+      "agent.permission.before",
+      payload,
+      context,
+      () => ({ type: "deny", message: "Required permission policy hook failed" }),
+    );
+    return combinePermissionDecisions(decisions);
+  }
+
+  async checkAgentMessageBefore(
+    request: PluginAgentMessageBeforeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
+      "agent.message.before",
+      { request },
+      context,
+      () => ({ type: "deny", message: "Required message policy hook failed" }),
+    );
+    return combinePolicyGateDecisions(decisions, "Message blocked by policy");
   }
 
   emit<Name extends keyof PluginHookEvents>(
@@ -1446,9 +1653,7 @@ export class PluginRuntime {
     const requestId = message.requestId;
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
-      const cancel = () => {
-        clearTimeout(timeout);
-        loaded.pending.delete(requestId);
+      const sendCancel = () => {
         if (message.type === "tool.call")
           void send(child, { type: "tool.cancel", requestId }).catch(() => {});
         if (message.type === "hook")
@@ -1459,6 +1664,13 @@ export class PluginRuntime {
           void send(child, { type: "provider.installation.cancel", requestId }).catch(() => {});
         if (message.type === "tunnel.status")
           void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
+        if (message.type === "access.authenticate")
+          void send(child, { type: "access.authenticate.cancel", requestId }).catch(() => {});
+      };
+      const cancel = () => {
+        clearTimeout(timeout);
+        loaded.pending.delete(requestId);
+        sendCancel();
         signal?.removeEventListener("abort", cancel);
         reject(signal?.reason ?? new Error("Plugin request canceled"));
       };
@@ -1469,25 +1681,12 @@ export class PluginRuntime {
           : setTimeout(() => {
               loaded.pending.delete(requestId);
               signal?.removeEventListener("abort", cancel);
-              if (message.type === "tool.call")
-                void send(child, { type: "tool.cancel", requestId }).catch(() => {});
-              if (message.type === "hook") {
-                void send(child, { type: "hook.cancel", requestId }).catch(() => {});
-              }
-              if (isWorktreeManagerRequest(message)) {
-                void send(child, { type: "worktree.cancel", requestId }).catch(() => {});
-              }
+              sendCancel();
               // The handler may still start after the daemon gave up on it.
               if (message.type === "subscribe") {
                 const { subscriptionId } = message;
                 void send(child, { type: "unsubscribe", subscriptionId }).catch(() => {});
               }
-              if (isInstallationRequest(message))
-                void send(child, { type: "provider.installation.cancel", requestId }).catch(
-                  () => {},
-                );
-              if (message.type === "tunnel.status")
-                void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
               const operation =
                 message.type === "invoke" || message.type === "subscribe"
                   ? message.method
@@ -1552,6 +1751,7 @@ export class PluginRuntime {
         subscriptions: new Map(),
         hooks: [],
         worktreeManager: null,
+        accessAuthenticators: [],
         providers: [],
         usageSources: [],
         tunnelProviders: [],
@@ -1706,6 +1906,7 @@ export class PluginRuntime {
       subscriptions: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,
+      accessAuthenticators: ready.accessAuthenticators ?? [],
       providers: ready.providers ?? [],
       usageSources: ready.usageSources ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
@@ -1849,6 +2050,10 @@ export class PluginRuntime {
     }
     if (message.type === "worktree_manager.changed") {
       loaded.worktreeManager = message.worktreeManager;
+      return;
+    }
+    if (message.type === "access_authenticators.changed") {
+      loaded.accessAuthenticators = message.ids;
       return;
     }
     if (this.handleTunnelMessage(loaded, message)) return;

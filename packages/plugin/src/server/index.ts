@@ -6,10 +6,24 @@ export type {
   UsageDetail,
 } from "./usage.js";
 export type {
+  AccessAuthenticatorContext,
+  AccessAuthenticatorRegistration,
+  PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
   PluginAccessAuthMethod,
+  PluginAccessAuthResult,
+  PluginAccessConnection,
+  PluginAccessIdentity,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccessPolicyDecision,
+  PluginAccessRefusalAction,
   PluginAccessRequirement,
   PluginAccessSessionCloseReason,
+  PluginAccessTransport,
   PluginAccount,
+  PluginAgentMessageBeforeRequest,
+  PluginAgentPermissionDecision,
   PluginCallOrigin,
 } from "./access.js";
 export type {
