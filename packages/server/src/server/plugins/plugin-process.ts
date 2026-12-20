@@ -1337,8 +1337,8 @@ export function createPluginWorker(options: {
     const context = {
       paseo,
       signal: controller.signal,
-      account: SYSTEM_PLUGIN_ACCOUNT,
-      origin: EMPTY_PLUGIN_ORIGIN,
+      account: message.account ?? SYSTEM_PLUGIN_ACCOUNT,
+      origin: message.origin ?? EMPTY_PLUGIN_ORIGIN,
     };
     void (async () => {
       if (message.type === "worktree.create") {

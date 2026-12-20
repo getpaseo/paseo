@@ -272,9 +272,27 @@ export type PluginProcessRequest =
       origin?: PluginCallOrigin;
     }
   | { type: "hook.cancel"; requestId: string }
-  | { type: "worktree.create"; requestId: string; request: unknown }
-  | { type: "worktree.remove"; requestId: string; request: unknown }
-  | { type: "worktree.restore"; requestId: string; request: unknown }
+  | {
+      type: "worktree.create";
+      requestId: string;
+      request: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
+  | {
+      type: "worktree.remove";
+      requestId: string;
+      request: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
+  | {
+      type: "worktree.restore";
+      requestId: string;
+      request: unknown;
+      account?: PluginAccount;
+      origin?: PluginCallOrigin;
+    }
   | { type: "worktree.cancel"; requestId: string }
   | { type: "tunnel.status"; requestId: string; providerId: string }
   | { type: "tunnel.status.cancel"; requestId: string }
@@ -630,6 +648,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         type: z.enum(["worktree.create", "worktree.remove", "worktree.restore"]),
         requestId: z.string().min(1),
         request: z.unknown(),
+        account: pluginAccountSchema.optional(),
+        origin: pluginCallOriginSchema.optional(),
       })
       .strict(),
     z.object({ type: z.literal("worktree.cancel"), requestId: z.string().min(1) }).strict(),

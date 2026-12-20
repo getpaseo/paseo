@@ -309,6 +309,7 @@ export interface PluginLifecycle {
   wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
+    context?: PluginLifecycleEmitContext,
   ): Promise<void>;
   emit<Name extends keyof PluginHookEvents>(
     name: Name,
@@ -318,6 +319,7 @@ export interface PluginLifecycle {
   before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     request: PluginWireBeforeRequests[Name],
+    context?: PluginLifecycleEmitContext,
   ): Promise<PluginWireBeforeRequests[Name]>;
 }
 
@@ -392,35 +394,52 @@ export function publishAgentStream(
   lifecycle: PluginLifecycle,
   agent: PluginHookAgent,
   event: AgentStreamEvent,
+  context?: PluginLifecycleEmitContext,
 ): void {
   if (event.type === "turn_started") {
-    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null });
+    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null }, context);
   } else if (event.type === "turn_completed") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "completed" },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "completed" },
+      },
+      context,
+    );
   } else if (event.type === "turn_failed") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "failed", error: { message: event.error, code: event.code } },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "failed", error: { message: event.error, code: event.code } },
+      },
+      context,
+    );
   } else if (event.type === "turn_canceled") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "canceled", reason: event.reason },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "canceled", reason: event.reason },
+      },
+      context,
+    );
   } else if (event.type === "permission_requested") {
-    lifecycle.emit("agent.permission.before", { agent, request: event.request });
+    lifecycle.emit("agent.permission.before", { agent, request: event.request }, context);
   } else if (event.type === "permission_resolved") {
-    lifecycle.emit("agent.permission.after", {
-      agent,
-      requestId: event.requestId,
-      resolution: event.resolution,
-    });
+    lifecycle.emit(
+      "agent.permission.after",
+      {
+        agent,
+        requestId: event.requestId,
+        resolution: event.resolution,
+      },
+      context,
+    );
   }
 }
 

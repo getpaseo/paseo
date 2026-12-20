@@ -373,9 +373,17 @@ import {
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { SessionAuthorization, type DaemonPermission } from "./authorization/index.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
-import { PluginAccessDeniedError, type PluginRpcCaller } from "./plugins/runtime.js";
-import { EMPTY_PLUGIN_ORIGIN, resolvePluginActorAccount } from "./plugins/access-audit.js";
+import { PluginAccessDeniedError } from "./plugins/runtime.js";
+import type { PluginRpcCaller } from "./plugins/index.js";
+import {
+  EMPTY_PLUGIN_ORIGIN,
+  resolvePluginActorAccount,
+  toDaemonCaller,
+  type DaemonCaller,
+} from "./plugins/access-audit.js";
+import type { QueuedMessageSender } from "./agent/agent-messages/index.js";
 
 function resolveWorkspaceSetupRuntime(
   runtime: WorkspaceSetupRuntime | undefined,
@@ -1609,6 +1617,7 @@ export class Session {
     this.terminalManager = terminalManager;
     this.terminalController = new TerminalSessionController({
       terminalManager,
+      getCaller: () => this.currentCaller(),
       emit: (msg) => this.emit(msg),
       hasBinaryChannel: () => this.onBinaryMessage !== null,
       supportsChunkedReplay: (source) =>
@@ -3259,6 +3268,37 @@ export class Session {
       );
   }
 
+  private currentCaller(originAgentId?: string): DaemonCaller | undefined {
+    const rpcCaller = this.getPluginRpcCaller?.();
+    if (!rpcCaller) return undefined;
+    return toDaemonCaller({
+      account: rpcCaller.account,
+      origin: originAgentId ? { ...rpcCaller.origin, agentId: originAgentId } : rpcCaller.origin,
+    });
+  }
+
+  private promptSender(
+    author: UserMessageAuthor | undefined,
+    originAgentId?: string,
+  ): QueuedMessageSender | undefined {
+    const rpcCaller = this.getPluginRpcCaller?.();
+    if (!rpcCaller) {
+      return author;
+    }
+    const origin = originAgentId
+      ? { ...rpcCaller.origin, agentId: originAgentId }
+      : rpcCaller.origin;
+    return {
+      accountId: rpcCaller.account.id,
+      ...(rpcCaller.account.service ? { service: true } : {}),
+      ...(author ? { label: author.label, avatarRevision: author.avatarRevision } : {}),
+      ...(Object.keys(origin).length > 0 ? { origin } : {}),
+      ...(rpcCaller.scopedSession.permissionCeiling !== undefined
+        ? { permissionCeiling: [...rpcCaller.scopedSession.permissionCeiling] }
+        : {}),
+    };
+  }
+
   public emitAccessDenied(event: {
     operation: string;
     requirement: PluginAccessRequirement;
@@ -3716,7 +3756,7 @@ export class Session {
     requiredPermissions: readonly DaemonPermission[],
   ): Promise<void> {
     if (!this.authorization.allows(requiredPermissions)) {
-      return;
+      throw new PluginAccessDeniedError(request.pluginId, request.method, requiredPermissions);
     }
     const response: SessionOutboundMessage = {
       type: "plugin.rpc.invoke.response",
@@ -3727,7 +3767,9 @@ export class Session {
       return;
     }
     // The frame is the binary form of the response, so it needs the response's permission.
-    if (!this.authorization.allowsOutbound(response)) return;
+    if (!this.authorization.allowsOutbound(response)) {
+      throw new PluginAccessDeniedError(request.pluginId, request.method, requiredPermissions);
+    }
     if (!this.supports(CLIENT_CAPS.pluginBinaryPayloads) || this.onBinaryMessage === null)
       throw new Error(
         `Update Paseo to receive the binary output of plugin RPC ${request.pluginId}.${request.method}`,
@@ -4666,7 +4708,9 @@ export class Session {
 
     try {
       try {
-        await closeAgentCommand({ agentManager: this.agentManager }, agentId);
+        await closeAgentCommand({ agentManager: this.agentManager }, agentId, {
+          caller: this.currentCaller(),
+        });
       } catch (error) {
         this.sessionLogger.warn(
           { err: error, agentId },
@@ -4742,6 +4786,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
+      { caller: this.currentCaller() },
     );
 
     let workspaceId = archivedRecord?.workspaceId ?? null;
@@ -5722,7 +5767,8 @@ export class Session {
         agentStorage: this.agentStorage,
         agentId,
         prompt,
-        author: this.accessSession?.promptAuthor(),
+        author: this.promptSender(this.accessSession?.promptAuthor()),
+        caller: this.currentCaller(),
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -6176,6 +6222,7 @@ export class Session {
             ? { kind: "agent-message", agentId: msg.callerAgentId }
             : undefined,
           author: msg.callerAgentId ? undefined : this.accessSession?.promptAuthor(),
+          caller: this.currentCaller(msg.callerAgentId),
           clientMessageId,
           outputSchema,
           images,
@@ -6959,6 +7006,7 @@ export class Session {
         agentId,
         requestId,
         response,
+        caller: this.currentCaller(),
         logger: this.sessionLogger,
       });
       // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09.
@@ -8205,12 +8253,22 @@ export class Session {
       }));
   }
 
-  private async archiveWorkspaceRecord(workspaceId: string, archivedAt?: string): Promise<void> {
+  private async archiveWorkspaceRecord(
+    workspaceId: string,
+    archivedAt?: string,
+    context?: {
+      caller?: {
+        account?: import("@getpaseo/plugin/server").PluginAccount;
+        origin?: import("@getpaseo/plugin/server").PluginCallOrigin;
+      };
+    },
+  ): Promise<void> {
     const archiveTimestamp = archivedAt ?? new Date().toISOString();
     const existingWorkspace = await archivePersistedWorkspaceRecord({
       workspaceId,
       archivedAt: archiveTimestamp,
       workspaceRegistry: this.workspaceRegistry,
+      ...(context?.caller ? { context: { caller: context.caller } } : {}),
     });
     if (!existingWorkspace) {
       this.workspaceObservation.forgetWorkspace(workspaceId);
@@ -9260,7 +9318,11 @@ export class Session {
     // and must not rerun hooks or compare their potentially changing output.
     if (this.pluginRuntime) {
       const { type, requestId, ...input } = request;
-      const transformed = await this.pluginRuntime.before("workspace.create.before", input);
+      const transformed = await this.pluginRuntime.before(
+        "workspace.create.before",
+        input,
+        this.currentCaller(request.callerAgentId),
+      );
       // Launch uses the caller's agent input, so naming must read the same selection.
       creationRequest = { ...transformed, type, requestId, agent: request.agent };
     }
@@ -9302,6 +9364,7 @@ export class Session {
       metadata: request.metadata,
       expectsInitialAgent: Boolean(request.firstAgentContext),
       ...backgroundIntent,
+      caller: this.currentCaller(request.callerAgentId),
     });
     if (!workspace.background) {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
@@ -9369,6 +9432,7 @@ export class Session {
           workspaceId,
           metadata: request.metadata,
           ...backgroundIntent,
+          caller: this.currentCaller(request.callerAgentId),
         },
       );
     });
@@ -9443,6 +9507,7 @@ export class Session {
       title: request.title,
       metadata: request.metadata,
       ...(await this.workspaceBackgroundIntent(request.background, request.callerAgentId)),
+      caller: this.currentCaller(request.callerAgentId),
     });
 
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
@@ -10140,8 +10205,8 @@ export class Session {
       findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
       getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
       listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-      archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-        this.archiveWorkspaceRecord(workspaceId, archivedAt),
+      archiveWorkspaceRecord: (workspaceId, archivedAt, context) =>
+        this.archiveWorkspaceRecord(workspaceId, archivedAt, context),
       emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
       markWorkspaceArchiving: (workspaceIds, archivingAt) =>
         this.markWorkspaceArchiving(workspaceIds, archivingAt),
@@ -10212,6 +10277,7 @@ export class Session {
             requestId: request.requestId,
             signal,
             skipBuiltInChecks,
+            caller: this.currentCaller(),
           });
         },
         request.force,
@@ -11399,7 +11465,7 @@ export class Session {
             text: msg.text,
             attachments,
             uploadedImages,
-            author: this.accessSession?.promptAuthor(),
+            author: this.promptSender(this.accessSession?.promptAuthor()),
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
@@ -11414,6 +11480,7 @@ export class Session {
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
               authorsByMessageId: joined.authorsByMessageId,
+              caller: this.currentCaller(),
               messageId: msg.messageId,
               beforeDispatch,
             }),
@@ -11517,7 +11584,7 @@ export class Session {
     request: Record<string, unknown>,
     attachments: AgentAttachment[],
   ): Promise<void> {
-    const author = this.accessSession?.promptAuthor();
+    const sender = this.promptSender(this.accessSession?.promptAuthor());
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
@@ -11530,7 +11597,7 @@ export class Session {
           fingerprint: fingerprintRequest(request),
           text: msg.text,
           attachments,
-          ...(author ? { author } : {}),
+          ...(sender ? { author: sender } : {}),
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,
@@ -11594,6 +11661,8 @@ export class Session {
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
       // An agent's message never reads as a person's, and no client names its own author.
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
+      const sender = this.promptSender(author, msg.sourceAgentId);
+      const caller = this.currentCaller(msg.sourceAgentId);
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -11605,7 +11674,7 @@ export class Session {
           fingerprint,
           text: msg.text,
           attachments,
-          ...(author ? { author } : {}),
+          ...(sender ? { author: sender } : {}),
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -11639,7 +11708,8 @@ export class Session {
           text: msg.text,
           attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
-          author,
+          author: sender,
+          caller,
           messageId,
           fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",

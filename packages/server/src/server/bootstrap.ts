@@ -1131,9 +1131,13 @@ async function assemblePaseoDaemon({
       if (!hasActiveWorkspace) workspaceRuntimeStore.remove(cwd);
     }
     if (mutation.kind === "archive" && mutation.workspace) {
-      pluginRuntime.emit("workspace.archive.after", {
-        workspace: describeHookWorkspace(mutation.workspace),
-      });
+      pluginRuntime.emit(
+        "workspace.archive.after",
+        {
+          workspace: describeHookWorkspace(mutation.workspace),
+        },
+        mutation.caller,
+      );
     }
   });
   const workspaceProvisioning = createWorkspaceProvisioningService({
@@ -1443,8 +1447,8 @@ async function assemblePaseoDaemon({
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
     listActiveWorkspaces: listActiveWorkspacesExternal,
     getWorkspace: (workspaceIdToGet) => workspaceRegistry.get(workspaceIdToGet),
-    archiveWorkspaceRecord: (workspaceIdToArchive, archivedAt) =>
-      archiveWorkspaceRecordExternal(workspaceIdToArchive, undefined, archivedAt),
+    archiveWorkspaceRecord: (workspaceIdToArchive, archivedAt, context) =>
+      archiveWorkspaceRecordExternal(workspaceIdToArchive, context, archivedAt),
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     markWorkspaceArchiving,
     clearWorkspaceArchiving,
@@ -1899,8 +1903,8 @@ async function assemblePaseoDaemon({
     isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
     listActiveWorkspaces: listActiveWorkspacesExternal,
-    archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-      archiveWorkspaceRecordExternal(workspaceId, undefined, archivedAt),
+    archiveWorkspaceRecord: (workspaceId, archivedAt, context) =>
+      archiveWorkspaceRecordExternal(workspaceId, context, archivedAt),
     lifecycle: pluginRuntime,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,

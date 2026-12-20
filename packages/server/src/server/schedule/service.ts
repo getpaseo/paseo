@@ -2,7 +2,9 @@ import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Logger } from "pino";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type { PluginAccount } from "@getpaseo/plugin/server";
+import type { DaemonCaller } from "../plugins/access-audit.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -287,7 +289,21 @@ interface ScheduleWorkspaceCreateInput {
   firstAgentContext: FirstAgentContext;
 }
 
+import type { Logger } from "pino";
+
+const SCHEDULE_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
+  id: "schedule",
+  service: true,
+  label: "Schedule",
+  permissions: Object.freeze([] as DaemonPermission[]),
+  metadata: Object.freeze({}),
+});
+
+function defaultScheduleCaller(scheduleId: string): DaemonCaller {
+  return { account: SCHEDULE_PLUGIN_ACCOUNT, origin: { scheduleId } };
+}
 export interface ScheduleServiceOptions {
+  resolveCaller?: (scheduleId: string) => DaemonCaller;
   paseoHome: string;
   logger: Logger;
   agentManager: ScheduleAgentManager;
@@ -326,6 +342,7 @@ export class ScheduleService {
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
   private readonly now: () => Date;
+  private readonly resolveCaller: (scheduleId: string) => DaemonCaller;
   private readonly runner: (
     schedule: StoredSchedule,
     runId: string,
@@ -352,6 +369,7 @@ export class ScheduleService {
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
     this.now = options.now ?? (() => new Date());
+    this.resolveCaller = options.resolveCaller ?? defaultScheduleCaller;
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
 
@@ -1070,9 +1088,11 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
+      const caller = this.resolveCaller(schedule.id);
       await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
         activeTurnBehavior: "steer",
+        caller,
       });
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
@@ -1109,6 +1129,7 @@ export class ScheduleService {
         agentId: null,
       });
       const runConfig = { ...config, cwd: workspace.cwd };
+      const caller = this.resolveCaller(schedule.id);
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
@@ -1125,6 +1146,7 @@ export class ScheduleService {
         unattended: true,
         promptFailure: "return-error",
         subscribe: false,
+        caller,
       });
       const agent = created.snapshot;
       agentId = agent.id;
@@ -1137,7 +1159,7 @@ export class ScheduleService {
       if (created.initialPromptError) {
         throw created.initialPromptError;
       }
-      const result = await this.agentManager.runAgent(agent.id, schedule.prompt);
+      const result = await this.agentManager.runAgent(agent.id, schedule.prompt, { caller });
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
       });

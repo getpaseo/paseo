@@ -2,7 +2,13 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import type { AgentMessageDelivery, QueuedMessageSender } from "../agent-messages/index.js";
+import type { PluginLifecycleEmitContext } from "../../plugins/lifecycle/index.js";
+import {
+  SYSTEM_PLUGIN_CALLER,
+  toDaemonCaller,
+  type DaemonCaller,
+} from "../../plugins/access-audit.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   describeSubscribedUpdates,
@@ -200,6 +206,7 @@ export interface PaseoToolHostDependencies {
       background?: boolean;
       callerWorkspaceId?: string;
       metadata?: Record<string, JsonValue>;
+      caller?: PluginLifecycleEmitContext;
     },
   ) => Promise<PersistedWorkspaceRecord>;
   createManagedDirectoryWorkspace?: (input: {
@@ -208,7 +215,10 @@ export interface PaseoToolHostDependencies {
     metadata?: Record<string, JsonValue>;
     background?: boolean;
     callerWorkspaceId?: string;
+    caller?: PluginLifecycleEmitContext;
   }) => Promise<PersistedWorkspaceRecord>;
+  /** Caller identity for top-level (non-agent-scoped) tool calls. */
+  getCaller?: () => PluginLifecycleEmitContext | undefined;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
@@ -1109,6 +1119,23 @@ function createToolCatalog(
     return parentAgent;
   };
 
+  const resolveToolCaller = (): DaemonCaller => {
+    if (callerAgentId) {
+      const active = agentManager.getActiveCaller(callerAgentId) ?? SYSTEM_PLUGIN_CALLER;
+      return {
+        account: active.account,
+        origin: { ...active.origin, agentId: callerAgentId },
+      };
+    }
+    return toDaemonCaller(options.getCaller?.());
+  };
+
+  const toQueuedToolSender = (caller: DaemonCaller): QueuedMessageSender => ({
+    accountId: caller.account.id,
+    ...(caller.account.service ? { service: true } : {}),
+    ...(Object.keys(caller.origin).length > 0 ? { origin: caller.origin } : {}),
+  });
+
   const workspaceBackgroundIntent = (background: boolean | undefined) => {
     const caller = resolveCallerAgent();
     return {
@@ -1786,6 +1813,7 @@ function createToolCatalog(
           ...(title ? { title } : {}),
           ...workspaceBackgroundIntent(background),
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+          caller: resolveToolCaller(),
         });
       } else if (isolation === "local") {
         const cwd = resolveScopedCwd(path, { required: true });
@@ -1799,6 +1827,7 @@ function createToolCatalog(
         workspace = await options.createDirectoryWorkspace(cwd, title, projectId, {
           ...workspaceBackgroundIntent(background),
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+          caller: resolveToolCaller(),
         });
       } else {
         let cwd =
@@ -1832,6 +1861,7 @@ function createToolCatalog(
             ...(title ? { title } : {}),
             ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
             ...workspaceBackgroundIntent(background),
+            caller: resolveToolCaller(),
           },
         );
         if (!result.ok) {
@@ -2089,6 +2119,7 @@ function createToolCatalog(
         requestId: "mcp:archive_workspace",
         force,
         ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+        caller: resolveToolCaller(),
         scope: { kind: "workspace", workspaceId: workspace.workspaceId },
       });
       if (result.status === "blocked") {
@@ -2190,6 +2221,7 @@ function createToolCatalog(
           detached,
           callerAgentId,
           callerContext,
+          caller: resolveToolCaller(),
         },
       );
 
@@ -2549,11 +2581,13 @@ function createToolCatalog(
         };
       }
 
+      const toolCaller = resolveToolCaller();
       if (useQueue) {
         const receipt = await agentMessages().enqueue({
           recipientId: agentId,
           messageId,
           text: prompt,
+          author: toQueuedToolSender(toolCaller),
           source: callerAgentId
             ? {
                 kind: "agent-message",
@@ -2573,6 +2607,8 @@ function createToolCatalog(
         agentStorage,
         agentId,
         prompt,
+        author: toQueuedToolSender(toolCaller),
+        caller: toolCaller,
         source: undefined,
         sessionMode,
         activeTurnBehavior,
@@ -3067,7 +3103,10 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
-        callerAgentId ? { actorAgentId: callerAgentId } : undefined,
+        {
+          ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+          caller: resolveToolCaller(),
+        },
       );
       return {
         content: [],
@@ -3090,7 +3129,7 @@ function createToolCatalog(
     },
     async ({ agentId: requestedAgentId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      await closeAgentCommand({ agentManager }, agentId);
+      await closeAgentCommand({ agentManager }, agentId, { caller: resolveToolCaller() });
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
@@ -3431,7 +3470,7 @@ function createToolCatalog(
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
       const terminal = await terminalManager.createTerminal({
-        origin: { source: "agent" },
+        origin: { source: "agent", caller: resolveToolCaller() },
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),
@@ -4317,6 +4356,7 @@ function createToolCatalog(
         agentId,
         requestId,
         response,
+        caller: resolveToolCaller(),
         logger: childLogger,
       });
       return {

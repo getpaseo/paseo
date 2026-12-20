@@ -26,12 +26,14 @@ import {
 } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
-import type {
-  AgentMessageQueueStore,
-  EnqueueStoreInput,
-  PersistedQueuedMessage,
-  QueuedMessageUrgency,
-  WithdrawStoreResult,
+import {
+  toUserMessageAuthor,
+  type AgentMessageQueueStore,
+  type EnqueueStoreInput,
+  type PersistedQueuedMessage,
+  type QueuedMessageSender,
+  type QueuedMessageUrgency,
+  type WithdrawStoreResult,
 } from "./store.js";
 
 /** A message's quiet window closes this long after the latest arrival. */
@@ -43,8 +45,8 @@ interface Message {
   recipientId: string;
   messageId?: string;
   source?: AgentPromptSource;
-  /** The account that sent a person's message. Never set for agents or the daemon itself. */
-  author?: UserMessageAuthor;
+  /** Unified sender account (human or service). Service accounts never stamp `user_message.author`. */
+  author?: QueuedMessageSender;
   text: string;
   /** Uploaded images are references, read when the message is dispatched. */
   attachments?: readonly AgentAttachment[];
@@ -131,6 +133,8 @@ interface DispatchRequest {
   uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message in the batch, so every row keeps its own author. */
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+  /** Unified sender account per message in the batch for live caller resolution at dispatch. */
+  senders: readonly (QueuedMessageSender | undefined)[];
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /** True when this batch may interrupt/replace an active turn if steering is unavailable. */
@@ -156,8 +160,8 @@ interface DirectPrompt {
   attachments?: readonly AgentAttachment[];
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
-  /** The account that sent a person's prompt. Never set for agents or the daemon itself. */
-  author?: UserMessageAuthor;
+  /** Unified sender account (human or service). Service accounts never stamp `user_message.author`. */
+  author?: QueuedMessageSender;
   messageId?: string;
   sessionMode?: string;
   providerSwitch?: QueuedProviderSwitch;
@@ -390,10 +394,11 @@ const uploadedImagesByMessageIdOf = (
   new Map(batch.map(({ message, resolved }) => [message.id, resolved.uploadedImages]));
 const authorsByMessageIdOf = (batch: Ready[]): ReadonlyMap<string, UserMessageAuthor> =>
   new Map(
-    batch.flatMap(({ message }) =>
-      // An agent's message never reads as a person's, whatever else it carries.
-      message.author && !message.source ? [[message.id, message.author] as const] : [],
-    ),
+    batch.flatMap(({ message }) => {
+      // An agent's message or service account never reads as a person's, whatever else it carries.
+      const author = message.source ? undefined : toUserMessageAuthor(message.author);
+      return author ? [[message.id, author] as const] : [];
+    }),
   );
 const messagesOf = (batch: Ready[]): Admitted[] => batch.map(({ message }) => message);
 const idsOf = (messages: Admitted[]): string[] => messages.map((message) => message.id);
@@ -659,6 +664,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
+      senders: messages.map((message) => message.author),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: resolvedBehavior,
       replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
@@ -1283,7 +1289,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       prompt: direct.prompt,
       source: direct.source,
       id: direct.messageId,
-      author: direct.author,
+      author: toUserMessageAuthor(direct.author),
     });
     return {
       prompt: own.prompt,

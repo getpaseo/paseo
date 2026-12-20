@@ -1,5 +1,4 @@
 import type { Logger } from "pino";
-
 import type { ForgeService } from "../services/forge-service.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
@@ -7,7 +6,7 @@ import { readWorktreeHeadReference } from "../utils/worktree.js";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
-import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { PluginLifecycle, PluginLifecycleEmitContext } from "./plugins/lifecycle/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import type { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
@@ -55,7 +54,11 @@ export interface ArchiveDependencies {
   // archived is the last reference to its backing directory, and to break a
   // same-cwd tie in favor of the worktree-kind record when archiving by path.
   listActiveWorkspaces: () => Promise<ActiveWorkspaceRef[]>;
-  archiveWorkspaceRecord: (workspaceId: string, archivedAt: string) => Promise<void>;
+  archiveWorkspaceRecord: (
+    workspaceId: string,
+    archivedAt: string,
+    context?: { caller?: PluginLifecycleEmitContext },
+  ) => Promise<void>;
   emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;

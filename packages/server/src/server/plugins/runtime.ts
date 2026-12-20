@@ -157,15 +157,23 @@ export interface PluginWorktreeManagerRuntime {
   }): boolean;
   createWorktree(
     request: PluginWorktreeCreateInput,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; caller?: PluginLifecycleEmitContext },
   ): Promise<{ pluginId: string; path: string } | null>;
   removeWorktree(
     request: PluginWorktreeRemoveRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: PluginLifecycleEmitContext;
+    },
   ): Promise<{ pluginId: string } | null>;
   restoreWorktree(
     request: PluginWorktreeRestoreRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: PluginLifecycleEmitContext;
+    },
   ): Promise<{ pluginId: string; path: string } | null>;
 }
 const MAX_LOG_ENTRIES = 500;
@@ -1092,6 +1100,7 @@ export class PluginRuntime {
   async wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
+    context?: PluginLifecycleEmitContext,
   ): Promise<void> {
     const plugins = [...this.plugins.values()].sort((left, right) =>
       left.id.localeCompare(right.id),
@@ -1099,7 +1108,14 @@ export class PluginRuntime {
     for (const loaded of plugins) {
       if (!loaded.hooks.includes(name)) continue;
       try {
-        await this.request(loaded, { type: "hook", requestId: randomUUID(), name, input: payload });
+        await this.request(loaded, {
+          type: "hook",
+          requestId: randomUUID(),
+          name,
+          input: payload,
+          ...(context?.account ? { account: context.account } : {}),
+          ...(context?.origin ? { origin: context.origin } : {}),
+        });
       } catch (error) {
         throw new Error(`Plugin ${loaded.id} ${name} failed: ${describeError(error)}`, {
           cause: error,
@@ -1111,6 +1127,7 @@ export class PluginRuntime {
   async before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     input: PluginWireBeforeRequests[Name],
+    context?: PluginLifecycleEmitContext,
   ): Promise<PluginWireBeforeRequests[Name]> {
     let request = validateBeforeRequest(name, input);
     const plugins = [...this.plugins.values()].sort((left, right) => {
@@ -1126,6 +1143,8 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name,
           input: request,
+          ...(context?.account ? { account: context.account } : {}),
+          ...(context?.origin ? { origin: context.origin } : {}),
         });
         request = await validateBeforeResult(name, request, output);
         if (name === "worktree.create.before") {
@@ -1152,13 +1171,15 @@ export class PluginRuntime {
    */
   async checkWorkspaceArchive(
     workspace: PluginHookWorkspace,
-    options: { signal: AbortSignal },
+    options: { signal: AbortSignal; caller?: PluginLifecycleEmitContext },
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.hooks.includes("workspace.archive.before"))
       .sort((left, right) => left.id.localeCompare(right.id));
     const results = await Promise.all(
-      plugins.map((loaded) => this.checkPluginWorkspaceArchive(loaded, workspace, options.signal)),
+      plugins.map((loaded) =>
+        this.checkPluginWorkspaceArchive(loaded, workspace, options.signal, options.caller),
+      ),
     );
     return results.flat();
   }
@@ -1167,6 +1188,7 @@ export class PluginRuntime {
     loaded: LoadedPlugin,
     workspace: PluginHookWorkspace,
     signal: AbortSignal,
+    caller?: PluginLifecycleEmitContext,
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugin = { id: loaded.id, name: loaded.name };
     try {
@@ -1177,6 +1199,8 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name: "workspace.archive.before",
           input: { workspace },
+          ...(caller?.account ? { account: caller.account } : {}),
+          ...(caller?.origin ? { origin: caller.origin } : {}),
         },
         { signal },
       );
@@ -1223,7 +1247,7 @@ export class PluginRuntime {
 
   async createWorktree(
     request: PluginWorktreeCreateInput,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; caller?: PluginLifecycleEmitContext },
   ): Promise<{ pluginId: string; path: string } | null> {
     const plugins = [...this.plugins.values()]
       .filter((plugin) => plugin.worktreeManager !== null)
@@ -1238,7 +1262,13 @@ export class PluginRuntime {
       try {
         const raw = await this.request(
           loaded,
-          { type: "worktree.create", requestId: randomUUID(), request },
+          {
+            type: "worktree.create",
+            requestId: randomUUID(),
+            request,
+            ...(options?.caller?.account ? { account: options.caller.account } : {}),
+            ...(options?.caller?.origin ? { origin: options.caller.origin } : {}),
+          },
           { signal: options?.signal, timeoutMs: remainingMs },
         );
         const parsed = worktreeCreateResultSchema.parse(raw ?? null);
@@ -1256,7 +1286,11 @@ export class PluginRuntime {
 
   async removeWorktree(
     request: PluginWorktreeRemoveRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: PluginLifecycleEmitContext;
+    },
   ): Promise<{ pluginId: string } | null> {
     if (!options?.preferredPluginId) return null;
     const loaded = this.plugins.get(options.preferredPluginId);
@@ -1264,7 +1298,13 @@ export class PluginRuntime {
     try {
       const raw = await this.request(
         loaded,
-        { type: "worktree.remove", requestId: randomUUID(), request },
+        {
+          type: "worktree.remove",
+          requestId: randomUUID(),
+          request,
+          ...(options.caller?.account ? { account: options.caller.account } : {}),
+          ...(options.caller?.origin ? { origin: options.caller.origin } : {}),
+        },
         { signal: options.signal },
       );
       const parsed = worktreeRemoveResultSchema.parse(raw ?? null);
@@ -1281,7 +1321,11 @@ export class PluginRuntime {
 
   async restoreWorktree(
     request: PluginWorktreeRestoreRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: PluginLifecycleEmitContext;
+    },
   ): Promise<{ pluginId: string; path: string } | null> {
     if (!options?.preferredPluginId) return null;
     const loaded = this.plugins.get(options.preferredPluginId);
@@ -1289,7 +1333,13 @@ export class PluginRuntime {
     try {
       const raw = await this.request(
         loaded,
-        { type: "worktree.restore", requestId: randomUUID(), request },
+        {
+          type: "worktree.restore",
+          requestId: randomUUID(),
+          request,
+          ...(options.caller?.account ? { account: options.caller.account } : {}),
+          ...(options.caller?.origin ? { origin: options.caller.origin } : {}),
+        },
         { signal: options.signal },
       );
       const parsed = worktreeRestoreResultSchema.parse(raw ?? null);
@@ -1333,12 +1383,14 @@ export class PluginRuntime {
       .map((loaded) => ({
         id: loaded.id,
         instanceId: loaded.instanceId,
-        open: async (input) => {
+        open: async (input, caller) => {
           const output = await this.request(loaded, {
             type: "hook",
             requestId: randomUUID(),
             name: "agent.open.before",
             input,
+            ...(caller?.account ? { account: caller.account } : {}),
+            ...(caller?.origin ? { origin: caller.origin } : {}),
           });
           return validateBeforeResult("agent.open.before", input, output);
         },

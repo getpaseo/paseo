@@ -25,6 +25,52 @@ export const SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
 
 export const EMPTY_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});
 
+/** Concrete caller identity carried through daemon operations to plugin hooks and managers. */
+export interface DaemonCaller {
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
+}
+
+export const SYSTEM_PLUGIN_CALLER: DaemonCaller = Object.freeze({
+  account: SYSTEM_PLUGIN_ACCOUNT,
+  origin: EMPTY_PLUGIN_ORIGIN,
+});
+
+/** Normalizes an optional lifecycle emit context into a concrete `DaemonCaller`. */
+export function toDaemonCaller(
+  context: { account?: PluginAccount; origin?: PluginCallOrigin } | undefined,
+): DaemonCaller {
+  return {
+    account: context?.account ?? SYSTEM_PLUGIN_ACCOUNT,
+    origin: context?.origin ?? EMPTY_PLUGIN_ORIGIN,
+  };
+}
+
+/**
+ * Combines two callers monotonically. Matching accounts retain the account with intersected
+ * permissions; distinct accounts downgrade to `"system"` with the intersection of permissions.
+ */
+export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller): DaemonCaller {
+  const rightPermissions = new Set(right.account.permissions);
+  const permissions = left.account.permissions.filter((permission) =>
+    rightPermissions.has(permission),
+  );
+  if (left.account.id === right.account.id) {
+    const origin =
+      left.origin.sessionId === right.origin.sessionId
+        ? left.origin
+        : { ...left.origin, sessionId: undefined };
+    return {
+      account: { ...left.account, permissions },
+      origin,
+    };
+  }
+  return {
+    account: { ...SYSTEM_PLUGIN_ACCOUNT, permissions },
+    origin: EMPTY_PLUGIN_ORIGIN,
+  };
+}
+
 /** The single daemon-account to `PluginAccount` mapper at the plugin boundary. */
 export function toPluginAccount(account: {
   id: string;

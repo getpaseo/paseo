@@ -22,11 +22,13 @@ export {
 export type { AgentMessageBehavior } from "./guidance.js";
 export {
   MAX_AGENT_QUEUE_DEPTH,
+  toUserMessageAuthor,
   type AgentMessageQueueStore,
   type EnqueueStoreInput,
   type EnqueueStoreResult,
   type PersistedQueuedMessage,
   type PromoteStoreResult,
+  type QueuedMessageSender,
   type QueuedMessageState,
   type QueuedMessageUrgency,
   type WithdrawStoreResult,

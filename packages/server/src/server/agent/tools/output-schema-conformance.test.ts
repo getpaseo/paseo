@@ -75,6 +75,9 @@ function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): Idl
     activeForegroundTurnId: null,
     activeTurnId: null,
     activeTurnStartedAt: null,
+    activeTurnCaller: null,
+    turnCallers: new Map(),
+    permissionCallers: new Map(),
     pendingTurnClaim: null,
     currentModeId: "default",
     availableModes: [{ id: "default", label: "Default" }],
@@ -394,6 +397,7 @@ function createConformanceDeps(options?: {
     createAgent: async () => targetAgent,
     setAgentMode: async () => null,
     updateAgentMetadata: async () => {},
+    getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
@@ -419,6 +423,7 @@ function createConformanceDeps(options?: {
     | "createAgent"
     | "setAgentMode"
     | "updateAgentMetadata"
+    | "getActiveCaller"
     | "archiveAgentForClient"
     | "cancelAgentRun"
     | "closeAgent"
