@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { connectDaemonClient } from "./daemon-client-loader";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
@@ -10,6 +11,28 @@ import { openSidebarNavSettings, leaveSettings } from "./sidebar-nav-settings";
 import { visibleTestId } from "./plugin-sidebar-items";
 import { getServerId } from "./server-id";
 import { closeMobileAgentSidebar, openMobileAgentSidebar } from "./sidebar";
+
+async function cleanupSidebarViewsLabels(): Promise<void> {
+  // Label-folder examples add global workspace labels on the worker daemon; delete them so
+  // subsequent tests on the same worker do not see a "Labels" row in Display preferences.
+  const labelClient = await connectDaemonClient<{
+    connect(): Promise<void>;
+    close(): Promise<void>;
+    listWorkspaceLabels(): Promise<{ labels: { name: string }[] }>;
+    deleteWorkspaceLabel(input: { name: string }): Promise<unknown>;
+  }>({ clientIdPrefix: "sidebar-views-cleanup" }).catch(() => null);
+  if (!labelClient) return;
+  try {
+    const { labels } = await labelClient.listWorkspaceLabels();
+    for (const label of labels) {
+      if (label.name === "Inbox" || label.name === "Later" || label.name === "Unlabelled") {
+        await labelClient.deleteWorkspaceLabel({ name: label.name }).catch(() => undefined);
+      }
+    }
+  } finally {
+    await labelClient.close().catch(() => undefined);
+  }
+}
 
 export async function withSidebarViews(
   page: Page,
@@ -42,6 +65,7 @@ export async function withSidebarViews(
     await client.close();
     await workspace.cleanup();
     await example.cleanup();
+    await cleanupSidebarViewsLabels();
   }
 }
 function sidebarViews(

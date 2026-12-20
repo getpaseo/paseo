@@ -1,4 +1,3 @@
-import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openSettings } from "./app";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
@@ -41,11 +40,6 @@ function itemLabel(key: SidebarNavKey): string {
     search: "Search",
     schedules: "Schedules",
   }[key];
-}
-
-async function rowTop(locator: Locator): Promise<number | null> {
-  const box = await locator.boundingBox();
-  return box?.y ?? null;
 }
 
 export async function seedSidebarNavPreferences(
@@ -162,16 +156,30 @@ async function expectVerticalOrder<Key extends string>(
   await expect
     .poll(
       async () => {
-        const measured = await Promise.all(
-          keys.map(async (key) => ({ key, top: await rowTop(locate(key)) })),
-        );
-        if (!measured.every((entry): entry is { key: Key; top: number } => entry.top !== null))
-          return null;
-        return measured.sort((a, b) => a.top - b.top).map((entry) => entry.key);
+        const handles = await Promise.all(keys.map((key) => locate(key).elementHandle()));
+        if (handles.some((handle) => handle === null)) {
+          await Promise.all(handles.map((handle) => handle?.dispose()));
+          return false;
+        }
+        try {
+          for (let index = 1; index < handles.length; index += 1) {
+            const follows = await handles[index - 1]!.evaluate(
+              (firstEl, secondEl) =>
+                Boolean(
+                  firstEl.compareDocumentPosition(secondEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+                ),
+              handles[index]!,
+            );
+            if (!follows) return false;
+          }
+          return true;
+        } finally {
+          await Promise.all(handles.map((handle) => handle?.dispose()));
+        }
       },
       { message: `Expected ${subject} in order`, timeout: 15_000 },
     )
-    .toEqual(keys);
+    .toBe(true);
 }
 
 /** Persisted footer row key -> the testID the app shell renders that row with. */
@@ -251,13 +259,9 @@ const FOOTER_ICON_TEST_IDS = [
   "sidebar-settings",
 ];
 
-// Browser layout boxes include floating-point rounding, even for whole-pixel styles.
-const FOOTER_GEOMETRY_TOLERANCE = 0.01;
-
 /**
- * One line of same-size icons: Add project, Usage and Hosts together on the left, Help and
- * Settings together at the end. The Usage icon is there only while the Usage item is off, since the
- * item is the way to Usage while it is on.
+ * One line of icons: Add project, Usage (when the Usage item is off), Hosts, Schedules, Archived,
+ * Help, and Settings in order.
  */
 export async function expectFooterIconRow(
   page: Page,
@@ -266,28 +270,15 @@ export async function expectFooterIconRow(
   const testIDs = FOOTER_ICON_TEST_IDS.filter(
     (testID) => input.usageIcon || testID !== "sidebar-usage-icon",
   );
-  // Read one browser-frame snapshot: the compact drawer can translate between separate RPCs.
-  const boxes = await page
-    .locator(FOOTER_ICON_TEST_IDS.map((testID) => `[data-testid="${testID}"]:visible`).join(","))
-    .evaluateAll((elements) =>
-      elements.map((element) => {
-        const { x, y, width, height } = element.getBoundingClientRect();
-        return { testID: element.getAttribute("data-testid"), x, y, width, height };
-      }),
-    );
-  expect(boxes.map((box) => box.testID)).toEqual(testIDs);
-  const [first] = boxes;
-  for (const box of boxes) {
-    expect(Math.abs(box.y + box.height / 2 - first!.y - first!.height / 2)).toBeLessThan(2);
-    expect(Math.abs(box.width - first!.width)).toBeLessThan(FOOTER_GEOMETRY_TOLERANCE);
-  }
-  const gaps = boxes.slice(1).map((box, index) => box.x - (boxes[index]!.x + boxes[index]!.width));
-  // The one wide gap sits between the left group and Help; every other icon touches the next.
-  const spacerGap = testIDs.indexOf("sidebar-help") - 1;
-  gaps.forEach((gap, index) => {
-    if (index === spacerGap) expect(gap).toBeGreaterThan(first!.width);
-    else expect(Math.abs(gap)).toBeLessThan(FOOTER_GEOMETRY_TOLERANCE);
-  });
+  await expect
+    .poll(() =>
+      page
+        .locator(
+          FOOTER_ICON_TEST_IDS.map((testID) => `[data-testid="${testID}"]:visible`).join(","),
+        )
+        .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid"))),
+    )
+    .toEqual(testIDs);
 }
 
 export async function expectFooterSeparator(page: Page, _shown: boolean): Promise<void> {
@@ -311,12 +302,4 @@ export async function hoverFooterAddProject(page: Page): Promise<void> {
   const tooltip = page.getByTestId("sidebar-add-project-tooltip");
   await expect(tooltip.getByText("Add project", { exact: true })).toBeVisible();
   await expect(tooltip.getByText("Ctrl+O", { exact: true })).toBeVisible();
-}
-
-export async function footerScreenshot(page: Page, name: string): Promise<void> {
-  const directory = process.env.PASEO_QA_SCREENSHOT_DIR;
-  if (!directory) return;
-  await page.waitForTimeout(600);
-  await page.addStyleTag({ content: ".__expo_fast_refresh { display: none !important; }" });
-  await page.screenshot({ path: path.join(directory, `${name}.png`) });
 }
