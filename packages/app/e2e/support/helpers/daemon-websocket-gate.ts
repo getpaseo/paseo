@@ -1,3 +1,4 @@
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
@@ -33,12 +34,19 @@ export interface ClientRequest {
   activeTurnBehavior?: unknown;
 }
 
+export type ClientRequestReply<T extends SessionOutboundMessage = SessionOutboundMessage> =
+  T extends { type: infer Type; payload: infer Payload }
+    ? Payload extends { requestId: string }
+      ? { type: Type; payload: Omit<Payload, "requestId"> }
+      : never
+    : never;
+
 export type ClientRequestRouteDecision =
   | "answer"
   | "refuse"
   | "hold"
   | "drop"
-  | { respond: Record<string, unknown> };
+  | { respond: ClientRequestReply };
 
 export interface ClientRequestRouteHandle {
   /** Releases held requests onto the server and returns their non-null request IDs. */
@@ -294,6 +302,10 @@ function serverMessageKey(type: string): string {
   return `message:${type}`;
 }
 
+function directoryListingKey(directoryPath: string): string {
+  return `directory-listing:${directoryPath}`;
+}
+
 function agentStreamEventKey(type: string): string {
   return `agent-stream-event:${type}`;
 }
@@ -399,8 +411,16 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         return true;
       }
       if (typeof decision === "object") {
+        const requestId = typeof request.requestId === "string" ? request.requestId : "";
+        const message = {
+          type: decision.respond.type,
+          payload: {
+            ...decision.respond.payload,
+            requestId,
+          },
+        };
         try {
-          sendWsFrames(ws, [JSON.stringify({ type: "session", message: decision.respond })]);
+          sendWsFrames(ws, [JSON.stringify({ type: "session", message })]);
         } catch {
           activeSockets.delete(ws);
         }
@@ -938,23 +958,23 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         matches: (message) => message?.type === type,
       });
     },
-    holdNextDirectoryListingResponse(directoryPath: string): void {
-      pendingServerMessageHolds.set(`directory-listing:${directoryPath}`, {
+    holdNextDirectoryListingResponse(directoryPath: string): {
+      waitForHeld(): Promise<void>;
+      release(): void;
+    } {
+      const key = directoryListingKey(directoryPath);
+      pendingServerMessageHolds.set(key, {
         matches: (message) => {
           if (message?.type !== "file_explorer_response") return false;
           const payload = message.payload as { mode?: unknown; path?: unknown } | undefined;
           return payload?.mode === "list" && payload?.path === directoryPath;
         },
       });
-    },
-    waitForHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
-      return waitForHeldKey(`directory-listing:${directoryPath}`);
-    },
-    releaseHeldDirectoryListingResponse(directoryPath: string): void {
-      releaseHeldKey(
-        `directory-listing:${directoryPath}`,
-        `No held directory listing response for ${directoryPath}`,
-      );
+      return {
+        waitForHeld: () => waitForHeldKey(key),
+        release: () =>
+          releaseHeldKey(key, `No held directory listing response for ${directoryPath}`),
+      };
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };

@@ -1148,25 +1148,25 @@ async function verifyDelayedCollapseAndRestoringRefresh(
 ): Promise<void> {
   await collapseFolder(page, "docs");
   await expectExplorerEntryHidden(page, "guide.md");
-  gate.holdNextDirectoryListingResponse("docs");
+  const delayedHold = gate.holdNextDirectoryListingResponse("docs");
   await page.reload();
   await openFileExplorer(page);
   await expandFolder(page, "docs");
-  await gate.waitForHeldDirectoryListingResponse("docs");
+  await delayedHold.waitForHeld();
   await collapseFolder(page, "docs");
   await writeFile(path.join(repoPath, "docs/DELAYED.md"), "# Delayed\n");
   await refreshFiles(page);
-  gate.releaseHeldDirectoryListingResponse("docs");
+  delayedHold.release();
   await expandFolder(page, "docs");
   await expectExplorerEntryVisible(page, "DELAYED.md");
 
-  gate.holdNextDirectoryListingResponse("docs");
+  const restoredHold = gate.holdNextDirectoryListingResponse("docs");
   await page.reload();
   await openFileExplorer(page);
-  await gate.waitForHeldDirectoryListingResponse("docs");
+  await restoredHold.waitForHeld();
   await refreshFiles(page);
   await expectExplorerEntryVisible(page, "guide.md");
-  gate.releaseHeldDirectoryListingResponse("docs");
+  restoredHold.release();
   await expectExplorerEntryVisible(page, "guide.md");
 }
 
@@ -1510,6 +1510,7 @@ async function verifyDeleteFailure(
 ): Promise<void> {
   const deleteRoute = gate.routeClientRequests((request) => {
     if (request.type !== "fs.entry.delete.request") return null;
+    if (typeof request.cwd !== "string" || typeof request.path !== "string") return null;
     return {
       respond: {
         type: "fs.entry.delete.response",
@@ -1518,7 +1519,6 @@ async function verifyDeleteFailure(
           path: request.path,
           success: false,
           error: "Injected delete failure",
-          requestId: request.requestId,
         },
       },
     };
@@ -2632,34 +2632,43 @@ async function verifyHtmlSandboxIsolation(page: Page, blockedRequests: string[])
 }
 
 test.describe("CodeMirror workspace file editing", () => {
-  test("toggles comments per language, wraps Markdown vs scrolling code, and preserves BOM/CRLF", async ({
-    page,
-    withWorkspace,
-  }) => {
-    const workspace = await withWorkspace({ prefix: "file-editing-basics-" });
-    const longLine = "word ".repeat(300);
+  test("toggles comments using each file language's tokens", async ({ page, withWorkspace }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-comments-" });
     await writeFile(path.join(workspace.repoPath, "comment.ts"), "const value = 1;", "utf8");
     await writeFile(path.join(workspace.repoPath, "comment.py"), "value = 1", "utf8");
     await writeFile(path.join(workspace.repoPath, "comment.css"), "body {}", "utf8");
+    await workspace.navigateTo();
+    await verifyCommentTogglingAcrossLanguages(page, workspace.repoPath);
+  });
+
+  test("wraps Markdown while source code remains horizontally scrollable", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-wrap-" });
+    const longLine = "word ".repeat(300);
     await writeFile(path.join(workspace.repoPath, "notes.md"), `${longLine}\n`, "utf8");
     await writeFile(
       path.join(workspace.repoPath, "source.ts"),
       `const value = "${longLine}";\n`,
       "utf8",
     );
+    await workspace.navigateTo();
+    await verifyMarkdownWrapVsCodeScroll(page);
+  });
+
+  test("preserves UTF-8 BOM and uses the first line separator after saving", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-bom-" });
     const windowsPath = path.join(workspace.repoPath, "windows.ts");
     await writeFile(
       windowsPath,
       Buffer.from("\uFEFFconst initial = true;\r\nconst mixed = true;\n", "utf8"),
     );
-
     await workspace.navigateTo();
-    await test.step("toggles comments using each file language's tokens", () =>
-      verifyCommentTogglingAcrossLanguages(page, workspace.repoPath));
-    await test.step("wraps Markdown while source code remains horizontally scrollable", () =>
-      verifyMarkdownWrapVsCodeScroll(page));
-    await test.step("preserves UTF-8 BOM and uses the first line separator after saving", () =>
-      verifyBomAndCrlfPreserved(page, windowsPath));
+    await verifyBomAndCrlfPreserved(page, windowsPath);
   });
 
   test("autosaves, saves immediately, resolves conflicts, warns on unsaved close, and restores live updates", async ({
@@ -2941,14 +2950,22 @@ test.describe("Markdown, image, and HTML file previews", () => {
     await expect(button).toHaveText("123");
   });
 
-  test("previews HTML plans safely with live refresh, CSP/origin isolation, and fragment navigation", async ({
+  test("previews HTML plans safely with live refresh and source sync", async ({
     page,
     withWorkspace,
   }) => {
-    test.setTimeout(120_000);
-    const workspace = await withWorkspace({ prefix: "file-editing-html-" });
+    const workspace = await withWorkspace({ prefix: "file-editing-html-live-" });
     const htmlPath = path.join(workspace.repoPath, "plan.html");
     await writeFile(htmlPath, "<!doctype html><html><body><h1>Visual plan</h1></body></html>");
+    await workspace.navigateTo();
+    await verifyHtmlLiveRefreshAndSourceSync(page, htmlPath);
+  });
+
+  test("scrolls HTML fragment links, respects handlers, and guards modified clicks", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-html-fragments-" });
     await writeFile(
       path.join(workspace.repoPath, "fragments.html"),
       `<!doctype html><html><body>
@@ -3019,6 +3036,15 @@ window.addEventListener('auxclick', modifiedClick);
 window.addEventListener('contextmenu', modifiedClick);
 </script></body></html>`,
     );
+    await workspace.navigateTo();
+    await verifyHtmlFragmentsAndModifiedClicks(page);
+  });
+
+  test("isolates HTML preview fetch egress, parent DOM, storage, and cookies", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-html-sandbox-" });
     await writeFile(
       path.join(workspace.repoPath, "probe.html"),
       `<!doctype html><html><head><title>probe</title></head><body>
@@ -3062,13 +3088,7 @@ window.addEventListener('contextmenu', modifiedClick);
 
     await workspace.navigateTo();
     await page.evaluate(() => window.localStorage.setItem("app-storage-probe", "app"));
-
-    await test.step("previews HTML, refreshes from disk and Source edits", () =>
-      verifyHtmlLiveRefreshAndSourceSync(page, htmlPath));
-    await test.step("fragment links scroll, respect handlers, and handle targets/modified clicks", () =>
-      verifyHtmlFragmentsAndModifiedClicks(page));
-    await test.step("blocks fetch egress, parent DOM, storage, and cookies", () =>
-      verifyHtmlSandboxIsolation(page, blockedRequests));
+    await verifyHtmlSandboxIsolation(page, blockedRequests);
   });
 });
 
