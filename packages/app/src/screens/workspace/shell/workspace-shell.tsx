@@ -6,7 +6,6 @@ import {
   FloatingPanelPortalHostNameProvider,
 } from "@/components/ui/floating-panel-portal";
 import { WorkspaceTabDragScope } from "@/components/workspace-tab-drag-scope";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import type { InlinePathTarget } from "@/assistant-file-links";
 import {
   useWorkspaceExplorerControls,
@@ -16,7 +15,6 @@ import { WorkspaceMarkdownLinks } from "@/screens/workspace/markdown-links";
 import { useDesktopFocusMode } from "@/screens/workspace/use-desktop-focus-mode";
 import type { WorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { WorkspaceDialogs } from "@/screens/workspace/workspace-dialogs";
-import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
 import {
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
@@ -44,7 +42,6 @@ export interface WorkspaceShellProps {
 export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: WorkspaceShellProps) {
   const workspace = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
-  const isCompact = useIsCompactFormFactor();
   const desktopFocusModeEnabled = useDesktopFocusMode();
   const explorerControls = useWorkspaceExplorerControls();
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
@@ -64,7 +61,6 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
     [commands, isTerminalCreateActive, hasPullRequest, isGitCheckout, showCreateBrowserTab],
   );
   const portalHostName = `${FLOATING_PANEL_PORTAL_HOST_PREFIX}:${workspace.key}`;
-  const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isCompact });
 
   return (
     <WorkspaceMarkdownLinks onOpenWorkspaceFile={onOpenMarkdownFile}>
@@ -76,7 +72,7 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
               <WorkspaceTabDragScope
                 layout={layoutTabs.workspaceLayout}
                 explorerSidebarPaneId={explorerSidebarPaneId}
-                allowCrossPane={layoutMode === "split-panes"}
+                allowCrossPane={screen.layoutMode === "split-panes"}
                 workspace={workspace}
                 uiTabs={layoutTabs.uiTabs}
                 onMoveTabToPane={commands.panes.moveTab}
@@ -88,13 +84,13 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
                   screen={screen}
                   isFocused={isFocused}
                   explorerControls={explorerControls}
-                  launcher={launcher}
                 />
                 <WorkspaceExplorer
                   isFocused={isFocused}
                   isPaneFocused={gate.isPaneRouteFocused}
                   paneFocusSuspended={gate.paneFocusSuspended}
-                  uiTabs={layoutTabs.uiTabs}
+                  layoutTabs={layoutTabs}
+                  headerAction={explorerControls.dockAction}
                 />
               </WorkspaceTabDragScope>
             </FloatingPanelPortalHostNameProvider>

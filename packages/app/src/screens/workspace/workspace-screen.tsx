@@ -50,7 +50,10 @@ function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
     isFocused,
     activeTabId: focusedPane.activeTabId,
   });
-  useSinglePaneNewTabAction({ isFocused, focusedPaneId: focusedPane.pane?.id });
+  useSinglePaneNewTabAction({
+    ownsKeyboardShortcuts: isFocused && screen.layoutMode === "single-pane",
+    focusedPaneId: focusedPane.pane?.id,
+  });
   return (
     <>
       <WorkspaceActions

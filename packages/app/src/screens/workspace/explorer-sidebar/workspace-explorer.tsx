@@ -1,12 +1,11 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, type ReactNode } from "react";
+import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import {
   findPaneById,
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
 import { useWorkspaceRef } from "@/workspace/context";
-import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { useWorkspaceExplorerControls } from "./controls";
 import { ExplorerSidebarDock } from "./dock";
 import { ExplorerFrame } from "./frame";
 
@@ -16,8 +15,10 @@ export interface WorkspaceExplorerProps {
   /** The screen is focused and its panes are not hidden behind a route gate. */
   isPaneFocused: boolean;
   paneFocusSuspended: boolean;
-  /** The workspace's tabs, from the screen's one read of the layout. */
-  uiTabs: WorkspaceTab[];
+  /** The screen's one read of the layout, so the Explorer pane and its tabs cannot disagree. */
+  layoutTabs: WorkspaceLayoutTabs;
+  /** The Explorer's slot from `useWorkspaceExplorerControls`. */
+  headerAction: ReactNode;
 }
 
 /** The enclosing workspace's Explorer: its Explorer pane in a sidebar or, on compact, a drawer. */
@@ -25,14 +26,14 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
   isFocused,
   isPaneFocused,
   paneFocusSuspended,
-  uiTabs,
+  layoutTabs,
+  headerAction,
 }: WorkspaceExplorerProps) {
   const { key: workspaceKey } = useWorkspaceRef();
-  const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey] ?? null);
+  const { workspaceLayout: layout, uiTabs } = layoutTabs;
   const paneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
   );
-  const { dockAction } = useWorkspaceExplorerControls();
   const pane = useMemo(
     () => (layout && paneId ? findPaneById(layout.root, paneId) : null),
     [layout, paneId],
@@ -45,7 +46,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
         uiTabs={uiTabs}
         isWorkspaceFocused={isPaneFocused}
         paneFocusSuspended={paneFocusSuspended}
-        headerAction={dockAction}
+        headerAction={headerAction}
       />
     </ExplorerFrame>
   );

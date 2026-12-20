@@ -10,7 +10,6 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
-import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -19,27 +18,15 @@ import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { WorkspaceExplorer } from "./index";
+import { useWorkspaceLayoutTabs } from "../workspace-selectors";
+import { useWorkspaceExplorerControls, WorkspaceExplorer } from "./index";
+import { makeShellIntent } from "./testing";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-explorer", "ws-explorer");
 
-const INTENT: ShellIntent = {
-  chromeEnabled: true,
-  focusMode: false,
-  leadingWantedDocked: false,
-  leadingPreferredWidth: 320,
-  trailingWantedOpen: true,
-  trailingPreferredWidth: 320,
-  trailingMinWidth: 240,
-  centerMinWidth: 0,
-  activeOverlay: "none",
-  floatingHeaderEligible: false,
-  hasTopLeftWindowControls: false,
-  leadingUsageItemShown: false,
-  consumesWideTopInset: true,
-};
+const INTENT = makeShellIntent();
 
 const MODEL = createTestWorkspaceScreenModel(WORKSPACE);
 const LAUNCHER: NewTabLauncher = {
@@ -49,7 +36,6 @@ const LAUNCHER: NewTabLauncher = {
   terminalDisabled: false,
   launch: MODEL.commands.create.launch,
 };
-const NO_TABS: [] = [];
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
 
@@ -84,6 +70,21 @@ function WorkspaceProviders({ children }: { children: ReactNode }) {
   );
 }
 
+/** The Explorer on the inputs the shell gives it. */
+function ShellExplorer() {
+  const layoutTabs = useWorkspaceLayoutTabs(WORKSPACE.key);
+  const { dockAction } = useWorkspaceExplorerControls();
+  return (
+    <WorkspaceExplorer
+      isFocused
+      isPaneFocused
+      paneFocusSuspended={false}
+      layoutTabs={layoutTabs}
+      headerAction={dockAction}
+    />
+  );
+}
+
 async function mountExplorer() {
   container = document.createElement("div");
   document.body.append(container);
@@ -92,7 +93,7 @@ async function mountExplorer() {
     root?.render(
       <AppProviders>
         <WorkspaceProviders>
-          <WorkspaceExplorer isFocused isPaneFocused paneFocusSuspended={false} uiTabs={NO_TABS} />
+          <ShellExplorer />
         </WorkspaceProviders>
       </AppProviders>,
     );
@@ -101,6 +102,10 @@ async function mountExplorer() {
 
 function dock(): Element | null {
   return document.querySelector('[data-testid="workspace-explorer-sidebar"]');
+}
+
+function filesTab(): Element | null {
+  return dock()?.querySelector('[data-testid="workspace-tab-files"]') ?? null;
 }
 
 async function resize(width: number) {
@@ -128,7 +133,7 @@ afterEach(() => {
 });
 
 describe("WorkspaceExplorer", () => {
-  it("renders nothing until the workspace has an Explorer pane, then docks it", async () => {
+  it("renders nothing until the workspace has an Explorer pane, then docks its tabs", async () => {
     await mountExplorer();
     expect(dock()).toBeNull();
 
@@ -136,7 +141,7 @@ describe("WorkspaceExplorer", () => {
       openExplorerSidebarView({ isCompact: false, workspaceKey: WORKSPACE.key, view: "files" });
     });
 
-    expect(dock()).not.toBeNull();
+    await expect.poll(filesTab).not.toBeNull();
   });
 
   it("closes the compact Explorer from the control in its own header", async () => {

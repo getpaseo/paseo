@@ -71,6 +71,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     workspaceDirectory,
   });
   const agentsHydrated = useAgentsHydratedForTabs(workspace);
+  const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isCompact });
   const headerFields = useMemo(
     () =>
       deriveWorkspaceHeaderFields({
@@ -89,7 +90,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     cwd: workspaceDirectory,
     workspaceActive: isFocused,
     isGit: headerFields.isGitCheckout,
-    layoutMode: resolveWorkspaceLayoutMode({ canDockSidebars: !isCompact }),
+    layoutMode,
     explorerOpen: useIsExplorerSidebarOpen({ isCompact, workspaceKey }),
   });
 
@@ -121,6 +122,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
   }, [commands, workspaceId]);
 
   return {
+    layoutMode,
     layoutTabs,
     focusedPane,
     agentVisibility,

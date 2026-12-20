@@ -1,7 +1,5 @@
 import { useCallback } from "react";
 import { useActionHandler, useActionScope } from "@/actions";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
 import { useWorkspaceScreenModel } from "@/workspace/context";
 
 /**
@@ -25,20 +23,15 @@ export function useWorkspaceNewTabKeyboardAction({
  * the focused pane.
  */
 export function useSinglePaneNewTabAction({
-  isFocused,
+  ownsKeyboardShortcuts,
   focusedPaneId,
 }: {
-  isFocused: boolean;
+  ownsKeyboardShortcuts: boolean;
   focusedPaneId: string | undefined;
 }) {
   const { commands } = useWorkspaceScreenModel();
-  const isCompact = useIsCompactFormFactor();
   const createNewTab = useCallback(() => {
     commands.tabs.openNewTab({ paneId: focusedPaneId });
   }, [commands, focusedPaneId]);
-  useWorkspaceNewTabKeyboardAction({
-    ownsKeyboardShortcuts:
-      isFocused && resolveWorkspaceLayoutMode({ canDockSidebars: !isCompact }) === "single-pane",
-    createNewTab,
-  });
+  useWorkspaceNewTabKeyboardAction({ ownsKeyboardShortcuts, createNewTab });
 }

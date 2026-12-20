@@ -17,12 +17,10 @@ import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-colu
 import { isWorkspaceDirectoryMissing } from "@/screens/workspace/workspace-selectors";
 import { WorkspaceSheets } from "@/screens/workspace/workspace-sheets";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
-import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
 
 /** Renders nothing where panes own their sheets, so the column's topology never changes. */
 const COMPACT_SHEETS = <WorkspaceSheets />;
@@ -72,12 +70,10 @@ export function WorkspaceCenter({
   screen,
   isFocused,
   explorerControls,
-  launcher,
 }: {
   screen: WorkspaceScreenState;
   isFocused: boolean;
   explorerControls: ReturnType<typeof useWorkspaceExplorerControls>;
-  launcher: NewTabLauncher;
 }) {
   const {
     focusedPane,
@@ -99,8 +95,7 @@ export function WorkspaceCenter({
   const isExplorerSidebarShowing = useIsExplorerSidebarOpen({ isCompact: isMobile, workspaceKey });
   const handleReloadAgent = useReloadAgent(serverId);
 
-  const shouldRenderDesktopPaneFallback =
-    resolveWorkspaceLayoutMode({ canDockSidebars: !isMobile }) === "single-pane";
+  const shouldRenderDesktopPaneFallback = screen.layoutMode === "single-pane";
   const activeTabId = focusedPane.activeTabId;
   const activeTabDescriptor = focusedPane.activeTab?.descriptor ?? null;
   const focusedPaneId = focusedPane.pane?.id;
@@ -199,16 +194,14 @@ export function WorkspaceCenter({
         {renderMainHeader()}
 
         {shouldRenderDesktopPaneFallback ? (
-          <NewTabLauncherProvider value={launcher}>
-            <WorkspaceTabs
-              paneId={focusedPaneId}
-              isFocused={isFocused}
-              tabs={tabs}
-              activeTabId={activeTabDescriptor?.tabId ?? null}
-              focusModeEnabled={desktopFocusModeEnabled}
-              availableWidth={centerChrome.tabRailWidth}
-            />
-          </NewTabLauncherProvider>
+          <WorkspaceTabs
+            paneId={focusedPaneId}
+            isFocused={isFocused}
+            tabs={tabs}
+            activeTabId={activeTabDescriptor?.tabId ?? null}
+            focusModeEnabled={desktopFocusModeEnabled}
+            availableWidth={centerChrome.tabRailWidth}
+          />
         ) : null}
       </AdaptiveWorkspaceChrome>
     );
@@ -220,7 +213,6 @@ export function WorkspaceCenter({
     focusedPaneHeaderTabs,
     renderMainHeader,
     shouldRenderDesktopPaneFallback,
-    launcher,
     focusedPaneId,
     isFocused,
     tabs,
