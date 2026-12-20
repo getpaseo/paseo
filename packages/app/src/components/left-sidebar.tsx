@@ -394,7 +394,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           closeGesture={closeGesture}
         >
           <ResizableDockFrame
-            width={leading.width}
             docked={isDocked}
             resize={resize}
             resizeHandleTestID="left-sidebar-resize-handle"

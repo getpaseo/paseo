@@ -6,11 +6,12 @@ import { ResizeHandle, type EdgeResize } from "@/components/resize-handle";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 export interface ResizableDockFrameProps {
-  /** Authoritative settled width from `ShellLayout` (committed synchronously by React). */
-  width: number;
   /** True when the region is docked in flow; false when overlay/hidden (fills its host). */
   docked: boolean;
-  /** The drag on one edge of the panel. Its handle mounts over the panel while enabled. */
+  /**
+   * The panel's width and the drag on one of its edges. The handle mounts over the panel while
+   * enabled.
+   */
   resize: EdgeResize;
   resizeHandleTestID?: string;
   /**
@@ -49,7 +50,6 @@ function DragWidthSpacer({ dragWidth }: { dragWidth: SharedValue<number> }) {
  *   stays in the exact same `<View>` slot (zero unmounts).
  */
 export function ResizableDockFrame({
-  width,
   docked,
   resize,
   resizeHandleTestID,
@@ -57,6 +57,7 @@ export function ResizableDockFrame({
   style,
   children,
 }: ResizableDockFrameProps) {
+  const { width } = resize;
   const activeDrag = docked && resize.dragging;
   const containerStyle = useMemo<StyleProp<ViewStyle>>(
     () => [styles.frame, docked && !activeDrag ? inlineUnistylesStyle({ width }) : null, style],

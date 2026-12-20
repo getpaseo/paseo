@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import type { MeasuredWidth } from "@/hooks/use-measured-width";
+import type { MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { getSentWorkspaceFileSubtitle } from "@/attachments/workspace-file";
 import { useDaemonUploadedImages } from "@/attachments/use-daemon-uploaded-image";
@@ -28,7 +28,7 @@ export function CompactMessageAttachments({
   client?: DaemonClient | null;
   serverId?: string;
   /** The room the line has inside the message's bubble. */
-  room: MeasuredWidth;
+  room: MeasuredWidthReader;
 }) {
   const { t } = useTranslation();
   const uploads = useMemo(() => images.filter(isDaemonUpload), [images]);

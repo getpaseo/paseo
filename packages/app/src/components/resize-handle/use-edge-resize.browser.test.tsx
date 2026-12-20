@@ -2,8 +2,9 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { page } from "vitest/browser";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
+import { mouse } from "@/test/resize";
 import { useEdgeResize } from "./use-edge-resize";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -27,6 +28,7 @@ afterEach(() => {
 });
 
 const FILL = { flex: 1 };
+const POINTER_Y = 100;
 
 /** A panel whose clamp is a new function on every render, as an inline worklet would be. */
 function Panel({
@@ -50,7 +52,7 @@ function Panel({
   });
   return (
     <View>
-      <ResizableDockFrame width={width} docked resize={resize} resizeHandleTestID="handle">
+      <ResizableDockFrame docked resize={resize} resizeHandleTestID="handle">
         <View testID="content" style={FILL} />
       </ResizableDockFrame>
     </View>
@@ -71,30 +73,16 @@ function contentWidth(): number {
   return content.getBoundingClientRect().width;
 }
 
-async function mouse(type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number) {
-  const frame = window.frameElement?.getBoundingClientRect();
-  const scaleX = frame ? frame.width / window.innerWidth : 1;
-  const scaleY = frame ? frame.height / window.innerHeight : 1;
-  await cdp().send("Input.dispatchMouseEvent", {
-    type,
-    x: Math.round((frame?.left ?? 0) + x * scaleX),
-    y: Math.round((frame?.top ?? 0) + 100 * scaleY),
-    button: "left",
-    buttons: type === "mouseReleased" ? 0 : 1,
-    clickCount: 1,
-  });
-}
-
 /** Presses the handle and drags the panel's right edge to `x`. */
 async function dragTo(x: number) {
   const handle = host.querySelector('[data-testid="handle"]');
   if (!handle) throw new Error("Nothing rendered as handle");
   const from = handle.getBoundingClientRect().left + 2;
-  await mouse("mouseMoved", from);
-  await mouse("mousePressed", from);
+  await mouse("mouseMoved", from, POINTER_Y, 0);
+  await mouse("mousePressed", from, POINTER_Y);
   // The first move past the threshold starts the pan; the panel follows from the next one.
-  await mouse("mouseMoved", from + 10);
-  await mouse("mouseMoved", x);
+  await mouse("mouseMoved", from + 10, POINTER_Y);
+  await mouse("mouseMoved", x, POINTER_Y);
 }
 
 it("follows the pointer and reports the width once, however the clamp is memoized", async () => {
@@ -103,7 +91,7 @@ it("follows the pointer and reports the width once, however the clamp is memoize
 
   await dragTo(300);
   await expect.poll(contentWidth).toBeCloseTo(302, -1);
-  await mouse("mouseReleased", 300);
+  await mouse("mouseReleased", 300, POINTER_Y);
 
   await expect.poll(() => onResize.mock.calls.length).toBe(1);
   expect(onResize.mock.calls[0]?.[0]).toBeCloseTo(302, -1);
@@ -117,8 +105,8 @@ it("drops a drag whose panel was given another width while it was held", async (
 
   await render({ width: 250, maximum: 400, onResize });
   await expect.poll(contentWidth).toBe(250);
-  await mouse("mouseMoved", 320);
-  await mouse("mouseReleased", 320);
+  await mouse("mouseMoved", 320, POINTER_Y);
+  await mouse("mouseReleased", 320, POINTER_Y);
 
   await act(async () => {
     await new Promise(requestAnimationFrame);
@@ -134,7 +122,7 @@ it("writes a width inside the limit that applies at release", async () => {
   await expect.poll(contentWidth).toBeCloseTo(362, -1);
 
   await render({ width: 200, maximum: 300, onResize });
-  await mouse("mouseReleased", 360);
+  await mouse("mouseReleased", 360, POINTER_Y);
 
   await expect.poll(() => onResize.mock.calls).toEqual([[300]]);
 });

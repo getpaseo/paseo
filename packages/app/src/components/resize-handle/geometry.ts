@@ -36,21 +36,33 @@ export interface ResizeHandleGeometry {
   offset: number;
   /** Across the line. */
   thickness: number;
-  /** Along the line; `null` stretches the hit area the line's full length. */
-  length: number | null;
 }
 
-export function resolveResizeHandleGeometry(
+export interface TouchResizeHandleGeometry extends ResizeHandleGeometry {
+  /** Along the line. */
+  length: number;
+}
+
+function isDivider(placement: ResizeHandlePlacement): boolean {
+  return placement === "column-divider" || placement === "row-divider";
+}
+
+/** A mouse's hit area, which runs the line's full length. */
+export function resolvePointerHandleGeometry(
   placement: ResizeHandlePlacement,
-  finePointer: boolean,
 ): ResizeHandleGeometry {
-  const isDivider = placement === "column-divider" || placement === "row-divider";
-  if (finePointer) {
-    const thickness = isDivider ? DIVIDER_HANDLE_WIDTH : POINTER_HANDLE_WIDTH;
-    return { offset: isDivider ? -thickness / 2 : 0, thickness, length: null };
+  if (isDivider(placement)) {
+    return { offset: -DIVIDER_HANDLE_WIDTH / 2, thickness: DIVIDER_HANDLE_WIDTH };
   }
+  return { offset: 0, thickness: POINTER_HANDLE_WIDTH };
+}
+
+/** A finger's hit area, a target part way along the line. */
+export function resolveTouchHandleGeometry(
+  placement: ResizeHandlePlacement,
+): TouchResizeHandleGeometry {
   return {
-    offset: isDivider ? -TOUCH_HANDLE_WIDTH / 2 : 0,
+    offset: isDivider(placement) ? -TOUCH_HANDLE_WIDTH / 2 : 0,
     thickness: TOUCH_HANDLE_WIDTH,
     length: TOUCH_HANDLE_HEIGHT,
   };

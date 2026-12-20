@@ -93,7 +93,6 @@ function ExplorerFrameBase({
           panelStyle={[{ backgroundColor: surfaceColor }, overlayPadding]}
         >
           <ResizableDockFrame
-            width={resolvedWidth}
             docked={!overlay}
             resize={explorerResize}
             resizeHandleTestID="workspace-explorer-sidebar-resize-handle"

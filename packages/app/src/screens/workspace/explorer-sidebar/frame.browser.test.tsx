@@ -2,11 +2,12 @@ import React, { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { Dimensions, View } from "react-native";
 import { beforeEach, expect, it, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { page } from "vitest/browser";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { mouse } from "@/test/resize";
 import { ExplorerFrame } from "./frame";
 import { makeShellIntent } from "./testing";
 
@@ -171,30 +172,6 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     return host.querySelector('[role="complementary"]')?.getBoundingClientRect().width;
   }
 
-  const session = cdp();
-  function toPage(x: number, y: number): { x: number; y: number } {
-    const frame = window.frameElement?.getBoundingClientRect();
-    const scaleX = frame ? frame.width / window.innerWidth : 1;
-    const scaleY = frame ? frame.height / window.innerHeight : 1;
-    return {
-      x: Math.round((frame?.left ?? 0) + x * scaleX),
-      y: Math.round((frame?.top ?? 0) + y * scaleY),
-    };
-  }
-  async function mouse(
-    type: "mousePressed" | "mouseMoved" | "mouseReleased",
-    x: number,
-    y: number,
-    buttons = type === "mouseReleased" ? 0 : 1,
-  ) {
-    await session.send("Input.dispatchMouseEvent", {
-      type,
-      ...toPage(x, y),
-      button: "left",
-      buttons,
-      clickCount: 1,
-    });
-  }
   async function dragHandle(fromX: number, toX: number, y: number) {
     await mouse("mouseMoved", fromX, y, 0);
     await mouse("mousePressed", fromX, y, 1);

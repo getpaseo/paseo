@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
-import { useMeasuredWidth, type MeasuredWidth } from "@/hooks/use-measured-width";
+import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -357,7 +357,7 @@ interface UserMessageAttachmentsProps {
   hasText: boolean;
   client?: DaemonClient | null;
   serverId?: string;
-  room: MeasuredWidth;
+  room: MeasuredWidthReader;
 }
 
 /** What a user message carries: one line of chips, or a summary when they would not fit. */

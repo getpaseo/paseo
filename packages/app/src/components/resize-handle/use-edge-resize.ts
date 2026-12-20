@@ -20,6 +20,8 @@ export interface EdgeResizeInput {
 
 export interface EdgeResize {
   edge: ResizeEdge;
+  /** The settled width, which the panel draws while no drag owns it. */
+  width: number;
   enabled: boolean;
   drag: ResizeDrag;
   /** The handle is held, whether or not the pointer has moved far enough to resize. */
@@ -102,5 +104,5 @@ export function useEdgeResize({
   }, [baseWidth, clampWidth, commit, dragWidth, edge, enabled, press, pressX, release, width]);
   const drag = useMemo(() => ({ gesture }), [gesture]);
 
-  return { edge, enabled, drag, pressed, dragging, dragWidth };
+  return { edge, width, enabled, drag, pressed, dragging, dragWidth };
 }

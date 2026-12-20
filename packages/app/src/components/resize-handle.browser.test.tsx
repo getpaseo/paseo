@@ -230,11 +230,12 @@ describe.each([
     expect(content.width).toBe(width);
   });
 
-  it("mounts the handle after its content and highlights beside the divider", async () => {
+  it("takes a press at its grip and highlights beside the divider", async () => {
     await mount(node);
 
-    const content = find("panel-content");
-    expect(content.compareDocumentPosition(find(handle))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const grip = find(handle).getBoundingClientRect();
+    const hit = document.elementFromPoint(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    expect(hit?.closest('[role="separator"]')).toBe(find(handle));
     const line = find("dock-divider-left").getBoundingClientRect();
     expect(find(`${handle}-highlight`).getBoundingClientRect().x).toBe(line.x + 1);
   });

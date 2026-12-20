@@ -8,7 +8,7 @@ import {
   acceptTreeRailContainerMeasurement,
   resolveVisibleTreeRailWidth,
 } from "@/components/tree-rail-layout";
-import { useMeasuredWidth, useMeasuredWidthSelection } from "@/hooks/use-measured-width";
+import { useMeasuredWidth } from "@/hooks/use-measured-width";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { usePanelStore } from "@/stores/panel-store";
 
@@ -39,7 +39,7 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
   // changes the width it shows.
   const measuredContainer = useMeasuredWidth(viewportWidth);
   const containerWidth = useSharedValue(viewportWidth);
-  const visibleWidth = useMeasuredWidthSelection(measuredContainer, (measured) =>
+  const visibleWidth = measuredContainer.useSelection((measured) =>
     resolveVisibleTreeRailWidth(requestedWidth, measured ?? viewportWidth, minimumWidth),
   );
   const clampRailWidth = useCallback(
@@ -75,7 +75,6 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
       </View>
       <View style={styles.rail} testID={testID ? `${testID}-tree` : undefined}>
         <ResizableDockFrame
-          width={visibleWidth}
           docked
           resize={resize}
           resizeHandleTestID={testID ? `${testID}-resize-handle` : "tree-rail-resize-handle"}

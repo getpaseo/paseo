@@ -4,7 +4,11 @@ import { GestureDetector, type GestureType } from "react-native-gesture-handler"
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
-import { resolveResizeHandleGeometry, type ResizeHandlePlacement } from "./geometry";
+import {
+  resolvePointerHandleGeometry,
+  resolveTouchHandleGeometry,
+  type ResizeHandlePlacement,
+} from "./geometry";
 import { resolveResizeHandleCursor } from "./split-drag";
 
 /** How a handle is dragged: a Gesture Handler pan, or a raw DOM pointer press. */
@@ -64,7 +68,7 @@ function PointerHandle({
   drag,
 }: ResizeHandleProps) {
   const { hovered, onPointerEnter, onPointerLeave } = useDelayedHover();
-  const { offset, thickness } = resolveResizeHandleGeometry(placement, true);
+  const { offset, thickness } = resolvePointerHandleGeometry(placement);
   const axis = placement === "row-divider" ? "vertical" : "horizontal";
   const hitAreaStyle = [
     styles.hitArea,
@@ -102,14 +106,14 @@ function PointerHandle({
 }
 
 function TouchHandle({ placement, pressed, testID, drag }: ResizeHandleProps) {
-  const { offset, thickness, length } = resolveResizeHandleGeometry(placement, false);
+  const { offset, thickness, length } = resolveTouchHandleGeometry(placement);
   const isRow = placement === "row-divider";
   // `box-none` keeps the full-length layer out of hit-testing so only the grab target steals taps
   // from the content behind it.
   const layerStyle = [styles.touchLayer, hitAreaPosition(placement, offset, thickness)];
   const targetStyle = [
     styles.touchTarget,
-    isRow ? { width: length!, height: thickness } : { width: thickness, height: length! },
+    isRow ? { width: length, height: thickness } : { width: thickness, height: length },
     (isWeb ? { touchAction: "none" } : null) as object | null,
   ];
   const gripStyle = [

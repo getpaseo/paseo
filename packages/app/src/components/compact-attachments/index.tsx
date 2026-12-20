@@ -2,11 +2,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  useMeasuredWidth,
-  useMeasuredWidthSelection,
-  type MeasuredWidth,
-} from "@/hooks/use-measured-width";
+import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import type { AttachmentMetadata } from "@/attachments/types";
@@ -37,7 +33,7 @@ export function CompactAttachments({
 }: {
   entries: readonly AttachmentEntry[];
   disabled?: boolean;
-  room?: MeasuredWidth;
+  room?: MeasuredWidthReader;
   /** Where the list opens from the summary on a wide screen. */
   listPlacement?: ComboboxDesktopPlacement;
 }) {
@@ -73,6 +69,19 @@ export function CompactAttachments({
   );
 
   if (entries.length === 0) return null;
+  const several = {
+    entries,
+    disabled,
+    lineRef,
+    listPlacement,
+    onOpenChip: openChip,
+    onViewImage: setViewedImage,
+  };
+  const severalLine = room ? (
+    <SeveralAttachments {...several} room={room} />
+  ) : (
+    <SeveralInParentWidth {...several} />
+  );
   return (
     <>
       {entries.length === 1 ? (
@@ -80,15 +89,7 @@ export function CompactAttachments({
           <AttachmentChips entries={entries} disabled={disabled} onOpen={openChip} />
         </AttachmentLine>
       ) : (
-        <SeveralAttachments
-          entries={entries}
-          disabled={disabled}
-          room={room}
-          lineRef={lineRef}
-          listPlacement={listPlacement}
-          onOpenChip={openChip}
-          onViewImage={setViewedImage}
-        />
+        severalLine
       )}
       <AttachmentListHost
         visible={inspected !== null}
@@ -151,6 +152,21 @@ function AttachmentLine({
 /** Half a pixel: layout rounds widths to the pixel grid, so equal widths can differ by that much. */
 const FIT_TOLERANCE = 0.5;
 
+type SeveralAttachmentsProps = Omit<
+  Parameters<typeof SeveralAttachments>[0],
+  "room" | "onLineLayout"
+>;
+
+/** Several attachments on a line as wide as its parent, which is the room it has. */
+function SeveralInParentWidth(props: SeveralAttachmentsProps) {
+  const lineWidth = useMeasuredWidth();
+  const handleLineLayout = useCallback(
+    (event: LayoutChangeEvent) => lineWidth.set(event.nativeEvent.layout.width),
+    [lineWidth],
+  );
+  return <SeveralAttachments {...props} room={lineWidth} onLineLayout={handleLineLayout} />;
+}
+
 /**
  * Several attachments: chips if they fit the line, the summary if they would not. The chips are
  * always laid out at their natural width, one row, and that width is compared with the room the
@@ -166,6 +182,7 @@ function SeveralAttachments({
   entries,
   disabled,
   room,
+  onLineLayout,
   lineRef,
   listPlacement,
   onOpenChip,
@@ -173,7 +190,9 @@ function SeveralAttachments({
 }: {
   entries: readonly AttachmentEntry[];
   disabled: boolean;
-  room: MeasuredWidth | undefined;
+  room: MeasuredWidthReader;
+  /** Set when the line measures its own room; the line then fills its parent. */
+  onLineLayout?: (event: LayoutChangeEvent) => void;
   lineRef: React.RefObject<View | null>;
   listPlacement: ComboboxDesktopPlacement;
   onOpenChip: (entry: AttachmentEntry) => void;
@@ -181,10 +200,9 @@ function SeveralAttachments({
 }) {
   const { t } = useTranslation();
   const [chipsWidth, setChipsWidth] = useState<number | null>(null);
-  const lineWidth = useMeasuredWidth();
   const [isListOpen, setIsListOpen] = useState(false);
   // Only the answer is state: a resize that does not change it renders nothing.
-  const fits = useMeasuredWidthSelection(room ?? lineWidth, (width) =>
+  const fits = room.useSelection((width) =>
     chipsWidth === null || width === null ? null : chipsWidth <= width + FIT_TOLERANCE,
   );
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
@@ -196,10 +214,6 @@ function SeveralAttachments({
   const handleChipsLayout = useCallback((event: LayoutChangeEvent) => {
     setChipsWidth(event.nativeEvent.layout.width);
   }, []);
-  const handleLineLayout = useCallback(
-    (event: LayoutChangeEvent) => lineWidth.set(event.nativeEvent.layout.width),
-    [lineWidth],
-  );
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
   const openEntry = useCallback(
@@ -211,7 +225,12 @@ function SeveralAttachments({
     [closeList, onViewImage],
   );
   return (
-    <AttachmentLine hugs={room !== undefined} lineRef={lineRef} onLayout={handleLineLayout} clips>
+    <AttachmentLine
+      hugs={onLineLayout === undefined}
+      lineRef={lineRef}
+      onLayout={onLineLayout}
+      clips
+    >
       <AttachmentChips
         entries={entries}
         disabled={disabled}
