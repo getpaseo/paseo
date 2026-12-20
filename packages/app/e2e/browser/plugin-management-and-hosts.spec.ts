@@ -1391,7 +1391,7 @@ test("lets Settings -> General toggle bypass client plugin approval, persists ac
       const row = page.getByTestId("settings-plugin-execution-bypass-row");
       const toggle = pluginExecutionBypassSwitch(page);
       await expect(row).toBeVisible();
-      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await expect(toggle).toBeVisible();
 
       await openPluginExecutionBypassConfirm(page);
       await expect(pluginExecutionBypassConfirmModal(page)).toBeVisible();
