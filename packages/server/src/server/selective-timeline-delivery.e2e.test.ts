@@ -291,7 +291,7 @@ test("subscribing with a cursor answers behind for a stored agent and leaves it 
   const stored = await createChatAtHead(before, "Stored");
   before.close();
   await before.client.close();
-  await startDaemonWithMockAgents({ paseoHomeRoot, workDir, cleanup: true });
+  await startDaemonWithMockAgents({ paseoHomeRoot, workDir, cleanup: false });
   expect(daemon.daemon.agentManager.getAgent(stored.agentId)).toBeNull();
 
   const connected = await connectForFreshness("freshness-after-restart");

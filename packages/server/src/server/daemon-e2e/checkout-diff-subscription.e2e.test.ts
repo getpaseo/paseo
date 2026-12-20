@@ -1,8 +1,8 @@
 import { test, expect, beforeEach, afterEach } from "vitest";
-import { execFileSync, execSync } from "child_process";
+import { execSync } from "child_process";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
-import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { batchUpdateRefs, createGitFixture } from "../../test-utils/git-fixture.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { SessionOutboundMessage } from "../messages.js";
@@ -177,24 +177,27 @@ test("keeps the socket usable after rejecting an oversized structured diff", asy
 test.skipIf(process.platform !== "linux")(
   "Changes opens and follows Git updates when metadata exceeds the watcher limit",
   async () => {
-    const cwd = (await createGitFixture()).dir;
-    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-    git("rm", "-q", "README.md");
+    const fixture = await createGitFixture();
+    const cwd = fixture.dir;
+    await fixture.git(["rm", "-rq", "--ignore-unmatch", "--", "."]);
     writeFileSync(path.join(cwd, "tracked.txt"), "base\n");
-    git("add", "tracked.txt");
-    git("-c", "commit.gpgsign=false", "commit", "--amend", "-m", "Initial commit");
-    const head = git("rev-parse", "HEAD");
-    git("switch", "-c", "topic");
-    commitFile(cwd, "next.txt", "next\n");
-    const next = git("rev-parse", "HEAD");
-    git("reset", "--hard", head);
-    execFileSync("git", ["update-ref", "--stdin"], {
+    await fixture.git(["add", "tracked.txt"]);
+    await fixture.git(["commit", "--amend", "-m", "Initial commit"]);
+    const head = await fixture.git(["rev-parse", "HEAD"]);
+    await fixture.git(["switch", "-c", "topic"]);
+    writeFileSync(path.join(cwd, "next.txt"), "next\n");
+    await fixture.git(["add", "next.txt"]);
+    await fixture.git(["commit", "-m", "Initial commit"]);
+    const next = await fixture.git(["rev-parse", "HEAD"]);
+    await fixture.git(["reset", "--hard", head]);
+    await batchUpdateRefs(
       cwd,
-      input: Array.from(
-        { length: 5010 },
-        (_, i) => `create refs/heads/overflow-${i}/branch ${head}\n`,
-      ).join(""),
-    });
+      Array.from({ length: 5010 }, (_, i) => ({
+        action: "create" as const,
+        ref: `refs/heads/overflow-${i}/branch`,
+        target: head,
+      })),
+    );
     writeFileSync(path.join(cwd, "tracked.txt"), "edit\n");
 
     const changes = ctx.client.observeDiff({
@@ -283,9 +286,9 @@ test.skipIf(process.platform !== "linux")(
             files: [{ path: "tracked.txt", status: "ok" }],
           });
         await expect.poll(() => selectedState).toMatchObject({ phase: "ready", files: [] });
-        git("add", "tracked.txt");
+        await fixture.git(["add", "tracked.txt"]);
         writeFileSync(path.join(cwd, ".git", "info", "attributes"), "tracked.txt -diff\n");
-        git("update-ref", "refs/heads/main", next);
+        await fixture.git(["update-ref", "refs/heads/main", next]);
         await expect
           .poll(() => selectedState, { timeout: 17000 })
           .toMatchObject({
@@ -305,7 +308,7 @@ test.skipIf(process.platform !== "linux")(
             phase: "ready",
             files: [{ path: "tracked.txt", status: "binary" }],
           });
-        git("symbolic-ref", "HEAD", "refs/heads/main");
+        await fixture.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
         await expect
           .poll(() => current, { timeout: 17000 })
           .toMatchObject({
