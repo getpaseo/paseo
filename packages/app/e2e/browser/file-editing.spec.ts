@@ -911,6 +911,42 @@ test.describe("CodeMirror workspace file editing", () => {
     });
   });
 
+  test("splits a pane over an HTML preview and keeps the preview interactive", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "html-preview-split-" });
+    await writeFile(
+      path.join(workspace.repoPath, "plan.html"),
+      '<button onclick="this.textContent=123">Run</button>',
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "plan.html");
+
+    const preview = htmlPreview(page);
+    const button = preview.document.getByRole("button");
+    await expect(button).toBeVisible();
+    const tab = page.getByTestId("workspace-tab-file_plan.html");
+    const start = await tab.boundingBox();
+    const target = await preview.host.boundingBox();
+    if (!start || !target) throw new Error("Missing file tab or preview");
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    await tab.hover();
+    await page.mouse.down();
+    await page.mouse.move(x + 12, y);
+    await page.mouse.move(target.x + target.width * 0.95, target.y + target.height / 2, {
+      steps: 20,
+    });
+    await page.mouse.up();
+
+    await expect(
+      page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+    ).toHaveCount(2);
+    await button.click();
+    await expect(button).toHaveText("123");
+  });
+
   test("previews and refreshes an HTML plan while preserving source access", async ({
     page,
     withWorkspace,
