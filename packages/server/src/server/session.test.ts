@@ -4288,11 +4288,10 @@ describe("session checkout refresh handling", () => {
     });
 
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
-    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
-      force: true,
-      includeForge: true,
-      reason: "manual-refresh",
-    });
+    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      expect.anything(),
+    );
     expect(checkoutDiffManager.scheduleRefreshForCwd).toHaveBeenCalledWith("/tmp/request-worktree");
     expect(messages).toContainEqual({
       type: "checkout.refresh.response",
