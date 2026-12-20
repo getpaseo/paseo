@@ -40,6 +40,33 @@ export async function expectFileTabOpen(page: Page, filePath: string): Promise<v
   });
 }
 
+export function visibleFilePane(page: Page) {
+  return page.getByTestId("workspace-file-pane").filter({ visible: true });
+}
+
+export function visibleFileEditor(page: Page) {
+  return page.getByTestId("file-source-editor").filter({ visible: true }).locator(".cm-content");
+}
+
+export async function replaceFileEditorText(page: Page, content: string): Promise<void> {
+  await visibleFileEditor(page).fill(content);
+}
+
+export async function openWorkspaceFile(page: Page, filePath: string): Promise<void> {
+  await openFileExplorer(page);
+  await openFileFromExplorer(page, filePath);
+  await expectFileTabOpen(page, filePath);
+}
+
+export async function selectFileView(page: Page, view: "Preview" | "Source"): Promise<void> {
+  const option = page.getByTestId("file-panel-bar").getByRole("button", {
+    name: view,
+    exact: true,
+  });
+  await option.click();
+  await expect(option).toHaveAttribute("aria-selected", "true");
+}
+
 export async function downloadFileFromExplorer(page: Page, fileName: string): Promise<Download> {
   await fileExplorerEntry(page, fileName).click({ button: "right" });
   const downloaded = page.waitForEvent("download");
