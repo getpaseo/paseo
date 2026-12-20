@@ -21,17 +21,8 @@ import { openDaemonDatabase } from "../database/index.js";
 import { mcpServerSchema } from "../mcp-server/index.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { connectMcp } from "../test-utils/mcp-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-
-async function connectMcp(url: string, token?: string): Promise<McpClient> {
-  const client = new McpClient({ name: "mcp-server-e2e", version: "0.0.0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
-    }),
-  );
-  return client;
-}
 
 async function listToolNames(url: string, token?: string): Promise<string[]> {
   const client = await connectMcp(url, token);

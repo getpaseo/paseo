@@ -5,7 +5,7 @@ import path from "node:path";
 import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { beforeAll, beforeEach, expect, test } from "vitest";
 import pino from "pino";
-import { Client as McpClient, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import ts from "typescript";
 
 import type { BrowserAutomationExecuteRequest } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { MCP_SERVER_PERMISSION_PRESETS, type AgentProfile } from "@getpaseo/protocol/messages";
@@ -13,6 +13,7 @@ import { createPaseoDaemon } from "../bootstrap.js";
 import type { AgentClient, AgentProvider } from "../agent/agent-sdk-types.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { connectMcp } from "../test-utils/mcp-client.js";
 import { PiRpcAgentClient } from "../agent/providers/pi/agent.js";
 import {
   canRunRealProvider,
@@ -29,6 +30,10 @@ const TEST_PNG_BASE64 =
 
 type StartedPaseoDaemon = Awaited<ReturnType<typeof createPaseoDaemon>>;
 type CanonicalTimeline = Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
+type CanonicalToolCall = Extract<
+  CanonicalTimeline["entries"][number]["item"],
+  { type: "tool_call" }
+>;
 
 let canRun = false;
 beforeAll(async () => {
@@ -47,16 +52,6 @@ async function getAvailablePort(): Promise<number> {
     });
     server.on("error", reject);
   });
-}
-
-async function connectMcp(url: string, token: string): Promise<McpClient> {
-  const client = new McpClient({ name: "pi-paseo-tools-real-e2e", version: "0.0.0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: { headers: { Authorization: `Bearer ${token}` } },
-    }),
-  );
-  return client;
 }
 
 function registerStubBrowserHost(daemon: StartedPaseoDaemon, workspaceId: string): () => void {
@@ -198,68 +193,80 @@ function findMarkedCodemodeResult<T>(
   };
 }
 
-function extractApiReturnType(declaration: string, label: string): string {
-  const marker = "): Promise<";
-  const start = declaration.indexOf(marker);
-  const end = declaration.lastIndexOf(">;");
-  expect(start, `${label} missing Promise return type in:\n${declaration}`).toBeGreaterThan(-1);
-  expect(end, `${label} missing closing ">;" in:\n${declaration}`).toBeGreaterThan(
-    start + marker.length,
+function parseApiReturnType(declaration: string, label: string): ts.TypeNode {
+  const memberSource = declaration.replace(/^\s*tools\./m, "");
+  const sourceFile = ts.createSourceFile(
+    `${label}.d.ts`,
+    `interface Api {\n${memberSource}\n}`,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
   );
-  const inner = declaration.slice(start + marker.length, end).trim();
-  expect(inner, `${label} must not return unknown`).not.toBe("unknown");
-  return inner;
+  const iface = sourceFile.statements.find(ts.isInterfaceDeclaration);
+  const method = iface?.members.find(ts.isMethodSignature);
+  const returnType = method?.type;
+  expect(
+    returnType &&
+      ts.isTypeReferenceNode(returnType) &&
+      ts.isIdentifier(returnType.typeName) &&
+      returnType.typeName.text === "Promise" &&
+      returnType.typeArguments?.length === 1,
+    `${label} missing Promise<T> return type in:\n${declaration}`,
+  ).toBe(true);
+  const resolved = (returnType as ts.TypeReferenceNode).typeArguments![0];
+  expect(resolved.kind, `${label} must not return unknown`).not.toBe(ts.SyntaxKind.UnknownKeyword);
+  return resolved;
 }
 
-function splitTopLevelUnionBranches(typeText: string): string[] {
-  const branches: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < typeText.length; i += 1) {
-    const ch = typeText[i];
-    if (ch === "{" || ch === "(" || ch === "<" || ch === "[") {
-      depth += 1;
-    } else if (ch === "}" || ch === ")" || ch === ">" || ch === "]") {
-      depth -= 1;
-    } else if (ch === "|" && depth === 0) {
-      branches.push(typeText.slice(start, i).trim());
-      start = i + 1;
-    }
+function getObjectProperty(node: ts.TypeNode, name: string): ts.PropertySignature | undefined {
+  if (!ts.isTypeLiteralNode(node)) {
+    return undefined;
   }
-  branches.push(typeText.slice(start).trim());
-  return branches.filter((branch) => branch.length > 0);
+  return node.members.find(
+    (member): member is ts.PropertySignature =>
+      ts.isPropertySignature(member) &&
+      member.name !== undefined &&
+      (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) &&
+      member.name.text === name,
+  );
 }
 
-function splitDiscriminatedOkBranches(
-  returnType: string,
+function isBooleanLiteralType(node: ts.TypeNode | undefined, value: boolean): boolean {
+  if (!node || !ts.isLiteralTypeNode(node)) {
+    return false;
+  }
+  return node.literal.kind === (value ? ts.SyntaxKind.TrueKeyword : ts.SyntaxKind.FalseKeyword);
+}
+
+function isStringLiteralType(node: ts.TypeNode | undefined, value: string): boolean {
+  return (
+    !!node &&
+    ts.isLiteralTypeNode(node) &&
+    ts.isStringLiteral(node.literal) &&
+    node.literal.text === value
+  );
+}
+
+function getDiscriminatedOkBranches(
+  typeNode: ts.TypeNode,
   label: string,
-): { okTrue: string; okFalse: string } {
-  const branches = splitTopLevelUnionBranches(returnType);
-  const okTrue = branches.filter((branch) => /\bok:\s*true\b/.test(branch));
-  const okFalse = branches.filter((branch) => /\bok:\s*false\b/.test(branch));
-  expect(okTrue, `${label} expected one ok: true branch in:\n${returnType}`).toHaveLength(1);
-  expect(okFalse, `${label} expected one ok: false branch in:\n${returnType}`).toHaveLength(1);
+): { okTrue: ts.TypeLiteralNode; okFalse: ts.TypeLiteralNode } {
+  expect(ts.isUnionTypeNode(typeNode), `${label} must return a discriminated union`).toBe(true);
+  const branches = (typeNode as ts.UnionTypeNode).types;
+  expect(branches, `${label} must have exactly 2 union branches`).toHaveLength(2);
+  const okTrue = branches.filter(
+    (branch): branch is ts.TypeLiteralNode =>
+      ts.isTypeLiteralNode(branch) &&
+      isBooleanLiteralType(getObjectProperty(branch, "ok")?.type, true),
+  );
+  const okFalse = branches.filter(
+    (branch): branch is ts.TypeLiteralNode =>
+      ts.isTypeLiteralNode(branch) &&
+      isBooleanLiteralType(getObjectProperty(branch, "ok")?.type, false),
+  );
+  expect(okTrue, `${label} expected one ok: true branch`).toHaveLength(1);
+  expect(okFalse, `${label} expected one ok: false branch`).toHaveLength(1);
   return { okTrue: okTrue[0], okFalse: okFalse[0] };
-}
-
-function extractObjectPropertyBlock(source: string, key: string): string | null {
-  const match = new RegExp(`\\b${key}:\\s*\\{`).exec(source);
-  if (!match) {
-    return null;
-  }
-  const openBrace = source.indexOf("{", match.index);
-  let depth = 0;
-  for (let i = openBrace; i < source.length; i += 1) {
-    if (source[i] === "{") {
-      depth += 1;
-    } else if (source[i] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(openBrace + 1, i);
-      }
-    }
-  }
-  return null;
 }
 
 interface PiInitialDeclaredTools {
@@ -347,6 +354,7 @@ interface BrowserScenarioOptions {
     port: number;
     workspaceId: string;
     timeline: CanonicalTimeline;
+    toolCalls: readonly CanonicalToolCall[];
   }) => Promise<void>;
   afterStop?: (paseoHome: string) => Promise<void>;
 }
@@ -398,23 +406,12 @@ function buildPiClient(
   });
 }
 
-function extractToolCalls(timeline: CanonicalTimeline): Array<{
-  name: string;
-  status: string;
-  mcp?: { server: string; tool: string };
-}> {
-  const toolCalls: Array<{
-    name: string;
-    status: string;
-    mcp?: { server: string; tool: string };
-  }> = [];
+function extractToolCalls(timeline: CanonicalTimeline): CanonicalToolCall[] {
+  const toolCalls: CanonicalToolCall[] = [];
   for (const entry of timeline.entries) {
-    if (entry.item.type !== "tool_call") continue;
-    toolCalls.push(
-      entry.item.mcp
-        ? { name: entry.item.name, status: entry.item.status, mcp: entry.item.mcp }
-        : { name: entry.item.name, status: entry.item.status },
-    );
+    if (entry.item.type === "tool_call") {
+      toolCalls.push(entry.item);
+    }
   }
   return toolCalls;
 }
@@ -424,11 +421,7 @@ async function runRealPiScenario(
   prompt: string,
 ): Promise<{
   initialDeclared: PiInitialDeclaredTools;
-  toolCalls: Array<{
-    name: string;
-    status: string;
-    mcp?: { server: string; tool: string };
-  }>;
+  toolCalls: CanonicalToolCall[];
   codemodeResults: PiCodemodeResult[];
 }> {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-home-"));
@@ -460,6 +453,7 @@ async function runRealPiScenario(
   await daemon.start();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws` });
   let unregisterBrowserHost: (() => void) | undefined;
+  let bodyFailed = false;
   try {
     await client.connect();
     let workspaceId: string | undefined;
@@ -489,6 +483,7 @@ async function runRealPiScenario(
       limit: 0,
       projection: "canonical",
     });
+    const toolCalls = extractToolCalls(timeline);
     if (options.browserScenario && workspaceId) {
       await options.browserScenario.inspect({
         daemon,
@@ -497,19 +492,24 @@ async function runRealPiScenario(
         port,
         workspaceId,
         timeline,
+        toolCalls,
       });
     }
     return {
       initialDeclared,
-      toolCalls: extractToolCalls(timeline),
+      toolCalls,
       codemodeResults,
     };
+  } catch (error) {
+    bodyFailed = true;
+    throw error;
   } finally {
     unregisterBrowserHost?.();
     await client.close().catch(() => undefined);
     await daemon.stop();
     try {
-      if (options.browserScenario?.afterStop) {
+      // Preserve the original scenario failure if the live check already threw.
+      if (!bodyFailed && options.browserScenario?.afterStop) {
         await options.browserScenario.afterStop(paseoHome);
       }
     } finally {
@@ -686,21 +686,23 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
       },
       browserScenario: {
         registerHost: registerStubBrowserHost,
-        inspect: async ({ daemon, client, agentCwd, port, workspaceId, timeline }) => {
+        inspect: async ({
+          daemon,
+          client,
+          agentCwd,
+          port,
+          workspaceId,
+          timeline,
+          toolCalls: inspectedToolCalls,
+        }) => {
           // Paseo's canonical timeline must never retain raw PNG base64.
           expect(JSON.stringify(timeline)).not.toContain(TEST_PNG_BASE64);
 
           // Verify the canonical timeline keeps browser_screenshot's projected image scrubbed.
-          const screenshotStructuredContents = timeline.entries
-            .filter(
-              (entry) =>
-                entry.item.type === "tool_call" &&
-                entry.item.name === "browser_screenshot" &&
-                entry.item.status === "completed",
-            )
-            .map((entry) => {
-              if (entry.item.type !== "tool_call") return null;
-              const detail = entry.item.detail;
+          const screenshotStructuredContents = inspectedToolCalls
+            .filter((call) => call.name === "browser_screenshot" && call.status === "completed")
+            .map((call) => {
+              const detail = call.detail;
               if (
                 detail?.type !== "unknown" ||
                 !detail.output ||
@@ -901,29 +903,40 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
     ]),
   );
 
-  const listAgentsReturn = extractApiReturnType(parsed.apiListAgents, "list_agents");
-  expect(listAgentsReturn).toMatch(/\bserverId\?:\s*string\b/);
+  const listAgents = parseApiReturnType(parsed.apiListAgents, "list_agents");
+  const serverIdProp = getObjectProperty(listAgents, "serverId");
+  expect(serverIdProp?.questionToken, "list_agents serverId must be optional").toBeDefined();
+  expect(serverIdProp?.type?.kind).toBe(ts.SyntaxKind.StringKeyword);
 
-  const listProvidersReturn = extractApiReturnType(parsed.apiListProviders, "list_providers");
-  expect(listProvidersReturn).toMatch(/\bstatus:/);
-  expect(listProvidersReturn).toMatch(/\berror\?:/);
+  const listProviders = parseApiReturnType(parsed.apiListProviders, "list_providers");
+  const providersProp = getObjectProperty(listProviders, "providers");
+  expect(providersProp?.type && ts.isArrayTypeNode(providersProp.type)).toBe(true);
+  const providerElementType = (providersProp!.type as ts.ArrayTypeNode).elementType;
+  expect(getObjectProperty(providerElementType, "status")).toBeDefined();
+  expect(getObjectProperty(providerElementType, "error")?.questionToken).toBeDefined();
 
-  const listTabsReturn = extractApiReturnType(parsed.apiBrowserListTabs, "browser_list_tabs");
-  splitDiscriminatedOkBranches(listTabsReturn, "browser_list_tabs");
+  const listTabs = parseApiReturnType(parsed.apiBrowserListTabs, "browser_list_tabs");
+  getDiscriminatedOkBranches(listTabs, "browser_list_tabs");
 
-  const screenshotReturn = extractApiReturnType(parsed.apiBrowserScreenshot, "browser_screenshot");
-  const { okTrue: screenshotOkBranch, okFalse: screenshotFailBranch } =
-    splitDiscriminatedOkBranches(screenshotReturn, "browser_screenshot");
-  const imageBlock = extractObjectPropertyBlock(screenshotOkBranch, "image");
-  expect(
-    imageBlock,
-    `Missing image field on ok: true branch:\n${screenshotOkBranch}`,
-  ).not.toBeNull();
-  expect(imageBlock).toMatch(/\btype:\s*"image"/);
-  expect(imageBlock).toMatch(/\bdata:\s*string\b/);
-  expect(imageBlock).toMatch(/\bmimeType:\s*"image\/png"/);
-  expect(screenshotFailBranch).not.toMatch(/\bimage\s*:/);
-  expect(screenshotReturn).not.toContain("dataBase64");
+  const screenshot = parseApiReturnType(parsed.apiBrowserScreenshot, "browser_screenshot");
+  const { okTrue: screenshotOkBranch, okFalse: screenshotFailBranch } = getDiscriminatedOkBranches(
+    screenshot,
+    "browser_screenshot",
+  );
+  const imageProp = getObjectProperty(screenshotOkBranch, "image");
+  expect(imageProp?.questionToken, "ok: true image must be required").toBeUndefined();
+  expect(imageProp?.type && ts.isTypeLiteralNode(imageProp.type)).toBe(true);
+  const imageType = imageProp!.type as ts.TypeLiteralNode;
+  expect(isStringLiteralType(getObjectProperty(imageType, "type")?.type, "image")).toBe(true);
+  expect(getObjectProperty(imageType, "data")?.type?.kind).toBe(ts.SyntaxKind.StringKeyword);
+  expect(isStringLiteralType(getObjectProperty(imageType, "mimeType")?.type, "image/png")).toBe(
+    true,
+  );
+  // Checks both required `image:` and optional `image?:` on the ok: false branch.
+  expect(getObjectProperty(screenshotFailBranch, "image")).toBeUndefined();
+  const screenshotOkResult = getObjectProperty(screenshotOkBranch, "result")?.type;
+  expect(screenshotOkResult).toBeDefined();
+  expect(getObjectProperty(screenshotOkResult!, "dataBase64")).toBeUndefined();
 
   expect(parsed).toMatchObject({
     tabsOk: true,
