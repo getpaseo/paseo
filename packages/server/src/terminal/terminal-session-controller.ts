@@ -1,4 +1,4 @@
-import type { PluginLifecycleEmitContext } from "../server/plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../server/plugins/access-audit.js";
 import type {
   OwnedSubscription,
   SessionDelivery,
@@ -87,7 +87,7 @@ type SnapshotSendResult =
 import type pino from "pino";
 
 export interface TerminalSessionControllerOptions {
-  getCaller?: () => PluginLifecycleEmitContext | undefined;
+  getCaller?: () => DaemonCaller | undefined;
   terminalManager: TerminalManager | null;
   emit: (msg: SessionOutboundMessage) => void;
   hasBinaryChannel: () => boolean;

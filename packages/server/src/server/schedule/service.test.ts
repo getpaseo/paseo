@@ -1026,7 +1026,18 @@ describe("ScheduleService", () => {
     expect(steerOrReplace.mock.calls[0]).toEqual([
       agent.id,
       expect.stringContaining(`Schedule fired (id=${schedule.id}, run=`),
-      undefined,
+      {
+        caller: {
+          account: {
+            id: "schedule",
+            service: true,
+            label: "Schedule",
+            permissions: [],
+            metadata: {},
+          },
+          origin: { scheduleId: schedule.id },
+        },
+      },
       expect.any(ForegroundPromptStart),
     ]);
   });

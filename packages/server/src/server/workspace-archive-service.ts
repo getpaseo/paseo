@@ -6,7 +6,8 @@ import { readWorktreeHeadReference } from "../utils/worktree.js";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
-import type { PluginLifecycle, PluginLifecycleEmitContext } from "./plugins/lifecycle/index.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./plugins/access-audit.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import type { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
@@ -57,7 +58,7 @@ export interface ArchiveDependencies {
   archiveWorkspaceRecord: (
     workspaceId: string,
     archivedAt: string,
-    context?: { caller?: PluginLifecycleEmitContext },
+    context?: { caller?: DaemonCaller },
   ) => Promise<void>;
   emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;

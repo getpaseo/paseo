@@ -380,7 +380,7 @@ import type { PluginRpcCaller } from "./plugins/index.js";
 import {
   EMPTY_PLUGIN_ORIGIN,
   resolvePluginActorAccount,
-  toDaemonCaller,
+  toQueuedSender,
   type DaemonCaller,
 } from "./plugins/access-audit.js";
 import type { QueuedMessageSender } from "./agent/agent-messages/index.js";
@@ -3271,10 +3271,10 @@ export class Session {
   private currentCaller(originAgentId?: string): DaemonCaller | undefined {
     const rpcCaller = this.getPluginRpcCaller?.();
     if (!rpcCaller) return undefined;
-    return toDaemonCaller({
+    return {
       account: rpcCaller.account,
       origin: originAgentId ? { ...rpcCaller.origin, agentId: originAgentId } : rpcCaller.origin,
-    });
+    };
   }
 
   private promptSender(
@@ -3288,15 +3288,10 @@ export class Session {
     const origin = originAgentId
       ? { ...rpcCaller.origin, agentId: originAgentId }
       : rpcCaller.origin;
-    return {
-      accountId: rpcCaller.account.id,
-      ...(rpcCaller.account.service ? { service: true } : {}),
-      ...(author ? { label: author.label, avatarRevision: author.avatarRevision } : {}),
-      ...(Object.keys(origin).length > 0 ? { origin } : {}),
-      ...(rpcCaller.scopedSession.permissionCeiling !== undefined
-        ? { permissionCeiling: [...rpcCaller.scopedSession.permissionCeiling] }
-        : {}),
-    };
+    return toQueuedSender(
+      { account: rpcCaller.account, origin },
+      { author, permissionCeiling: rpcCaller.scopedSession.permissionCeiling },
+    );
   }
 
   public emitAccessDenied(event: {
@@ -8172,7 +8167,7 @@ export class Session {
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
     await this.workspaceArchiveOperations.restore(workspaceId, () =>
       this.withWorkspaceCheckout(workspaceId, async () => {
-        await this.workspaceRecovery.restore(workspaceId);
+        await this.workspaceRecovery.restore(workspaceId, { caller: this.currentCaller() });
         await this.publishRecoveredWorkspace(workspaceId);
       }),
     );
@@ -8256,12 +8251,7 @@ export class Session {
   private async archiveWorkspaceRecord(
     workspaceId: string,
     archivedAt?: string,
-    context?: {
-      caller?: {
-        account?: import("@getpaseo/plugin/server").PluginAccount;
-        origin?: import("@getpaseo/plugin/server").PluginCallOrigin;
-      };
-    },
+    context?: { caller?: DaemonCaller },
   ): Promise<void> {
     const archiveTimestamp = archivedAt ?? new Date().toISOString();
     const existingWorkspace = await archivePersistedWorkspaceRecord({

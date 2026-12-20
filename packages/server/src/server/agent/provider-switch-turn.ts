@@ -1,7 +1,7 @@
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
-import type { PluginLifecycleEmitContext } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../plugins/access-audit.js";
 import {
   AgentAlreadyOnProviderError,
   AgentProviderSwitchStartError,
@@ -28,7 +28,7 @@ export interface ProviderSwitchTurn {
   /** The account behind the prompt, keyed by its message id. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for target open and turn-1 hooks. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   messageId: string;
   /** Cut a running turn for the switch. Otherwise the switch is rejected while one runs. */
   interruptRunning?: boolean;

@@ -7,6 +7,7 @@ import type {
   PluginLifecycleEmitContext,
   PluginWireBeforeRequests,
 } from "./lifecycle/index.js";
+import type { DaemonCaller } from "./access-audit.js";
 import type { AccessAuthMethod, AccessTransport, ProvenDeviceIdentity } from "../access/index.js";
 import { SessionAttachments, type SessionOpenPlugin } from "./session-attachments.js";
 import {
@@ -150,6 +151,16 @@ const worktreeRestoreResultSchema = z
   .strip()
   .nullable();
 
+function callerFields(caller: PluginLifecycleEmitContext | undefined): {
+  account?: PluginAccount;
+  origin?: PluginCallOrigin;
+} {
+  return {
+    ...(caller?.account ? { account: caller.account } : {}),
+    ...(caller?.origin ? { origin: caller.origin } : {}),
+  };
+}
+
 export interface PluginWorktreeManagerRuntime {
   hasWorktreeManager(options?: {
     operation?: "create" | "remove" | "restore";
@@ -157,14 +168,14 @@ export interface PluginWorktreeManagerRuntime {
   }): boolean;
   createWorktree(
     request: PluginWorktreeCreateInput,
-    options?: { signal?: AbortSignal; caller?: PluginLifecycleEmitContext },
+    options?: { signal?: AbortSignal; caller?: DaemonCaller },
   ): Promise<{ pluginId: string; path: string } | null>;
   removeWorktree(
     request: PluginWorktreeRemoveRequest,
     options?: {
       preferredPluginId?: string;
       signal?: AbortSignal;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ pluginId: string } | null>;
   restoreWorktree(
@@ -172,7 +183,7 @@ export interface PluginWorktreeManagerRuntime {
     options?: {
       preferredPluginId?: string;
       signal?: AbortSignal;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ pluginId: string; path: string } | null>;
 }
@@ -1077,8 +1088,7 @@ export class PluginRuntime {
         requestId: randomUUID(),
         name,
         input: wireEvent(name, event),
-        ...(context?.account ? { account: context.account } : {}),
-        ...(context?.origin ? { origin: context.origin } : {}),
+        ...callerFields(context),
       })
         .then(() => undefined)
         .catch((error) => {
@@ -1113,8 +1123,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name,
           input: payload,
-          ...(context?.account ? { account: context.account } : {}),
-          ...(context?.origin ? { origin: context.origin } : {}),
+          ...callerFields(context),
         });
       } catch (error) {
         throw new Error(`Plugin ${loaded.id} ${name} failed: ${describeError(error)}`, {
@@ -1143,8 +1152,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name,
           input: request,
-          ...(context?.account ? { account: context.account } : {}),
-          ...(context?.origin ? { origin: context.origin } : {}),
+          ...callerFields(context),
         });
         request = await validateBeforeResult(name, request, output);
         if (name === "worktree.create.before") {
@@ -1199,8 +1207,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name: "workspace.archive.before",
           input: { workspace },
-          ...(caller?.account ? { account: caller.account } : {}),
-          ...(caller?.origin ? { origin: caller.origin } : {}),
+          ...callerFields(caller),
         },
         { signal },
       );
@@ -1247,7 +1254,7 @@ export class PluginRuntime {
 
   async createWorktree(
     request: PluginWorktreeCreateInput,
-    options?: { signal?: AbortSignal; caller?: PluginLifecycleEmitContext },
+    options?: { signal?: AbortSignal; caller?: DaemonCaller },
   ): Promise<{ pluginId: string; path: string } | null> {
     const plugins = [...this.plugins.values()]
       .filter((plugin) => plugin.worktreeManager !== null)
@@ -1266,8 +1273,7 @@ export class PluginRuntime {
             type: "worktree.create",
             requestId: randomUUID(),
             request,
-            ...(options?.caller?.account ? { account: options.caller.account } : {}),
-            ...(options?.caller?.origin ? { origin: options.caller.origin } : {}),
+            ...callerFields(options?.caller),
           },
           { signal: options?.signal, timeoutMs: remainingMs },
         );
@@ -1289,7 +1295,7 @@ export class PluginRuntime {
     options?: {
       preferredPluginId?: string;
       signal?: AbortSignal;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ pluginId: string } | null> {
     if (!options?.preferredPluginId) return null;
@@ -1302,8 +1308,7 @@ export class PluginRuntime {
           type: "worktree.remove",
           requestId: randomUUID(),
           request,
-          ...(options.caller?.account ? { account: options.caller.account } : {}),
-          ...(options.caller?.origin ? { origin: options.caller.origin } : {}),
+          ...callerFields(options.caller),
         },
         { signal: options.signal },
       );
@@ -1324,7 +1329,7 @@ export class PluginRuntime {
     options?: {
       preferredPluginId?: string;
       signal?: AbortSignal;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ pluginId: string; path: string } | null> {
     if (!options?.preferredPluginId) return null;
@@ -1337,8 +1342,7 @@ export class PluginRuntime {
           type: "worktree.restore",
           requestId: randomUUID(),
           request,
-          ...(options.caller?.account ? { account: options.caller.account } : {}),
-          ...(options.caller?.origin ? { origin: options.caller.origin } : {}),
+          ...callerFields(options.caller),
         },
         { signal: options.signal },
       );
@@ -1389,8 +1393,7 @@ export class PluginRuntime {
             requestId: randomUUID(),
             name: "agent.open.before",
             input,
-            ...(caller?.account ? { account: caller.account } : {}),
-            ...(caller?.origin ? { origin: caller.origin } : {}),
+            ...callerFields(caller),
           });
           return validateBeforeResult("agent.open.before", input, output);
         },

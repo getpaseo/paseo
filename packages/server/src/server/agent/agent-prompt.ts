@@ -5,7 +5,7 @@ import {
   type AgentPromptSource,
   type QueuedMessageSender,
 } from "./agent-messages/index.js";
-import type { PluginLifecycleEmitContext } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../plugins/access-audit.js";
 import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
@@ -61,7 +61,7 @@ export interface StartAgentRunOptions {
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
   /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
@@ -369,7 +369,7 @@ export interface SendPromptToAgentParams {
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   source?: AgentPromptSource;
   messageId?: string;
   activeTurnBehavior?: ActiveTurnBehavior;
@@ -395,7 +395,7 @@ export interface SendDirectPromptParams extends SendPromptToAgentParams {
   /** Unified sender account (human or service) for queueing and attribution. */
   author?: QueuedMessageSender;
   /** Initiating caller context for direct dispatch hooks. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   /** Raw message text when the caller has it, used if queueing behind a boundary. */
   text?: string;
   /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
@@ -419,7 +419,7 @@ export interface StartCreatedAgentInitialPromptParams {
   /** The account that sent the initial prompt. Leave unset for agents and the daemon itself. */
   author?: UserMessageAuthor;
   /** Initiating caller context for lifecycle hooks. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   runOptions?: AgentRunOptions;
   logger: Logger;
 }

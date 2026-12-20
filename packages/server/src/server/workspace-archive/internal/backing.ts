@@ -25,7 +25,7 @@ import {
   setPaseoWorktreeUntrustedSource,
 } from "../../../utils/worktree-metadata.js";
 import { commandRunHook } from "../../command-run-hook.js";
-import type { PluginLifecycleEmitContext } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../plugins/access-audit.js";
 import type { ActiveWorkspaceRef, ArchiveDependencies } from "../../workspace-archive-service.js";
 import {
   WorkspaceAutomationBlockedError,
@@ -42,7 +42,7 @@ export interface WorkspaceBackingPrepareDisposalOptions {
   checkoutWorkspaceIds: readonly string[];
   requestId: string;
   checkpoint: () => void;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export type WorkspaceBackingPrepareDisposalResult =
@@ -52,7 +52,7 @@ export type WorkspaceBackingPrepareDisposalResult =
 export interface WorkspaceBackingDisposeOptions {
   force: boolean;
   signal: AbortSignal;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceBacking {

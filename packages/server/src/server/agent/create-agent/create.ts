@@ -1,6 +1,6 @@
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
-import type { PluginLifecycleEmitContext } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../plugins/access-audit.js";
 import type { Logger } from "pino";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
@@ -72,7 +72,7 @@ export interface CreateAgentFromSessionInput {
   source?: AgentPromptSource;
   /** The account that sent the initial prompt. Leave unset when an agent creates this one. */
   author?: UserMessageAuthor;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   clientMessageId?: string;
   outputSchema?: Record<string, unknown>;
   images?: Array<{ data: string; mimeType: string }>;
@@ -112,7 +112,7 @@ export interface CreateAgentFromMcpInput {
   }) => void;
   onWorktreeCreated?: (createdWorktree: CreatePaseoWorktreeWorkflowResult) => void;
   callerAgentId?: string;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   callerContext?: {
     lockedCwd?: string;
     allowCustomCwd?: boolean;
@@ -176,7 +176,7 @@ interface ResolvedCreateAgent {
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   author?: UserMessageAuthor;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   runOptions?: AgentRunOptions;
   promptFailure: CreateAgentPromptFailureMode;
   promptLogger?: Logger;

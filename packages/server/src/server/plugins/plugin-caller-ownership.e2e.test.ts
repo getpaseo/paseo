@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
-import type { AgentClient, AgentLaunchContext, AgentSession } from "../agent/agent-sdk-types.js";
+import type { AgentClient, AgentLaunchContext } from "../agent/agent-sdk-types.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
@@ -28,28 +28,31 @@ interface HookRecord {
   origin: { sessionId?: string; agentId?: string; transport?: string };
 }
 
-function createDeferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => {
-    resolve = res;
+interface TurnGate {
+  reached: Promise<void>;
+  release: () => void;
+  signalReached: () => void;
+  promise: Promise<void>;
+}
+
+function createTurnGate(): TurnGate {
+  let signalReached!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>((res) => {
+    signalReached = res;
   });
-  return { promise, resolve };
+  const promise = new Promise<void>((res) => {
+    release = res;
+  });
+  return { reached, release, signalReached, promise };
 }
 
 function wrapFakeClient(
   base: AgentClient,
   options: {
     launches: Array<{ provider: string; context?: AgentLaunchContext }>;
-    onSteer?: (promptText: string) => void;
   },
 ): AgentClient {
-  const wrapSession = (session: AgentSession): AgentSession =>
-    Object.assign(session, {
-      steerActiveTurn: async () => {
-        options.onSteer?.("steered");
-        return { status: "accepted" as const };
-      },
-    });
   return {
     provider: base.provider,
     supportsLaunchWrap: true,
@@ -58,11 +61,11 @@ function wrapFakeClient(
     isAvailable: () => base.isAvailable(),
     createSession: async (config, launchContext, createOptions) => {
       options.launches.push({ provider: base.provider, context: launchContext });
-      return wrapSession(await base.createSession(config, launchContext, createOptions));
+      return base.createSession(config, launchContext, createOptions);
     },
     resumeSession: async (handle, overrides, launchContext, resumeOptions) => {
       options.launches.push({ provider: base.provider, context: launchContext });
-      return wrapSession(await base.resumeSession(handle, overrides, launchContext, resumeOptions));
+      return base.resumeSession(handle, overrides, launchContext, resumeOptions);
     },
   };
 }
@@ -111,7 +114,12 @@ test("propagates caller identity across launchWrap, queues, service callers, mix
   const workspaceDirectory = await createTempDir("paseo-caller-workspace-");
   const version = resolveDaemonVersion(import.meta.url);
   const launches: Array<{ provider: string; context?: AgentLaunchContext }> = [];
-  let heldTurnGate: Promise<void> | null = null;
+  const gatesByPrompt = new Map<string, TurnGate>();
+  const registerGate = (promptText: string): TurnGate => {
+    const gate = createTurnGate();
+    gatesByPrompt.set(promptText, gate);
+    return gate;
+  };
   let steeredCount = 0;
 
   await writeFile(
@@ -186,19 +194,26 @@ export default function contribute(server) {
   );
 
   const clientOptions = {
-    beforeTurnComplete: async () => {
-      if (heldTurnGate) await heldTurnGate;
+    beforeTurnComplete: async (prompt: unknown) => {
+      const text = typeof prompt === "string" ? prompt : "";
+      for (const [marker, gate] of gatesByPrompt) {
+        if (text.includes(marker)) {
+          gate.signalReached();
+          await gate.promise;
+          gatesByPrompt.delete(marker);
+          return;
+        }
+      }
+    },
+    steerActiveTurn: async () => {
+      steeredCount += 1;
+      return { status: "accepted" as const };
     },
   };
   const daemon = await createTestPaseoDaemon({
     daemonVersion: version,
     agentClients: {
-      claude: wrapFakeClient(createTestAgentClient("claude", clientOptions), {
-        launches,
-        onSteer: () => {
-          steeredCount += 1;
-        },
-      }),
+      claude: wrapFakeClient(createTestAgentClient("claude", clientOptions), { launches }),
       codex: wrapFakeClient(createTestAgentClient("codex", clientOptions), { launches }),
       opencode: wrapFakeClient(createTestAgentClient("opencode", clientOptions), { launches }),
     },
@@ -333,13 +348,9 @@ export default function contribute(server) {
 
     // 4a. Mixed multi-author queued batch (Alice + Bob) downgrades to "system" with intersected permissions.
     await owner.updateAccessAccount({ accountId: bobId, permissions: ["workspace.read"] });
-    const gateA = createDeferred();
-    heldTurnGate = gateA.promise;
+    const gateA = registerGate("Alice holds turn");
     await alice.sendAgentMessage(agent.id, "Alice holds turn");
-    // Wait until Alice's held turn is active, then queue Alice + Bob while busy (Bob narrowed to workspace.read).
-    await expect
-      .poll(() => daemon.daemon.agentManager.hasInFlightRun(agent.id), { timeout: 5_000 })
-      .toBe(true);
+    await gateA.reached;
     await alice.sendAgentMessage(agent.id, "Batch item Alice", { activeTurnBehavior: "queue" });
     // Temporarily give Bob write just to enqueue, then narrow Bob back to read before dispatch.
     await owner.updateAccessAccount({
@@ -349,8 +360,7 @@ export default function contribute(server) {
     await bob.sendAgentMessage(agent.id, "Batch item Bob", { activeTurnBehavior: "queue" });
     await owner.updateAccessAccount({ accountId: bobId, permissions: ["workspace.read"] });
     const beforeBatchCount = (await waitForHookRecords(owner, "caller-guard", () => true)).length;
-    heldTurnGate = null;
-    gateA.resolve();
+    gateA.release();
     await waitForHookRecords(owner, "caller-guard", (rows) =>
       rows
         .slice(beforeBatchCount)
@@ -376,18 +386,14 @@ export default function contribute(server) {
       accountId: bobId,
       permissions: ["workspace.read", "workspace.write"],
     });
-    const gateB = createDeferred();
-    heldTurnGate = gateB.promise;
+    const gateB = registerGate("Alice steer target");
     await alice.sendAgentMessage(agent.id, "Alice steer target");
-    await expect
-      .poll(() => daemon.daemon.agentManager.hasInFlightRun(agent.id), { timeout: 5_000 })
-      .toBe(true);
+    await gateB.reached;
     await bob.sendAgentMessage(agent.id, "Bob steers in", { activeTurnBehavior: "steer" });
     await expect.poll(() => steeredCount, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
     const beforeSteerEndCount = (await waitForHookRecords(owner, "caller-guard", () => true))
       .length;
-    heldTurnGate = null;
-    gateB.resolve();
+    gateB.release();
     await owner.waitForFinish(agent.id, 10_000);
     await waitForHookRecords(owner, "caller-guard", (rows) =>
       rows
@@ -406,12 +412,19 @@ export default function contribute(server) {
 
     // 5a. Multi-hop create_agent delegation: Alice's active agent spawns a child agent ->
     // child create/open/turn-1 hooks attribute to Alice with origin.agentId = parent.id.
-    const gateC = createDeferred();
-    heldTurnGate = gateC.promise;
+    // Also verify send_agent_prompt from a parent whose turn started without daemon.read
+    // never widens back to daemon.read after Alice's account gains daemon.read.
+    await owner.updateAccessAccount({
+      accountId: aliceId,
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    const gateC = registerGate("Alice spawns child");
     await alice.sendAgentMessage(agent.id, "Alice spawns child");
-    await expect
-      .poll(() => daemon.daemon.agentManager.hasInFlightRun(agent.id), { timeout: 5_000 })
-      .toBe(true);
+    await gateC.reached;
+    await owner.updateAccessAccount({
+      accountId: aliceId,
+      permissions: ["workspace.read", "workspace.write", "daemon.read"],
+    });
     mcp = new Client({ name: "caller-delegation-test", version: "1" });
     await mcp.connect(
       new StreamableHTTPClientTransport(
@@ -430,8 +443,20 @@ export default function contribute(server) {
     });
     expect(childResult.isError).not.toBe(true);
     const childId = (childResult.structuredContent as { agentId: string }).agentId;
-    heldTurnGate = null;
-    gateC.resolve();
+    await owner.waitForFinish(childId, 10_000);
+    const beforeDelegatedSendCount = (await waitForHookRecords(owner, "caller-guard", () => true))
+      .length;
+    const delegatedSend = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        agentId: childId,
+        prompt: "Bounded delegated prompt",
+        activeTurnBehavior: "queue",
+      },
+    });
+    expect(delegatedSend.isError).not.toBe(true);
+    gateC.release();
+    await owner.waitForFinish(agent.id, 10_000);
     await owner.waitForFinish(childId, 10_000);
     await waitForHookRecords(owner, "caller-guard", (rows) => {
       const childCreate = rows.find(
@@ -443,13 +468,18 @@ export default function contribute(server) {
       const childTurn = rows.find(
         (row) => row.hook === "agent.turn.before" && row.agentId === childId,
       );
+      const boundedTurn = rows
+        .slice(beforeDelegatedSendCount)
+        .find((row) => row.hook === "agent.turn.before" && row.agentId === childId);
       return Boolean(
         childCreate?.account.id === aliceId &&
         childCreate.origin.agentId === agent.id &&
         childOpen?.account.id === aliceId &&
         childOpen.origin.agentId === agent.id &&
         childTurn?.account.id === aliceId &&
-        childTurn.origin.agentId === agent.id,
+        childTurn.origin.agentId === agent.id &&
+        boundedTurn?.account.id === aliceId &&
+        !boundedTurn.account.permissions.includes("daemon.read"),
       );
     });
 
@@ -481,7 +511,11 @@ export default function contribute(server) {
         ),
     );
   } finally {
-    heldTurnGate = null;
+    for (const gate of gatesByPrompt.values()) {
+      gate.signalReached();
+      gate.release();
+    }
+    gatesByPrompt.clear();
     await mcp?.close().catch(() => undefined);
     await bob?.close().catch(() => undefined);
     await alice?.close().catch(() => undefined);

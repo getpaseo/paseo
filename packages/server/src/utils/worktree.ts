@@ -69,7 +69,7 @@ import {
 import { terminateWithTreeKill } from "./tree-kill.js";
 import { validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
-import type { PluginLifecycleEmitContext } from "../server/plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../server/plugins/access-audit.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 
@@ -1560,7 +1560,7 @@ export type DeletePaseoWorktreeOptions = {
   force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 } & DeletePaseoWorktreeTeardownOptions;
 
 // Project scoping for delete: a proof for some other repo's worktree must
@@ -1827,7 +1827,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }): Promise<boolean> {
   const {
     cwd,

@@ -2,11 +2,10 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
-import type { AgentMessageDelivery, QueuedMessageSender } from "../agent-messages/index.js";
-import type { PluginLifecycleEmitContext } from "../../plugins/lifecycle/index.js";
+import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import {
   SYSTEM_PLUGIN_CALLER,
-  toDaemonCaller,
+  toQueuedSender,
   type DaemonCaller,
 } from "../../plugins/access-audit.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -206,7 +205,7 @@ export interface PaseoToolHostDependencies {
       background?: boolean;
       callerWorkspaceId?: string;
       metadata?: Record<string, JsonValue>;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ) => Promise<PersistedWorkspaceRecord>;
   createManagedDirectoryWorkspace?: (input: {
@@ -215,10 +214,10 @@ export interface PaseoToolHostDependencies {
     metadata?: Record<string, JsonValue>;
     background?: boolean;
     callerWorkspaceId?: string;
-    caller?: PluginLifecycleEmitContext;
+    caller?: DaemonCaller;
   }) => Promise<PersistedWorkspaceRecord>;
   /** Caller identity for top-level (non-agent-scoped) tool calls. */
-  getCaller?: () => PluginLifecycleEmitContext | undefined;
+  getCaller?: () => DaemonCaller | undefined;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
@@ -1127,14 +1126,11 @@ function createToolCatalog(
         origin: { ...active.origin, agentId: callerAgentId },
       };
     }
-    return toDaemonCaller(options.getCaller?.());
+    return options.getCaller?.() ?? SYSTEM_PLUGIN_CALLER;
   };
 
-  const toQueuedToolSender = (caller: DaemonCaller): QueuedMessageSender => ({
-    accountId: caller.account.id,
-    ...(caller.account.service ? { service: true } : {}),
-    ...(Object.keys(caller.origin).length > 0 ? { origin: caller.origin } : {}),
-  });
+  const toQueuedToolSender = (caller: DaemonCaller) =>
+    toQueuedSender(caller, { permissionCeiling: caller.account.permissions });
 
   const workspaceBackgroundIntent = (background: boolean | undefined) => {
     const caller = resolveCallerAgent();

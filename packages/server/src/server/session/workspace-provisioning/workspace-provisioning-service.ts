@@ -1,6 +1,7 @@
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { PluginLifecycle, PluginLifecycleEmitContext } from "../../plugins/lifecycle/index.js";
+import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../../plugins/access-audit.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -58,7 +59,7 @@ interface CreateDirectoryWorkspaceContext {
   background?: boolean;
   callerWorkspaceId?: string;
   inheritWorktreeProject?: boolean;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export interface CreateManagedDirectoryWorkspaceInput {
@@ -68,7 +69,7 @@ export interface CreateManagedDirectoryWorkspaceInput {
   expectsInitialAgent?: boolean;
   background?: boolean;
   callerWorkspaceId?: string;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export { resolveManagedWorkspaceDirectory };
@@ -89,7 +90,7 @@ export interface CreateWorktreeWorkspaceInput {
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
   callerWorkspaceId?: string;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceProvisioningService {
@@ -559,10 +560,7 @@ export function createWorkspaceProvisioningService(deps: {
     return workspace;
   }
 
-  function emitWorkspaceCreated(
-    workspace: PersistedWorkspaceRecord,
-    caller?: PluginLifecycleEmitContext,
-  ): void {
+  function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord, caller?: DaemonCaller): void {
     deps.lifecycle?.emit(
       "workspace.create.after",
       {

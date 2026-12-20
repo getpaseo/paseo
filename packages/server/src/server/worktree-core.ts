@@ -8,7 +8,8 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeCreateRequest,
 } from "@getpaseo/plugin/server";
-import type { PluginLifecycle, PluginLifecycleEmitContext } from "./plugins/lifecycle/index.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./plugins/access-audit.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import { createNameId } from "mnemonic-id";
 
@@ -57,7 +58,7 @@ export interface CreateWorktreeCoreInput {
   firstAgentContext?: FirstAgentContext;
   paseoHome?: string;
   worktreesRoot?: string;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export interface CreateWorktreeCoreDeps {

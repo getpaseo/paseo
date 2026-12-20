@@ -1,5 +1,6 @@
 import type { PrepareWorktreeLifecycleCommand } from "../utils/worktree.js";
-import type { PluginLifecycle, PluginLifecycleEmitContext } from "./plugins/lifecycle/index.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./plugins/access-audit.js";
 
 /** Runs plugins' `command.run.before` hooks for each setup or teardown command. */
 export function commandRunHook(
@@ -8,7 +9,7 @@ export function commandRunHook(
     workspaceId: string | null;
     cwd: string;
     purpose: "setup" | "teardown";
-    caller?: PluginLifecycleEmitContext;
+    caller?: DaemonCaller;
   },
 ): PrepareWorktreeLifecycleCommand | undefined {
   if (!lifecycle) return undefined;

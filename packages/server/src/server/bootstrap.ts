@@ -1637,12 +1637,17 @@ async function assemblePaseoDaemon({
   const createScheduleLocalWorkspaceExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    caller?: Parameters<typeof workspaceProvisioning.createWorkspaceForDirectory>[3] extends
+      | { caller?: infer C }
+      | undefined
+      ? C
+      : never;
   }) => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       input.cwd,
       resolveFirstAgentPromptTitle(input.firstAgentContext),
       undefined,
-      { inheritWorktreeProject: true },
+      { inheritWorktreeProject: true, ...(input.caller ? { caller: input.caller } : {}) },
     );
     workspaceAutoName.scheduleForDirectory({
       workspaceId: workspace.workspaceId,
@@ -1655,10 +1660,12 @@ async function assemblePaseoDaemon({
   const createSchedulePaseoWorktreeExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    caller?: Parameters<typeof createPaseoWorktreeForTools>[0]["caller"];
   }) => {
     const result = await createPaseoWorktreeForTools({
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
+      ...(input.caller ? { caller: input.caller } : {}),
     });
     await emitWorkspaceUpdatesExternal([result.workspace.workspaceId]);
     return result;

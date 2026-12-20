@@ -12,7 +12,7 @@ import {
   type ArchiveScope,
 } from "../workspace-archive-service.js";
 import type { UntrustedWorkspaceSource } from "../workspace-automation-gate.js";
-import type { PluginLifecycleEmitContext } from "../plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../plugins/access-audit.js";
 import {
   backingKeyForPath,
   createBackingFromDescriptor,
@@ -74,7 +74,7 @@ export interface WorkspaceArchiveRequest {
   force?: boolean;
   requestId: string;
   actorAgentId?: string;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   // Aborting cancels the archive at its next checkpoint. Removing the backing directory is the
   // point of no return: once it starts the archive completes.
   signal?: AbortSignal;
@@ -512,7 +512,7 @@ async function disposeBackingAfterRecordArchive(input: {
   force: boolean;
   signal: AbortSignal;
   checkpoint: () => void;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }): Promise<{
   removedDirectory: boolean;
   directoryLeftBehind?: { path: string; reason: string };
@@ -731,7 +731,7 @@ async function archiveTargetRecords(
     checkpoint: () => void;
     archivedAt: string;
     actorAgentId?: string;
-    caller?: PluginLifecycleEmitContext;
+    caller?: DaemonCaller;
   },
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();

@@ -7,17 +7,14 @@ import type {
   SessionOpenAgentFacts,
   SessionOpenWireRequest,
 } from "./agent-tools.js";
-import type { PluginLifecycleEmitContext } from "./lifecycle/index.js";
+import type { DaemonCaller } from "./access-audit.js";
 
 /** A running plugin that declares `agent.open.before`. */
 export interface SessionOpenPlugin {
   id: string;
   instanceId: string;
   /** Runs this plugin's `agent.open.before` callback and returns its validated result. */
-  open(
-    input: SessionOpenWireRequest,
-    caller?: PluginLifecycleEmitContext,
-  ): Promise<SessionOpenWireRequest>;
+  open(input: SessionOpenWireRequest, caller?: DaemonCaller): Promise<SessionOpenWireRequest>;
   /** Drops the agent's tool definitions inside this plugin's process. */
   detach(agentId: string): void;
 }
@@ -74,7 +71,7 @@ export class SessionAttachments {
 
   async open(
     request: SessionOpenWireRequest,
-    caller?: PluginLifecycleEmitContext,
+    caller?: DaemonCaller,
   ): Promise<PluginSessionOpenResult> {
     return this.serialize(request.agentId, async () => {
       // Each plugin attaches its tools again below, and a plugin that left the chain keeps none. Until the launch

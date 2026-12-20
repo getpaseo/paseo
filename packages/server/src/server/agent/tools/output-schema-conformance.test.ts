@@ -75,7 +75,6 @@ function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): Idl
     activeForegroundTurnId: null,
     activeTurnId: null,
     activeTurnStartedAt: null,
-    activeTurnCaller: null,
     turnCallers: new Map(),
     permissionCallers: new Map(),
     pendingTurnClaim: null,

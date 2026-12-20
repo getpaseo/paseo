@@ -7,7 +7,7 @@ import type {
   PluginSessionOpenRequest,
   PluginHookAgent,
 } from "@getpaseo/plugin/server";
-import type { PluginLifecycleEmitContext } from "./lifecycle/index.js";
+import type { DaemonCaller } from "./access-audit.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 
 export const agentToolMetadataSchema = z
@@ -55,7 +55,7 @@ export interface PluginSessionsRuntime {
    */
   openSession(
     request: SessionOpenWireRequest,
-    caller?: PluginLifecycleEmitContext,
+    caller?: DaemonCaller,
   ): Promise<PluginSessionOpenResult>;
   /** The provider session launched with the last open's result. */
   sessionLaunched(agentId: string): void;

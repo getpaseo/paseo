@@ -17,7 +17,7 @@ import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
-import type { PluginLifecycleEmitContext } from "../server/plugins/lifecycle/index.js";
+import type { DaemonCaller } from "../server/plugins/access-audit.js";
 
 export interface TerminalListItem {
   id: string;
@@ -64,7 +64,7 @@ export type TerminalWorkspaceContributionChangedListener = (
 export interface TerminalOrigin {
   source: "client" | "agent" | "script" | "worktree";
   input?: string;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export interface TerminalManager {

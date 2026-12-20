@@ -3,12 +3,13 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import type { WorkspaceArchiveCheck } from "../workspace-archive/index.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
-import { describeHookWorkspace, type PluginLifecycleEmitContext } from "./lifecycle/index.js";
+import { describeHookWorkspace } from "./lifecycle/index.js";
+import type { DaemonCaller } from "./access-audit.js";
 
 export interface PluginWorkspaceArchiveChecks {
   checkWorkspaceArchive(
     workspace: PluginHookWorkspace,
-    options: { signal: AbortSignal; caller?: PluginLifecycleEmitContext },
+    options: { signal: AbortSignal; caller?: DaemonCaller },
   ): Promise<WorkspaceArchiveWarning[]>;
 }
 

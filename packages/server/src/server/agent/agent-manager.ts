@@ -16,12 +16,11 @@ import {
 } from "./agent-prompt.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
-import type { PluginLifecycle, PluginLifecycleEmitContext } from "../plugins/lifecycle/index.js";
+import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import {
   intersectDaemonCallers,
   SYSTEM_PLUGIN_CALLER,
-  toDaemonCaller,
   type DaemonCaller,
 } from "../plugins/access-audit.js";
 import { applyRecordPatch } from "../record-patch.js";
@@ -304,7 +303,7 @@ export interface SwitchAgentProviderInput {
   prompt: AgentPromptInput;
   messageId: string;
   /** Initiating caller context for target session open hooks. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
   /**
    * Cut a running turn for the switch instead of rejecting it. The cut is not a Stop. A target
    * that is disabled or unavailable leaves the turn running.
@@ -380,7 +379,7 @@ interface ResumeAgentOptions {
   attention?: AttentionState;
   internal?: boolean;
   approveProjectResources?: boolean;
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 interface PluginToolCall {
@@ -656,8 +655,8 @@ export interface CreateAgentOptions {
   owner?: AgentOwner;
   /** Background agents stay out of discovery, tabs, tracks and attention. Fixed at creation. */
   background?: boolean;
-  /** Initiating caller context for create/open hooks; never pollutes `activeTurnCaller`. */
-  caller?: PluginLifecycleEmitContext;
+  /** Initiating caller context for create/open hooks; never pollutes active turn caller. */
+  caller?: DaemonCaller;
 }
 
 interface CreateAgentRegistrationOptions {
@@ -707,7 +706,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for turn/permission hooks; stripped before provider `run`. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
@@ -720,7 +719,7 @@ export interface AgentPromptSteerOptions extends AgentSteerOptions {
   /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
   allowReplace?: boolean;
   /** Initiating caller context for cross-account steer policy; stripped before provider `steer`. */
-  caller?: PluginLifecycleEmitContext;
+  caller?: DaemonCaller;
 }
 
 function stripSteerOptions(
@@ -881,8 +880,6 @@ interface ManagedAgentBase {
   lastUserMessageAt: Date | null;
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
-  /** Caller owning the currently active turn, or null when idle. */
-  activeTurnCaller: DaemonCaller | null;
   /** Caller per active turn ID, retired atomically on turn terminal events. */
   turnCallers: Map<string, DaemonCaller>;
   /** Caller per pending permission request ID (requester until responded, then responder). */
@@ -3026,7 +3023,7 @@ export class AgentManager {
     options?: {
       rehydrateFromDisk?: boolean;
       requireVoiceSpeak?: boolean;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<ManagedAgent> {
     return this.trackAgentRegistrationOperation(
@@ -3627,7 +3624,7 @@ export class AgentManager {
     options?: {
       rehydrateFromDisk?: boolean;
       requireVoiceSpeak?: boolean;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     return this.launchAgent(agentId, () => this.reopenAgentSession(agentId, overrides, options));
@@ -3659,7 +3656,7 @@ export class AgentManager {
     options?: {
       rehydrateFromDisk?: boolean;
       requireVoiceSpeak?: boolean;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
@@ -4021,7 +4018,7 @@ export class AgentManager {
     );
   }
 
-  closeAgent(agentId: string, options?: { caller?: PluginLifecycleEmitContext }): Promise<void> {
+  closeAgent(agentId: string, options?: { caller?: DaemonCaller }): Promise<void> {
     const existing = this.inFlightAgentCloses.get(agentId);
     if (existing) {
       return existing;
@@ -4046,7 +4043,7 @@ export class AgentManager {
   private async closeAgentRuntime(
     agentId: string,
     canClose?: () => boolean,
-    options?: { emitState?: boolean; caller?: PluginLifecycleEmitContext },
+    options?: { emitState?: boolean; caller?: DaemonCaller },
   ): Promise<ManagedAgentClosed | null> {
     const agent = this.requireAgent(agentId);
     this.logger.trace(
@@ -4153,7 +4150,7 @@ export class AgentManager {
   async archiveAgent(
     agentId: string,
     archivedAt?: string,
-    options?: { actorAgentId?: string; caller?: PluginLifecycleEmitContext },
+    options?: { actorAgentId?: string; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, archivedAt, () =>
       this.archiveAgentUnlocked(agentId, archivedAt, options),
@@ -4162,7 +4159,7 @@ export class AgentManager {
 
   async archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string; caller?: PluginLifecycleEmitContext },
+    options?: { actorAgentId?: string; caller?: DaemonCaller },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
       const preClosure = this.capturePreClosureActiveState(agentId);
@@ -4202,7 +4199,7 @@ export class AgentManager {
     requestedArchivedAt?: string,
     options?: {
       actorAgentId?: string;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
       preClosure?: {
         wasActive: boolean;
         hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
@@ -4270,7 +4267,7 @@ export class AgentManager {
     requestedArchivedAt: string | undefined,
     options: {
       actorAgentId?: string;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
       preClosure: {
         wasActive: boolean;
         hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
@@ -4371,7 +4368,7 @@ export class AgentManager {
     archivedAt = new Date().toISOString(),
     options?: {
       actorAgentId?: string;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
       preClosure?: {
         wasActive: boolean;
         hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
@@ -4403,7 +4400,7 @@ export class AgentManager {
 
   private async persistArchivedRecord(
     record: StoredAgentRecord,
-    options: { archivedAt: string; updatedAt: string; caller?: PluginLifecycleEmitContext },
+    options: { archivedAt: string; updatedAt: string; caller?: DaemonCaller },
   ): Promise<ArchivedStoredAgentRecord> {
     const pendingIds = this.archivedQueueBoundary?.pendingIds(record.id);
     const archivedRecord = buildArchivedAgentRecord(record, {
@@ -4500,7 +4497,6 @@ export class AgentManager {
         activeForegroundTurnId: null,
         activeTurnId: null,
         activeTurnStartedAt: null,
-        activeTurnCaller: null,
         turnCallers: new Map(),
         permissionCallers: new Map(),
         foregroundTurnWaiters: new Set(),
@@ -5036,7 +5032,7 @@ export class AgentManager {
     archivedAt: string,
     options?: {
       actorAgentId?: string;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
       preClosure?: {
         wasActive: boolean;
         hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
@@ -6053,13 +6049,11 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     turnId: string,
     startedAt: Date,
-    caller?: PluginLifecycleEmitContext,
+    caller?: DaemonCaller,
   ): void {
-    const resolved = toDaemonCaller(caller);
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
-    agent.activeTurnCaller = resolved;
-    agent.turnCallers.set(turnId, resolved);
+    agent.turnCallers.set(turnId, caller ?? SYSTEM_PLUGIN_CALLER);
   }
 
   private applyActiveTurnTerminal(
@@ -6079,32 +6073,34 @@ export class AgentManager {
     agent.turnCallers.delete(agent.activeTurnId);
     agent.activeTurnId = null;
     agent.activeTurnStartedAt = null;
-    agent.activeTurnCaller = null;
     return "closed_current";
+  }
+
+  private getTurnCaller(agent: ManagedAgentBase, turnId?: string): DaemonCaller | null {
+    if (turnId) {
+      const caller = agent.turnCallers.get(turnId);
+      if (caller) return caller;
+    }
+    return agent.activeTurnId ? (agent.turnCallers.get(agent.activeTurnId) ?? null) : null;
   }
 
   /** Returns the caller owning an agent's active turn, or null if idle/unknown. */
   getActiveCaller(agentId: string): DaemonCaller | null {
     const agent = this.agents.get(agentId);
-    if (!agent) return null;
-    if (agent.activeTurnId) {
-      return agent.turnCallers.get(agent.activeTurnId) ?? agent.activeTurnCaller;
-    }
-    return agent.activeTurnCaller;
+    return agent ? this.getTurnCaller(agent) : null;
   }
 
   private applySteerCaller(
     agent: ActiveManagedAgent,
     turnId: string,
-    steerCaller?: PluginLifecycleEmitContext,
+    steerCaller?: DaemonCaller,
   ): void {
-    const nextCaller = toDaemonCaller(steerCaller);
-    const existing = agent.turnCallers.get(turnId) ?? agent.activeTurnCaller;
-    const merged = existing ? intersectDaemonCallers(existing, nextCaller) : nextCaller;
-    agent.turnCallers.set(turnId, merged);
-    if (agent.activeTurnId === turnId) {
-      agent.activeTurnCaller = merged;
-    }
+    const nextCaller = steerCaller ?? SYSTEM_PLUGIN_CALLER;
+    const existing = this.getTurnCaller(agent, turnId);
+    agent.turnCallers.set(
+      turnId,
+      existing ? intersectDaemonCallers(existing, nextCaller) : nextCaller,
+    );
   }
 
   async replaceAgentRun(
@@ -6525,7 +6521,7 @@ export class AgentManager {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
-    options?: { caller?: PluginLifecycleEmitContext },
+    options?: { caller?: DaemonCaller },
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
     if (agent.inFlightPermissionResponses.has(requestId)) {
@@ -6534,7 +6530,7 @@ export class AgentManager {
     agent.inFlightPermissionResponses.add(requestId);
     const previousCaller = agent.permissionCallers.get(requestId);
     if (options?.caller !== undefined) {
-      agent.permissionCallers.set(requestId, toDaemonCaller(options.caller));
+      agent.permissionCallers.set(requestId, options.caller);
     }
 
     try {
@@ -7803,7 +7799,6 @@ export class AgentManager {
       activeForegroundTurnId: null,
       activeTurnId: null,
       activeTurnStartedAt: null,
-      activeTurnCaller: null,
       turnCallers: new Map<string, DaemonCaller>(),
       permissionCallers: new Map<string, DaemonCaller>(),
       foregroundTurnWaiters: new Set<ForegroundTurnWaiter>(),
@@ -7853,7 +7848,6 @@ export class AgentManager {
       activeForegroundTurnId: null,
       activeTurnId: null,
       activeTurnStartedAt: null,
-      activeTurnCaller: null,
       turnCallers: new Map(),
       permissionCallers: new Map(),
       pendingPermissions: new Map(),
@@ -7877,7 +7871,6 @@ export class AgentManager {
   private discardRuntimeState(agentId: string): void {
     const agent = this.agents.get(agentId);
     if (agent) {
-      agent.activeTurnCaller = null;
       agent.turnCallers.clear();
       agent.permissionCallers.clear();
     }
@@ -7890,7 +7883,7 @@ export class AgentManager {
 
   private emitClosedAgent(
     agent: ManagedAgentClosed,
-    options?: { persist?: boolean; emitState?: boolean; caller?: PluginLifecycleEmitContext },
+    options?: { persist?: boolean; emitState?: boolean; caller?: DaemonCaller },
   ): void {
     if (options?.emitState !== false) {
       this.emitState(agent, options);
@@ -8948,10 +8941,7 @@ export class AgentManager {
   ): DaemonCaller | undefined {
     if (fromHistory) return undefined;
     if (event.type === "permission_requested") {
-      const turnCaller =
-        (eventTurnId ? agent.turnCallers.get(eventTurnId) : undefined) ??
-        agent.activeTurnCaller ??
-        SYSTEM_PLUGIN_CALLER;
+      const turnCaller = this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;
       agent.permissionCallers.set(event.request.id, turnCaller);
       return turnCaller;
     }
@@ -8960,19 +8950,10 @@ export class AgentManager {
       if (!agent.inFlightPermissionResponses.has(event.requestId)) {
         agent.permissionCallers.delete(event.requestId);
       }
-      return (
-        permissionCaller ??
-        (eventTurnId ? agent.turnCallers.get(eventTurnId) : undefined) ??
-        agent.activeTurnCaller ??
-        SYSTEM_PLUGIN_CALLER
-      );
+      return permissionCaller ?? this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;
     }
     if (event.type === "turn_started" || isTurnTerminalEvent(event)) {
-      return (
-        (eventTurnId ? agent.turnCallers.get(eventTurnId) : undefined) ??
-        agent.activeTurnCaller ??
-        SYSTEM_PLUGIN_CALLER
-      );
+      return this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;
     }
     return undefined;
   }
@@ -9486,7 +9467,7 @@ export class AgentManager {
       epoch?: string;
       retirementCount?: number;
       timestamp?: string;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): void {
     if (event.type === "timeline") {
@@ -9510,17 +9491,15 @@ export class AgentManager {
     );
     this.dispatch({ type: "agent_stream", agentId, event, ...eventMetadata });
     if (this.pluginLifecycle && agent && !agent.internal && event.type !== "timeline") {
-      const resolvedCaller =
-        caller ??
-        (event.type === "turn_started" ||
+      const isAttributedEvent =
+        event.type === "turn_started" ||
         isTurnTerminalEvent(event) ||
         event.type === "permission_requested" ||
-        event.type === "permission_resolved"
-          ? ((getAgentStreamEventTurnId(event)
-              ? agent.turnCallers.get(getAgentStreamEventTurnId(event)!)
-              : undefined) ??
-            agent.activeTurnCaller ??
-            SYSTEM_PLUGIN_CALLER)
+        event.type === "permission_resolved";
+      const resolvedCaller =
+        caller ??
+        (isAttributedEvent
+          ? (this.getTurnCaller(agent, getAgentStreamEventTurnId(event)) ?? SYSTEM_PLUGIN_CALLER)
           : undefined);
       publishAgentStream(
         this.pluginLifecycle,
@@ -9795,7 +9774,7 @@ export class AgentManager {
       metadata?: AgentMetadata;
       approveProjectResources?: boolean;
       internal?: boolean;
-      caller?: PluginLifecycleEmitContext;
+      caller?: DaemonCaller;
     },
   ): Promise<{ launchContext: AgentLaunchContext; paseoToolsDelivery: PaseoToolsDelivery }> {
     const { cwd } = storedConfig;
