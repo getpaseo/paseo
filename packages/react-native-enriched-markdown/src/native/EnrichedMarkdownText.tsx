@@ -1,6 +1,9 @@
 import { useMemo, useCallback, useRef, useEffect } from 'react';
 import EnrichedMarkdownTextNativeComponent from '../EnrichedMarkdownTextNativeComponent';
-import type { MarkdownStyleInternal } from '../EnrichedMarkdownTextNativeComponent';
+import type {
+  LinkContextMenuEvent as NativeLinkContextMenuEvent,
+  MarkdownStyleInternal,
+} from '../EnrichedMarkdownTextNativeComponent';
 import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
 import {
   isLinkRecognitionEqual,
@@ -321,14 +324,7 @@ export const EnrichedMarkdownText = ({
   );
 
   const handleLinkContextMenu = useCallback(
-    (
-      e: NativeSyntheticEvent<{
-        url: string;
-        sourceType: string;
-        pageX: number;
-        pageY: number;
-      }>
-    ) => {
+    (e: NativeSyntheticEvent<NativeLinkContextMenuEvent>) => {
       const { url, sourceType, pageX, pageY } = e.nativeEvent;
       onLinkContextMenu?.({
         url,
