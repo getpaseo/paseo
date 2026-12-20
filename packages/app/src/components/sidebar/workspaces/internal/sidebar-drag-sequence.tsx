@@ -1,4 +1,4 @@
-import { useCallback, type MutableRefObject, type ReactElement } from "react";
+import { useCallback, useRef, type MutableRefObject, type ReactElement } from "react";
 import type { ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
@@ -8,7 +8,16 @@ export interface SidebarDragSequenceProps<T> {
   items: readonly T[];
   keyExtractor: (item: T) => string;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
-  onReorderKeys: (reorderedVisibleKeys: string[]) => void;
+  /**
+   * The dropped visible keys, the key the user moved, and the visible keys as they stood when the
+   * drag began. The pre-gesture order is what a shared order record has to reproduce: a row the
+   * store never persisted still had a slot on screen.
+   */
+  onReorderKeys: (
+    reorderedVisibleKeys: string[],
+    movedKey: string,
+    beforeVisibleKeys: string[],
+  ) => void;
   testID?: string;
   containerStyle?: ViewStyle;
   extraData?: unknown;
@@ -32,9 +41,20 @@ export function SidebarDragSequence<T>({
   parentGestureRef,
   dragGestureHostActive,
 }: SidebarDragSequenceProps<T>) {
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const beforeKeysRef = useRef<string[]>([]);
+
+  const handleDragBegin = useCallback(() => {
+    beforeKeysRef.current = itemsRef.current.map(keyExtractor);
+  }, [keyExtractor]);
+
   const handleDragEnd = useCallback(
-    (reorderedItems: T[]) => {
-      onReorderKeys(reorderedItems.map(keyExtractor));
+    (reorderedItems: T[], movedKey: string) => {
+      const beforeVisibleKeys = beforeKeysRef.current.length
+        ? beforeKeysRef.current
+        : itemsRef.current.map(keyExtractor);
+      onReorderKeys(reorderedItems.map(keyExtractor), movedKey, beforeVisibleKeys);
     },
     [keyExtractor, onReorderKeys],
   );
@@ -45,6 +65,7 @@ export function SidebarDragSequence<T>({
       data={items as T[]}
       keyExtractor={keyExtractor}
       renderItem={renderItem}
+      onDragBegin={handleDragBegin}
       onDragEnd={handleDragEnd}
       extraData={extraData}
       scrollEnabled={false}

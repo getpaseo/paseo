@@ -16,7 +16,7 @@ import {
 } from "@/stores/workspace-layout-store";
 import { findAdjacentPane } from "@/utils/split-navigation";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { PaneTabOrderInput, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCopyCommands, type WorkspaceCopyCommands } from "./copy-commands";
 import { createWorkspaceCreateCommands, type WorkspaceCreateCommands } from "./create-commands";
@@ -64,7 +64,7 @@ export interface WorkspaceTabCommands {
   closeToLeft(tabId: string, paneId?: string): Promise<void>;
   closeToRight(tabId: string, paneId?: string): Promise<void>;
   reopenClosed(): Promise<void>;
-  reorder(paneId: string, tabIds: string[]): void;
+  reorder(input: PaneTabOrderInput): void;
 }
 
 export interface WorkspacePaneCommands {
@@ -259,8 +259,8 @@ export function createWorkspaceCommands(
     async reopenClosed() {
       await host.tabs.reopenClosedTab(workspaceKey);
     },
-    reorder(paneId, tabIds) {
-      host.layout.getState().reorderTabsInPane(workspaceKey, paneId, tabIds);
+    reorder({ paneId, tabIds, movedTabId }) {
+      host.layout.getState().reorderTabsInPane({ workspaceKey, paneId, tabIds, movedTabId });
     },
   };
 

@@ -377,7 +377,7 @@ export interface TabStripProps {
   isFocused?: boolean;
   onSelect: (tabId: string) => void;
   onClose: (tabId: string) => Promise<void> | void;
-  onReorder: (tabIds: string[]) => void;
+  onReorder: (tabIds: string[], movedTabId: string) => void;
   /** The tab's context menu content. */
   renderMenu: (tab: WorkspaceTabDescriptor, context: TabMenuContext) => ReactNode;
   /** A richer tooltip body than the tab's name, or null to show the name. */
@@ -988,8 +988,11 @@ export function TabStrip({
   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
 
   const handleDragEnd = useCallback(
-    (nextTabs: TabStripItem[]) => {
-      onReorder(nextTabs.map((item) => item.tab.tabId));
+    (nextTabs: TabStripItem[], movedTabId: string) => {
+      onReorder(
+        nextTabs.map((item) => item.tab.tabId),
+        movedTabId,
+      );
     },
     [onReorder],
   );

@@ -3,6 +3,14 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
+  sharedOrdering: {
+    permissionLost: "أصبح هذا المضيف للقراءة فقط. أُلغيت تغييرات الترتيب المعلّقة.",
+    removed: "أُزيلت العناصر غير المتاحة من الترتيب المعلّق.",
+    unsupported: "حدّث هذا المضيف لمزامنة ترتيب مساحات العمل وعلامات التبويب بين الأجهزة.",
+    failed: "الترتيب بانتظار المزامنة. أعد الاتصال أو حرّك عنصراً للمحاولة مجدداً.",
+    conflict:
+      "الترتيب بانتظار المزامنة بعد تغييرات متعارضة. أعد الاتصال أو حرّك عنصراً للمحاولة مجدداً.",
+  },
   schedules: {
     title: "الجداول",
     active: "نشطة",

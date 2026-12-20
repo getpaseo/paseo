@@ -431,7 +431,11 @@ describe("WorkspaceScreenModel tabs and panes commands", () => {
     ).toBe(bgId);
 
     // Reorder tabs inside pane.
-    model.commands.tabs.reorder(DEFAULT_PANE_ID, [replacedId!, firstId!, bgId!]);
+    model.commands.tabs.reorder({
+      paneId: DEFAULT_PANE_ID,
+      tabIds: [replacedId!, firstId!, bgId!],
+      movedTabId: replacedId!,
+    });
     expect(
       findPaneById(fake.layout.getState().layoutByWorkspace[ws.key].root, DEFAULT_PANE_ID)?.tabIds,
     ).toEqual([replacedId!, firstId!, bgId!]);
@@ -614,7 +618,7 @@ describe("WorkspaceScreenModel tabs and panes commands", () => {
     // Workspace B is completely untouched and still accepts commands normally.
     expect(sharedLayout.getState().layoutByWorkspace[wsB.key]).toEqual(bSnapshotBefore);
     expect(fakeB.getUserActionCount()).toBe(0);
-    modelB.commands.tabs.reorder(DEFAULT_PANE_ID, [b2, b1]);
+    modelB.commands.tabs.reorder({ paneId: DEFAULT_PANE_ID, tabIds: [b2, b1], movedTabId: b2 });
     expect(
       findPaneById(sharedLayout.getState().layoutByWorkspace[wsB.key].root, DEFAULT_PANE_ID)
         ?.tabIds,
