@@ -33,8 +33,9 @@ test("project.add creates a project without creating a workspace", async () => {
     const repoFixture = await createGitFixture();
     const repoRoot = repoFixture.dir;
     const paseoHomeRoot = createTempDirSync("paseo-add-project-home-");
+    const workDir = createTempDirSync("paseo-add-project-work-");
 
-    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
     cleanupDaemons.add(daemon);
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     cleanupClients.add(client);
@@ -73,11 +74,12 @@ test("archiving the last workspace leaves the project parent with no workspaces"
     const repoFixture = await createGitFixture();
     const repoRoot = repoFixture.dir;
     const paseoHomeRoot = createTempDirSync("paseo-empty-project-home-");
+    const workDir = createTempDirSync("paseo-empty-project-work-");
 
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const projectsPath = path.join(paseoHome, "projects", "projects.json");
 
-    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
     cleanupDaemons.add(daemon);
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     cleanupClients.add(client);

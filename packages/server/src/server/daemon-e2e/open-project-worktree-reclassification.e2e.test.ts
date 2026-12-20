@@ -32,6 +32,7 @@ test("openProject preserves a worktree's exact-root project without rehoming it"
     const repoRoot = repoFixture.dir;
     const worktreeRoot = createTempDirSync("paseo-open-project-worktree-");
     const paseoHomeRoot = createTempDirSync("paseo-open-project-home-");
+    const workDir = createTempDirSync("paseo-open-project-work-");
 
     execSync("git branch feature/desktop-daemon-settings", { cwd: repoRoot, stdio: "pipe" });
     execSync(`git worktree add ${JSON.stringify(worktreeRoot)} feature/desktop-daemon-settings`, {
@@ -86,7 +87,7 @@ test("openProject preserves a worktree's exact-root project without rehoming it"
       }),
     ]);
 
-    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
     cleanupDaemons.add(daemon);
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     cleanupClients.add(client);

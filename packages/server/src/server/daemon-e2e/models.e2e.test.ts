@@ -328,10 +328,12 @@ test("answers a directory the client never asked about with a hash it already ho
 
 test("bundled fx requires a config entry and lists models instead of its providers", async () => {
   const root = await createTempDir("paseo-fx-optin-");
+  const workDir = await createTempDir("paseo-fx-work-");
   const record = path.join(root, "launches.txt");
   await writeFile(record, "");
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: root,
+    workDir,
     cleanup: false,
     mcpEnabled: false,
     builtinPlugins: new BuiltinPluginLoader(undefined, ["fx-provider"]),
@@ -682,8 +684,10 @@ test("a provider update outlives the client that started it and a new client rea
 
 test("bundled goose lists configured providers and switches models across providers", async () => {
   const root = await createTempDir("paseo-goose-models-");
+  const workDir = await createTempDir("paseo-goose-work-");
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: root,
+    workDir,
     cleanup: false,
     mcpEnabled: false,
     builtinPlugins: new BuiltinPluginLoader(undefined, ["goose-provider"]),

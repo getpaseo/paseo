@@ -16,12 +16,6 @@ function tmpCwd(): string {
   return createTempDirSync("daemon-e2e-checkout-diff-");
 }
 
-function initGitRepo(cwd: string): void {
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-}
-
 function commitFile(cwd: string, fileName: string, content: string): void {
   const filePath = path.join(cwd, fileName);
   writeFileSync(filePath, content);
@@ -183,10 +177,12 @@ test("keeps the socket usable after rejecting an oversized structured diff", asy
 test.skipIf(process.platform !== "linux")(
   "Changes opens and follows Git updates when metadata exceeds the watcher limit",
   async () => {
-    const cwd = tmpCwd();
+    const cwd = (await createGitFixture()).dir;
     const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-    initGitRepo(cwd);
-    commitFile(cwd, "tracked.txt", "base\n");
+    git("rm", "-q", "README.md");
+    writeFileSync(path.join(cwd, "tracked.txt"), "base\n");
+    git("add", "tracked.txt");
+    git("-c", "commit.gpgsign=false", "commit", "--amend", "-m", "Initial commit");
     const head = git("rev-parse", "HEAD");
     git("switch", "-c", "topic");
     commitFile(cwd, "next.txt", "next\n");

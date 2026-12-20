@@ -3,18 +3,21 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
-import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { runPaseoCli } from "../test-utils/cli.js";
 
-let daemon: TestPaseoDaemon;
-let client: DaemonClient;
+let daemon: TestPaseoDaemon | undefined;
+let client: DaemonClient | undefined;
 let cwd: string;
-let sdk: PaseoClient;
+let sdk: PaseoClient | undefined;
 
 beforeEach(async () => {
-  cwd = await createTempDir("terminal-workspace-sdk-", { cleanup: "manual" });
+  daemon = undefined;
+  client = undefined;
+  sdk = undefined;
+  cwd = await createTempDir("terminal-workspace-sdk-");
   daemon = await createTestPaseoDaemon();
   client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await client.connect();
@@ -23,10 +26,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await client.close();
-  await sdk.close();
-  await daemon.close();
-  await removeTempDir(cwd);
+  await client?.close();
+  await sdk?.close();
+  await daemon?.close();
 });
 
 async function createQuietTerminal() {
