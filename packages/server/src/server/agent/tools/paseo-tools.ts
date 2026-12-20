@@ -1054,6 +1054,7 @@ function createToolCatalog(
       permission: metadata.permission,
       inputSchema: config.inputSchema,
       outputSchema: config.outputSchema,
+      inlineImageOutput: config.inlineImageOutput,
       handler: handler as PaseoToolDefinition["handler"],
     });
   };

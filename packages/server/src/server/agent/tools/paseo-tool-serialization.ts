@@ -69,7 +69,7 @@ export function toPaseoToolOutputZodSchema(
 }
 
 export function serializePaseoToolOutputSchema(
-  tool: PaseoToolDefinition,
+  tool: Pick<PaseoToolDefinition, "outputSchema">,
 ): Record<string, unknown> | undefined {
   if (tool.outputSchema === undefined) {
     return undefined;
