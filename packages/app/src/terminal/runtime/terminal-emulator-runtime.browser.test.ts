@@ -1,6 +1,10 @@
 import { page, userEvent } from "@vitest/browser/context";
+import type { ITheme } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
+import { darkTheme, lightTheme } from "@/styles/theme";
+import { contrastRatio } from "@/utils/color";
+import { toXtermTheme } from "@/utils/to-xterm-theme";
 import type { TerminalFile } from "../file-paste";
 import {
   encodeTerminalOutput,
@@ -113,6 +117,7 @@ interface CreateTerminalHostInput {
   height: number;
   scrollback?: number;
   isMac?: boolean;
+  theme?: ITheme;
 }
 
 /** Text typed into xterm's textarea, as the browser reports a typed character. */
@@ -187,7 +192,7 @@ function createTerminalHost(input: CreateTerminalHostInput): MountedTerminal {
     root,
     host,
     scrollback: input.scrollback ?? 10_000,
-    theme: {
+    theme: input.theme ?? {
       background: "#0b0b0b",
       foreground: "#e6e6e6",
       cursor: "#e6e6e6",
@@ -288,6 +293,62 @@ function writeLines(mounted: MountedTerminal, lines: string[]): Promise<void> {
       onCommitted: resolve,
     });
   });
+}
+
+function cssColorToHex(value: string): string {
+  const channels = (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+  if (channels.length !== 3 || !channels.every(Number.isFinite)) {
+    return value;
+  }
+  return `#${channels.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("")}`;
+}
+
+interface RenderedText {
+  color: string;
+  backgroundColor: string;
+  contrast: number;
+}
+
+/** Reads the colors xterm actually painted for the span holding `token`. */
+function renderedText(
+  mounted: MountedTerminal,
+  token: string,
+  fallbackBackground: string,
+): RenderedText {
+  const rows = mounted.host.querySelector<HTMLElement>(".xterm-rows");
+  const span = [...(rows?.querySelectorAll<HTMLSpanElement>("span") ?? [])].find((entry) =>
+    (entry.textContent ?? "").includes(token),
+  );
+  if (!rows || !span) {
+    throw new Error(`Expected a rendered span containing ${token}`);
+  }
+  const style = getComputedStyle(span);
+  const transparent =
+    style.backgroundColor === "rgba(0, 0, 0, 0)" || style.backgroundColor === "transparent";
+  const backgroundColor = transparent ? fallbackBackground : style.backgroundColor;
+  return {
+    color: style.color,
+    backgroundColor,
+    contrast: contrastRatio(cssColorToHex(style.color), cssColorToHex(backgroundColor)),
+  };
+}
+
+async function expectReadableText(input: {
+  mounted: MountedTerminal;
+  token: string;
+  background: string;
+}): Promise<RenderedText> {
+  await waitFor({
+    predicate: () =>
+      input.mounted.host.querySelector(".xterm-rows")?.textContent?.includes(input.token) ?? false,
+    timeoutMs: 4_000,
+  });
+  const rendered = renderedText(input.mounted, input.token, input.background);
+  expect(
+    rendered.contrast,
+    `${input.token} measured ${rendered.color} on ${rendered.backgroundColor} (${rendered.contrast.toFixed(2)}:1)`,
+  ).toBeGreaterThanOrEqual(4.5);
+  return rendered;
 }
 
 async function clickTerminalLink(input: {
@@ -862,6 +923,66 @@ describe("terminal emulator runtime in a real browser", () => {
 
     expect(mounted.openedUrls).toEqual(["https://example.com/plain", "https://example.com/osc8"]);
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("keeps ANSI white, bright white, and yellow text readable in the light terminal", async () => {
+    await page.viewport(900, 600);
+    const theme = toXtermTheme(lightTheme.colors.terminal);
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, [
+      "\x1b[37mWHITE_TEXT\x1b[0m \x1b[97mBRIGHT_WHITE_TEXT\x1b[0m \x1b[33mYELLOW_TEXT\x1b[0m",
+    ]);
+    for (const token of ["WHITE_TEXT", "BRIGHT_WHITE_TEXT", "YELLOW_TEXT"]) {
+      await expectReadableText({ mounted, token, background: theme.background ?? "#ffffff" });
+    }
+  });
+
+  it("keeps ANSI black text readable in the dark terminal", async () => {
+    await page.viewport(900, 600);
+    const theme = toXtermTheme(darkTheme.colors.terminal);
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["\x1b[30mBLACK_TEXT\x1b[0m \x1b[37mWHITE_TEXT\x1b[0m"]);
+    for (const token of ["BLACK_TEXT", "WHITE_TEXT"]) {
+      await expectReadableText({ mounted, token, background: theme.background ?? "#181b1a" });
+    }
+  });
+
+  it("keeps a white cell background white and its black text readable", async () => {
+    await page.viewport(900, 600);
+    const theme = toXtermTheme(lightTheme.colors.terminal);
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["\x1b[30;47mBLACK_ON_WHITE_CELL\x1b[0m"]);
+    const rendered = await expectReadableText({
+      mounted,
+      token: "BLACK_ON_WHITE_CELL",
+      background: theme.background ?? "#ffffff",
+    });
+    expect(rendered.backgroundColor, "white cell backgrounds keep their palette color").toBe(
+      "rgb(255, 255, 255)",
+    );
+  });
+
+  it("keeps the dark terminal's readable ANSI white colors unchanged", async () => {
+    await page.viewport(900, 600);
+    const theme = toXtermTheme(darkTheme.colors.terminal);
+    const mounted = createTerminalHost({ width: 720, height: 360, theme });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    await writeLines(mounted, ["\x1b[37mWHITE_TEXT\x1b[0m \x1b[97mBRIGHT_WHITE_TEXT\x1b[0m"]);
+    const white = await expectReadableText({
+      mounted,
+      token: "WHITE_TEXT",
+      background: theme.background ?? "#181b1a",
+    });
+    const brightWhite = await expectReadableText({
+      mounted,
+      token: "BRIGHT_WHITE_TEXT",
+      background: theme.background ?? "#181b1a",
+    });
+    expect(white.color).toBe("rgb(212, 212, 216)");
+    expect(brightWhite.color).toBe("rgb(240, 240, 242)");
   });
 });
 

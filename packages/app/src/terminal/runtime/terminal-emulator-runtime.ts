@@ -571,7 +571,9 @@ export class TerminalEmulatorRuntime {
       linkHandler: { activate: openExternalLink },
       lineHeight: 1.0,
       macOptionIsMeta: true,
-      minimumContrastRatio: 1,
+      // The Light palette keeps white and bright white as cell backgrounds too, so leave the
+      // palette alone and let xterm raise low-contrast foreground text at render time (WCAG AA).
+      minimumContrastRatio: 4.5,
       rescaleOverlappingGlyphs: true,
       scrollbar: {
         width: 8,
