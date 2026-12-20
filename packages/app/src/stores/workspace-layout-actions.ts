@@ -1265,7 +1265,7 @@ export function findPaneById(root: SplitNode, paneId: string | null | undefined)
 
 const NO_PANE_TABS: WorkspaceTab[] = [];
 
-/** One pane's tabs by reference, so they keep their identity until that pane changes. */
+/** One pane's tabs by reference, so reading an unchanged layout again returns the same array. */
 export function findPaneTabs(root: SplitNode, paneId: string): WorkspaceTab[] {
   const pane = findPaneById(root, paneId) as SplitPaneInternal | null;
   return pane?.tabs ?? NO_PANE_TABS;

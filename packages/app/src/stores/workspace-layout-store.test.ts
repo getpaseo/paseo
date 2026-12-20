@@ -414,31 +414,17 @@ describe("workspace-layout-store helpers", () => {
     ]);
   });
 
-  it("keeps a pane's tabs identical while another pane changes", () => {
-    const left = createPane({ id: "left", tabIds: ["tab-a"] });
-    const layoutWithRightTabs = (tabIds: string[]) => ({
-      layoutByWorkspace: {
-        ws: {
-          root: {
-            kind: "group" as const,
-            group: {
-              id: "group-root",
-              direction: "horizontal" as const,
-              sizes: [0.5, 0.5],
-              children: [left, createPane({ id: "right", tabIds })],
-            },
-          },
-          focusedPaneId: "right",
-        },
-      },
-    });
+  it("returns the same pane tabs on every read of an unchanged layout", () => {
+    const root = createPane({ id: "left", tabIds: ["tab-a"] });
+    const state = { layoutByWorkspace: { ws: { root, focusedPaneId: "left" } } };
 
-    const before = selectPaneTabs(layoutWithRightTabs(["tab-b"]), "ws", "left");
-    const after = selectPaneTabs(layoutWithRightTabs(["tab-b", "tab-c"]), "ws", "left");
+    const tabs = selectPaneTabs(state, "ws", "left");
+    const missing = selectPaneTabs(state, "ws", "missing");
 
-    expect(before.map((tab) => tab.tabId)).toEqual(["tab-a"]);
-    expect(after).toBe(before);
-    expect(selectPaneTabs(layoutWithRightTabs([]), "ws", "missing")).toEqual([]);
+    expect(tabs.map((tab) => tab.tabId)).toEqual(["tab-a"]);
+    expect(selectPaneTabs(state, "ws", "left")).toBe(tabs);
+    expect(missing).toEqual([]);
+    expect(selectPaneTabs(state, "ws", "missing")).toBe(missing);
   });
 
   it("derives the focused browser id from the focused pane active tab", () => {

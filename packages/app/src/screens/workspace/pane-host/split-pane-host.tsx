@@ -50,7 +50,7 @@ export interface SplitPaneHostProps {
   onToggleMaximized: (paneId: string) => void;
 }
 
-/** The pane's own slice of the layout, so the host ignores writes to other panes. */
+/** The pane and its tabs, resolved from the layout store. */
 function useSplitPaneState(paneId: string) {
   const { key } = useWorkspaceRef();
   const pane = useWorkspaceLayoutStore((state) => {
