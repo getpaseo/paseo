@@ -7,68 +7,145 @@ import type {
   ProviderTimelineItem,
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
-import { z } from "zod";
-
 export type JsonValue = AcpToolCallSnapshot["input"];
 
-const wrappedMcpInput = z.object({
-  ServerName: z.string().min(1),
-  ToolName: z.string().min(1),
-  Arguments: z.json().optional(),
-});
-const shellInput = z.object({ CommandLine: z.string() });
-const shellOutput = z.object({
-  output: z.string().optional(),
-  exit_code: z.number().nullable().optional(),
-});
-const fileRead = z.object({
-  Path: z.string().optional(),
-  StartLine: z.int().positive().optional(),
-  EndLine: z.int().positive().optional(),
-});
-const fileWrite = z.object({ Path: z.string(), Content: z.string().optional() });
-const fileEdit = z.object({
-  Path: z.string().optional(),
-  Target: z.string().optional(),
-  Replacement: z.string().optional(),
-  Edits: z
-    .array(
-      z.object({
-        Target: z.string().optional(),
-        Replacement: z.string().optional(),
-      }),
-    )
-    .optional(),
-});
-const webSearch = z.object({ query: z.string() });
-const invokeSubagentSchema = z.object({
-  TypeName: z.string().optional(),
-  Role: z.string().optional(),
-  Model: z.string().optional(),
-  Prompt: z.string().optional(),
-  Workspace: z.string().optional(),
-});
-const sendMessageSchema = z.object({
-  Recipient: z.string().optional(),
-  Message: z.string().optional(),
-});
-const manageSubagentsSchema = z.object({
-  Action: z.string().optional(),
-  ConversationIds: z.array(z.string()).optional(),
-});
-const defineSubagentSchema = z.object({
-  Name: z.string().optional(),
-  Description: z.string().optional(),
-  SystemPrompt: z.string().optional(),
-});
-const updateStepsSchema = z.object({
-  steps: z.array(
-    z.object({
-      title: z.string(),
-      status: z.enum(["pending", "in_progress", "done", "completed", "skipped", "failed"]),
-    }),
-  ),
-});
+interface WrappedMcpInput {
+  ServerName: string;
+  ToolName: string;
+  Arguments?: JsonValue;
+}
+
+type UpdateStepStatus = "pending" | "in_progress" | "done" | "completed" | "skipped" | "failed";
+
+function isPlainRecord(value: JsonValue): value is Record<string, JsonValue> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isJsonValue(value: unknown): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonValue);
+  if (typeof value === "object") {
+    for (const key in value) {
+      if (Object.hasOwn(value, key) && !isJsonValue((value as Record<string, unknown>)[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isUpdateStepStatus(value: unknown): value is UpdateStepStatus {
+  return (
+    value === "pending" ||
+    value === "in_progress" ||
+    value === "done" ||
+    value === "completed" ||
+    value === "skipped" ||
+    value === "failed"
+  );
+}
+
+function parseWrappedMcpInput(value: JsonValue): WrappedMcpInput | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const serverName = value.ServerName;
+  const toolName = value.ToolName;
+  if (typeof serverName !== "string" || serverName.length === 0) return undefined;
+  if (typeof toolName !== "string" || toolName.length === 0) return undefined;
+  const args = value.Arguments;
+  if (args !== undefined && !isJsonValue(args)) return undefined;
+  return args === undefined
+    ? { ServerName: serverName, ToolName: toolName }
+    : { ServerName: serverName, ToolName: toolName, Arguments: args };
+}
+
+function getShellCommandLine(value: JsonValue): string | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const commandLine = value.CommandLine;
+  return typeof commandLine === "string" ? commandLine : undefined;
+}
+
+function parseShellOutput(
+  value: JsonValue,
+): { output?: string; exit_code?: number | null } | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const output = value.output;
+  if (output !== undefined && typeof output !== "string") return undefined;
+  const exitCode = value.exit_code;
+  if (
+    exitCode !== undefined &&
+    exitCode !== null &&
+    (typeof exitCode !== "number" || !Number.isFinite(exitCode))
+  ) {
+    return undefined;
+  }
+  return { output, exit_code: exitCode };
+}
+
+function parseFileRead(
+  value: JsonValue,
+): { Path?: string; StartLine?: number; EndLine?: number } | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const filePath = value.Path;
+  if (filePath !== undefined && typeof filePath !== "string") return undefined;
+  const startLine = value.StartLine;
+  if (startLine !== undefined && !isPositiveInt(startLine)) return undefined;
+  const endLine = value.EndLine;
+  if (endLine !== undefined && !isPositiveInt(endLine)) return undefined;
+  return { Path: filePath, StartLine: startLine, EndLine: endLine };
+}
+
+function parseFileWrite(value: JsonValue): { Path: string; Content?: string } | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const filePath = value.Path;
+  if (typeof filePath !== "string") return undefined;
+  const content = value.Content;
+  if (content !== undefined && typeof content !== "string") return undefined;
+  return { Path: filePath, Content: content };
+}
+
+function parseFileEdit(value: JsonValue):
+  | {
+      Path?: string;
+      Target?: string;
+      Replacement?: string;
+      Edits?: Array<{ Target?: string; Replacement?: string }>;
+    }
+  | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const filePath = value.Path;
+  if (filePath !== undefined && typeof filePath !== "string") return undefined;
+  const target = value.Target;
+  if (target !== undefined && typeof target !== "string") return undefined;
+  const replacement = value.Replacement;
+  if (replacement !== undefined && typeof replacement !== "string") return undefined;
+  const editsRaw = value.Edits;
+  let edits: Array<{ Target?: string; Replacement?: string }> | undefined;
+  if (editsRaw !== undefined) {
+    if (!Array.isArray(editsRaw)) return undefined;
+    edits = [];
+    for (const entry of editsRaw) {
+      if (!isPlainRecord(entry)) return undefined;
+      const entryTarget = entry.Target;
+      if (entryTarget !== undefined && typeof entryTarget !== "string") return undefined;
+      const entryReplacement = entry.Replacement;
+      if (entryReplacement !== undefined && typeof entryReplacement !== "string") return undefined;
+      edits.push({ Target: entryTarget, Replacement: entryReplacement });
+    }
+  }
+  return { Path: filePath, Target: target, Replacement: replacement, Edits: edits };
+}
+
+function getWebSearchQuery(value: JsonValue): string | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const query = value.query;
+  return typeof query === "string" ? query : undefined;
+}
 
 export interface AntigravityInvokeSubagentInput {
   typeName?: string;
@@ -104,14 +181,19 @@ function nonEmpty(value: string | undefined): string | undefined {
 export function parseInvokeSubagentInput(
   input: JsonValue,
 ): AntigravityInvokeSubagentInput | undefined {
-  const parsed = invokeSubagentSchema.safeParse(input).data;
-  if (!parsed) return undefined;
+  if (!isPlainRecord(input)) return undefined;
+  const { TypeName, Role, Model, Prompt, Workspace } = input;
+  if (TypeName !== undefined && typeof TypeName !== "string") return undefined;
+  if (Role !== undefined && typeof Role !== "string") return undefined;
+  if (Model !== undefined && typeof Model !== "string") return undefined;
+  if (Prompt !== undefined && typeof Prompt !== "string") return undefined;
+  if (Workspace !== undefined && typeof Workspace !== "string") return undefined;
   const result: AntigravityInvokeSubagentInput = {
-    typeName: nonEmpty(parsed.TypeName),
-    role: nonEmpty(parsed.Role),
-    model: nonEmpty(parsed.Model),
-    prompt: nonEmpty(parsed.Prompt),
-    workspace: nonEmpty(parsed.Workspace),
+    typeName: nonEmpty(TypeName),
+    role: nonEmpty(Role),
+    model: nonEmpty(Model),
+    prompt: nonEmpty(Prompt),
+    workspace: nonEmpty(Workspace),
   };
   if (!result.typeName && !result.role && !result.model && !result.prompt && !result.workspace) {
     return undefined;
@@ -120,10 +202,12 @@ export function parseInvokeSubagentInput(
 }
 
 export function parseSendMessageInput(input: JsonValue): AntigravitySendMessageInput | undefined {
-  const parsed = sendMessageSchema.safeParse(input).data;
-  if (!parsed) return undefined;
-  const recipient = nonEmpty(parsed.Recipient);
-  const message = nonEmpty(parsed.Message);
+  if (!isPlainRecord(input)) return undefined;
+  const { Recipient, Message } = input;
+  if (Recipient !== undefined && typeof Recipient !== "string") return undefined;
+  if (Message !== undefined && typeof Message !== "string") return undefined;
+  const recipient = nonEmpty(Recipient);
+  const message = nonEmpty(Message);
   if (!recipient && !message) return undefined;
   return { recipient, message };
 }
@@ -131,10 +215,20 @@ export function parseSendMessageInput(input: JsonValue): AntigravitySendMessageI
 export function parseManageSubagentsInput(
   input: JsonValue,
 ): AntigravityManageSubagentsInput | undefined {
-  const parsed = manageSubagentsSchema.safeParse(input).data;
-  if (!parsed) return undefined;
-  const action = nonEmpty(parsed.Action);
-  const conversationIds = parsed.ConversationIds?.map((id) => id.trim()).filter(Boolean);
+  if (!isPlainRecord(input)) return undefined;
+  const { Action, ConversationIds } = input;
+  if (Action !== undefined && typeof Action !== "string") return undefined;
+  let conversationIds: string[] | undefined;
+  if (ConversationIds !== undefined) {
+    if (!Array.isArray(ConversationIds)) return undefined;
+    conversationIds = [];
+    for (const id of ConversationIds) {
+      if (typeof id !== "string") return undefined;
+      const trimmed = id.trim();
+      if (trimmed.length > 0) conversationIds.push(trimmed);
+    }
+  }
+  const action = nonEmpty(Action);
   if (!action && (!conversationIds || conversationIds.length === 0)) return undefined;
   return {
     action,
@@ -160,7 +254,7 @@ export function buildSubAgentDetail(params: {
 type TodoItem = Extract<ProviderTimelineItem, { type: "todo" }>["items"][number];
 
 function mapUpdateStep(
-  step: z.infer<typeof updateStepsSchema>["steps"][number],
+  step: { title: string; status: UpdateStepStatus },
   seenTitles: Map<string, number>,
 ): TodoItem | null {
   const title = step.title.trim();
@@ -186,13 +280,15 @@ function mapUpdateStep(
 export function mapUpdateStepsTodo(
   input: JsonValue,
 ): Extract<ProviderTimelineItem, { type: "todo" }> | null {
-  const parsed = updateStepsSchema.safeParse(input);
-  if (!parsed.success) return null;
+  if (!isPlainRecord(input) || !Array.isArray(input.steps)) return null;
   const seenTitles = new Map<string, number>();
-  const items = parsed.data.steps.flatMap((step) => {
-    const mapped = mapUpdateStep(step, seenTitles);
-    return mapped ? [mapped] : [];
-  });
+  const items: TodoItem[] = [];
+  for (const entry of input.steps) {
+    if (!isPlainRecord(entry)) return null;
+    if (typeof entry.title !== "string" || !isUpdateStepStatus(entry.status)) return null;
+    const mapped = mapUpdateStep({ title: entry.title, status: entry.status }, seenTitles);
+    if (mapped) items.push(mapped);
+  }
   return { type: "todo", id: "acp-plan", items };
 }
 
@@ -259,11 +355,14 @@ function manageSubagentsPlainTextDetail(
 }
 
 function defineSubagentPlainTextDetail(input: JsonValue): ProviderToolCallDetail | undefined {
-  const parsed = defineSubagentSchema.safeParse(input).data;
-  if (!parsed) return undefined;
-  const name = nonEmpty(parsed.Name);
-  const description = nonEmpty(parsed.Description);
-  const systemPrompt = nonEmpty(parsed.SystemPrompt);
+  if (!isPlainRecord(input)) return undefined;
+  const { Name, Description, SystemPrompt } = input;
+  if (Name !== undefined && typeof Name !== "string") return undefined;
+  if (Description !== undefined && typeof Description !== "string") return undefined;
+  if (SystemPrompt !== undefined && typeof SystemPrompt !== "string") return undefined;
+  const name = nonEmpty(Name);
+  const description = nonEmpty(Description);
+  const systemPrompt = nonEmpty(SystemPrompt);
   if (!name && !description && !systemPrompt) return undefined;
   const text = [description, systemPrompt].filter(Boolean).join("\n\n");
   return {
@@ -355,17 +454,17 @@ function mapTranscriptShellDetail(
   input: JsonValue,
   outputText: string | undefined,
 ): ProviderToolCallDetail | undefined {
-  const parsed = shellInput.safeParse(input).data;
-  if (!parsed) return undefined;
+  const command = getShellCommandLine(input);
+  if (command === undefined) return undefined;
   const { output, exitCode } = parseTranscriptCommandOutput(outputText);
-  return { type: "shell", command: parsed.CommandLine, output, exitCode };
+  return { type: "shell", command, output, exitCode };
 }
 
 function mapTranscriptReadDetail(
   input: JsonValue,
   outputText: string | undefined,
 ): ProviderToolCallDetail | undefined {
-  const parsed = fileRead.safeParse(input).data;
+  const parsed = parseFileRead(input);
   if (!parsed?.Path) return undefined;
   return {
     type: "read",
@@ -377,7 +476,7 @@ function mapTranscriptReadDetail(
 }
 
 function mapTranscriptEditDetail(input: JsonValue): ProviderToolCallDetail | undefined {
-  const parsed = fileEdit.safeParse(input).data;
+  const parsed = parseFileEdit(input);
   if (!parsed?.Path) return undefined;
   return {
     type: "edit",
@@ -388,7 +487,7 @@ function mapTranscriptEditDetail(input: JsonValue): ProviderToolCallDetail | und
 }
 
 function mapTranscriptWriteDetail(input: JsonValue): ProviderToolCallDetail | undefined {
-  const parsed = fileWrite.safeParse(input).data;
+  const parsed = parseFileWrite(input);
   if (!parsed) return undefined;
   return { type: "write", filePath: parsed.Path, content: parsed.Content };
 }
@@ -397,12 +496,12 @@ function mapTranscriptSearchDetail(
   input: JsonValue,
   outputText: string | undefined,
 ): ProviderToolCallDetail | undefined {
-  const parsed = webSearch.safeParse(input).data;
-  if (!parsed) return undefined;
+  const query = getWebSearchQuery(input);
+  if (query === undefined) return undefined;
   return {
     type: "search",
     toolName: "web_search",
-    query: parsed.query,
+    query,
     ...(outputText !== undefined ? { content: outputText } : {}),
   };
 }
@@ -420,7 +519,7 @@ export const mapToolCallTimeline: NonNullable<AcpTransformer["toolCallTimeline"]
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
   if (call.name === "call_mcp_tool") {
-    const wrapped = wrappedMcpInput.safeParse(call.input).data;
+    const wrapped = parseWrappedMcpInput(call.input);
     if (wrapped) return mapWrappedMcpCall(call, wrapped);
   }
   if (call.name?.startsWith("mcp_")) {
@@ -454,41 +553,42 @@ function mapNamedNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail
 }
 
 function mapShellDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
-  const input = shellInput.safeParse(call.input).data;
-  if (!input) return undefined;
-  const output = shellOutput.safeParse(call.output).data;
+  const command = getShellCommandLine(call.input);
+  if (command === undefined) return undefined;
+  const output = parseShellOutput(call.output);
   return {
     type: "shell",
-    command: input.CommandLine,
+    command,
     output: output?.output,
     exitCode: output?.exit_code,
   };
 }
 
 function mapWriteDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
-  const input = fileWrite.safeParse(call.input).data;
+  const input = parseFileWrite(call.input);
   if (!input) return undefined;
   return { type: "write", filePath: input.Path, content: input.Content };
 }
 
 function mapSearchDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
-  const input = webSearch.safeParse(call.input).data;
-  if (!input) return undefined;
-  return { type: "search", toolName: "web_search", query: input.query };
+  const query = getWebSearchQuery(call.input);
+  if (query === undefined) return undefined;
+  return { type: "search", toolName: "web_search", query };
 }
 
 function mapReadDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
   if (call.kind !== "read") return undefined;
-  const input = fileRead.safeParse(call.input).data;
+  const input = parseFileRead(call.input);
   const filePath = call.locations[0] ?? input?.Path;
   if (!filePath) return undefined;
-  const { StartLine: offset, EndLine: end } = input ?? {};
+  const offset = input?.StartLine;
+  const end = input?.EndLine;
   return { type: "read", filePath, offset, limit: readLineLimit(offset, end) };
 }
 
 function mapWrappedMcpCall(
   call: AcpToolCallSnapshot,
-  wrapped: z.infer<typeof wrappedMcpInput>,
+  wrapped: WrappedMcpInput,
 ): AcpToolCallSnapshot {
   const mcp = { server: wrapped.ServerName, tool: wrapped.ToolName };
   return {

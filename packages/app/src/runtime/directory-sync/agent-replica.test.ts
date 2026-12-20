@@ -674,4 +674,121 @@ describe("AgentDirectoryReplica", () => {
     expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
     store.clearSession(serverId);
   });
+
+  it("commitChanges incrementally updates only touched agents and emits only changed ids", () => {
+    const serverId = "agent-replica-incremental-changes";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const commits: DirectoryReplicaMutation[][] = [];
+    const observedChanges: string[][] = [];
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      (mutations) => commits.push([...mutations]),
+      (agentIds) => observedChanges.push([...agentIds]),
+    );
+
+    const a1 = { ...payload("one"), id: "a1", updatedAt: "2026-07-17T00:01:00.000Z" };
+    const a2 = { ...payload("two"), id: "a2", updatedAt: "2026-07-17T00:01:00.000Z" };
+    const a3 = { ...payload("three"), id: "a3", updatedAt: "2026-07-17T00:01:00.000Z" };
+    replica.commitSnapshot([entry(a1), entry(a2), entry(a3)], []);
+    const initialStoreAgents = store.getSession(serverId)!.agents;
+    const initialA1 = initialStoreAgents.get("a1");
+    const initialA2 = initialStoreAgents.get("a2");
+    commits.length = 0;
+    observedChanges.length = 0;
+
+    // 1. Empty batch: no observed notifications and same store Map reference.
+    const afterEmpty = replica.commitChanges([], [], []);
+    expect(afterEmpty).toBe(initialStoreAgents);
+    expect(observedChanges).toEqual([]);
+    expect(commits).toEqual([]);
+
+    // 2. Single update + no-op update + removal + add:
+    const a1Updated = { ...a1, title: "one-updated", updatedAt: "2026-07-17T00:02:00.000Z" };
+    const a2Same = { ...a2 };
+    const a4 = { ...payload("four"), id: "a4", updatedAt: "2026-07-17T00:02:00.000Z" };
+    const effective = replica.commitChanges(
+      [entry(a1Updated), entry(a2Same), entry(a4)],
+      [{ id: "a3" }],
+      [],
+    );
+
+    expect(effective.get("a1")?.title).toBe("one-updated");
+    expect(effective.get("a2")).toBe(initialA2);
+    expect(effective.get("a1")?.capabilities).toBe(initialA1?.capabilities);
+    expect(effective.has("a3")).toBe(false);
+    expect(effective.get("a4")?.title).toBe("four");
+    expect(observedChanges).toEqual([["a1", "a4", "a3"]]);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.map((m) => [m.type, m.id])).toEqual([
+      ["upsert", "a1"],
+      ["upsert", "a2"],
+      ["upsert", "a4"],
+      ["delete", "a3"],
+    ]);
+
+    // 3. Stale upsert delta and project:undefined delta preserve existing state & placement.
+    observedChanges.length = 0;
+    const staleA1 = { ...a1, title: "stale-one", updatedAt: "2026-07-17T00:00:30.000Z" };
+    const projectlessA4 = { ...a4, title: "four-delta", updatedAt: "2026-07-17T00:03:00.000Z" };
+    const afterDeltas = replica.commitChanges(
+      [],
+      [],
+      [
+        { kind: "upsert", agent: staleA1, project: null },
+        { kind: "upsert", agent: projectlessA4, project: undefined },
+      ],
+    );
+    expect(afterDeltas.get("a1")?.title).toBe("one-updated");
+    expect(afterDeltas.get("a1")?.projectPlacement).toEqual(initialA1?.projectPlacement);
+    expect(afterDeltas.get("a4")?.title).toBe("four-delta");
+    expect(afterDeltas.get("a4")?.projectPlacement).toEqual(entry(a4).project);
+    expect(observedChanges).toEqual([["a4"]]);
+
+    // 4. Removing a nonexistent agent does not emit to onObservedChange, but still persists delete tombstone.
+    observedChanges.length = 0;
+    commits.length = 0;
+    replica.commitChanges([], [{ id: "missing" }], []);
+    expect(observedChanges).toEqual([]);
+    expect(commits).toEqual([[{ kind: "agent", type: "delete", id: "missing" }]]);
+
+    // 5. Removing an agent with an active archive overlay preserves its optimistic projection.
+    const a2Snapshot = replica.snapshot().get("a2")!;
+    replica.setArchiveOverlay("a2", {
+      desired: "active",
+      fallbackAgent: a2Snapshot,
+      optimisticProjection: true,
+    });
+    const afterOverlayRemove = replica.commitChanges([], [{ id: "a2" }], []);
+    expect(replica.snapshot().has("a2")).toBe(false);
+    expect(afterOverlayRemove.get("a2")?.archivedAt).toBeNull();
+
+    store.clearSession(serverId);
+  });
+
+  it("commitChanges keeps a timeline-hydrated agent in the store when committing changes", () => {
+    const serverId = "agent-replica-incremental-readd";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const observedChanges: string[][] = [];
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      () => undefined,
+      (agentIds) => observedChanges.push([...agentIds]),
+    );
+    const a1 = { ...payload("one"), id: "a1", updatedAt: "2026-07-17T00:01:00.000Z" };
+    replica.commitSnapshot([entry(a1)], []);
+    observedChanges.length = 0;
+
+    // Remove and re-add in the same commitChanges batch.
+    const a1Readded = { ...a1, title: "one-readded", updatedAt: "2026-07-17T00:02:00.000Z" };
+    const effective = replica.commitChanges(
+      [],
+      [{ id: "a1" }],
+      [{ kind: "upsert", agent: a1Readded, project: entry(a1).project }],
+    );
+    expect(effective.get("a1")?.title).toBe("one-readded");
+    expect(observedChanges).toEqual([["a1"]]);
+    store.clearSession(serverId);
+  });
 });

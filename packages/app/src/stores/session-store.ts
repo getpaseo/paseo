@@ -293,17 +293,33 @@ function preserveMapIdentity<Key, Value>(
 
 function preserveAgentFieldIdentity(previous: Agent | undefined, incoming: Agent): Agent {
   if (!previous || previous === incoming) return incoming;
-  const next = { ...incoming };
-  let changed = Object.keys(previous).length !== Object.keys(next).length;
-  for (const key of Object.keys(next) as (keyof Agent)[]) {
-    if (next[key] === previous[key]) continue;
-    if (key in previous && equal(next[key], previous[key])) {
-      Object.assign(next, { [key]: previous[key] });
+  let previousCount = 0;
+  for (const _key in previous) {
+    previousCount += 1;
+  }
+
+  let incomingCount = 0;
+  let changed = false;
+  let next: Record<string, unknown> | undefined;
+
+  for (const key in incoming) {
+    incomingCount += 1;
+    const typedKey = key as keyof Agent;
+    const incomingValue = incoming[typedKey];
+    const previousValue = previous[typedKey];
+    if (incomingValue === previousValue) continue;
+    if (key in previous && equal(incomingValue, previousValue)) {
+      next ??= { ...incoming };
+      next[key] = previousValue;
     } else {
       changed = true;
     }
   }
-  return changed ? next : previous;
+
+  if (changed || previousCount !== incomingCount) {
+    return (next as Agent | undefined) ?? incoming;
+  }
+  return previous;
 }
 
 function buildServerBaseView(

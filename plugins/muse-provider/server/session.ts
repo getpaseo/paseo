@@ -19,7 +19,6 @@ import { Timeline, todoItem } from "./timeline.js";
 import { modes, efforts, presentCatalog } from "./catalog.js";
 import {
   pendingSchema,
-  itemNotificationSchema,
   approvalResolvedSchema,
   usageSchema,
   ackSchema,
@@ -27,9 +26,7 @@ import {
   catalogSchema,
   approvalModeSchema,
   approvalSchema,
-  deltaSchema,
   effortSchema,
-  notificationSchema,
   persistenceSchema,
   promptResultSchema,
   sessionSchema,
@@ -45,6 +42,158 @@ import { Children } from "./children.js";
 import { Recovery } from "./recovery.js";
 import { Questions } from "./questions.js";
 import { Commands } from "./commands.js";
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireString(obj: Record<string, unknown>, key: string): string {
+  const value = obj[key];
+  if (typeof value !== "string") throw new Error(`Expected string for ${key}`);
+  return value;
+}
+
+function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
+  const value = obj[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(`Expected optional string for ${key}`);
+  return value;
+}
+
+function defaultString(obj: Record<string, unknown>, key: string, fallback: string): string {
+  const value = obj[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== "string") throw new Error(`Expected string for ${key}`);
+  return value;
+}
+
+export interface NotificationEnvelope {
+  sessionId?: string;
+  viewCursor?: string;
+  subagentOrigin?: unknown;
+}
+
+export function parseNotificationEnvelope(raw: unknown): NotificationEnvelope {
+  if (!isPlainRecord(raw)) throw new Error("Expected notification params object");
+  const sessionId = optionalString(raw, "sessionId");
+  const viewCursor = optionalString(raw, "viewCursor");
+  const envelope: NotificationEnvelope = {};
+  if (sessionId !== undefined) envelope.sessionId = sessionId;
+  if (viewCursor !== undefined) envelope.viewCursor = viewCursor;
+  if ("subagentOrigin" in raw) {
+    envelope.subagentOrigin = raw.subagentOrigin;
+  }
+  return envelope;
+}
+
+export function parseDelta(raw: unknown): { itemId: string; field: string; delta: string } {
+  if (!isPlainRecord(raw)) throw new Error("Expected item/delta params object");
+  return {
+    itemId: requireString(raw, "itemId"),
+    field: defaultString(raw, "field", "text"),
+    delta: requireString(raw, "delta"),
+  };
+}
+
+function setOptionalString(
+  item: Record<string, unknown>,
+  raw: Record<string, unknown>,
+  key: string,
+): void {
+  const value = raw[key];
+  if (value === undefined) return;
+  if (typeof value !== "string") throw new Error(`Expected optional string for ${key}`);
+  item[key] = value;
+}
+
+function setOptionalNumber(
+  item: Record<string, unknown>,
+  raw: Record<string, unknown>,
+  key: string,
+): void {
+  const value = raw[key];
+  if (value === undefined) return;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`Expected optional number for ${key}`);
+  }
+  item[key] = value;
+}
+
+function parseSummary(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Expected string array for summary");
+  for (let i = 0; i < value.length; i += 1) {
+    if (typeof value[i] !== "string") throw new Error("Expected string in summary");
+  }
+  return value as string[];
+}
+
+function parseItemResult(value: unknown): { errorKind?: string } | null {
+  if (value === null) return null;
+  if (!isPlainRecord(value)) throw new Error("Expected object or null for result");
+  const errorKind = optionalString(value, "errorKind");
+  return errorKind !== undefined ? { errorKind } : {};
+}
+
+const OPTIONAL_ITEM_STRING_FIELDS = [
+  "childSessionId",
+  "role",
+  "objective",
+  "entryId",
+  "controlStatus",
+  "commandId",
+  "recordedAt",
+  "displayText",
+  "callId",
+  "commandText",
+  "failureReason",
+] as const;
+
+export function parseItem(raw: unknown): WireItem {
+  if (!isPlainRecord(raw)) throw new Error("Expected item object");
+  const revision = raw.revision;
+  if (typeof revision !== "number" || !Number.isInteger(revision)) {
+    throw new Error("Expected integer for revision");
+  }
+  const item: WireItem = {
+    itemId: requireString(raw, "itemId"),
+    revision,
+    message: defaultString(raw, "message", ""),
+    kind: requireString(raw, "kind"),
+    status: requireString(raw, "status"),
+    text: defaultString(raw, "text", ""),
+    summary: parseSummary(raw.summary),
+    tool: defaultString(raw, "tool", ""),
+    args: defaultString(raw, "args", "{}"),
+    visibleOutput: defaultString(raw, "visibleOutput", ""),
+    fallbackText: defaultString(raw, "fallbackText", ""),
+  };
+  const target = item as Record<string, unknown>;
+  for (let i = 0; i < OPTIONAL_ITEM_STRING_FIELDS.length; i += 1) {
+    setOptionalString(target, raw, OPTIONAL_ITEM_STRING_FIELDS[i]!);
+  }
+  if (raw.result !== undefined) {
+    item.result = parseItemResult(raw.result);
+  }
+  if (raw.turnId === null) {
+    item.turnId = null;
+  } else if (raw.turnId !== undefined) {
+    if (typeof raw.turnId !== "string") throw new Error("Expected string or null for turnId");
+    item.turnId = raw.turnId;
+  }
+  setOptionalNumber(target, raw, "exitCode");
+  if (raw.patchRef !== undefined) {
+    if (!isPlainRecord(raw.patchRef)) throw new Error("Expected object for patchRef");
+    item.patchRef = { id: requireString(raw.patchRef, "id") };
+  }
+  setOptionalNumber(target, raw, "tokensBefore");
+  return item;
+}
+
+export function parseItemNotification(raw: unknown): { item: WireItem } {
+  if (!isPlainRecord(raw)) throw new Error("Expected item notification params object");
+  return { item: parseItem(raw.item) };
+}
 
 function tokenUsage(input: unknown): ProviderUsage {
   const { cumulative, usage } = tokenUsageSchema.parse(input);
@@ -450,7 +599,7 @@ export class Session {
     if (interrupt) interrupt.reject(error instanceof Error ? error : new Error(String(error)));
   }
   private async notify(notification: Notification): Promise<void> {
-    const envelope = notificationSchema.parse(notification.params);
+    const envelope = parseNotificationEnvelope(notification.params);
     if (envelope.sessionId && envelope.sessionId !== this.live().nativeId) {
       await this.live().children.notify(envelope.sessionId, notification);
       return;
@@ -485,12 +634,12 @@ export class Session {
       case "item/started":
       case "item/updated":
       case "item/completed": {
-        const params = itemNotificationSchema.parse(notification.params);
+        const params = parseItemNotification(notification.params);
         await this.fold(params.item);
         break;
       }
       case "item/delta":
-        this.live().timeline.delta(deltaSchema.parse(notification.params));
+        this.live().timeline.delta(parseDelta(notification.params));
         break;
       case "approval/requested":
       case "approval/updated":

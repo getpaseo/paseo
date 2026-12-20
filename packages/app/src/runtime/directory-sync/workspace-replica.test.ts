@@ -482,3 +482,157 @@ it("keeps a workspace whose archive is being undone when a refresh snapshot omit
     store.clearSession(serverId);
   }
 });
+
+it("commits incremental workspace/project snapshots with a single store update and preserves untouched refs", () => {
+  const serverId = "workspace-incremental-sync";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+  const kept = normalizeWorkspaceDescriptor(workspace("kept", "p1"));
+  const removed = normalizeWorkspaceDescriptor(workspace("removed", "p1"));
+  const added = normalizeWorkspaceDescriptor(workspace("added", "p2"));
+  const p1 = normalizeProjectDescriptor({
+    projectId: "p1",
+    projectDisplayName: "Project 1",
+    projectRootPath: "/repo/p1",
+    projectKind: "git",
+  });
+  const p2 = normalizeProjectDescriptor({
+    projectId: "p2",
+    projectDisplayName: "Project 2",
+    projectRootPath: "/repo/p2",
+    projectKind: "git",
+  });
+
+  try {
+    replica.commitSnapshot(
+      {
+        workspaces: new Map([
+          [kept.id, kept],
+          [removed.id, removed],
+        ]),
+        projects: new Map([[p1.projectId, p1]]),
+      },
+      [],
+    );
+    const prevKept = useSessionStore.getState().sessions[serverId]?.workspaces.get("kept");
+    const prevP1 = useSessionStore.getState().sessions[serverId]?.projects.get("p1");
+
+    let updates = 0;
+    const unsubscribe = useSessionStore.subscribe(() => {
+      updates += 1;
+    });
+    const mutations = replica.commitSnapshot(
+      {
+        workspaces: new Map([[added.id, added]]),
+        projects: new Map([[p2.projectId, p2]]),
+        syncModes: { workspaces: "changes", projects: "changes" },
+        touchedWorkspaceIds: new Set(["added", "removed"]),
+        touchedProjectIds: new Set(["p2"]),
+      },
+      [],
+    );
+    unsubscribe();
+
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(updates).toBe(1);
+    expect(session.workspaces.get("kept")).toBe(prevKept);
+    expect(session.workspaces.has("removed")).toBe(false);
+    expect(session.workspaces.get("added")).toBe(added);
+    expect(session.projects.get("p1")).toBe(prevP1);
+    expect(session.projects.get("p2")).toBe(p2);
+    expect(mutations).toEqual([]);
+  } finally {
+    store.clearSession(serverId);
+  }
+});
+
+it("batches applyDeltas and acceptWorkspaces into a single session store update", () => {
+  const serverId = "workspace-batch-updates";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+
+  try {
+    let updates = 0;
+    const unsubscribe = useSessionStore.subscribe(() => {
+      updates += 1;
+    });
+    replica.acceptWorkspaces([
+      normalizeWorkspaceDescriptor(workspace("a")),
+      normalizeWorkspaceDescriptor(workspace("b")),
+      normalizeWorkspaceDescriptor(workspace("c")),
+    ]);
+    expect(updates).toBe(1);
+
+    updates = 0;
+    replica.applyDeltas([
+      {
+        kind: "upsert",
+        project: {
+          projectId: "p-new",
+          projectDisplayName: "New",
+          projectRootPath: "/repo/p-new",
+          projectKind: "git",
+        },
+      },
+      { kind: "upsert", workspace: workspace("d", "p-new") },
+      { kind: "remove", id: "b" },
+      {
+        kind: "script_status",
+        update: {
+          workspaceId: "  a  ",
+          scripts: [
+            {
+              scriptName: "dev",
+              type: "service",
+              hostname: "dev.paseo.localhost",
+              port: 3000,
+              proxyUrl: null,
+              lifecycle: "running",
+              health: "healthy",
+              exitCode: null,
+              terminalId: null,
+            },
+          ],
+        },
+      },
+    ]);
+    unsubscribe();
+
+    expect(updates).toBe(1);
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(Array.from(session.workspaces.keys()).sort()).toEqual(["a", "c", "d"]);
+    expect(session.workspaces.get("a")?.scripts[0]?.scriptName).toBe("dev");
+    expect(session.projects.has("p-new")).toBe(true);
+  } finally {
+    store.clearSession(serverId);
+  }
+});
+
+it("merges commitCached with existing live entries without overwriting them", () => {
+  const serverId = "workspace-commit-cached-merge";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+  const livePayload: WorkspaceDescriptorPayload = { ...workspace("shared"), title: "Live Title" };
+  const stale = normalizeWorkspaceDescriptor({ ...workspace("shared"), title: "Stale Title" });
+  const cachedOnly = normalizeWorkspaceDescriptor(workspace("cached-only"));
+
+  try {
+    replica.applyDelta({ kind: "upsert", workspace: livePayload });
+    replica.commitCached({
+      workspaces: new Map([
+        ["shared", stale],
+        ["cached-only", cachedOnly],
+      ]),
+      projects: new Map(),
+    });
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(session.workspaces.get("shared")?.title).toBe("Live Title");
+    expect(session.workspaces.get("cached-only")?.id).toBe("cached-only");
+    expect(session.hasWorkspaceDirectorySnapshot).toBe(true);
+  } finally {
+    store.clearSession(serverId);
+  }
+});

@@ -323,6 +323,52 @@ export class AgentDirectoryReplica {
     removals: readonly { id: string }[],
     deltas: readonly AgentDirectoryDelta[],
   ): Map<string, Agent> {
+    const wasHydrated = this.hasHydratedObserved;
+    const session = useSessionStore.getState().sessions[this.serverId];
+    if (!wasHydrated || !session?.hasHydratedAgents) {
+      return this.commitChangesFull(entries, removals, deltas);
+    }
+
+    const { touchedIds, touchedEntries, removalsAsDeltas } = this.collectIncrementalInputs(
+      entries,
+      removals,
+      deltas,
+    );
+
+    if (touchedIds.size === 0) {
+      this.clearPendingCacheReads();
+      return session.agents;
+    }
+
+    const reconciled = reconcileAgentDirectory({
+      snapshot: Array.from(touchedEntries.values()),
+      deltas: removalsAsDeltas.length > 0 ? [...removalsAsDeltas, ...deltas] : deltas,
+    });
+    const { agents: fetched } = buildAgentDirectoryState({
+      serverId: this.serverId,
+      entries: reconciled,
+    });
+
+    const { changedIds, removedIds } = this.applyIncrementalObserved(touchedIds, fetched);
+    this.clearPendingCacheReads();
+    this.syncMembersForTouched(touchedIds);
+
+    this.withSuppressedProjectionSync(() => {
+      if (changedIds.length > 0) {
+        this.onObservedChange?.(changedIds);
+      }
+    });
+
+    const effective = this.projectIncrementalChanges(changedIds, removedIds);
+    this.persistTouched(touchedIds);
+    return effective;
+  }
+
+  private commitChangesFull(
+    entries: FetchAgentsEntry[],
+    removals: readonly { id: string }[],
+    deltas: readonly AgentDirectoryDelta[],
+  ): Map<string, Agent> {
     const previous = this.observedAgents;
     const merged = new Map<string, FetchAgentsEntry>();
     for (const agent of previous.values()) {
@@ -343,13 +389,129 @@ export class AgentDirectoryReplica {
       ...removals.map(({ id }) => id),
       ...deltas.map((delta) => (delta.kind === "remove" ? delta.agentId : delta.agent.id)),
     ]);
+    this.persistTouched(touchedIds);
+    return agents;
+  }
+
+  private collectIncrementalInputs(
+    entries: FetchAgentsEntry[],
+    removals: readonly { id: string }[],
+    deltas: readonly AgentDirectoryDelta[],
+  ): {
+    touchedIds: Set<string>;
+    touchedEntries: Map<string, FetchAgentsEntry>;
+    removalsAsDeltas: AgentDirectoryDelta[];
+  } {
+    const touchedIds = new Set<string>();
+    const touchedEntries = new Map<string, FetchAgentsEntry>();
+    for (const entry of entries) {
+      touchedIds.add(entry.agent.id);
+      touchedEntries.set(entry.agent.id, entry);
+    }
+    const removedBySync = new Set<string>();
+    const removalsAsDeltas: AgentDirectoryDelta[] = [];
+    for (const { id } of removals) {
+      touchedIds.add(id);
+      removedBySync.add(id);
+      removalsAsDeltas.push({ kind: "remove", agentId: id });
+    }
+    for (const delta of deltas) {
+      const id = delta.kind === "remove" ? delta.agentId : delta.agent.id;
+      touchedIds.add(id);
+      if (delta.kind === "upsert" && !touchedEntries.has(id) && !removedBySync.has(id)) {
+        const existing = this.observedAgents.get(id);
+        if (existing) {
+          touchedEntries.set(id, projectAgentDirectoryEntry(existing));
+        }
+      }
+    }
+    return { touchedIds, touchedEntries, removalsAsDeltas };
+  }
+
+  private applyIncrementalObserved(
+    touchedIds: ReadonlySet<string>,
+    fetched: ReadonlyMap<string, Agent>,
+  ): { changedIds: string[]; removedIds: Set<string> } {
+    const changedIds: string[] = [];
+    const removedIds = new Set<string>();
+    for (const [agentId, fetchedAgent] of fetched) {
+      const existing = this.observedAgents.get(agentId);
+      const merged = mergeSnapshotTurn(existing, fetchedAgent);
+      const nextAgent = existing ? keepUnchangedFields(existing, merged) : merged;
+      if (nextAgent !== existing) {
+        this.observedAgents.set(agentId, nextAgent);
+        changedIds.push(agentId);
+      }
+      if (this.observedDetails.has(agentId)) {
+        this.observedDetails.delete(agentId);
+      }
+    }
+    for (const agentId of touchedIds) {
+      if (fetched.has(agentId)) continue;
+      if (!this.observedAgents.has(agentId)) continue;
+      this.observedAgents.delete(agentId);
+      removedIds.add(agentId);
+      changedIds.push(agentId);
+      const detail = this.observedDetails.get(agentId);
+      if (detail && detail.archivedAt == null) {
+        this.observedDetails.delete(agentId);
+      }
+    }
+    return { changedIds, removedIds };
+  }
+
+  private clearPendingCacheReads(): void {
+    if (this.pendingCacheReads.size === 0) return;
+    for (const agentId of this.pendingCacheReads) {
+      if (!this.observedAgents.has(agentId)) this.advance(agentId);
+    }
+    this.pendingCacheReads.clear();
+  }
+
+  private syncMembersForTouched(touchedIds: ReadonlySet<string>): void {
+    for (const agentId of touchedIds) {
+      const hasNext = this.observedAgents.has(agentId);
+      const hadMember = this.members.has(agentId);
+      if (hasNext && !hadMember) {
+        this.advance(agentId);
+        this.members.add(agentId);
+      } else if (!hasNext && hadMember) {
+        this.advance(agentId);
+        this.members.delete(agentId);
+      }
+    }
+  }
+
+  private projectIncrementalChanges(
+    changedIds: readonly string[],
+    removedIds: ReadonlySet<string>,
+  ): Map<string, Agent> {
+    if (changedIds.length > 64 && changedIds.length > this.observedAgents.size / 2) {
+      const effective = this.replaceProjectedDirectory(true);
+      for (const agentId of removedIds) {
+        if (!effective.has(agentId) && !this.observedDetails.has(agentId)) {
+          this.storeProjection.clearDirectorySideEffects(agentId);
+        }
+      }
+      return effective;
+    }
+    for (const agentId of changedIds) {
+      this.syncProjectedSingle(agentId, {
+        cleanDirectorySideEffects: removedIds.has(agentId),
+      });
+    }
+    return (
+      useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map(this.observedAgents)
+    );
+  }
+
+  private persistTouched(touchedIds: ReadonlySet<string>): void {
     this.persist(
       Array.from(touchedIds, (id): DirectoryReplicaMutation => {
         const value = this.observedAgents.get(id);
         return value ? this.agentUpsert(value) : { kind: "agent", type: "delete", id };
       }),
     );
-    return agents;
   }
 
   /** Commits an RPC-confirmed archive timestamp to authoritative observed state. */

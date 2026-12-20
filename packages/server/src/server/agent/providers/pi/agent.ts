@@ -913,6 +913,120 @@ function combineCleanup(
   };
 }
 
+const PI_MCP_ADAPTER_NEEDLE = "pi-mcp-adapter";
+const MAX_SOURCE_INFO_SEARCH_DEPTH = 32;
+
+function isJsonOmittedValue(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function unwrapToJson(value: object): { hasToJson: boolean; result: unknown } {
+  const toJson = (value as { toJSON?: unknown }).toJSON;
+  if (typeof toJson === "function") {
+    return { hasToJson: true, result: toJson.call(value) };
+  }
+  return { hasToJson: false, result: value };
+}
+
+function ensureSeen(owner: object, seen?: WeakSet<object>): WeakSet<object> {
+  const nextSeen = seen ?? new WeakSet<object>();
+  nextSeen.add(owner);
+  return nextSeen;
+}
+
+function containsInArray(
+  items: unknown[],
+  needle: string,
+  seen: WeakSet<object> | undefined,
+  depth: number,
+): boolean {
+  let nextSeen = seen;
+  for (let i = 0; i < items.length; i += 1) {
+    const element = items[i];
+    if (typeof element === "string") {
+      if (element.includes(needle)) {
+        return true;
+      }
+      continue;
+    }
+    if (element && typeof element === "object") {
+      nextSeen = ensureSeen(items, nextSeen);
+      if (containsSubstring(element, needle, nextSeen, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function containsInObject(
+  record: Record<string, unknown>,
+  needle: string,
+  seen: WeakSet<object> | undefined,
+  depth: number,
+): boolean {
+  let nextSeen = seen;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+    let entry = record[key];
+    if (isJsonOmittedValue(entry)) {
+      continue;
+    }
+    if (entry !== null && typeof entry === "object") {
+      const unwrapped = unwrapToJson(entry);
+      if (unwrapped.hasToJson) {
+        entry = unwrapped.result;
+        if (isJsonOmittedValue(entry)) {
+          continue;
+        }
+      }
+    }
+    if (key.includes(needle)) {
+      return true;
+    }
+    if (typeof entry === "string") {
+      if (entry.includes(needle)) {
+        return true;
+      }
+      continue;
+    }
+    if (entry && typeof entry === "object") {
+      nextSeen = ensureSeen(record, nextSeen);
+      if (containsSubstring(entry, needle, nextSeen, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function containsSubstring(
+  value: unknown,
+  needle: string,
+  seen?: WeakSet<object>,
+  depth = 0,
+): boolean {
+  if (typeof value === "string") {
+    return value.includes(needle);
+  }
+  if (!value || typeof value !== "object" || depth >= MAX_SOURCE_INFO_SEARCH_DEPTH) {
+    return false;
+  }
+  if (seen?.has(value)) {
+    return false;
+  }
+  const unwrapped = unwrapToJson(value);
+  if (unwrapped.hasToJson) {
+    return containsSubstring(unwrapped.result, needle, ensureSeen(value, seen), depth + 1);
+  }
+  if (Array.isArray(value)) {
+    return containsInArray(value, needle, seen, depth);
+  }
+  return containsInObject(value as Record<string, unknown>, needle, seen, depth);
+}
+
 function isPiMcpAdapterCommand(command: PiRpcSlashCommand): boolean {
   if (command.source !== "extension" || !/^mcp(?::\d+)?$/.test(command.name)) {
     return false;
@@ -920,7 +1034,7 @@ function isPiMcpAdapterCommand(command: PiRpcSlashCommand): boolean {
   if (!command.sourceInfo) {
     return true;
   }
-  return JSON.stringify(command.sourceInfo).includes("pi-mcp-adapter");
+  return containsSubstring(command.sourceInfo, PI_MCP_ADAPTER_NEEDLE);
 }
 
 function isPiBuiltinMcpCommand(command: PiRpcSlashCommand): boolean {
