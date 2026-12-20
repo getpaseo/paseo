@@ -1,14 +1,12 @@
-import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
 import { expect, test } from "../support/fixtures";
 import {
   composerLocator,
   expectComposerText,
   expectComposerVisible,
 } from "../support/helpers/composer";
-import { clickNewChat } from "../support/helpers/launcher";
+import { clickNewChat, openWorkspaceRoute } from "../support/helpers/launcher";
 import { capturePersistentShellNodes } from "../support/helpers/responsive-shell";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { getServerId } from "../support/helpers/server-id";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
 test("keeps the composer draft and shell mounted across wide, portrait, and compact layouts", async ({
@@ -18,7 +16,7 @@ test("keeps the composer draft and shell mounted across wide, portrait, and comp
   try {
     await page.setViewportSize({ width: 800, height: 1280 });
     // Portrait has the tab switcher instead of the tab bar `gotoWorkspace` waits for.
-    await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await openWorkspaceRoute(page, workspace.workspaceId);
     const tabSwitcher = page
       .getByTestId("workspace-tab-switcher-trigger")
       .filter({ visible: true });
