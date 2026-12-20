@@ -87,6 +87,7 @@ describe("AccessService", () => {
     serverId?: string;
     daemonPublicKeyB64?: string;
     password?: string;
+    passwordFromEnv?: boolean;
     now?: () => Date;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
@@ -109,6 +110,7 @@ describe("AccessService", () => {
     };
     const passwordStore = new DaemonPasswordStore({
       initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
+      managedByEnv: options?.passwordFromEnv,
     });
     const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
     const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
@@ -822,7 +824,7 @@ describe("AccessService", () => {
     expect(withPassword.service.isProtected()).toBe(true);
   });
 
-  test("a passwordless remote caller that turns on Invite only over relay keeps a way back in", async () => {
+  test("a passwordless remote caller that requires invites over the relay keeps a way back in", async () => {
     const remoteOwner = {
       accountId: "owner",
       permissions: OWNER_PERMISSIONS,
@@ -1120,23 +1122,136 @@ describe("AccessService", () => {
       name: "AccessError",
       code: "permission_denied",
     });
-    expect(
-      thrown(() => service.setPolicy(manager.caller, { relayRequiresAuth: false })),
-    ).toMatchObject({ name: "AccessError", code: "permission_denied" });
     expect(service.getPolicy()).toMatchObject({ mode: "protected", relayRequiresAuth: true });
 
     // Holding every owner permission is the same authority as the owner's.
     const delegate = await admitNewAccount(service, "Delegate", OWNER_PERMISSIONS);
-    service.setPolicy(delegate.caller, { relayRequiresAuth: false });
-    expect(service.getPolicy().relayRequiresAuth).toBe(false);
-    service.setPolicy(localOwner, { mode: "open" });
+    service.setPolicy(delegate.caller, { mode: "open" });
     expect(service.getPolicy().mode).toBe("open");
 
     // Tightening needs no more than access.manage.
-    service.setPolicy(manager.caller, { relayRequiresAuth: true });
-    expect(service.getPolicy().relayRequiresAuth).toBe(true);
     service.setPolicy(manager.caller, { mode: "protected" });
     expect(service.getPolicy().mode).toBe("protected");
+  });
+
+  test("invite-only relay cannot be turned off once it is on", async () => {
+    const localOwner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+    };
+    const latched = {
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Invite-only relay cannot be turned off",
+    };
+
+    const relayOnly = await createHarness();
+    relayOnly.service.setPolicy(localOwner, { relayRequiresAuth: true });
+    expect(
+      thrown(() => relayOnly.service.setPolicy(localOwner, { relayRequiresAuth: false })),
+    ).toMatchObject(latched);
+
+    // Turning access control on latches it in the same write, so turning it off leaves it.
+    const enabled = await createHarness();
+    enabled.service.setPolicy(localOwner, { mode: "protected" });
+    expect(enabled.service.getPolicy()).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    enabled.service.setPolicy(localOwner, { mode: "open" });
+    expect(enabled.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: true });
+    expect(
+      thrown(() => enabled.service.setPolicy(localOwner, { relayRequiresAuth: false })),
+    ).toMatchObject(latched);
+  });
+
+  test("a password set before the daemon started turns access control on and keeps it on", async () => {
+    const localOwner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+    };
+    const harness = await createHarness({ password: "secret-pass" });
+
+    expect(harness.service.getPolicy()).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    expect(thrown(() => harness.service.setPolicy(localOwner, { mode: "open" }))).toMatchObject({
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Remove the daemon password before disabling access control",
+    });
+
+    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
+    expect(harness.service.getPolicy()).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    harness.service.setPolicy(localOwner, { mode: "open" });
+    expect(harness.service.getPolicy().mode).toBe("open");
+  });
+
+  test("setting a password turns access control on and enrolls the caller's device", async () => {
+    const harness = await createHarness();
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Phone",
+      clientType: "mobile",
+    };
+    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
+
+    const change = harness.service.recordPasswordLogin({
+      accountId: "owner",
+      provenDevice: device,
+      transport: "relay",
+    });
+
+    expect(change?.enrolledCredential).not.toBeNull();
+    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
+    const reconnect = await harness.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-phone",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+      },
+      transport: "relay",
+      provenDevice: device,
+    });
+    expect(reconnect.kind).toBe("admitted");
+  });
+
+  test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
+    const localOwner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+    };
+    const harness = await createHarness({ password: "secret-pass", passwordFromEnv: true });
+
+    expect(harness.service.getStatus("owner").policy).toMatchObject({
+      mode: "protected",
+      relayRequiresAuth: true,
+    });
+    expect(harness.service.recordPasswordLogin(localOwner)).toBeNull();
+    expect(thrown(() => harness.service.setPolicy(localOwner, { mode: "open" }))).toMatchObject({
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Access control cannot be disabled while PASEO_PASSWORD is set",
+    });
+
+    // The next start without the environment variable finds the database untouched.
+    const withoutEnv = new AccessService({
+      database: harness.database,
+      paseoHome: harness.dir,
+      serverId: harness.serverId,
+      daemonPublicKeyB64: harness.daemonPublicKeyB64,
+    });
+    expect(withoutEnv.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: false });
   });
 
   test("an avatar download that overlaps an upload returns the image with its own revision", async () => {

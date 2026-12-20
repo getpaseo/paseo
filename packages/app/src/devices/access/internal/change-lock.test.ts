@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createChangeLock, runConfirmed, turnOnProtection } from "./change-lock";
+import {
+  createChangeLock,
+  removePasswordAndDisable,
+  runConfirmed,
+  runFromSheet,
+} from "./change-lock";
 
 function deferred() {
   let resolve: () => void = () => {};
@@ -11,13 +16,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-describe("turnOnProtection", () => {
+describe("runFromSheet", () => {
   it("tells a second request the first is still running without sending it, then finishes the first", async () => {
     const exclusive = createChangeLock();
     const first = deferred();
-    const running = turnOnProtection(exclusive, () => first.promise);
+    const running = runFromSheet(exclusive, () => first.promise);
     let sent = false;
-    const second = await turnOnProtection(exclusive, async () => {
+    const second = await runFromSheet(exclusive, async () => {
       sent = true;
     });
     expect(second).toEqual({ status: "busy" });
@@ -28,11 +33,11 @@ describe("turnOnProtection", () => {
 
   it("reports the host's message when the request fails and accepts a retry", async () => {
     const exclusive = createChangeLock();
-    const failed = await turnOnProtection(exclusive, async () => {
+    const failed = await runFromSheet(exclusive, async () => {
       throw new Error("Only owners can do that.");
     });
     expect(failed).toEqual({ status: "failed", message: "Only owners can do that." });
-    expect(await turnOnProtection(exclusive, async () => {})).toEqual({ status: "done" });
+    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "done" });
   });
 });
 
@@ -80,5 +85,44 @@ describe("runConfirmed", () => {
     answer.resolve();
     await first;
     expect(sent).toEqual(["first"]);
+  });
+});
+
+describe("removePasswordAndDisable", () => {
+  it("removes the password before disabling, holding the lock across both", async () => {
+    const exclusive = createChangeLock();
+    const removal = deferred();
+    const sent: string[] = [];
+    const running = removePasswordAndDisable(
+      exclusive,
+      async () => {
+        sent.push("remove password");
+        await removal.promise;
+      },
+      async () => {
+        sent.push("disable");
+      },
+    );
+    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
+    expect(sent).toEqual(["remove password"]);
+    removal.resolve();
+    expect(await running).toBe("done");
+    expect(sent).toEqual(["remove password", "disable"]);
+  });
+
+  it("leaves access control on when the password is not removed", async () => {
+    const exclusive = createChangeLock();
+    let disabled = false;
+    const failed = removePasswordAndDisable(
+      exclusive,
+      async () => {
+        throw new Error("Current password is incorrect");
+      },
+      async () => {
+        disabled = true;
+      },
+    );
+    await expect(failed).rejects.toThrow("Current password is incorrect");
+    expect(disabled).toBe(false);
   });
 });

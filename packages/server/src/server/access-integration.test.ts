@@ -416,7 +416,7 @@ describe("daemon accounts & admission integration", () => {
     });
     expect(ipcOwner.serverInfo.localCredentialAuth).toBe(true);
 
-    // 3. Turn protection on from ownerRemote -> enrolls calling device, evicts anonRemote, keeps IPC
+    // 3. Turn access control on from ownerRemote -> enrolls calling device, evicts anonRemote, keeps IPC
     const policyRes = await ownerRemote.rpc({
       type: "access.policy.set.request",
       mode: "protected",
@@ -516,6 +516,44 @@ describe("daemon accounts & admission integration", () => {
       ),
     ).toEqual([device.publicKeyB64]);
     owner.ws.close();
+  });
+
+  test("a device that sets a password over TCP keeps its way in after the password is removed", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const serverId = daemon.daemon.getServerId();
+    const device = makeDeviceKeyPair();
+    const connectDevice = (clientId: string) =>
+      connectOwnerDevice({ wsUrl, serverId, clientId, device });
+
+    const owner = await connectDevice("cid_password_owner");
+    const set = await owner.rpc({
+      type: "daemon.auth.password.set.request",
+      password: "secret-pass",
+    });
+    expect(set.payload.passwordConfigured).toBe(true);
+
+    const status = await owner.rpc({ type: "access.status.get.request" });
+    expect(status.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
+    const accounts = await owner.rpc({ type: "access.accounts.list.request" });
+    expect(
+      (accounts.payload.accounts as AccessAccountEntry[])[0]?.credentials?.map(
+        (credential) => credential.publicKeyB64,
+      ),
+    ).toEqual([device.publicKeyB64]);
+
+    const removed = await owner.rpc({
+      type: "daemon.auth.password.set.request",
+      password: null,
+      currentPassword: "secret-pass",
+    });
+    expect(removed.payload.passwordConfigured).toBe(false);
+    owner.ws.close();
+
+    const reconnected = await connectDevice("cid_password_owner_again");
+    const after = await reconnected.rpc({ type: "access.status.get.request" });
+    expect(after.payload.policy).toMatchObject({ mode: "protected", relayRequiresAuth: true });
+    reconnected.ws.close();
   });
 
   test("handles invite redemption, account redaction, live avatars/labels, and immediate multi-surface revocation", async () => {

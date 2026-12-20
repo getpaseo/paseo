@@ -32,20 +32,36 @@ export async function runConfirmed(
   });
 }
 
-/** What turning protection on came to, so the sheet that asked renders it without inferring. */
-export type TurnOnOutcome =
+/** What a change came to, so the sheet that asked renders it without inferring. */
+export type SheetOutcome =
   | { status: "done" }
   | { status: "busy" }
   | { status: "failed"; message: string };
 
-export async function turnOnProtection(
+export async function runFromSheet(
   exclusive: Exclusive,
-  setProtected: () => Promise<unknown>,
-): Promise<TurnOnOutcome> {
+  change: () => Promise<unknown>,
+): Promise<SheetOutcome> {
   try {
-    const run = await exclusive(setProtected);
+    const run = await exclusive(change);
     return run.status === "busy" ? run : { status: "done" };
   } catch (error) {
     return { status: "failed", message: messageOf(error) };
   }
+}
+
+/**
+ * Disabling access control takes the daemon password with it, as one change. A failure throws to
+ * the password form, which knows the daemon's password errors.
+ */
+export async function removePasswordAndDisable(
+  exclusive: Exclusive,
+  removePassword: () => Promise<unknown>,
+  disable: () => Promise<unknown>,
+): Promise<"done" | "busy"> {
+  const run = await exclusive(async () => {
+    await removePassword();
+    await disable();
+  });
+  return run.status;
 }

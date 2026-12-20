@@ -34,8 +34,11 @@ export interface DaemonPasswordFormState {
   submitError: string | null;
 }
 
+/** `disableAccessControl` opens straight on removal: disabling takes the password with it. */
+export type DaemonPasswordFormMode = "set" | "change" | "disableAccessControl";
+
 export interface DaemonPasswordFormSnapshot {
-  mode: "set" | "change";
+  mode: DaemonPasswordFormMode;
   isLocalCredential: boolean;
 }
 
@@ -96,7 +99,7 @@ export function openDaemonPasswordForm(
 ): DaemonPasswordFormModel {
   const listeners = new Set<() => void>();
   let state: DaemonPasswordFormState = {
-    step: snapshot.mode,
+    step: snapshot.mode === "disableAccessControl" ? "remove" : snapshot.mode,
     isLocalCredential: snapshot.isLocalCredential,
     currentPassword: "",
     newPassword: "",

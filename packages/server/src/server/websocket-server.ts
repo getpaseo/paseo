@@ -187,6 +187,7 @@ import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   isValidEd25519PublicKeyB64,
+  type AccessCallerIdentity,
   type AccessChallenge,
   type AccessService,
   type AccessTransport,
@@ -2151,27 +2152,12 @@ export class VoiceAssistantWebSocketServer {
         }
         return this.handleSessionSetDaemonPassword(connection, input);
       },
-      getAccessCallerContext: () => ({
-        accountId: connection?.accountId,
-        provenDevice: connection?.provenDevice,
-        transport: connection ? this.accessTransportOf(connection) : undefined,
-        sessionId: connection?.session.getSessionId(),
-      }),
+      getAccessCallerContext: () => (connection ? this.accessCallerOf(connection) : {}),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
         }
-        if (event.enrolledCredential) {
-          connection.credentialId = event.enrolledCredential.id;
-          this.networkTunnel.bindSessionToCredential(
-            connection.session.getSessionId(),
-            event.enrolledCredential.id,
-          );
-          if (connection.authMethod === "unprotected") {
-            connection.authMethod = "device_key";
-          }
-          this.rekeyReconnectableSession(connection);
-        }
+        this.adoptEnrolledCredential(connection, event.enrolledCredential);
         // The policy listener already started this change's eviction when the service emitted it.
         return this.latestPolicyEviction;
       },
@@ -3436,10 +3422,17 @@ export class VoiceAssistantWebSocketServer {
       };
     }
     if (result.passwordConfigured) {
-      const disconnectedSessionCount = await this.evictSessionsAfterPasswordChange({
+      // Eviction detaches sessions before it first yields, so these are counted and told why
+      // before the policy change below looks for sessions to drop.
+      const eviction = this.evictSessionsAfterPasswordChange({
         exceptSessionId: connection.session.getSessionId(),
         closeReason: result.previousConfigured ? "Incorrect password" : "Password required",
       });
+      const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
+      if (change) {
+        this.adoptEnrolledCredential(connection, change.enrolledCredential);
+      }
+      const disconnectedSessionCount = await eviction;
       return {
         passwordConfigured: true,
         disconnectedSessionCount,
@@ -3450,6 +3443,22 @@ export class VoiceAssistantWebSocketServer {
       passwordConfigured: false,
       disconnectedSessionCount: 0,
     };
+  }
+
+  // A change the caller made may have enrolled its device; its live session now stands on that.
+  private adoptEnrolledCredential(
+    connection: SessionConnection,
+    credential: { id: string } | null,
+  ): void {
+    if (!credential) {
+      return;
+    }
+    connection.credentialId = credential.id;
+    this.networkTunnel.bindSessionToCredential(connection.session.getSessionId(), credential.id);
+    if (connection.authMethod === "unprotected") {
+      connection.authMethod = "device_key";
+    }
+    this.rekeyReconnectableSession(connection);
   }
 
   private resolvePasswordStore(
@@ -3475,6 +3484,7 @@ export class VoiceAssistantWebSocketServer {
             closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
           }),
         );
+        this.accessService?.recordPasswordLogin();
       } else {
         this.broadcastServerInfoUpdate();
       }
@@ -3583,6 +3593,15 @@ export class VoiceAssistantWebSocketServer {
     this.broadcastServerInfoUpdate();
     this.connectedClientsNotifier.notify();
     return 0;
+  }
+
+  private accessCallerOf(connection: SessionConnection): AccessCallerIdentity {
+    return {
+      accountId: connection.accountId,
+      provenDevice: connection.provenDevice,
+      transport: this.accessTransportOf(connection),
+      sessionId: connection.session.getSessionId(),
+    };
   }
 
   private accessTransportOf(connection: SessionConnection): AccessTransport {

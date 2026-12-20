@@ -2228,7 +2228,7 @@ export const fr: TranslationResources = {
       role: "Rôle",
       roleHint: "Les propriétaires peuvent inviter des personnes et gérer l'accès",
       openRouteWarning:
-        "La protection est désactivée. Toute personne disposant de cette adresse peut se connecter en tant que propriétaire tant que vous ne l'activez pas.",
+        "Le contrôle d'accès est désactivé. Toute personne disposant de cette adresse peut se connecter en tant que propriétaire tant que vous ne l'activez pas.",
       connection: "Connexion",
       direct: "Directe",
       create: "Créer l'invitation",
@@ -2253,7 +2253,7 @@ export const fr: TranslationResources = {
       noLink: "L'adresse de l'hôte a changé pendant la création de l'invitation. Réessayez.",
     },
     access: {
-      title: "Accès",
+      title: "Contrôle d'accès",
       passwordLabel: "Mot de passe",
       passwordNotSetSummary: "Non défini",
       passwordNotSetHint: "Toute personne disposant d’un lien d’association peut se connecter",
@@ -2263,13 +2263,11 @@ export const fr: TranslationResources = {
       passwordEnvHint: "Contrôlé par PASEO_PASSWORD sur cet hôte",
       yourAccountTitle: "Votre compte",
       sharedTitle: "Accès partagé",
-      protectionLabel: "Protection",
-      protectionHint: "Seuls les comptes invités peuvent se connecter",
-      relayOnlyLabel: "Invitation requise via le relais",
-      relayOnlyHint: "Direct et Tailscale restent ouverts",
-      protectionHintPassword:
-        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
-      relayOnlyHintPassword: "Le relais exige une invitation ou le mot de passe",
+      enableLabel: "Activer le contrôle d'accès",
+      enableHint: "Seuls les comptes invités peuvent se connecter",
+      enableEnvHint: "Contrôlé par PASEO_PASSWORD",
+      relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
+      relayUpgradeAction: "Exiger une invitation via le relais",
       roleOwner: "Propriétaire",
       roleCollaborator: "Collaborateur",
       deviceCountNone: "Aucun appareil",
@@ -2285,13 +2283,14 @@ export const fr: TranslationResources = {
       inviteeUnnamed: "Compte invité",
       loading: "Chargement de l'accès...",
       loadError: "Impossible de charger l'accès",
-      turnOffProtectionTitle: "Désactiver la protection ?",
-      turnOffProtectionMessage:
-        "Toute personne disposant d'un lien ou d'un accès réseau pourra se connecter sans invitation.",
-      turnOffProtectionConfirm: "Désactiver",
-      turnOffProtectionMessagePassword:
-        "Toute personne ayant le mot de passe peut se connecter sans invitation.",
-      turnOffProtectionRelayNote: "Invitation uniquement via le relais reste activé.",
+      disableTitle: "Désactiver le contrôle d'accès ?",
+      disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
+      disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
+      disableConfirm: "Désactiver",
+      disableRemovePasswordMessage:
+        "Toute personne sur votre réseau pourra se connecter sans invitation, et le mot de passe de l'hôte sera supprimé.",
+      disableRemovePasswordConfirm: "Désactiver et supprimer le mot de passe",
+      disabling: "Désactivation...",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
@@ -2301,19 +2300,22 @@ export const fr: TranslationResources = {
       revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
       revokePasswordNote:
         "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
-      protectionError: "Impossible de modifier la protection",
+      changeError: "Impossible de modifier le contrôle d'accès",
       revokeError: "Impossible de révoquer",
     },
-    protection: {
-      title: "Activer la protection",
-      intro:
+    accessImpact: {
+      enableTitle: "Activer le contrôle d'accès",
+      enableIntro:
         "Seuls les comptes invités peuvent se connecter. Les autres peuvent se reconnecter avec une invitation.",
+      enableConfirm: "Activer le contrôle d'accès",
+      enabling: "Activation...",
+      relayTitle: "Exiger une invitation via le relais",
+      relayIntro:
+        "Les connexions via le relais exigeront une invitation. Les connexions LAN et Tailscale restent ouvertes. Cette action est irréversible.",
+      relayConfirm: "Exiger les invitations",
+      relayConfirming: "Mise à jour...",
       staysConnected: "Restent connectés",
       disconnects: "Sont déconnectés",
-      confirm: "Activer la protection",
-      confirming: "Activation...",
-      introPassword:
-        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter. Les autres peuvent se reconnecter avec une invitation ou le mot de passe.",
       clientsLoading: "Vérification des connexions en cours...",
       clientsUnavailable:
         "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
@@ -2332,10 +2334,14 @@ export const fr: TranslationResources = {
       hide: "Masquer le mot de passe",
       setInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
+      setInfoAccessControl:
+        "Un mot de passe maintient le contrôle d'accès activé. Les autres appareils distants sont immédiatement déconnectés et ont besoin du mot de passe ou d'une invitation. Cet appareil reste connecté.",
       changeInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
+      removeWarningKeepsAccessControl:
+        "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",

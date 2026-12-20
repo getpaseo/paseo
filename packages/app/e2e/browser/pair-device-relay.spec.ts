@@ -40,6 +40,13 @@ import {
   openPairOrInviteSheet,
   preparePairingHost,
 } from "../support/helpers/pair-device";
+import {
+  disableAccessControlRemovingPassword,
+  enableAccessControl,
+  expectAccessControl,
+  requireInvitesOverRelay,
+  setHostPassword,
+} from "../support/helpers/access-control";
 
 test("lists connected clients with scopes and creates a relay invite from Pair or invite", async ({
   page,
@@ -88,7 +95,7 @@ test("lists connected clients with scopes and creates a relay invite from Pair o
   }
 });
 
-test("warns before inviting a collaborator while Protection is off, then lists the invite", async ({
+test("warns before inviting a collaborator while access control is off, then lists the invite", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-open-invite", {
@@ -102,6 +109,31 @@ test("warns before inviting a collaborator while Protection is off, then lists t
     await submitInvite(page);
     await closePairOrInviteSheet(page);
     await expectPendingInviteFor(page, "Alex", "Collaborator");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("requires relay invites once, and disabling access control removes the password", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-access-control", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await expectAccessControl(page, "off");
+    await requireInvitesOverRelay(page);
+
+    await setHostPassword(page, "correct horse battery");
+    await expectAccessControl(page, "on");
+
+    await disableAccessControlRemovingPassword(page, "correct horse battery");
+    await expectAccessControl(page, "off");
+    await expect(page.getByTestId("devices-relay-upgrade-row")).toHaveCount(0);
+
+    await enableAccessControl(page);
+    await expectAccessControl(page, "on");
   } finally {
     await daemon.close();
   }
