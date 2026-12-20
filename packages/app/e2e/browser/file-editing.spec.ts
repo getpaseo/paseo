@@ -9,6 +9,7 @@ import {
   openFileFromExplorer,
   expectFileTabOpen,
 } from "../support/helpers/file-explorer";
+import { dragChipTo } from "../support/helpers/workspace-tabs";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { gotoAppShell } from "../support/helpers/app";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -927,18 +928,12 @@ test.describe("CodeMirror workspace file editing", () => {
     const button = preview.document.getByRole("button");
     await expect(button).toBeVisible();
     const tab = page.getByTestId("workspace-tab-file_plan.html");
-    const start = await tab.boundingBox();
     const target = await preview.host.boundingBox();
-    if (!start || !target) throw new Error("Missing file tab or preview");
-    const x = start.x + start.width / 2;
-    const y = start.y + start.height / 2;
-    await tab.hover();
-    await page.mouse.down();
-    await page.mouse.move(x + 12, y);
-    await page.mouse.move(target.x + target.width * 0.95, target.y + target.height / 2, {
-      steps: 20,
+    if (!target) throw new Error("Missing HTML preview");
+    await dragChipTo(page, tab, {
+      x: target.x + target.width * 0.95,
+      y: target.y + target.height / 2,
     });
-    await page.mouse.up();
 
     await expect(
       page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
