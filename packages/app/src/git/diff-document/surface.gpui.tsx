@@ -22,7 +22,8 @@ import { FILE_HEADER_HEIGHT } from "./model";
 import type { FileRowWindow } from "./row-window";
 import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
-import { useRowWindow, type MeasurableRow } from "./use-row-window";
+import type { MeasurableRow } from "./row-window-model";
+import { useRowWindow } from "./use-row-window";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
 // views and text, mounting only the lines near the viewport. The canvas-only features of the
@@ -41,12 +42,14 @@ interface CodeStyle {
   lineHeight: number;
 }
 
+/** What one file's body shows. A collapsed file has neither a notice nor lines. */
 interface FileBodySource {
   file: ParsedDiffFile;
+  isCollapsed: boolean;
   /** Set when a message stands in for the source, which then has no lines. */
   notice: "binary" | "too_large" | null;
   lines: UnifiedDiffDisplayLine[];
-  gutterWidth: number;
+  maxLineNumber: number;
   /** The longest code line and hunk header, which set the width of an unwrapped file. */
   widest: UnifiedDiffDisplayLine[];
 }
@@ -73,16 +76,21 @@ export function DiffSurface(props: DiffSurfaceProps) {
     () => ({ paddingBottom: props.contentInsetBottom ?? 0 }),
     [props.contentInsetBottom],
   );
+  const sources = useMemo(() => files.map(fileBodySource), [files]);
   const bodies = useMemo(
-    () => files.map((file) => fileBodySource(file, code.fontSize)),
-    [files, code.fontSize],
+    () =>
+      sources.map((source) =>
+        collapsedFilePaths.has(source.file.path) ? collapsed(source) : source,
+      ),
+    [sources, collapsedFilePaths],
   );
   const rowsAtWidth = useCallback(
     (viewportWidth: number) =>
-      bodies.map((body) =>
-        collapsedFilePaths.has(body.file.path) ? [] : measurableRows(body, code, viewportWidth),
-      ),
-    [bodies, code, collapsedFilePaths],
+      bodies.map((body) => ({
+        path: body.file.path,
+        rows: measurableRows(body, code, viewportWidth),
+      })),
+    [bodies, code],
   );
   const { rowWindow, scrollRef, onScroll, onLayout, onContentSizeChange, onRowLayout } =
     useRowWindow({
@@ -93,7 +101,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       typography: code,
       scrollStateRef,
     });
-  const sourceMenu = useSourceMenu(bodies, collapsedFilePaths);
+  const sourceMenu = useSourceMenu(bodies);
 
   const horizontalOffsetsRef = useRef({ ...scrollStateRef?.current.horizontalOffsets });
   useLayoutEffect(() => {
@@ -167,16 +175,14 @@ export function DiffSurface(props: DiffSurfaceProps) {
  * What the source menu acts on: the line last pressed, or every line after Select All. GPUI
  * reports no text selection to JavaScript, so those are the two things it can copy.
  */
-function useSourceMenu(bodies: FileBodySource[], collapsedFilePaths: ReadonlySet<string>) {
+function useSourceMenu(bodies: FileBodySource[]) {
   const writeSourceText = useCopySourceText();
   const [pressedLine, setPressedLine] = useState<string | null>(null);
-  // Select All holds for the source it was chosen on, and lapses when that source changes.
-  const shownSource = useMemo(() => ({ bodies, collapsedFilePaths }), [bodies, collapsedFilePaths]);
-  const [selectedSource, setSelectedSource] = useState<object | null>(null);
-  const allSelected = selectedSource === shownSource;
-  const hasSource = bodies.some(
-    (body) => body.lines.length > 0 && !collapsedFilePaths.has(body.file.path),
-  );
+  // Select All holds for the source it was chosen on, and lapses when the files or what is
+  // collapsed change.
+  const [selectedSource, setSelectedSource] = useState<FileBodySource[] | null>(null);
+  const allSelected = selectedSource === bodies;
+  const hasSource = bodies.some((body) => body.lines.length > 0);
   const onPressDocument = useCallback((event: PointerEvent) => {
     // Runs before the pressed line reports itself, so a press beside the lines leaves none.
     setPressedLine(null);
@@ -184,18 +190,16 @@ function useSourceMenu(bodies: FileBodySource[], collapsedFilePaths: ReadonlySet
   }, []);
   const copy = useCallback(() => {
     if (allSelected) {
-      const lines = bodies
-        .filter((body) => !collapsedFilePaths.has(body.file.path))
-        .flatMap((body) => body.lines.map((entry) => entry.line.content));
+      const lines = bodies.flatMap((body) => body.lines.map((entry) => entry.line.content));
       writeSourceText(lines.join("\n"));
       return;
     }
     if (pressedLine !== null) writeSourceText(pressedLine);
-  }, [allSelected, bodies, collapsedFilePaths, pressedLine, writeSourceText]);
+  }, [allSelected, bodies, pressedLine, writeSourceText]);
   const copyLine = useCallback(() => {
     if (pressedLine !== null) writeSourceText(pressedLine);
   }, [pressedLine, writeSourceText]);
-  const selectAll = useCallback(() => setSelectedSource(shownSource), [shownSource]);
+  const selectAll = useCallback(() => setSelectedSource(bodies), [bodies]);
   return {
     allSelected,
     canCopy: (allSelected && hasSource) || pressedLine !== null,
@@ -208,16 +212,21 @@ function useSourceMenu(bodies: FileBodySource[], collapsedFilePaths: ReadonlySet
   };
 }
 
-function fileBodySource(file: ParsedDiffFile, fontSize: number): FileBodySource {
+function fileBodySource(file: ParsedDiffFile): FileBodySource {
   const notice = file.status === "binary" || file.status === "too_large" ? file.status : null;
   const lines = notice ? [] : buildUnifiedDiffLines(file);
   return {
     file,
+    isCollapsed: false,
     notice,
     lines,
-    gutterWidth: lineNumberGutterWidth(maxLineNumber(file), fontSize),
+    maxLineNumber: maxLineNumber(file),
     widest: widestLines(lines),
   };
+}
+
+function collapsed(source: FileBodySource): FileBodySource {
+  return { ...source, isCollapsed: true, notice: null, lines: [] };
 }
 
 function measurableRows(
@@ -231,7 +240,15 @@ function measurableRows(
   const columnWidth = code.fontSize * COLUMN_ASPECT;
   const wrapColumns =
     viewportWidth > 0
-      ? Math.max(1, Math.floor((viewportWidth - body.gutterWidth - CODE_PADDING) / columnWidth))
+      ? Math.max(
+          1,
+          Math.floor(
+            (viewportWidth -
+              lineNumberGutterWidth(body.maxLineNumber, code.fontSize) -
+              CODE_PADDING) /
+              columnWidth,
+          ),
+        )
       : 0;
   return body.lines.map((entry) => ({
     key: entry.line,
@@ -300,8 +317,7 @@ interface FileSectionProps extends RowCallbacks {
 }
 
 function FileSection({ body, fileWindow, surface, ...rest }: FileSectionProps) {
-  const { file } = body;
-  const isCollapsed = surface.collapsedFilePaths.has(file.path);
+  const { file, isCollapsed } = body;
   const section = useMemo(
     () => ({ file, fileIndex: fileWindow.fileIndex, path: file.path, isCollapsed }),
     [file, fileWindow.fileIndex, isCollapsed],
@@ -346,7 +362,8 @@ function FileBody({
   onRowLayout,
 }: FileBodyProps) {
   const { t } = useTranslation();
-  const { file, gutterWidth } = body;
+  const { file } = body;
+  const gutterWidth = lineNumberGutterWidth(body.maxLineNumber, code.fontSize);
   const bodyStyle = useMemo<ViewStyle>(
     () => ({ borderTopWidth: StyleSheet.hairlineWidth, borderColor: palette.border }),
     [palette.border],

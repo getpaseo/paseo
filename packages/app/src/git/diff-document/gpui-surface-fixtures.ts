@@ -24,9 +24,13 @@ const PALETTE: DiffPalette = {
 
 export const SILENT_TOASTS: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
 
+// The diff document keeps one set until what is collapsed changes.
+const NONE_COLLAPSED: ReadonlySet<string> = new Set();
+
 interface SurfaceOverrides {
   files: ParsedDiffFile[];
   wrapLines?: boolean;
+  codeFontSize?: number;
   layout?: "unified" | "split";
   collapsedFilePaths?: ReadonlySet<string>;
   contentInsetBottom?: number;
@@ -36,14 +40,15 @@ interface SurfaceOverrides {
 /** Props for a read-only GPUI diff, as the diff document passes them. */
 export function surfaceProps({
   wrapLines = false,
+  codeFontSize = 12,
   layout = "unified",
-  collapsedFilePaths = new Set<string>(),
+  collapsedFilePaths = NONE_COLLAPSED,
   ...rest
 }: SurfaceOverrides): DiffSurfaceProps {
   return {
     ...rest,
     mode: { kind: "commit" },
-    displayPreferences: { layout, wrapLines, codeFontSize: 12, monoFontFamily: "monospace" },
+    displayPreferences: { layout, wrapLines, codeFontSize, monoFontFamily: "monospace" },
     palette: PALETTE,
     headerTypography: { family: "sans-serif", size: 14, statSize: 12 },
     collapsedFilePaths,

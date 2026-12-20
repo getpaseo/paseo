@@ -29,8 +29,9 @@ export interface RowWindow {
 
 export interface RowAnchor {
   fileIndex: number;
+  /** -1 anchors to the file's header. */
   rowIndex: number;
-  /** How far below the row's top the anchored offset sits. */
+  /** How far below the row, or the header, the anchored offset sits. */
   into: number;
 }
 
@@ -104,14 +105,14 @@ export function resolveRowWindow(
   return { leading, trailing, files };
 }
 
-/** The row at a scroll offset, or null when the offset falls on a header. */
+/** The row or header at a scroll offset, or null past the end of the document. */
 export function rowAnchorAt(geometry: RowWindowGeometry, offset: number): RowAnchor | null {
   let fileTop = 0;
   for (const [fileIndex, rows] of geometry.files.entries()) {
     const height = fileHeight(geometry, rows);
     if (fileTop + height > offset) {
       let rowTop = fileTop + geometry.headerHeight + geometry.bodyBorderHeight;
-      if (offset < rowTop) return null;
+      if (offset < rowTop) return { fileIndex, rowIndex: -1, into: offset - fileTop };
       for (const [rowIndex, rowHeight] of rows.entries()) {
         if (rowTop + rowHeight > offset) return { fileIndex, rowIndex, into: offset - rowTop };
         rowTop += rowHeight;
@@ -129,6 +130,7 @@ export function rowAnchorOffset(geometry: RowWindowGeometry, anchor: RowAnchor):
   for (let index = 0; index < anchor.fileIndex; index += 1) {
     fileTop += fileHeight(geometry, geometry.files[index] ?? []);
   }
+  if (anchor.rowIndex < 0) return fileTop + anchor.into;
   const rows = geometry.files[anchor.fileIndex] ?? [];
   const bodyTop = fileTop + geometry.headerHeight + geometry.bodyBorderHeight;
   return bodyTop + sum(rows, 0, anchor.rowIndex) + anchor.into;

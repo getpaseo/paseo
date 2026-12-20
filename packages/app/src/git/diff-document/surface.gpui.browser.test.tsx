@@ -209,6 +209,27 @@ describe("GPUI DiffSurface scrolling", () => {
     await expect.poll(topVisibleLine).toEqual(before);
   });
 
+  it("reopens a wrapped diff on the line that was being read", async () => {
+    const files = [addedFile(0, wrappingLines())];
+    const scrollStateRef: { current: DiffScrollState } = {
+      current: { verticalOffset: 0, horizontalOffsets: {} },
+    };
+    render({ files, wrapLines: true, scrollStateRef });
+    await expect.poll(() => mountedLines().length).toBeGreaterThan(0);
+    // Read down the file, so the rows above the final position have all been measured.
+    for (let top = 500; top <= 6000; top += 500) await scrollTo(top);
+    const before = topVisibleLine();
+
+    root?.render(null);
+    await expect.poll(() => mountedLines().length).toBe(0);
+    render({ files, wrapLines: true, scrollStateRef });
+    await expect.poll(() => mountedLines().length).toBeGreaterThan(0);
+    await layoutSettled();
+
+    expect(topVisibleLine().text).toBe(before.text);
+    expect(Math.abs(topVisibleLine().offset - before.offset)).toBeLessThan(2);
+  });
+
   it("keeps the visible lines still when scrolling up into lines that wrap further than guessed", async () => {
     const lines = wrappingLines();
     render({ files: [addedFile(0, lines)], wrapLines: true });
@@ -258,7 +279,9 @@ describe("GPUI DiffSurface scrolling", () => {
     render({ files });
     await expect.poll(() => byTestId("diff-file-0")).toBeDefined();
 
-    expect(document.querySelectorAll('[data-testid$="-header-content"]').length).toBeLessThan(60);
+    const headers = document.querySelectorAll('[data-testid$="-header-content"]').length;
+    expect(headers).toBeGreaterThan(0);
+    expect(headers).toBeLessThan(60);
   });
 });
 
@@ -298,6 +321,22 @@ describe("GPUI DiffSurface source context menu", () => {
 
     const expanded = [0, 2, 3, 4].flatMap((file) => [HUNK_HEADER].concat(fileLines(file)));
     const expected = expanded.join("\n");
+    await expect.poll(() => Clipboard.getStringAsync()).toBe(expected);
+  });
+
+  it("keeps Select All through a font size change", async () => {
+    const files = [addedFile(0, [FIRST_LINE, LAST_LINE])];
+    render({ files });
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+    await rightClick(lineElement(FIRST_LINE)!);
+    await chooseMenuItem("diff-source-select-all");
+
+    render({ files, codeFontSize: 16 });
+    await layoutSettled();
+    await rightClick(lineElement(FIRST_LINE)!);
+    await chooseMenuItem("diff-source-copy-selection");
+
+    const expected = [HUNK_HEADER, FIRST_LINE, LAST_LINE].join("\n");
     await expect.poll(() => Clipboard.getStringAsync()).toBe(expected);
   });
 
