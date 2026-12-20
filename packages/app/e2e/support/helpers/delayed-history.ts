@@ -11,13 +11,25 @@ const ROOT_LAYOUT_MARKER_VALUE = "alive";
  */
 export async function delayBrowserHistoryGo(page: Page, delayMs: number): Promise<void> {
   await page.addInitScript((initialDelayMs) => {
-    const win = window as typeof window & { __e2eHistoryGoDelayMs?: number };
+    const win = window as typeof window & {
+      __e2eHistoryGoDelayMs?: number;
+      __e2eHistoryGoPending?: number;
+      __e2eHistoryGoCompleted?: number;
+    };
     win.__e2eHistoryGoDelayMs = initialDelayMs;
+    win.__e2eHistoryGoPending = 0;
+    win.__e2eHistoryGoCompleted = 0;
     const originalGo = window.history.go.bind(window.history);
     window.history.go = function delayedHistoryGo(delta?: number) {
       const delay = win.__e2eHistoryGoDelayMs ?? 0;
+      win.__e2eHistoryGoPending = (win.__e2eHistoryGoPending ?? 0) + 1;
       window.setTimeout(() => {
-        originalGo(delta);
+        try {
+          originalGo(delta);
+        } finally {
+          win.__e2eHistoryGoPending = Math.max(0, (win.__e2eHistoryGoPending ?? 1) - 1);
+          win.__e2eHistoryGoCompleted = (win.__e2eHistoryGoCompleted ?? 0) + 1;
+        }
       }, delay);
     };
   }, delayMs);
@@ -78,16 +90,26 @@ export async function expectRootLayoutUnbroken(page: Page): Promise<void> {
 
 export async function expectRouteStaysOnWorkspace(
   page: Page,
-  input: { serverId: string; workspaceId: string; observeMs?: number },
+  input: { serverId: string; workspaceId: string },
 ): Promise<void> {
   const expectedRoute = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
-  const observeMs = input.observeMs ?? 1_500;
-  const deadline = Date.now() + observeMs;
 
-  while (Date.now() < deadline) {
-    const current = new URL(page.url());
-    const route = `${current.pathname}${current.search}`;
-    expect(route).toBe(expectedRoute);
-    await page.waitForTimeout(100);
-  }
+  // Wait for any in-flight delayed `history.go` popstate to fire and settle.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const win = window as typeof window & { __e2eHistoryGoPending?: number };
+          return win.__e2eHistoryGoPending ?? 0;
+        }),
+      { timeout: 10_000 },
+    )
+    .toBe(0);
+
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+
+  const current = new URL(page.url());
+  expect(`${current.pathname}${current.search}`).toBe(expectedRoute);
 }
