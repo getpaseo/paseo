@@ -1,13 +1,29 @@
 import type { QueryMatch, TreeNode } from "@react-native-gpui/driver";
+import sharp from "sharp";
 import { expect } from "vitest";
 
 export type DriverNode = TreeNode;
+
+export interface ElementCapture {
+  /** The PNG as the renderer returned it. */
+  bytes: Buffer;
+  /** Raw RGB pixels, `channels` bytes each, row by row. */
+  data: Buffer;
+  width: number;
+  height: number;
+  channels: number;
+}
 
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
   query(by: "testID" | "text", value: string): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
+  /**
+   * Screenshots one element and decodes it. A node can have layout before the renderer has a frame
+   * it can capture, so the request is retried (10 s) until it succeeds.
+   */
+  captureElement(tag: number): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
@@ -117,6 +133,31 @@ export async function connectGpuiDriver(options: {
     return (await nodes()).find((node) => node.component === "TextInput")!;
   }
 
+  async function captureElement(tag: number): Promise<ElementCapture> {
+    // The renderer rejects a capture until it has drawn a frame, so the request is retried. The poll
+    // value is the rejection, so a timeout reports the driver's last reason.
+    let png: string | undefined;
+    await expect
+      .poll(
+        async () => {
+          try {
+            png = (await request<{ png: string }>("screenshot", { tag })).png;
+            return undefined;
+          } catch (error) {
+            return String(error);
+          }
+        },
+        { timeout: 10_000, interval: 100, message: `screenshot of tag ${tag} failed` },
+      )
+      .toBeUndefined();
+    const bytes = Buffer.from(png as string, "base64");
+    const { data, info } = await sharp(bytes)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    return { bytes, data, width: info.width, height: info.height, channels: info.channels };
+  }
+
   async function commandCenterOpen(): Promise<boolean> {
     return (await query("testID", "command-center-input")).length > 0;
   }
@@ -140,6 +181,7 @@ export async function connectGpuiDriver(options: {
     nodes,
     query,
     nodeWithId,
+    captureElement,
     click,
     hover,
     pressKey,

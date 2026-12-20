@@ -20,12 +20,24 @@ export interface AppDeviceKeyStoreDeps {
   storageKey?: string;
 }
 
-export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): DeviceKeyStore {
+export interface AppDeviceKeyStore extends DeviceKeyStore {
+  /** This device's public key if it already has a keypair. Reading never creates one. */
+  peekPublicKeyB64(): Promise<string | null>;
+}
+
+export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceKeyStore {
   const storageKey = deps.storageKey ?? DEVICE_KEYPAIR_STORAGE_KEY;
   let cached: DeviceKeypair | null = null;
   let inFlight: Promise<DeviceKeypair> | null = null;
 
   return {
+    async peekPublicKeyB64(): Promise<string | null> {
+      if (cached) {
+        return cached.publicKeyB64;
+      }
+      const raw = await deps.storage.getItem(storageKey);
+      return raw === null ? null : (parseDeviceKeypairJson(raw)?.publicKeyB64 ?? null);
+    },
     async getOrCreateKeypair(): Promise<DeviceKeypair> {
       if (cached) {
         return cached;
@@ -62,6 +74,6 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): DeviceKeyS
 
 const defaultDeviceKeyStore = createAppDeviceKeyStore({ storage: AsyncStorage });
 
-export function getAppDeviceKeyStore(): DeviceKeyStore {
+export function getAppDeviceKeyStore(): AppDeviceKeyStore {
   return defaultDeviceKeyStore;
 }

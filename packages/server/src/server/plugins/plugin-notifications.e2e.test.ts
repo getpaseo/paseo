@@ -339,6 +339,7 @@ describe("plugin notifications E2E", () => {
       // Token 2: master on, all built-in events off, plugins on -> allows all non-muted plugins
       const onlyPluginsPrefs: NotificationPreferences = {
         enabled: true,
+        hidePreviews: false,
         events: {
           agentPermission: false,
           agentError: false,

@@ -1119,6 +1119,24 @@ test("normalizeHelloRejection sanitizes, bounds, deduplicates, and clears legacy
     message: "ignored or kept",
   });
   expect(legacyIncompatible.accepts).toEqual([]);
+
+  const safeAction = normalizeHelloRejection({
+    reason: "sso_required",
+    action: { type: "open_url", url: "https://idp.example.com/auth", label: "Continue with SSO" },
+  });
+  expect(safeAction.action).toEqual({
+    type: "open_url",
+    url: "https://idp.example.com/auth",
+    label: "Continue with SSO",
+  });
+  for (const url of ["javascript:alert(1)", "data:text/html,x", "file:///tmp/a"]) {
+    expect(
+      normalizeHelloRejection({
+        reason: "sso_required",
+        action: { type: "open_url", url },
+      }).action,
+    ).toBeUndefined();
+  }
 });
 
 test("stops reconnecting and rejects connect() on incompatible_protocol even with legacy accepts", async () => {
@@ -4693,20 +4711,57 @@ test("readFile rejects a binary transfer that exceeds the announced size", async
   const { mock, client } = await connectFileClient("clsk_file_long");
 
   const responsePromise = client.readFile("/tmp/project", "long.bin", "req-long");
-  const settled = responsePromise.then(
-    () => null,
-    (error: unknown) => error,
-  );
-  sendBinaryFile(mock, "req-long", 4, ["hello!"]);
+  sendBinaryFile(mock, "req-long", 4, ["hel", "lo!"]);
 
+  // Rejected as soon as the chunk pushes received bytes past the announced size,
+  // before any FileEnd arrives; the late FileEnd is then ignored.
+  await expect(responsePromise).rejects.toThrow(
+    "File transfer exceeds announced size: expected 4 bytes, received 6.",
+  );
   expect(() =>
     mock.triggerMessage(
       encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-long" }),
     ),
   ).not.toThrow();
-  expect(await settled).toMatchObject({
-    message: "File transfer incomplete: expected 4 bytes, received 6.",
-  });
+});
+
+test("readFile treats a zero byte limit as omitted", async () => {
+  const { mock, client } = await connectFileClient("clsk_zero_limit");
+  const read = client.readFile("/tmp/project", "file", "zero", 0);
+  sendBinaryFile(mock, "zero", 2, ["ok"]);
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "zero" }),
+  );
+  expect((await read).size).toBe(2);
+});
+
+test("readFile accepts empty chunks between data chunks", async () => {
+  const { mock, client } = await connectFileClient("clsk_empty");
+  const read = client.readFile("/tmp/project", "file", "empty");
+  sendBinaryFile(mock, "empty", 2, ["", "o", "", "k", ""]);
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "empty" }),
+  );
+  expect(new TextDecoder().decode((await read).bytes)).toBe("ok");
+});
+
+test("readFile rejects a 1 MiB chunk against a 10-byte announced size without waiting for FileEnd", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_oversize_chunk");
+
+  const responsePromise = client.readFile("/tmp/project", "oversize.bin", "req-oversize");
+  sendBinaryFile(mock, "req-oversize", 10, ["x".repeat(1024 * 1024)]);
+
+  await expect(responsePromise).rejects.toThrow(
+    "File transfer exceeds announced size: expected 10 bytes, received 1048576.",
+  );
+  expect(() =>
+    mock.triggerMessage(
+      encodeFileTransferFrame({
+        opcode: FileTransferOpcode.FileEnd,
+        requestId: "req-oversize",
+      }),
+    ),
+  ).not.toThrow();
 });
 
 test("uploadFile sends metadata request and file bytes as binary chunks", async () => {
@@ -4823,6 +4878,26 @@ test("uploadFile sends metadata request and file bytes as binary chunks", async 
     error: null,
   });
 });
+
+test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+  "uploadFile rejects invalid chunkSize %s without sending any frame",
+  async (chunkSize) => {
+    const { mock, client } = await connectFileClient("clsk_upload_bad_chunk_size");
+
+    await expect(
+      client.uploadFile({
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        bytes: new TextEncoder().encode("hello world"),
+        modifiedAt: "2026-05-02T00:00:00.000Z",
+        requestId: "req-upload-bad-chunk",
+        chunkSize,
+      }),
+    ).rejects.toThrow("Invalid chunkSize: expected a positive integer.");
+
+    expect(mock.sent).toEqual([]);
+  },
+);
 
 test("normalizes workspace_setup_progress into a workspace-scoped daemon event", async () => {
   const logger = createMockLogger();
@@ -11182,6 +11257,46 @@ test.each([false, true])(
     expect(client.isConnected).toBe(true);
   },
 );
+
+test("event listener TypeError propagates after later listeners and correlated waiters run", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "listener-typeerror",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen();
+  await connecting;
+
+  const seen: string[] = [];
+  client.subscribe(() => {
+    seen.push("first");
+    throw new TypeError("listener type failed");
+  });
+  client.subscribe((event) => {
+    seen.push(`second:${event.type}`);
+  });
+
+  const deletePromise = client.deleteAgent("agent-test");
+  const deleteFrame = JSON.parse(assertStr(mock.sent.at(-1))) as {
+    message: { requestId: string };
+  };
+
+  expect(() =>
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent_deleted",
+        payload: { agentId: "agent-test", requestId: deleteFrame.message.requestId },
+      }),
+    ),
+  ).toThrow(TypeError);
+
+  expect(seen).toEqual(["first", "second:agent_deleted"]);
+  await expect(deletePromise).resolves.toBeUndefined();
+});
 
 test("malformed chunk metadata still closes the client transport", async () => {
   const mock = createMockTransport();
