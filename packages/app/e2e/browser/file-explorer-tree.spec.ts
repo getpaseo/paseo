@@ -12,20 +12,14 @@ import {
   expectExplorerEntryHidden,
   expectExplorerEntryVisible,
   expectFileTabOpen,
+  fileExplorerEntry,
+  fileExplorerTree,
   openFileExplorer,
   openFileFromExplorer,
 } from "../support/helpers/file-explorer";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { openChangesPanel } from "../support/helpers/workspace-tabs";
-
-function treeScroll(page: Page): Locator {
-  return page.getByTestId("file-explorer-tree-scroll");
-}
-
-function treeEntry(page: Page, name: string): Locator {
-  return treeScroll(page).getByText(name, { exact: true }).first();
-}
 
 function filterInput(page: Page): Locator {
   return page.getByTestId("files-filter-input");
@@ -62,26 +56,18 @@ async function rightClickExplorerEmptyArea(page: Page): Promise<void> {
 
 async function failNextDeleteRequest(page: Page): Promise<void> {
   const gate = await getOrInstallDaemonWebSocketGate(page);
-  let failed = false;
-  gate.routeClientRequests((request) => {
-    if (failed || request.type !== "fs.entry.delete.request") return null;
-    failed = true;
-    return {
-      reply: {
-        type: "session",
-        message: {
-          type: "fs.entry.delete.response",
-          payload: {
-            cwd: request.cwd,
-            path: request.path,
-            success: false,
-            error: "Injected delete failure",
-            requestId: request.requestId,
-          },
-        },
+  gate.replyToNextClientRequest(
+    (request) => request.type === "fs.entry.delete.request",
+    (request) => ({
+      type: "fs.entry.delete.response",
+      payload: {
+        cwd: request.cwd,
+        path: request.path,
+        success: false,
+        error: "Injected delete failure",
       },
-    };
-  }, "Injected delete failure");
+    }),
+  );
 }
 
 async function hideContextActionCapabilities(page: Page): Promise<void> {
@@ -104,29 +90,16 @@ async function hideContextActionCapabilities(page: Page): Promise<void> {
 
 async function disconnectNextContextAction(page: Page): Promise<{ wait: () => Promise<void> }> {
   const gate = await getOrInstallDaemonWebSocketGate(page);
-  let disconnected = false;
-  let resolveRequest: (() => void) | undefined;
-  const requestSeen = new Promise<void>((resolve) => {
-    resolveRequest = resolve;
-  });
-
-  gate.routeClientRequests((request) => {
-    if (disconnected) return null;
-    const type = typeof request.type === "string" ? request.type : "";
-    if (!type.startsWith("fs.entry.") && type !== "checkout.discard_changes.request") {
-      return null;
-    }
-    disconnected = true;
-    resolveRequest?.();
-    return {
-      close: {
-        code: 1008,
-        reason: "Context action connection failed",
-      },
-    };
-  }, "Context action connection failed");
-
-  return { wait: () => requestSeen };
+  return gate.closeOnNextClientRequest(
+    (request) => {
+      const type = typeof request.type === "string" ? request.type : "";
+      return type.startsWith("fs.entry.") || type === "checkout.discard_changes.request";
+    },
+    {
+      code: 1008,
+      reason: "Context action connection failed",
+    },
+  );
 }
 
 test.describe("file explorer collapse and refresh", () => {
@@ -199,9 +172,14 @@ test.describe("file explorer collapse and refresh", () => {
     await collapseFolder(page, "docs");
     await createFileOutsidePaseo("docs/DELAYED.md");
     await refreshFiles(page);
-    await gate.releaseHeldDirectoryListingResponse("docs");
+    gate.releaseHeldDirectoryListingResponse("docs");
+    // Flush the browser's FIFO WebSocket queue with a fresh neighboring listing so
+    // the stale `docs` reply has been processed before reopening `docs`.
+    await expandFolder(page, "assets");
+    await expectExplorerEntryVisible(page, "logo.png");
     await expandFolder(page, "docs");
     await expectExplorerEntryVisible(page, "DELAYED.md");
+    await expectExplorerEntryVisible(page, "guide.md");
   });
 
   test("Files Refresh preserves expanded folders while their saved view is restoring", async ({
@@ -216,9 +194,16 @@ test.describe("file explorer collapse and refresh", () => {
     await page.reload();
     await openFileExplorer(page);
     await gate.waitForHeldDirectoryListingResponse("docs");
+    await createFileOutsidePaseo("docs/RESTORED.md");
     await refreshFiles(page);
+    await expectExplorerEntryVisible(page, "RESTORED.md");
     await expectExplorerEntryVisible(page, "guide.md");
-    await gate.releaseHeldDirectoryListingResponse("docs");
+    gate.releaseHeldDirectoryListingResponse("docs");
+    // Flush the browser's FIFO WebSocket queue so the older `guide.md`-only reply
+    // has been processed before checking that the refreshed contents remain visible.
+    await expandFolder(page, "assets");
+    await expectExplorerEntryVisible(page, "logo.png");
+    await expectExplorerEntryVisible(page, "RESTORED.md");
     await expectExplorerEntryVisible(page, "guide.md");
   });
 });
@@ -351,7 +336,7 @@ test.describe("file explorer context actions", () => {
     await gotoWorkspace(page, workspace.workspaceId);
     await openFileExplorer(page);
 
-    const entry = (name: string) => treeEntry(page, name);
+    const entry = (name: string) => fileExplorerEntry(page, name);
     const nameInput = page.getByTestId("file-explorer-name-input");
 
     await page.getByTestId("files-new-folder").click();
@@ -519,7 +504,7 @@ test.describe("file explorer context actions", () => {
       await gotoWorkspace(page, workspace.workspaceId);
       await openFileExplorer(page);
 
-      const entry = (name: string) => treeEntry(page, name);
+      const entry = (name: string) => fileExplorerEntry(page, name);
 
       await entry("duplicate-source.txt").click({ button: "right" });
       await page.getByTestId(/file-explorer-row-\d+-duplicate$/).click();
@@ -568,7 +553,9 @@ test.describe("file explorer context actions", () => {
     await expect(page.getByText(/Context action connection failed/i)).toBeVisible({
       timeout: 30_000,
     });
-    await expect(treeScroll(page).getByText("disconnected.txt", { exact: true })).toHaveCount(0);
+    await expect(fileExplorerTree(page).getByText("disconnected.txt", { exact: true })).toHaveCount(
+      0,
+    );
   });
 
   test("keeps an entry visible when deletion fails", async ({ page }) => {
@@ -576,7 +563,7 @@ test.describe("file explorer context actions", () => {
     await gotoWorkspace(page, workspace.workspaceId);
     await openFileExplorer(page);
 
-    const readme = treeScroll(page).getByText("README.md", { exact: true });
+    const readme = fileExplorerTree(page).getByText("README.md", { exact: true });
     await readme.click({ button: "right" });
     const confirmation = new Promise<void>((resolve) => {
       page.once("dialog", async (dialog) => {
@@ -599,7 +586,7 @@ test.describe("file explorer context actions", () => {
 
     await expect(page.getByTestId("files-new-file")).toHaveCount(0);
     await expect(page.getByTestId("files-new-folder")).toHaveCount(0);
-    await treeScroll(page).getByText("README.md", { exact: true }).click({ button: "right" });
+    await fileExplorerTree(page).getByText("README.md", { exact: true }).click({ button: "right" });
     const filesMenu = page.getByTestId(/file-explorer-row-\d+-context-menu$/);
     await expect(filesMenu.getByText("Rename", { exact: true })).toHaveCount(0);
     await expect(filesMenu.getByText("Duplicate", { exact: true })).toHaveCount(0);
@@ -655,7 +642,7 @@ test.describe("file explorer context actions", () => {
       },
       { times: 1 },
     );
-    await treeScroll(page).getByText(fileName, { exact: true }).click({ button: "right" });
+    await fileExplorerTree(page).getByText(fileName, { exact: true }).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Download", exact: true }).click();
 
     await expect(

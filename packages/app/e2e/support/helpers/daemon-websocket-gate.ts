@@ -33,7 +33,9 @@ export interface ClientRequest {
   activeTurnBehavior?: unknown;
 }
 
-export interface ClientRequestReply {
+export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
+
+interface ClientRequestReply {
   type: "session";
   message: {
     type: string;
@@ -41,10 +43,8 @@ export interface ClientRequestReply {
   };
 }
 
-export type ClientRequestRouteDecision =
-  | "answer"
-  | "refuse"
-  | "hold"
+type InternalClientRequestRouteDecision =
+  | ClientRequestRouteDecision
   | { reply: ClientRequestReply }
   | { close: { code: number; reason: string } };
 
@@ -60,8 +60,10 @@ export interface ClientRequestRouteHandle {
 }
 
 interface ClientRequestRouteRule {
-  decide: (request: ClientRequest) => ClientRequestRouteDecision | null;
+  decide: (request: ClientRequest) => InternalClientRequestRouteDecision | null;
   error: string;
+  once?: boolean;
+  onMatch?: () => void;
   held: Array<{ requestId: string | null; send: () => void }>;
   heldWaiters: Set<() => void>;
 }
@@ -404,6 +406,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     for (const rule of clientRequestRoutes) {
       const decision = rule.decide(request);
       if (!decision || decision === "answer") continue;
+      if (rule.once) {
+        const index = clientRequestRoutes.indexOf(rule);
+        if (index >= 0) clientRequestRoutes.splice(index, 1);
+      }
+      rule.onMatch?.();
       if (typeof decision === "object") {
         if ("close" in decision) {
           activeSockets.delete(ws);
@@ -486,10 +493,18 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     heldCount(): number;
   };
   const addClientRequestRoute = (
-    decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
+    decide: (request: ClientRequest) => InternalClientRequestRouteDecision | null,
     error: string,
+    routeOptions: { once?: boolean; onMatch?: () => void } = {},
   ): InternalClientRequestRouteHandle => {
-    const rule: ClientRequestRouteRule = { decide, error, held: [], heldWaiters: new Set() };
+    const rule: ClientRequestRouteRule = {
+      decide,
+      error,
+      once: routeOptions.once,
+      onMatch: routeOptions.onMatch,
+      held: [],
+      heldWaiters: new Set(),
+    };
     clientRequestRoutes.push(rule);
     return {
       release(): string[] {
@@ -968,15 +983,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     waitForHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
       return waitForHeldKey(directoryListingResponseKey(directoryPath));
     },
-    async releaseHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
+    releaseHeldDirectoryListingResponse(directoryPath: string): void {
       const key = directoryListingResponseKey(directoryPath);
       releaseFirstHeldMessage(
         (message) => message.key === key,
         `No held directory listing response for "${directoryPath}" to release`,
-      );
-      // Let the delivered reply update the UI before the caller reopens the folder.
-      await page.evaluate(
-        () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
       );
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
@@ -1238,6 +1249,50 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       error: string,
     ): ClientRequestRouteHandle {
       return addClientRequestRoute(decide, error);
+    },
+    replyToNextClientRequest(
+      matches: (request: ClientRequest) => boolean,
+      buildReply: (request: ClientRequest) => { type: string; payload: Record<string, unknown> },
+    ): { wait: () => Promise<void> } {
+      let resolveMatched: (() => void) | undefined;
+      const matched = new Promise<void>((resolve) => {
+        resolveMatched = resolve;
+      });
+      addClientRequestRoute(
+        (request) => {
+          if (!matches(request)) return null;
+          const reply = buildReply(request);
+          return {
+            reply: {
+              type: "session",
+              message: {
+                type: reply.type,
+                payload: {
+                  ...reply.payload,
+                  requestId: request.requestId,
+                },
+              },
+            },
+          };
+        },
+        "",
+        { once: true, onMatch: () => resolveMatched?.() },
+      );
+      return { wait: () => matched };
+    },
+    closeOnNextClientRequest(
+      matches: (request: ClientRequest) => boolean,
+      close: { code: number; reason: string },
+    ): { wait: () => Promise<void> } {
+      let resolveMatched: (() => void) | undefined;
+      const matched = new Promise<void>((resolve) => {
+        resolveMatched = resolve;
+      });
+      addClientRequestRoute((request) => (matches(request) ? { close } : null), "", {
+        once: true,
+        onMatch: () => resolveMatched?.(),
+      });
+      return { wait: () => matched };
     },
   };
 }

@@ -71,22 +71,32 @@ async function resizeToLayout(page: Page, layout: keyof typeof LAYOUT_VIEWPORTS)
   await expect(page.getByTestId(`${layout}-shell`)).toBeVisible();
 }
 
-async function readStoredTheme(page: Page): Promise<string | undefined> {
-  return page.evaluate(() => {
-    const raw = localStorage.getItem("@paseo:app-settings");
-    if (!raw) return undefined;
-    return (JSON.parse(raw) as { theme?: string }).theme;
-  });
+async function readAppliedTheme(page: Page, target?: Locator): Promise<string> {
+  if (target) {
+    return target.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return `${style.color}|${style.backgroundColor}`;
+    });
+  }
+  return page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--colors-surface0").trim(),
+  );
 }
 
-async function cycleWorkspaceTheme(page: Page): Promise<void> {
+async function cycleWorkspaceTheme(page: Page, target?: Locator): Promise<void> {
+  const before = await readAppliedTheme(page, target);
   await page.keyboard.press("Control+Alt+t");
+  await expect.poll(() => readAppliedTheme(page, target)).not.toBe(before);
 }
 
-function readMainTabIds(mainPane: Locator): Promise<Array<string | null>> {
-  return mainPane
+function readTabIds(tabRow: Locator): Promise<Array<string | null>> {
+  return tabRow
     .locator('[data-testid^="workspace-tab-"]:not([data-testid^="workspace-tab-context-"])')
     .evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+}
+
+async function expectTabIds(tabRow: Locator, expected: Array<string | null>): Promise<void> {
+  await expect.poll(() => readTabIds(tabRow)).toEqual(expected);
 }
 
 function expectTerminalBeforeDiff(entries: string[]): void {
@@ -182,12 +192,7 @@ async function reorderCompactExplorerTabs(page: Page): Promise<void> {
   await page.mouse.move(target.x + 3, target.y + target.height / 2, { steps: 20 });
   await page.mouse.up();
   await expect
-    .poll(() =>
-      explorer
-        .getByTestId("workspace-tabs-row")
-        .locator('[data-testid^="workspace-tab-"]:not([data-testid^="workspace-tab-context-"])')
-        .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid"))),
-    )
+    .poll(() => readTabIds(explorer.getByTestId("workspace-tabs-row")))
     .toEqual(["workspace-tab-changes_tree", "workspace-tab-files"]);
 }
 
@@ -228,44 +233,45 @@ export default function contribute(client) {
 }
 
 async function setupExplorerPanelPlugins(page: Page) {
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previousConfig = await client.getDaemonConfig();
-  const workspace = await seedWorkspace({ repoPrefix: "explorer-plugin-menu-" });
-  const first = await writePanelPlugin("explorer-review", "Review");
-  const second = await writePanelPlugin("explorer-other", "Other review");
+  const cleanups: Array<() => Promise<unknown>> = [];
+  const teardown = async (originalError?: unknown) => {
+    const failures: unknown[] = [];
+    for (const step of cleanups.splice(0).toReversed()) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (originalError !== undefined) throw originalError;
+    if (failures.length > 0) throw new AggregateError(failures, "Plugin test teardown failed");
+  };
   try {
+    const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+    cleanups.push(() => client.close());
+    const previousConfig = await client.getDaemonConfig();
+    const workspace = await seedWorkspace({ repoPrefix: "explorer-plugin-menu-" });
+    cleanups.push(() => workspace.cleanup());
+    const first = await writePanelPlugin("explorer-review", "Review");
+    cleanups.push(() => rm(first, { recursive: true, force: true }));
+    const second = await writePanelPlugin("explorer-other", "Other review");
+    cleanups.push(() => rm(second, { recursive: true, force: true }));
     await client.patchDaemonConfig({ pluginsEnabled: true });
+    cleanups.push(() =>
+      client.patchDaemonConfig({
+        pluginsEnabled: previousConfig.config.pluginsEnabled ?? false,
+      }),
+    );
     await client.installDirectoryPlugin(first);
+    cleanups.push(() => client.removePlugin("explorer-review"));
     await client.installDirectoryPlugin(second);
+    cleanups.push(() => client.removePlugin("explorer-other"));
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoWorkspace(page, workspace.workspaceId);
     await approveClientPluginsInUi(page, ["explorer-review", "explorer-other"]);
-    return {
-      workspace,
-      cleanup: async () => {
-        await client.removePlugin("explorer-review");
-        await client.removePlugin("explorer-other");
-        await client.patchDaemonConfig({
-          pluginsEnabled: previousConfig.config.pluginsEnabled ?? false,
-        });
-        await client.close();
-        await workspace.cleanup();
-        await rm(first, { recursive: true, force: true });
-        await rm(second, { recursive: true, force: true });
-      },
-    };
+    return { workspace, teardown };
   } catch (error) {
-    await client.removePlugin("explorer-review").catch(() => undefined);
-    await client.removePlugin("explorer-other").catch(() => undefined);
-    await client
-      .patchDaemonConfig({
-        pluginsEnabled: previousConfig.config.pluginsEnabled ?? false,
-      })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
-    await workspace.cleanup().catch(() => undefined);
-    await rm(first, { recursive: true, force: true }).catch(() => undefined);
-    await rm(second, { recursive: true, force: true }).catch(() => undefined);
+    await teardown(error);
     throw error;
   }
 }
@@ -382,7 +388,8 @@ test.describe("Explorer sidebar", () => {
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForWorkspaceTabsVisible(page);
       const main = page.getByTestId("workspace-pane-main");
-      const mainTabsBefore = await main.locator('[data-testid^="workspace-tab-"]').count();
+      const mainTabRowInPane = main.getByTestId("workspace-tabs-row");
+      const mainTabIdsBefore = await readTabIds(mainTabRowInPane);
       const explorer = await ensureExplorerSidebar(page);
 
       await test.step("starts with Files and Changes, switches views, and toggles without changing main", async () => {
@@ -401,7 +408,7 @@ test.describe("Explorer sidebar", () => {
 
         await page.getByTestId("workspace-explorer-toggle").first().click();
         await expect(explorerSidebar(page)).toHaveCount(0);
-        await expect(main.locator('[data-testid^="workspace-tab-"]')).toHaveCount(mainTabsBefore);
+        await expectTabIds(mainTabRowInPane, mainTabIdsBefore);
 
         await ensureExplorerSidebar(page);
         await openFilesPanel(page);
@@ -440,7 +447,7 @@ test.describe("Explorer sidebar", () => {
         await closeOtherExplorerTabs(page);
         await expect(explorer.getByTestId("workspace-tab-changes_tree")).toHaveCount(0);
         await expect(explorer.getByTestId("workspace-tab-files")).toBeVisible();
-        await expect(main.locator('[data-testid^="workspace-tab-"]')).toHaveCount(mainTabsBefore);
+        await expectTabIds(mainTabRowInPane, mainTabIdsBefore);
         await launchSingletonExplorerPanel(page, "Changes");
         await expect(explorer.getByTestId("changes-tree-panel")).toBeVisible();
       });
@@ -504,9 +511,7 @@ test.describe("Explorer sidebar", () => {
       await openFilesPanel(page);
       const host = await explorer.elementHandle();
       if (!host) throw new Error("Explorer must be mounted before changing appearance");
-      const previousTheme = await readStoredTheme(page);
-      await cycleWorkspaceTheme(page);
-      await expect.poll(() => readStoredTheme(page)).not.toBe(previousTheme);
+      await cycleWorkspaceTheme(page, explorer);
       expect(await host.evaluate((element) => element.isConnected)).toBe(true);
       await resizeToLayout(page, "compact");
       await ensureExplorerSidebar(page);
@@ -583,7 +588,7 @@ test.describe("Explorer sidebar", () => {
       await expect(text).toContainText("unsaved local edit");
       expect(await scroller.evaluate((node) => node.scrollTop)).toBe(scrollBefore);
       await expect(diff).toHaveCSS("font-size", "19px");
-      await cycleWorkspaceTheme(page);
+      await cycleWorkspaceTheme(page, explorerSidebar(page));
       expect(await instance!.evaluate((node) => node.isConnected)).toBe(true);
       await expect(text).toContainText("unsaved local edit");
       await dragTabIntoExplorer(page, "file_appearance.ts");
@@ -632,9 +637,7 @@ test.describe("Explorer sidebar", () => {
       await expect(paragraph).toHaveCSS("font-size", "20px");
       expect(await composerNode!.evaluate((node) => node.isConnected)).toBe(true);
       await expectComposerText(composer, "Unsubmitted Explorer draft");
-      const previousTheme = await readStoredTheme(page);
-      await cycleWorkspaceTheme(page);
-      await expect.poll(() => readStoredTheme(page)).not.toBe(previousTheme);
+      await cycleWorkspaceTheme(page, paragraph);
       await explorer.getByRole("button", { name: "New tab", exact: true }).click();
       await page
         .getByRole("menuitem", { name: /^Terminal/ })
@@ -649,7 +652,9 @@ test.describe("Explorer sidebar", () => {
       await resizeToLayout(page, "compact");
       await ensureExplorerSidebar(page);
       await resizeToLayout(page, "wide");
-      await cycleWorkspaceTheme(page);
+      // The theme-cycle shortcut yields to terminal focus; move focus to Explorer chrome first.
+      await explorer.getByRole("button", { name: "New tab", exact: true }).focus();
+      await cycleWorkspaceTheme(page, explorer);
       expect(await terminalNode!.evaluate((node) => node.isConnected)).toBe(true);
       expect(gate.getClientRequestCount("subscribe_terminal_request")).toBe(1);
       await explorer.getByTestId(`workspace-tab-agent_${workspace.agentId}`).click();
@@ -768,7 +773,8 @@ test.describe("Explorer sidebar", () => {
   test("Explorer opens and closes workspace panel tabs independently without inheriting agent context", async ({
     page,
   }) => {
-    const { workspace, cleanup } = await setupExplorerPanelPlugins(page);
+    const { workspace, teardown } = await setupExplorerPanelPlugins(page);
+    let testError: unknown;
     try {
       await test.step("the + menu offers compatible workspace panels", async () => {
         const menu = await openExplorerMenu(page);
@@ -859,8 +865,10 @@ test.describe("Explorer sidebar", () => {
           page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
         ).toBeVisible();
       });
+    } catch (error) {
+      testError = error;
     } finally {
-      await cleanup();
+      await teardown(testError);
     }
   });
 });
@@ -1000,9 +1008,7 @@ test.describe("explorer pane tab placement", () => {
 
     await test.step("close the draft; the agent is the main pane's only tab", async () => {
       await closeSeededDraftInMainPane(page);
-      await expect(mainTabRow(page).first().locator('[data-testid^="workspace-tab-"]')).toHaveCount(
-        1,
-      );
+      await expectTabIds(mainTabRow(page).first(), [`workspace-tab-agent_${agentId}`]);
     });
 
     await test.step("split the agent out of the main pane, leaving it empty", async () => {
@@ -1131,7 +1137,7 @@ test.describe("explorer pane tab placement", () => {
       timeout: 30_000,
     });
 
-    const initialTabs = await readMainTabIds(mainPane);
+    const initialTabs = await readTabIds(mainPane.getByTestId("workspace-tabs-row"));
     const firstTab = mainPane.getByTestId(initialTabs[0]!);
     const secondTab = mainPane.getByTestId(initialTabs[1]!);
 
