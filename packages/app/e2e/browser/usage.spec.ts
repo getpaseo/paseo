@@ -821,7 +821,7 @@ test.describe("usage modal and settings", () => {
         ).toBeVisible({ timeout: 30_000 });
       });
 
-      await test.step("phone host selection keeps Usage open on that host with long name", async () => {
+      await test.step("phone host selection switches from the primary host and keeps Usage open", async () => {
         await removeStorageKey(page, "@paseo:app-settings");
         await page.setViewportSize({ width: 375, height: 812 });
         await gotoAppShell(page);
@@ -832,6 +832,10 @@ test.describe("usage modal and settings", () => {
         });
         await openCompactSidebar(page);
         await openUsageFromItem(page);
+        await expect(usageModalHost(page)).toHaveText("localhost");
+        await expect(
+          page.getByTestId(`usage-host-${primaryServerId}`).getByText("31% used"),
+        ).toBeVisible({ timeout: 30_000 });
 
         await pickUsageHost(page, secondary.serverId);
 
@@ -1744,10 +1748,9 @@ test.describe("sidebar usage item and polling", () => {
         },
       },
     ]);
-    const streams = [reports.response, phoneReports.response, unavailableReports.response];
-    let loadIndex = 0;
+    let currentResponse = reports.response;
     await installUsageReportsFixture(page, {
-      lists: [() => streams[Math.min(loadIndex, streams.length - 1)]!],
+      lists: [() => currentResponse],
     });
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
 
@@ -1763,7 +1766,7 @@ test.describe("sidebar usage item and polling", () => {
     });
 
     await test.step("on a phone, loading strip transitions to summary and opens Usage sheet", async () => {
-      loadIndex = 1;
+      currentResponse = phoneReports.response;
       await page.setViewportSize(COMPACT);
       await gotoAppShell(page);
       await openCompactSidebar(page);
@@ -1779,7 +1782,7 @@ test.describe("sidebar usage item and polling", () => {
     });
 
     await test.step("without summary data the Usage item becomes a plain Usage row that opens Usage", async () => {
-      loadIndex = 2;
+      currentResponse = unavailableReports.response;
       await page.setViewportSize(WIDE);
       await gotoAppShell(page);
       await expectUsageItemLoading(page);
@@ -1826,10 +1829,13 @@ test.describe("sidebar usage item and polling", () => {
 
     await page.reload();
     await expectUsageItemLoading(page);
+    await openUsageFromItem(page);
     reports.releaseFirst();
+    await expect(usageModal(page).getByTestId("usage-report-claude:default")).toBeVisible();
     await expectUsageItemLoading(page);
     reports.releaseRest();
     await expectPinnedUsage(page, twoLines);
+    await closeUsage(page);
 
     await test.step("once nothing pinned has data, the next load reserves the Usage row", async () => {
       await page.reload();

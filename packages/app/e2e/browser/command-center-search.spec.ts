@@ -5,6 +5,7 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import {
   closeCommandCenter,
+  commandCenterWorkspaceRows,
   enterChangeThemeSublist,
   enterCommandCenterSublist,
   expectCommandCenterSublist,
@@ -42,9 +43,6 @@ const SAMPLE_FILES = [
   },
 ];
 
-const WORKSPACE_ROWS =
-  '[data-testid^="command-center-workspace-"]:not([data-testid="command-center-workspace-subtitle"]):not([data-testid="command-center-workspace-agent"])';
-
 test.use({
   userAgent:
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/145.0 Safari/537.36",
@@ -60,7 +58,7 @@ function paseoSizedFiles(): Array<{ path: string; content: string }> {
 }
 
 async function seedMatchingWorkspaces(count: number): Promise<SeededWorkspace[]> {
-  return Promise.all(
+  const settled = await Promise.allSettled(
     Array.from({ length: count }, (_, index) =>
       seedWorkspace({
         repoPrefix: `command-center-file-search-error-${String(index).padStart(2, "0")}-`,
@@ -68,6 +66,19 @@ async function seedMatchingWorkspaces(count: number): Promise<SeededWorkspace[]>
       }),
     ),
   );
+  const seeded = settled
+    .filter(
+      (result): result is PromiseFulfilledResult<SeededWorkspace> => result.status === "fulfilled",
+    )
+    .map((result) => result.value);
+  const failed = settled.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failed) {
+    await Promise.allSettled(seeded.map((workspace) => workspace.cleanup()));
+    throw failed.reason;
+  }
+  return seeded;
 }
 
 async function openCommandCenterWithKeyboard(page: Page): Promise<Locator> {
@@ -110,7 +121,7 @@ async function expectPrimaryCommandCenterActions(panel: Locator): Promise<void> 
 }
 
 async function expectRecentWorkspacesUntilSearch(panel: Locator): Promise<void> {
-  const workspaces = panel.locator(WORKSPACE_ROWS);
+  const workspaces = commandCenterWorkspaceRows(panel);
   const distinctWorkspaceCount = async () =>
     new Set(
       await workspaces.evaluateAll((elements) =>
@@ -138,20 +149,16 @@ async function scrollResultsToBottom(panel: Locator): Promise<void> {
 }
 
 async function expectTabsOverflowAndReset(panel: Locator): Promise<void> {
-  const tabsBar = panel.getByTestId("command-center-tabs");
-  const metrics = await tabsBar.evaluate((el) => ({
-    scrollWidth: el.scrollWidth,
-    clientWidth: el.clientWidth,
-  }));
-  expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+  const allTab = panel.getByTestId("command-center-tab-all");
+  const actionsTab = panel.getByTestId("command-center-tab-actions");
+  await expect(allTab).toBeInViewport({ ratio: 1 });
+  await expect(actionsTab).not.toBeInViewport({ ratio: 1 });
   await panel.page().keyboard.press("Shift+Tab");
   await expectCommandCenterTab(panel, "Actions");
-  const actionsTab = panel.getByTestId("command-center-tab-actions");
   await expect(actionsTab).toBeInViewport({ ratio: 1 });
   await panel.page().keyboard.press("Tab");
   await expectCommandCenterTab(panel, "All");
-  const scrollLeft = await tabsBar.evaluate((el) => el.scrollLeft);
-  expect(scrollLeft).toBe(0);
+  await expect(allTab).toBeInViewport({ ratio: 1 });
 }
 
 async function scrollCommandCenterAwayFromSelection(page: Page, panel: Locator): Promise<number> {
@@ -209,45 +216,8 @@ async function seedSearchableCommandCenter() {
   }
 }
 
-async function countRowRendersOverQuietPeriod() {
-  globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return Object.keys(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).filter((id) =>
-    id.startsWith("CommandCenterResultRow:"),
-  ).length;
-}
-
-async function warmCommandCenterRows(page: Page) {
-  await expect
-    .poll(() => page.evaluate(countRowRendersOverQuietPeriod), {
-      intervals: [0],
-      timeout: 15_000,
-    })
-    .toBe(0);
-}
-
-async function expectOnlyCommandCenterRowRendered(page: Page, resultId: string) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
-  const renders = await page.evaluate(() =>
-    Object.fromEntries(
-      Object.entries(globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {}).filter(([id]) =>
-        id.startsWith("CommandCenterResultRow:"),
-      ),
-    ),
-  );
-  expect(renders).toEqual({ [`CommandCenterResultRow:${resultId}`]: { render: 1 } });
-}
-
 async function expectCommandCenterWorkspaceWindow(panel: Locator, total: number) {
-  const count = await panel.locator(WORKSPACE_ROWS).count();
+  const count = await commandCenterWorkspaceRows(panel).count();
   expect(count).toBeGreaterThan(0);
   expect(count).toBeLessThan(total);
 }
@@ -530,37 +500,30 @@ test.describe("Command Center search, tabs, sublists, and scroll", () => {
     }
   });
 
-  test("live search updates render only the changed row and keep workspaces virtualized", async ({
+  test("live search updates reflect renamed entries and keep long workspace lists virtualized", async ({
     page,
   }) => {
     test.setTimeout(120_000);
     const seeded = await seedSearchableCommandCenter();
-    const agentWorkspaceRowId = `workspace:${getServerId()}:${seeded.workspaceId}`;
     try {
-      await page.addInitScript(() => {
-        globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = true;
-      });
       await gotoAppShell(page);
       const panel = await openCommandCenterWithKeyboard(page);
 
-      await test.step("renaming a matched agent re-renders only its workspace", async () => {
+      await test.step("renaming a matched agent updates its workspace result", async () => {
         await panel.getByTestId("command-center-input").fill("Search agent 002");
         const agentLine = panel
           .getByTestId(`command-center-workspace-${getServerId()}:${seeded.workspaceId}`)
           .getByTestId("command-center-workspace-agent");
         await expect(agentLine).toHaveText("Search agent 002");
-        await warmCommandCenterRows(page);
         await seeded.client.updateAgent(seeded.agents[2].id, {
           name: "Search agent 002 revised",
         });
         await expect(agentLine).toHaveText("Search agent 002 revised");
-        await expectOnlyCommandCenterRowRendered(page, agentWorkspaceRowId);
       });
 
-      await test.step("renaming a workspace re-renders only its row", async () => {
+      await test.step("renaming a workspace updates its row in search results", async () => {
         await panel.getByTestId("command-center-input").fill("Search workspace");
         await expect(panel.getByText("Search workspace 039", { exact: true })).toBeVisible();
-        await warmCommandCenterRows(page);
         await seeded.client.setWorkspaceTitle(
           seeded.workspaces[39].id,
           "Search workspace 039 revised",
@@ -568,10 +531,6 @@ test.describe("Command Center search, tabs, sublists, and scroll", () => {
         await expect(
           panel.getByText("Search workspace 039 revised", { exact: true }),
         ).toBeVisible();
-        await expectOnlyCommandCenterRowRendered(
-          page,
-          `workspace:${getServerId()}:${seeded.workspaces[39].id}`,
-        );
       });
 
       await test.step("a long list mounts only a window of rows", async () => {

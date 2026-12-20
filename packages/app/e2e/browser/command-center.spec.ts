@@ -9,6 +9,7 @@ import { createIdleAgent } from "../support/helpers/archive-tab";
 import {
   closeCommandCenter,
   commandCenterSection,
+  commandCenterWorkspaceRows,
   expectCommandCenterTab,
   openCommandCenter,
   openCommandCenterWithShortcut,
@@ -183,6 +184,13 @@ async function expectWorkspaceArchivedOnDaemon(seeded: SeededWorkspace): Promise
       { timeout: 30_000 },
     )
     .toBe(false);
+}
+
+async function archiveActiveWorkspaceFromOpenPanel(panel: Locator): Promise<void> {
+  await panel.getByTestId("command-center-input").fill("archive");
+  const archive = panel.getByRole("button", { name: /^Archive(?: workspace)?(?:\s|$)/ });
+  await expect(archive).toBeVisible({ timeout: 30_000 });
+  await archive.click();
 }
 
 test.describe("Command Center agent controls", () => {
@@ -534,15 +542,19 @@ test.describe("Command Center workspaces and actions", () => {
   test("All leads with the three most recent workspaces other than the open one", async ({
     page,
   }) => {
-    const older = [];
-    for (const title of ["Recent oldest", "Recent third", "Recent second", "Recent newest"]) {
-      older.push(await seedWorkspace({ repoPrefix: "command-center-recent-", title }));
-    }
-    const current = await seedWorkspace({
-      repoPrefix: "command-center-recent-",
-      title: "Open one",
-    });
+    const seededWorkspaces: SeededWorkspace[] = [];
     try {
+      for (const title of [
+        "Recent oldest",
+        "Recent third",
+        "Recent second",
+        "Recent newest",
+        "Open one",
+      ]) {
+        seededWorkspaces.push(await seedWorkspace({ repoPrefix: "command-center-recent-", title }));
+      }
+      const older = seededWorkspaces.slice(0, 4);
+      const current = seededWorkspaces[4];
       await page.goto(buildHostWorkspaceRoute(getServerId(), current.workspaceId));
       const panel = await openCommandCenter(page);
       await expectCommandCenterTab(panel, "All");
@@ -562,7 +574,7 @@ test.describe("Command Center workspaces and actions", () => {
         timeout: 30_000,
       });
     } finally {
-      for (const seeded of [current, ...older]) await seeded.cleanup();
+      await Promise.allSettled(seededWorkspaces.map((seeded) => seeded.cleanup()));
     }
   });
 
@@ -607,11 +619,9 @@ test.describe("Command Center workspaces and actions", () => {
         await expect(archivedRow).toBeVisible({ timeout: 30_000 });
         await expect(archivedRow.getByRole("button", { name: "Unarchive" })).toBeVisible();
         await expect(activeRow.getByRole("button", { name: "Unarchive" })).toHaveCount(0);
-        const orderedWorkspaces = panel
-          .locator(
-            '[data-testid^="command-center-workspace-"]:not([data-testid="command-center-workspace-subtitle"]):not([data-testid="command-center-workspace-agent"])',
-          )
-          .filter({ hasText: /Billing (dashboard|cleanup)/ });
+        const orderedWorkspaces = commandCenterWorkspaceRows(panel).filter({
+          hasText: /Billing (dashboard|cleanup)/,
+        });
         await expect(orderedWorkspaces).toHaveCount(2);
         await expect(orderedWorkspaces.nth(0)).toContainText("Billing dashboard");
         await expect(orderedWorkspaces.nth(1)).toContainText("Billing cleanup");
@@ -841,32 +851,34 @@ test.describe("Command Center workspaces and actions", () => {
   test("archives plain directory workspaces with sidebar open, closed, or project collapsed", async ({
     page,
   }) => {
-    const dirOpen = await seedWorkspace({
-      repoPrefix: "cc-archive-dir-",
-      title: "Directory Archive Open Sidebar",
-      git: false,
-    });
-    const dirClosed = await seedWorkspace({
-      repoPrefix: "cc-archive-dir-closed-",
-      title: "Directory Archive Closed Sidebar",
-      git: false,
-    });
-    const dirCollapsed = await seedWorkspace({
-      repoPrefix: "cc-archive-dir-collapsed-",
-      title: "Directory Archive Collapsed Project",
-      git: false,
-    });
+    const seededWorkspaces: SeededWorkspace[] = [];
 
     try {
+      const dirOpen = await seedWorkspace({
+        repoPrefix: "cc-archive-dir-",
+        title: "Directory Archive Open Sidebar",
+        git: false,
+      });
+      seededWorkspaces.push(dirOpen);
+      const dirClosed = await seedWorkspace({
+        repoPrefix: "cc-archive-dir-closed-",
+        title: "Directory Archive Closed Sidebar",
+        git: false,
+      });
+      seededWorkspaces.push(dirClosed);
+      const dirCollapsed = await seedWorkspace({
+        repoPrefix: "cc-archive-dir-collapsed-",
+        title: "Directory Archive Collapsed Project",
+        git: false,
+      });
+      seededWorkspaces.push(dirCollapsed);
+
       await gotoAppShell(page);
 
       await test.step("archives a plain directory workspace from the command center", async () => {
         await openWorkspaceFromCommandCenter(page, dirOpen, "Directory Archive Open Sidebar");
         const panel = await openCommandCenter(page);
-        await panel.getByTestId("command-center-input").fill("archive");
-        const archive = panel.getByRole("button", { name: /^Archive(?: workspace)?(?:\s|$)/ });
-        await expect(archive).toBeVisible({ timeout: 30_000 });
-        await archive.click();
+        await archiveActiveWorkspaceFromOpenPanel(panel);
 
         await expectWorkspaceAbsentFromSidebar(page, dirOpen.workspaceId);
         expect(existsSync(dirOpen.repoPath)).toBe(true);
@@ -878,11 +890,7 @@ test.describe("Command Center workspaces and actions", () => {
         await expect(page.getByTestId("sidebar-search")).toBeHidden({ timeout: 10_000 });
 
         await openCommandCenterWithShortcut(page);
-        const panel = page.getByTestId("command-center-panel");
-        await panel.getByTestId("command-center-input").fill("archive");
-        const archive = panel.getByRole("button", { name: /^Archive(?: workspace)?(?:\s|$)/ });
-        await expect(archive).toBeVisible({ timeout: 30_000 });
-        await archive.click();
+        await archiveActiveWorkspaceFromOpenPanel(page.getByTestId("command-center-panel"));
 
         await expectWorkspaceArchivedOnDaemon(dirClosed);
         await page.getByTestId("menu-button").click();
@@ -903,15 +911,12 @@ test.describe("Command Center workspaces and actions", () => {
         await expectOpenRowShownOnce(page, dirCollapsed.workspaceId);
 
         const panel = await openCommandCenter(page);
-        await panel.getByTestId("command-center-input").fill("archive");
-        const archive = panel.getByRole("button", { name: /^Archive(?: workspace)?(?:\s|$)/ });
-        await expect(archive).toBeVisible({ timeout: 30_000 });
-        await archive.click();
+        await archiveActiveWorkspaceFromOpenPanel(panel);
 
         await expectWorkspaceArchivedOnDaemon(dirCollapsed);
       });
     } finally {
-      await Promise.allSettled([dirOpen.cleanup(), dirClosed.cleanup(), dirCollapsed.cleanup()]);
+      await Promise.allSettled(seededWorkspaces.map((workspace) => workspace.cleanup()));
     }
   });
 });
