@@ -10,7 +10,6 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { cp } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGitFixture } from "../test-utils/git-fixture.js";
@@ -98,13 +97,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 async function initCommitRepo(dir: string, branch = "main"): Promise<{ headOid: string }> {
-  const fixture = await createGitFixture({ branch, cleanup: "manual" });
-  try {
-    await cp(fixture.dir, dir, { recursive: true });
-  } finally {
-    await fixture.cleanup();
-  }
-  const headOid = readFileSync(join(dir, ".git", "refs", "heads", branch), "utf8").trim();
+  const { headOid } = await createGitFixture({ dir, branch });
   return { headOid };
 }
 
@@ -1460,6 +1453,7 @@ describe("git-metadata parity matrix", () => {
     it("rejects truncated git config, for-each-ref, and stateless repo refs listings without caching", async () => {
       const repoDir = join(tempDir, "truncated-output");
       await initCommitRepo(repoDir, "main");
+      git(repoDir, "config", "user.name", "Test");
 
       const reader = createGitMetadataReader();
       const dirs = requireDefined(
@@ -1481,7 +1475,7 @@ describe("git-metadata parity matrix", () => {
 
       // Subsequent normal read must succeed (nothing truncated was cached).
       const recoveredCfg = await reader.readConfig(repoDir, dirs, { runGit: runGitCommand });
-      expect(recoveredCfg?.get("user.name")).toBe("Paseo Test");
+      expect(recoveredCfg?.get("user.name")).toBe("Test");
     });
 
     it("invalidates cached RepoRefsSnapshot when the shallow boundary file changes", async () => {

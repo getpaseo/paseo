@@ -1,4 +1,3 @@
-import { cp } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, expect, onTestFinished, test } from "vitest";
 import { createGitFixture } from "../../test-utils/git-fixture.js";
@@ -16,12 +15,7 @@ let projectId: string;
 beforeEach(async () => {
   const root = createTempDirSync("paseo-project-path-spaces-");
   repoDir = join(root, "repo ");
-  const fixture = await createGitFixture({ cleanup: "manual" });
-  try {
-    await cp(fixture.dir, repoDir, { recursive: true });
-  } finally {
-    await fixture.cleanup();
-  }
+  await createGitFixture({ dir: repoDir });
   const daemon = await createTestPaseoDaemon();
   onTestFinished(() => daemon.close());
   client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });

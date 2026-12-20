@@ -8,10 +8,12 @@ export interface GitFixtureOptions {
   withRemote?: boolean;
   branch?: string;
   cleanup?: "test" | "manual";
+  dir?: string;
 }
 
 export interface GitFixture {
   dir: string;
+  headOid: string;
   remoteDir?: string;
   git: (args: string[], options?: { cwd?: string; input?: string }) => Promise<string>;
   cleanup: () => Promise<void>;
@@ -29,6 +31,7 @@ interface TemplateSpec {
 
 interface CachedTemplate {
   root: string;
+  headOid: string;
 }
 
 const REPO_TEMPLATE_CONFIG: ReadonlyArray<readonly [string, string]> = [
@@ -52,6 +55,7 @@ let exitCleanupRegistered = false;
 /**
  * Create an isolated git repository fixture by copying a per-worker cached template repo.
  * When `withRemote` is true, also provisions a paired bare `origin` remote repository.
+ * When `dir` is provided, populates that caller-owned directory directly without creating a temp dir.
  */
 export async function createGitFixture(options?: GitFixtureOptions): Promise<GitFixture> {
   const spec: TemplateSpec = {
@@ -59,7 +63,28 @@ export async function createGitFixture(options?: GitFixtureOptions): Promise<Git
     withRemote: options?.withRemote ?? false,
   };
 
+  if (options?.dir !== undefined && spec.withRemote) {
+    throw new Error("createGitFixture({ dir }) does not support withRemote");
+  }
+
   const template = await getOrCreateTemplate(spec);
+
+  if (options?.dir !== undefined) {
+    const dir = options.dir;
+    await mkdir(dir, { recursive: true });
+    await cp(path.join(template.root, "repo"), dir, { recursive: true });
+    return {
+      dir,
+      headOid: template.headOid,
+      git: (args, gitOptions) =>
+        runGit(args, {
+          cwd: gitOptions?.cwd ?? dir,
+          input: gitOptions?.input,
+        }),
+      cleanup: async () => {},
+    };
+  }
+
   const fixtureRoot = await createTempDir("paseo-git-fixture-", { cleanup: options?.cleanup });
   const dir = path.join(fixtureRoot, "repo");
   const remoteDir = spec.withRemote ? path.join(fixtureRoot, "remote.git") : undefined;
@@ -78,6 +103,7 @@ export async function createGitFixture(options?: GitFixtureOptions): Promise<Git
 
   return {
     dir,
+    headOid: template.headOid,
     ...(remoteDir !== undefined ? { remoteDir } : {}),
     git: (args, gitOptions) =>
       runGit(args, {
@@ -190,6 +216,7 @@ async function initializeTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
     await writeFile(path.join(repoDir, "README.md"), "initial\n", "utf8");
     await runGit(["add", "README.md"], { cwd: repoDir });
     await runGit(["commit", "-m", "initial commit"], { cwd: repoDir });
+    const headOid = await runGit(["rev-parse", "HEAD"], { cwd: repoDir });
 
     if (spec.withRemote) {
       const remoteDir = path.join(root, "remote.git");
@@ -200,7 +227,7 @@ async function initializeTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
       await runGit(["push", "-u", "origin", spec.branch], { cwd: repoDir });
     }
 
-    return { root };
+    return { root, headOid };
   } catch (error) {
     templateRoots.delete(root);
     await removeTempDir(root);

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
 import { createGitFixture } from "../../test-utils/git-fixture.js";
-import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
@@ -14,7 +14,6 @@ import {
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
 
-const cleanupActions = new Set<() => Promise<void>>();
 const cleanupDaemons = new Set<TestPaseoDaemon>();
 const cleanupClients = new Set<DaemonClient>();
 
@@ -23,21 +22,16 @@ afterEach(async () => {
   cleanupClients.clear();
   await Promise.all(Array.from(cleanupDaemons, (daemon) => daemon.close().catch(() => undefined)));
   cleanupDaemons.clear();
-  await Promise.all(Array.from(cleanupActions, (cleanup) => cleanup()));
-  cleanupActions.clear();
 });
 
 test("openProject preserves a worktree's exact-root project without rehoming it", async () => {
   const previousSupervised = process.env.PASEO_SUPERVISED;
   process.env.PASEO_SUPERVISED = "0";
   try {
-    const repoFixture = await createGitFixture({ cleanup: "manual" });
+    const repoFixture = await createGitFixture();
     const repoRoot = repoFixture.dir;
-    const worktreeRoot = createTempDirSync("paseo-open-project-worktree-", { cleanup: "manual" });
-    const paseoHomeRoot = createTempDirSync("paseo-open-project-home-", { cleanup: "manual" });
-    cleanupActions.add(() => repoFixture.cleanup());
-    cleanupActions.add(() => removeTempDir(worktreeRoot));
-    cleanupActions.add(() => removeTempDir(paseoHomeRoot));
+    const worktreeRoot = createTempDirSync("paseo-open-project-worktree-");
+    const paseoHomeRoot = createTempDirSync("paseo-open-project-home-");
 
     execSync("git branch feature/desktop-daemon-settings", { cwd: repoRoot, stdio: "pipe" });
     execSync(`git worktree add ${JSON.stringify(worktreeRoot)} feature/desktop-daemon-settings`, {
