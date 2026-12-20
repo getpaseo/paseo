@@ -28,6 +28,7 @@ export {
   type EnqueueStoreInput,
   type EnqueueStoreResult,
   type PersistedQueuedMessage,
+  type PromptCallerIdentity,
   type PromoteStoreResult,
   type QueuedMessageSender,
   type QueuedMessageState,

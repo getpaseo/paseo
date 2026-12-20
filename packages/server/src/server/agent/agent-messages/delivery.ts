@@ -34,10 +34,12 @@ import {
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
 import {
+  toQueuedSender,
   toUserMessageAuthor,
   type AgentMessageQueueStore,
   type EnqueueStoreInput,
   type PersistedQueuedMessage,
+  type PromptCallerIdentity,
   type QueuedMessageSender,
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
@@ -167,8 +169,8 @@ interface DirectPrompt {
   attachments?: readonly AgentAttachment[];
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
-  /** Unified sender account (human or service). Service accounts never stamp `user_message.author`. */
-  author?: QueuedMessageSender;
+  /** Single caller identity; delivery derives the persisted sender if the prompt queues. */
+  identity?: PromptCallerIdentity;
   messageId?: string;
   sessionMode?: string;
   providerSwitch?: QueuedProviderSwitch;
@@ -1315,12 +1317,24 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
   }
 
+  function directSender(direct: DirectPrompt): QueuedMessageSender | undefined {
+    const identity = direct.identity;
+    if (!identity) return undefined;
+    if (identity.caller) {
+      return toQueuedSender(identity.caller, {
+        author: identity.author,
+        permissionCeiling: identity.permissionCeiling,
+      });
+    }
+    return identity.author;
+  }
+
   function prepareDirectPrompt(direct: DirectPrompt): JoinedPrompt {
     const own = prepareAuthoredMessage({
       prompt: direct.prompt,
       source: direct.source,
       id: direct.messageId,
-      author: toUserMessageAuthor(direct.author),
+      author: toUserMessageAuthor(directSender(direct)),
     });
     return {
       prompt: own.prompt,
@@ -1517,7 +1531,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         recipientId: direct.recipientId,
         messageId: direct.messageId,
         source: direct.source,
-        author: direct.author,
+        author: directSender(direct),
         text,
         attachments,
         sessionMode: direct.sessionMode,

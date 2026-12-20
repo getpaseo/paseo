@@ -3,7 +3,7 @@ import {
   prepareAuthoredMessage,
   type AgentMessageDelivery,
   type AgentPromptSource,
-  type QueuedMessageSender,
+  type PromptCallerIdentity,
 } from "./agent-messages/index.js";
 import type { DaemonCaller } from "../authorization/index.js";
 import type { DirectSendResult } from "./agent-messages/delivery.js";
@@ -392,10 +392,8 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
-  /** Unified sender account (human or service) for queueing and attribution. */
-  author?: QueuedMessageSender;
-  /** Initiating caller context for direct dispatch hooks. */
-  caller?: DaemonCaller;
+  /** Single caller identity; delivery derives the persisted sender if the prompt queues. */
+  identity?: PromptCallerIdentity;
   /** Raw message text when the caller has it, used if queueing behind a boundary. */
   text?: string;
   /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
@@ -521,7 +519,7 @@ export async function sendPromptToAgent(
   const {
     agentMessages,
     source,
-    author,
+    identity,
     messageId,
     text,
     attachments,
@@ -537,7 +535,7 @@ export async function sendPromptToAgent(
       attachments,
       uploadedImages: params.uploadedImages,
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
-      author,
+      identity,
       messageId,
       sessionMode: params.sessionMode,
       activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
@@ -555,7 +553,7 @@ export async function sendPromptToAgent(
         ...(joined.authorsByMessageId.size > 0
           ? { authorsByMessageId: joined.authorsByMessageId }
           : {}),
-        caller: send.caller,
+        caller: identity?.caller,
         sessionMode: joined.sessionMode,
         unarchive: joined.unarchive,
         runOptions: joined.messageId

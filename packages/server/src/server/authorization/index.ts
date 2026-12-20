@@ -86,20 +86,39 @@ export function toDaemonCaller(
   };
 }
 
+function intersectOrigins(left: PluginCallOrigin, right: PluginCallOrigin): PluginCallOrigin {
+  const shared: {
+    sessionId?: string;
+    agentId?: string;
+    scheduleId?: string;
+    transport?: PluginCallOrigin["transport"];
+  } = {};
+  if (left.sessionId !== undefined && left.sessionId === right.sessionId) {
+    shared.sessionId = left.sessionId;
+  }
+  if (left.agentId !== undefined && left.agentId === right.agentId) {
+    shared.agentId = left.agentId;
+  }
+  if (left.scheduleId !== undefined && left.scheduleId === right.scheduleId) {
+    shared.scheduleId = left.scheduleId;
+  }
+  if (left.transport !== undefined && left.transport === right.transport) {
+    shared.transport = left.transport;
+  }
+  return shared;
+}
+
 /**
  * Combines two callers monotonically. Matching accounts retain the account with intersected
- * permissions; distinct accounts downgrade to `"system"` with the intersection of permissions.
+ * permissions and only shared origin fields; distinct accounts downgrade to `"system"` with the
+ * intersection of permissions.
  */
 export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller): DaemonCaller {
   const permissions = intersectPermissions(left.account.permissions, right.account.permissions);
   if (left.account.id === right.account.id) {
-    const origin =
-      left.origin.sessionId === right.origin.sessionId
-        ? left.origin
-        : { ...left.origin, sessionId: undefined };
     return {
       account: { ...left.account, permissions },
-      origin,
+      origin: intersectOrigins(left.origin, right.origin),
     };
   }
   return {

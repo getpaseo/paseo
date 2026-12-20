@@ -379,7 +379,11 @@ import { PluginAccessDeniedError } from "./plugins/runtime.js";
 import type { PluginRpcCaller } from "./plugins/index.js";
 import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { EMPTY_PLUGIN_ORIGIN, type DaemonCaller } from "./authorization/index.js";
-import { toQueuedSender, type QueuedMessageSender } from "./agent/agent-messages/index.js";
+import {
+  toQueuedSender,
+  type PromptCallerIdentity,
+  type QueuedMessageSender,
+} from "./agent/agent-messages/index.js";
 
 function resolveWorkspaceSetupRuntime(
   runtime: WorkspaceSetupRuntime | undefined,
@@ -3279,17 +3283,23 @@ export class Session {
   private promptIdentity(
     author: UserMessageAuthor | undefined,
     originAgentId?: string,
-  ): { caller: DaemonCaller | undefined; sender: QueuedMessageSender | undefined } {
+  ): PromptCallerIdentity | undefined {
     const rpcCaller = this.getPluginRpcCaller?.();
     if (!rpcCaller) {
-      return { caller: undefined, sender: author };
+      return author ? { author } : undefined;
     }
-    const caller = this.projectCaller(rpcCaller, originAgentId);
-    const sender = toQueuedSender(caller, {
+    return {
+      caller: this.projectCaller(rpcCaller, originAgentId),
       author,
       permissionCeiling: rpcCaller.scopedSession.permissionCeiling,
-    });
-    return { caller, sender };
+    };
+  }
+
+  private queuedSenderOf(
+    identity: PromptCallerIdentity | undefined,
+  ): QueuedMessageSender | undefined {
+    if (!identity) return undefined;
+    return identity.caller ? toQueuedSender(identity.caller, identity) : identity.author;
   }
 
   public emitAccessDenied(event: {
@@ -5754,15 +5764,14 @@ export class Session {
     const prompt = buildAgentPrompt(promptText, images, attachments);
 
     try {
-      const { caller, sender } = this.promptIdentity(this.accessSession?.promptAuthor());
+      const identity = this.promptIdentity(this.accessSession?.promptAuthor());
       await sendPromptToAgent({
         agentMessages: this.agentMessages,
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
         agentId,
         prompt,
-        author: sender,
-        caller,
+        identity,
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -11449,7 +11458,7 @@ export class Session {
         return;
       }
       let switchQueued = false;
-      const { caller, sender } = this.promptIdentity(this.accessSession?.promptAuthor());
+      const identity = this.promptIdentity(this.accessSession?.promptAuthor());
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
@@ -11460,7 +11469,7 @@ export class Session {
             text: msg.text,
             attachments,
             uploadedImages,
-            author: sender,
+            identity,
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
@@ -11475,7 +11484,7 @@ export class Session {
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
               authorsByMessageId: joined.authorsByMessageId,
-              caller,
+              caller: identity?.caller,
               messageId: msg.messageId,
               beforeDispatch,
             }),
@@ -11579,13 +11588,14 @@ export class Session {
     request: Record<string, unknown>,
     attachments: AgentAttachment[],
   ): Promise<void> {
-    const { caller, sender } = this.promptIdentity(this.accessSession?.promptAuthor());
+    const identity = this.promptIdentity(this.accessSession?.promptAuthor());
+    const sender = this.queuedSenderOf(identity);
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
       request,
       admit: async () => {
-        await this.prepareAgentMessage(agentId, msg.text, caller);
+        await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId: msg.messageId,
@@ -11656,12 +11666,13 @@ export class Session {
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
       // An agent's message never reads as a person's, and no client names its own author.
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
-      const { caller, sender } = this.promptIdentity(author, msg.sourceAgentId);
+      const identity = this.promptIdentity(author, msg.sourceAgentId);
+      const sender = this.queuedSenderOf(identity);
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, caller);
+        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId,
@@ -11692,7 +11703,7 @@ export class Session {
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, caller);
+        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
@@ -11702,8 +11713,7 @@ export class Session {
           text: msg.text,
           attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
-          author: sender,
-          caller,
+          identity,
           messageId,
           fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",

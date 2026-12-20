@@ -115,6 +115,7 @@ interface FakeAgentSessionOptions {
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
   beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
+  onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
@@ -128,6 +129,7 @@ export interface TestAgentClientOptions {
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
   beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
+  onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
@@ -418,6 +420,7 @@ class FakeAgentSession implements AgentSession {
   private readonly beforePermissionResolve:
     | ((requestId: string, response: AgentPermissionResponse) => Promise<void>)
     | undefined;
+  private readonly onPermissionResolvedDelivered: ((requestId: string) => void) | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
 
   constructor(options: FakeAgentSessionOptions) {
@@ -436,6 +439,7 @@ class FakeAgentSession implements AgentSession {
     this.onStartTurn = options.onStartTurn;
     this.beforeTurnComplete = options.beforeTurnComplete;
     this.beforePermissionResolve = options.beforePermissionResolve;
+    this.onPermissionResolvedDelivered = options.onPermissionResolvedDelivered;
     this.historyEvents = options.historyEvents;
     this.historyPath = path.join(
       tmpdir(),
@@ -726,6 +730,7 @@ class FakeAgentSession implements AgentSession {
     };
     await this.appendHistoryEvent(permissionResolved);
     this.notifySubscribers(permissionResolved);
+    this.onPermissionResolvedDelivered?.(request.id);
 
     return {
       denied: response.behavior === "deny",
@@ -1366,6 +1371,7 @@ class FakeAgentClient implements AgentClient {
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
       beforePermissionResolve: this.options.beforePermissionResolve,
+      onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
@@ -1399,6 +1405,7 @@ class FakeAgentClient implements AgentClient {
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
       beforePermissionResolve: this.options.beforePermissionResolve,
+      onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,

@@ -109,6 +109,7 @@ test("propagates caller identity across launchWrap, queues, service callers, mix
     return gate;
   };
   const permissionGate = createTurnGate();
+  const permissionDelivered = createTurnGate();
   let holdPermissionResolve = false;
   let steeredCount = 0;
 
@@ -216,6 +217,10 @@ export default function contribute(server) {
       if (!holdPermissionResolve) return;
       permissionGate.signalReached();
       await permissionGate.promise;
+    },
+    onPermissionResolvedDelivered: () => {
+      if (!holdPermissionResolve) return;
+      permissionDelivered.signalReached();
     },
   };
   const daemon = await createTestPaseoDaemon({
@@ -492,8 +497,9 @@ export default function contribute(server) {
     const requestId = permBefore.requestId!;
     await bob.respondToPermission(agent.id, requestId, { behavior: "allow" });
     await permissionGate.reached;
-    // Let the provider's permission_resolved hit onStreamPermissionResolved while response is in flight.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Wait until the provider has synchronously delivered permission_resolved to subscribers
+    // (where onStreamPermissionResolved buffers it) before allowing respondToPermission to return.
+    await permissionDelivered.reached;
     permissionGate.release();
     holdPermissionResolve = false;
     await owner.waitForFinish(agent.id, 10_000);
@@ -665,6 +671,8 @@ export default function contribute(server) {
     }
     permissionGate.signalReached();
     permissionGate.release();
+    permissionDelivered.signalReached();
+    permissionDelivered.release();
     gatesByPrompt.clear();
     await mcp?.close().catch(() => undefined);
     await bob?.close().catch(() => undefined);

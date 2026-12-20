@@ -27,6 +27,22 @@ export interface QueuedMessageSender {
   permissionCeiling?: DaemonPermission[];
 }
 
+/**
+ * Single caller identity for a direct prompt. When `caller` is present, delivery derives the
+ * stored `QueuedMessageSender` if the prompt must queue; otherwise `author` preserves legacy
+ * human display attribution without an RPC caller.
+ */
+export type PromptCallerIdentity =
+  | {
+      caller: { account: PluginAccount; origin: PluginCallOrigin };
+      author?: UserMessageAuthor;
+      permissionCeiling?: readonly DaemonPermission[];
+    }
+  | {
+      caller?: undefined;
+      author: UserMessageAuthor;
+    };
+
 /** Builds a persisted queue sender from a complete caller and optional display/ceiling bounds. */
 export function toQueuedSender(
   caller: { account: PluginAccount; origin: PluginCallOrigin },
