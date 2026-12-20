@@ -67,6 +67,23 @@ function advanceNextRunAtPast(
   return next;
 }
 
+function nextRunAfterSlot(
+  schedule: StoredSchedule,
+  scheduledFor: string | undefined,
+  now: Date,
+): string | null {
+  // A final slot has no successor until its run limit is raised or cleared.
+  let next: Date;
+  if (schedule.nextRunAt) {
+    next = new Date(schedule.nextRunAt);
+  } else if (scheduledFor) {
+    next = computeNextRunAt(schedule.cadence, new Date(scheduledFor));
+  } else {
+    return null;
+  }
+  return advanceNextRunAtPast(schedule.cadence, next, now).toISOString();
+}
+
 function trimOptionalName(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
@@ -90,7 +107,7 @@ function normalizePrompt(prompt: string): string {
   return trimmed;
 }
 
-export function applyNewAgentConfig(
+function applyNewAgentConfig(
   target: Extract<ScheduleTarget, { type: "new-agent" }>,
   patch: UpdateScheduleNewAgentConfig,
 ): Extract<ScheduleTarget, { type: "new-agent" }> {
@@ -287,6 +304,14 @@ export interface ScheduleServiceOptions {
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
 }
 
+function createDispatchReadiness() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ready) => {
+    resolve = ready;
+  });
+  return { promise, resolve };
+}
+
 export class ScheduleService {
   private readonly store: ScheduleStore;
   private readonly logger: Logger;
@@ -308,6 +333,9 @@ export class ScheduleService {
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private recovering = false;
+  private recovery: Promise<void> | null = null;
+  private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
+    createDispatchReadiness();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ScheduleServiceOptions) {
@@ -327,10 +355,19 @@ export class ScheduleService {
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
 
-  async start(): Promise<void> {
-    if (this.tickTimer) {
-      return;
-    }
+  recover(): Promise<void> {
+    const ready = (this.dispatchReady ??= createDispatchReadiness());
+    return (this.recovery ??= this.recoverSchedules().catch((error) => {
+      if (this.dispatchReady === ready) {
+        this.recovery = null;
+        this.dispatchReady = null;
+        ready.resolve();
+      }
+      throw error;
+    }));
+  }
+
+  private async recoverSchedules(): Promise<void> {
     this.recovering = true;
     try {
       await this.recoverInterruptedRuns();
@@ -341,6 +378,14 @@ export class ScheduleService {
     for (const schedule of await this.store.list()) {
       this.syncHeartbeat(schedule, "write");
     }
+  }
+
+  async start(): Promise<void> {
+    const recovery = this.recover();
+    await recovery;
+    if (this.tickTimer || this.recovery !== recovery) {
+      return;
+    }
     const timer = setInterval(() => {
       void this.tick().catch((error) => {
         this.logger.error({ err: error }, "Failed to process schedule tick");
@@ -348,9 +393,13 @@ export class ScheduleService {
     }, SCHEDULE_TICK_INTERVAL_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.tickTimer = timer;
+    this.dispatchReady?.resolve();
   }
 
   async stop(): Promise<void> {
+    this.recovery = null;
+    this.dispatchReady?.resolve();
+    this.dispatchReady = null;
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -634,6 +683,11 @@ export class ScheduleService {
   }
 
   async runOnce(id: string): Promise<StoredSchedule> {
+    const ready = this.dispatchReady;
+    await ready?.promise;
+    if (!this.tickTimer || this.dispatchReady !== ready) {
+      throw new Error("Schedule service stopped before dispatch");
+    }
     const schedule = await this.inspect(id);
     if (schedule.status === "completed") {
       throw new ScheduleStateConflictError(`Schedule ${id} is already completed`);
@@ -647,7 +701,7 @@ export class ScheduleService {
 
   async tick(): Promise<void> {
     const now = this.now();
-    const schedules = await this.store.list();
+    const schedules = await this.store.listActive();
     for (const schedule of schedules) {
       if (schedule.status !== "active" || !schedule.nextRunAt) {
         continue;
@@ -732,17 +786,12 @@ export class ScheduleService {
         return completeSchedule(updated, now);
       }
 
-      if (
-        updated.status === "active" &&
-        updated.nextRunAt &&
-        new Date(updated.nextRunAt).getTime() <= now.getTime()
-      ) {
-        let nextRunAt = computeNextRunAt(updated.cadence, new Date(updated.nextRunAt));
-        while (nextRunAt.getTime() <= now.getTime()) {
-          nextRunAt = computeNextRunAt(updated.cadence, nextRunAt);
+      if (updated.status === "active") {
+        const nextRunAt = nextRunAfterSlot(updated, updated.runs.at(-1)?.scheduledFor, now);
+        if (nextRunAt && nextRunAt !== updated.nextRunAt) {
+          updated.nextRunAt = nextRunAt;
+          dirty = true;
         }
-        updated = { ...updated, nextRunAt: nextRunAt.toISOString() };
-        dirty = true;
       }
 
       if (dirty) {
@@ -965,16 +1014,11 @@ export class ScheduleService {
           nextRunAt: null,
         };
       } else {
-        // A final slot has no successor until its run limit is raised or cleared.
         // Every runner invocation has a recorded run with this id.
         const finishedRun = completedRuns.find((run) => run.id === params.runId)!;
-        const nextRunAt = updated.nextRunAt
-          ? new Date(updated.nextRunAt)
-          : computeNextRunAt(updated.cadence, new Date(finishedRun.scheduledFor));
-        // Move an overdue cursor past a long run without advancing a future one twice.
         updated = {
           ...updated,
-          nextRunAt: advanceNextRunAtPast(updated.cadence, nextRunAt, now).toISOString(),
+          nextRunAt: nextRunAfterSlot(updated, finishedRun.scheduledFor, now),
         };
       }
 
@@ -1080,7 +1124,7 @@ export class ScheduleService {
         thinking: config.thinkingOptionId,
         unattended: true,
         promptFailure: "return-error",
-        notifyOnFinish: false,
+        subscribe: false,
       });
       const agent = created.snapshot;
       agentId = agent.id;

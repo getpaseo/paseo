@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Each check builds a TypeScript program from scratch, which takes 1 to 5 seconds on a loaded
+// Windows runner and passed the 5 second default.
+vi.setConfig({ testTimeout: 30_000 });
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // A Windows checkout writes CRLF line endings.
@@ -159,6 +163,39 @@ it("keeps historical string descriptor helpers while accepting translated regist
       source.title.trim();
     }
   `,
+    }),
+  ).toEqual([]);
+});
+
+it("accepts theme.fontSize and ProjectIcon from the client SDK", () => {
+  expect(
+    typeErrors({
+      "client/example.tsx": `
+    import type { PluginFontSizes } from "@getpaseo/plugin";
+    import type { PluginScreenProps, ProjectRef } from "@getpaseo/plugin/client";
+    import { ProjectIcon, type ProjectIconProps } from "@getpaseo/plugin/client/ui";
+    import { Text, View } from "react-native";
+
+    export function ProjectSummary({ theme, project }: PluginScreenProps & { project: ProjectRef }) {
+      const fontSize: PluginFontSizes | undefined = theme.fontSize;
+      const base = fontSize?.base ?? 14;
+      const code = fontSize?.code ?? 12;
+      const iconProps: ProjectIconProps = {
+        project,
+        size: 18,
+        displayName: "Paseo",
+        testID: "project-summary-icon",
+      };
+
+      return (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <ProjectIcon {...iconProps} />
+          <Text style={{ color: theme.colors.foreground, fontSize: base }}>Paseo</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: code }}>{project.id}</Text>
+        </View>
+      );
+    }
+    `,
     }),
   ).toEqual([]);
 });

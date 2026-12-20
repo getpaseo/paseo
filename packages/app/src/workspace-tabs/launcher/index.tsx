@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
+import type { WorkspaceTabLaunchDestination } from "@/workspace/screen-model";
 import Globe from "lucide-react-native/icons/globe";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
@@ -37,10 +38,6 @@ import { getBuiltInLaunchOrder, type BuiltInLaunchItemId } from "./internal/cata
 
 export type WorkspaceTabLaunchPurpose = "primary" | "supporting";
 
-export type WorkspaceTabLaunchDestination =
-  | { kind: "open"; paneId?: string }
-  | { kind: "replace"; tabId: string };
-
 export interface NewTabLauncher {
   showChanges: boolean;
   showPullRequest: boolean;
@@ -61,7 +58,7 @@ export interface WorkspaceTabLaunchItem {
 }
 
 export interface WorkspaceTabLaunchGroup {
-  id: "tabs" | "plugin-panels" | "terminal-profiles";
+  id: "tabs" | "terminal-profiles";
   label: string | null;
   items: readonly WorkspaceTabLaunchItem[];
   accessory?: { id: string; label: string; run: () => void };
@@ -209,10 +206,9 @@ export function useWorkspaceTabLaunchCatalog(input: {
     });
 
     const profiles = resolveTerminalProfiles(config?.terminalProfiles);
-    const groups: WorkspaceTabLaunchGroup[] = [{ id: "tabs", label: null, items: tabItems }];
-    if (pluginItems.length > 0) {
-      groups.push({ id: "plugin-panels", label: null, items: pluginItems });
-    }
+    const groups: WorkspaceTabLaunchGroup[] = [
+      { id: "tabs", label: null, items: [...tabItems, ...pluginItems] },
+    ];
     if (profiles.length > 0) {
       groups.push({
         id: "terminal-profiles",

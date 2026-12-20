@@ -13,7 +13,7 @@ function formatStructuredContentForModel(structuredContent: unknown): string {
     typeof structuredContent !== "object" ||
     Array.isArray(structuredContent)
   ) {
-    return JSON.stringify(structuredContent, null, 2);
+    return JSON.stringify(structuredContent);
   }
 
   const record = structuredContent as Record<string, unknown>;
@@ -23,19 +23,9 @@ function formatStructuredContentForModel(structuredContent: unknown): string {
       continue;
     }
     summary.push(`${key}_count=${value.length}`);
-    const ids = value
-      .map((item) =>
-        item && typeof item === "object" && !Array.isArray(item)
-          ? (item as Record<string, unknown>).id
-          : null,
-      )
-      .filter((id): id is string => typeof id === "string" && id.length > 0);
-    if (ids.length === value.length && ids.length > 0) {
-      summary.push(`${key}_ids=${ids.join(",")}`);
-    }
   }
 
-  const json = JSON.stringify(structuredContent, null, 2);
+  const json = JSON.stringify(structuredContent);
   return summary.length > 0 ? `${summary.join("\n")}\n\n${json}` : json;
 }
 
@@ -69,5 +59,17 @@ export function serializePaseoToolInputParameters(
   return {
     type: "object",
     ...z.toJSONSchema(schema, { target: "draft-2020-12", io: "input" }),
+  };
+}
+
+export function serializePaseoToolOutputSchema(
+  tool: PaseoToolDefinition,
+): Record<string, unknown> | undefined {
+  if (tool.outputSchema === undefined) {
+    return undefined;
+  }
+  return {
+    type: "object",
+    ...z.toJSONSchema(z.object(tool.outputSchema), { target: "draft-2020-12", io: "output" }),
   };
 }

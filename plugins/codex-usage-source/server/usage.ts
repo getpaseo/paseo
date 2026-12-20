@@ -1,5 +1,4 @@
 import {
-  discoverOmp,
   opencodeStorePaths,
   piAuthPath,
   readHarness,
@@ -137,10 +136,7 @@ function globalRoutes(
     }
   }
   candidates.push(...opencodeRoutes(env, home, lookup));
-  candidates.push(
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
+  candidates.push({ route: { store: "pi", path: piAuthPath(lookup) } });
   return candidates;
 }
 
@@ -170,16 +166,20 @@ function sessionRoutes(
   const env = scope.env;
   const home = lookup.home ?? homedir();
   if (scope.provider === "codex") {
-    if (shouldSuppressLocalCodexAuth(env, scope.launch)) return [];
+    const codexEnv = scope.launch ? { ...env, ...scope.launch.env } : env;
+    const codexHome = scope.launch ? codexEnv.HOME || codexEnv.USERPROFILE || home : home;
+    if (shouldSuppressLocalCodexAuth(codexEnv, scope.launch)) return [];
     return [
       {
-        route: { store: "codex", path: join(env.CODEX_HOME || join(home, ".codex"), "auth.json") },
+        route: {
+          store: "codex",
+          path: join(codexEnv.CODEX_HOME || join(codexHome, ".codex"), "auth.json"),
+        },
       },
     ];
   }
-  if (!scope.model?.startsWith("openai/")) return [];
+  if (scope.model && !scope.model.startsWith("openai/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
-  if (scope.provider === "omp") return discoverOmp(lookup).map((route) => ({ route }));
   if (scope.provider === "opencode")
     return opencodeRoutes(scope.env, lookup.home ?? homedir(), lookup);
   return [];
@@ -243,7 +243,7 @@ export async function readAuth(
       : null;
   }
   if (route.store !== "codex") {
-    const oauth = await readHarness(route, lookup);
+    const oauth = await readHarness(route);
     return oauth
       ? { token: oauth.access, accountId: oauth.accountId, expires: oauth.expires }
       : null;
@@ -293,13 +293,18 @@ function usageWindows({
 
 function spendBalanceIdentity(
   unit: string | null | undefined,
-): Pick<UsageBalance, "id" | "label" | "unit"> | null {
+): Pick<UsageBalance, "id" | "label" | "shortLabel" | "unit"> | null {
   switch (unit?.trim().toLowerCase()) {
     case "credit":
     case "credits":
-      return { id: "individual_limit_credits", label: "Spend credits", unit: "credits" };
+      return {
+        id: "individual_limit_credits",
+        label: "Spend credits",
+        shortLabel: "spend",
+        unit: "credits",
+      };
     case "usd":
-      return { id: "individual_limit_usd", label: "Spend limit", unit: "usd" };
+      return { id: "individual_limit_usd", label: "Spend limit", shortLabel: "spend", unit: "usd" };
     default:
       return null;
   }
@@ -411,6 +416,7 @@ export async function fetchUsage(
             {
               id: "credits",
               label: "Credits",
+              shortLabel: "cr",
               remaining: balance,
               unit: "credits" as const,
               tone: balanceToneFromRemaining(balance),
@@ -471,7 +477,6 @@ function harnessLabel(input: CodexUsageInput): string {
     opencode: "OpenCode",
     "opencode-db": "OpenCode",
     pi: "Pi",
-    omp: "OMP",
   };
   return labels[input.route.store];
 }

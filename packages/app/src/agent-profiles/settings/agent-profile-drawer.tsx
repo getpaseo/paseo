@@ -9,7 +9,7 @@ import Trash2 from "lucide-react-native/icons/trash";
 import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { Button } from "@/components/ui/button";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
@@ -182,8 +182,7 @@ function DrawerHeader({
   const showSteppers = mode === "edit" && Boolean(onStepPrev && onStepNext);
 
   return (
-    <View style={styles.headerChrome}>
-      <TitlebarDragRegion />
+    <TitlebarDragSurface style={styles.headerChrome}>
       <WindowChromeSafeArea placement="below" />
       <View style={styles.header}>
         <View style={styles.headerIdentity}>
@@ -246,7 +245,7 @@ function DrawerHeader({
           </ToolbarButton>
         </View>
       </View>
-    </View>
+    </TitlebarDragSurface>
   );
 }
 

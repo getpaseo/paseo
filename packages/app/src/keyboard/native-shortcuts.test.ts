@@ -63,6 +63,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     const { pipeline, ranIds } = createCorePipeline({ overlays: registry });
     let dismissals = 0;
     const remove = registry.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Escape"],
       onKeyDown: (event) => {
@@ -87,6 +88,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     const registry = createOverlayRegistry();
     let selections = 0;
     const remove = registry.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => {
@@ -517,6 +519,7 @@ describe("hardware source adapter", () => {
 
     // An overlay that already holds Enter keeps it after the chord ends.
     const releaseOverlay = overlays.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => false,
@@ -615,6 +618,17 @@ describe("press modifiers", () => {
     expect(readPressModifiers({ ctrlKey: true }, mac)).toEqual({ shift: false, mod: false });
     expect(readPressModifiers({ metaKey: true }, other)).toEqual({ shift: false, mod: false });
     expect(readPressModifiers(null, mac)).toEqual({ shift: false, mod: false });
+  });
+
+  it("tells a mouse press-in from a touch or keyboard press-in", async () => {
+    const { isMousePress } = await import("./internal/press-modifiers");
+    // react-native-web reports the DOM event type; GPUI reports no type for its left-button touch.
+    expect(isMousePress({ nativeEvent: { type: "mousedown" } })).toBe(true);
+    expect(isMousePress({ nativeEvent: { pageX: 4, pageY: 8 } })).toBe(true);
+    expect(isMousePress({ nativeEvent: { type: "touchstart" } })).toBe(false);
+    expect(isMousePress({ nativeEvent: { type: "mousedown", pointerType: "touch" } })).toBe(false);
+    expect(isMousePress({ nativeEvent: { type: "keydown" } })).toBe(false);
+    expect(isMousePress(null)).toBe(false);
   });
 
   it("falls back to held hardware keys when a native press omits modifiers", async () => {

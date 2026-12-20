@@ -1,3 +1,4 @@
+import { getWorkspaceStateBucketPriority } from "@getpaseo/protocol/agent-state-bucket";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { deriveSidebarStateBucket } from "./sidebar-agent-state";
@@ -9,7 +10,7 @@ export interface WorkspaceAgentActivity {
 }
 
 function workspaceAgentStatus(agent: Agent): Agent["status"] {
-  if (agent.turn.phase === "open") return "running";
+  if (agent.turn.phase !== "idle") return "running";
   return agent.status === "running" ? "idle" : agent.status;
 }
 
@@ -18,7 +19,6 @@ export function buildWorkspaceAgentActivityIndex(
   previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
 ): Map<string, WorkspaceAgentActivity> {
   const activityByWorkspaceId = new Map<string, WorkspaceAgentActivity>();
-  const latestActivityAtByWorkspaceId = new Map<string, Date>();
 
   for (const agent of agents.values()) {
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
@@ -32,19 +32,18 @@ export function buildWorkspaceAgentActivityIndex(
     }
 
     const enteredAt = agent.attentionTimestamp ?? agent.updatedAt;
-    const latestActivityAt = latestActivityAtByWorkspaceId.get(agent.workspaceId);
-    if (latestActivityAt && enteredAt <= latestActivityAt) {
-      continue;
-    }
-    latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
-
     const status = deriveSidebarStateBucket({
       status: workspaceAgentStatus(agent),
       backgroundWork: agent.backgroundWork,
+      waitingOn: agent.waitingOn,
       pendingPermissionCount: agent.pendingPermissions.length,
       requiresAttention: agent.requiresAttention,
       attentionReason: agent.attentionReason,
     });
+    const current = activityByWorkspaceId.get(agent.workspaceId);
+    if (!outranks(status, enteredAt, current)) {
+      continue;
+    }
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,
       status,
@@ -74,6 +73,20 @@ export function buildWorkspaceAgentActivityIndex(
     return previous instanceof Map ? previous : new Map(previous);
   }
   return activityByWorkspaceId;
+}
+
+function outranks(
+  status: WorkspaceAgentActivity["status"],
+  enteredAt: Date,
+  current: WorkspaceAgentActivity | undefined,
+): boolean {
+  if (!current) return true;
+  const priorityDifference =
+    getWorkspaceStateBucketPriority(status) - getWorkspaceStateBucketPriority(current.status);
+  return (
+    priorityDifference < 0 ||
+    (priorityDifference === 0 && (!current.enteredAt || enteredAt > current.enteredAt))
+  );
 }
 
 function areWorkspaceAgentActivityIndexesIdentical(

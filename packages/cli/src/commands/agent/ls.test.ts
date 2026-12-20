@@ -5,6 +5,13 @@ import { buildAgentLsFetchOptions, listAgents } from "./ls.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
+// Agent 3 has one running background task plus two awaited agents; agent 1 comes from a daemon
+// that predates the count.
+const waitingOnByAgent = new Map([
+  [3, 3],
+  [2, 0],
+]);
+
 function createPagingClient() {
   const daemonAgents: AgentSnapshotPayload[] = [3, 2, 1].map((n) => ({
     id: `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`,
@@ -20,6 +27,7 @@ function createPagingClient() {
     model: null,
     lastUserMessageAt: n === 3 ? "2026-10-03T01:00:00.000Z" : null,
     backgroundWork: n === 3 ? { count: 2, runningCount: 1 } : undefined,
+    waitingOn: waitingOnByAgent.get(n),
     currentModeId: null,
     availableModes: [],
     pendingPermissions: [],
@@ -158,11 +166,15 @@ describe("runLsCommand", () => {
         lastUserMessageAt: "2026-10-03T01:00:00.000Z",
         archivedAt: null,
         backgroundWork: { count: 2, runningCount: 1 },
+        waitingOn: 3,
+        status: "closed",
       },
-      { name: "agent 2", labels: {}, workspaceId: null, lastUserMessageAt: null },
+      { name: "agent 2", labels: {}, workspaceId: null, lastUserMessageAt: null, waitingOn: 0 },
       { name: "agent 1", labels: {}, workspaceId: null },
     ]);
     expect(rows[1]).not.toHaveProperty("backgroundWork");
+    // A daemon that predates the count sends none, and the listing does not invent one.
+    expect(rows[2]).not.toHaveProperty("waitingOn");
   });
 
   it("lists agents on every page, including one updated during the listing", async () => {
@@ -173,14 +185,19 @@ describe("runLsCommand", () => {
     expect(result.data.map((item) => item.name)).toEqual(["agent 3", "agent 2", "agent 1"]);
   });
 
-  it("marks background agents in a BACKGROUND column only for inclusive listings", async () => {
+  it("marks background and archived agents only for inclusive listings", async () => {
     const client = createPagingClient();
     const fetchAgents: typeof client.fetchAgents = async (options) => {
       const page = await client.fetchAgents(options);
       return {
         ...page,
         entries: page.entries.map(({ agent }) => ({
-          agent: agent.title === "agent 2" ? { ...agent, background: true } : agent,
+          agent: {
+            ...agent,
+            status: agent.title === "agent 1" ? "idle" : agent.status,
+            background: agent.title === "agent 2",
+            archivedAt: agent.title === "agent 1" ? "2026-10-10T00:00:00.000Z" : null,
+          },
         })),
       };
     };
@@ -188,10 +205,17 @@ describe("runLsCommand", () => {
 
     const inclusive = await listAgents({ daemonTarget, all: true, global: true }, connect);
     const rows = render(inclusive, { noColor: true }).split("\n");
-    expect(rows[0]).toMatch(/BACKGROUND\s*$/);
-    expect(rows.slice(1).map((row) => row.trim().split(/\s+/).at(-1))).toEqual(["-", "yes", "-"]);
+    expect(rows[0]).toMatch(/BACKGROUND\s+ARCHIVED\s*$/);
+    expect(rows.slice(1).map((row) => row.trim().split(/\s+/).slice(-2))).toEqual([
+      ["-", "yes"],
+      ["-", "-"],
+      ["yes", "-"],
+    ]);
+
+    const background = await listAgents({ daemonTarget, background: true, global: true }, connect);
+    expect(render(background, { noColor: true })).toMatch(/BACKGROUND\s+ARCHIVED/);
 
     const ordinary = await listAgents({ daemonTarget, global: true }, connect);
-    expect(render(ordinary, { noColor: true })).not.toContain("BACKGROUND");
+    expect(render(ordinary, { noColor: true })).not.toMatch(/BACKGROUND|ARCHIVED/);
   });
 });

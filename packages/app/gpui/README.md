@@ -5,6 +5,17 @@ a community starting point: the real workspace UI runs, but terminal/diff
 renderers and several native services still need porting. The normal desktop
 build remains Electron. The native app connects to a separately running daemon.
 
+## Nightly experimental downloads
+
+Experimental GPUI tester builds (`Paseo-GPUI-NATIVE-EXPERIMENTAL-*`) are published inside each
+[Paseo Nightly prerelease](https://github.com/getpaseo/paseo/releases); see the
+[Nightly release notes](../../../docs/release.md#nightly) for build details and asset names.
+
+Both macOS (15+, Apple silicon) and Linux (x64, graphical desktop with Vulkan) builds require a
+separately running Paseo daemon. Use Direct connection or paste a pairing link (QR scanning is
+unavailable), and download updates manually. Electron remains the default desktop download and
+auto-update channel.
+
 ## Run it
 
 Start from the repository's [development setup](../../../docs/development.md).
@@ -23,7 +34,8 @@ inlined at bundle time. The app's normal connection/authentication rules apply.
 
 You also need Rust stable through rustup, CMake, Ninja, Clang, Linux X11/Wayland
 development libraries, and Vulkan. The tested Linux x86_64 host already had
-most build tools; it additionally needed `libxkbcommon-x11-dev`. A clean-machine
+most build tools; it additionally needed `libxkbcommon-x11-dev`. Microphone capture links ALSA, so
+install `libasound2-dev` (Debian, Ubuntu) or `alsa-lib-devel` (Fedora). A clean-machine
 prerequisite check is still needed. The first native build downloads dependencies
 and builds Rust/C++; allow several minutes and several GB of disk.
 
@@ -65,14 +77,22 @@ notarized or signed with Developer ID. Copy it out of the mounted DMG before tes
 address is fixed at bundle time, and the installer does not include a daemon.
 Native terminals and diff rendering remain unsupported.
 
+The CLI does not yet apply `bundle.macos.infoPlist` from `desktop/desktop.json`, so the
+packaged app has no `NSMicrophoneUsageDescription` and macOS refuses the microphone
+without asking. Merge the keys and re-sign before testing dictation or sharing the app:
+
+```sh
+node scripts/gpui.mjs apply-macos-info-plist --adhoc-resign "<path to Paseo GPUI.app>"
+```
+
 Check the installed bundle before sharing it:
 
 ```sh
 node packages/app/gpui/verify-macos-package.mjs "/Applications/Paseo GPUI.app"
 ```
 
-This checks the sealed signature, ad-hoc library-loading entitlement, and the
-minimum macOS version of each bundled dylib. A successful launch on a Mac with
+This checks the sealed signature, ad-hoc library-loading entitlement, microphone
+usage description and entitlement, and the minimum macOS version of each bundled dylib. A successful launch on a Mac with
 SIP disabled does not test Team ID library validation; verify the signing policy
 and use a Mac with SIP enabled for distribution launch acceptance.
 
@@ -136,14 +156,14 @@ controlled CPU, memory, startup, or frame-time results against these alternative
 
 ## What belongs in the change
 
-| Area                                                                   | Why it is here                                                                                                                                                                                                                                                                                                                               |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/app/gpui/package.json` and `package-lock.json`               | Pinned tarballs from a [getpaseo/react-native-gpui](https://github.com/getpaseo/react-native-gpui/releases) release (`paseo-*`) for `@react-native-gpui/{cli,codegen,core,hermes,v8}` and the seven `@react-native-gpui/*` modules (Hermes stays installed for `@react-native-gpui/worklets` headers while V8 14.6 is the active JS engine). |
-| `packages/app/gpui/desktop/Cargo.lock`                                 | Pins Rust crates for the desktop shell (`../node_modules/@react-native-gpui/core/ReactGpui/...` path dependencies).                                                                                                                                                                                                                          |
-| `desktop/`, `index.js`, `routes.js`, Metro/Babel config, root launcher | Register the full app, select the native runtime, compile native services, and bundle the actual route graph. The explicit route context prevents an apparently successful build with no app routes.                                                                                                                                         |
-| `adapters/`                                                            | Desktop implementations of npm packages used by the app, plus explicit unavailable-capability implementations for mobile packages. Limited ports, not complete replacements for Expo/Unistyles. App-module overrides live next to the shared files as `.gpui.ts` / `.gpui.tsx`.                                                              |
-| Shared app edits                                                       | One capability gate for alpha-mask shimmer. GPUI shows the logo and labels without that effect. Existing web/iOS/Android paths keep their behavior.                                                                                                                                                                                          |
-| Native tests and this guide                                            | Make the working slice reproducible and give contributors bounded follow-up work.                                                                                                                                                                                                                                                            |
+| Area                                                                   | Why it is here                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/app/gpui/package.json` and `package-lock.json`               | Pinned tarballs from a [getpaseo/react-native-gpui](https://github.com/getpaseo/react-native-gpui/releases) release (`paseo-*`) for `@react-native-gpui/{cli,codegen,core,driver,hermes,v8}` and the seven `@react-native-gpui/*` modules (Hermes stays installed for `@react-native-gpui/worklets` headers while V8 14.6 is the active JS engine). |
+| `packages/app/gpui/desktop/Cargo.lock`                                 | Pins Rust crates for the desktop shell (`../node_modules/@react-native-gpui/core/ReactGpui/...` path dependencies).                                                                                                                                                                                                                                 |
+| `desktop/`, `index.js`, `routes.js`, Metro/Babel config, root launcher | Register the full app, select the native runtime, compile native services, and bundle the actual route graph. The explicit route context prevents an apparently successful build with no app routes.                                                                                                                                                |
+| `adapters/`                                                            | Desktop implementations of npm packages used by the app, plus explicit unavailable-capability implementations for mobile packages. Limited ports, not complete replacements for Expo/Unistyles. App-module overrides live next to the shared files as `.gpui.ts` / `.gpui.tsx`.                                                                     |
+| Shared app edits                                                       | One capability gate for alpha-mask shimmer. GPUI shows the logo and labels without that effect. Existing web/iOS/Android paths keep their behavior.                                                                                                                                                                                                 |
+| Native tests and this guide                                            | Make the working slice reproducible and give contributors bounded follow-up work.                                                                                                                                                                                                                                                                   |
 
 ### Testing changes against a local fork checkout
 
@@ -180,7 +200,7 @@ The following are not feature-parity claims:
 | Image conversion/image clipboard   | Unavailable. The picker accepts PNG/JPEG without conversion.                                                                                                  |
 | Mermaid/HTML/document previews     | Mermaid and HTML show source. Document previews report unavailable. No embedded browser backend.                                                              |
 | Terminals                          | The mobile view expects an Expo `PaseoTerminal` component. No GPUI implementation yet.                                                                        |
-| Diffs                              | The mobile surface uses React Native Skia. No GPUI drawing backend yet.                                                                                       |
+| Diffs                              | `surface.gpui.tsx` lays diff lines out with React Native views and text. No inline review, drag selection, or scroll-to-file yet.                             |
 | Plugins                            | The existing loader evaluates JS and injects host React/RN. No end-to-end plugin verification on GPUI yet.                                                    |
 | Other platforms                    | Linux x86_64 and macOS arm64 have been exercised. Windows remains unverified.                                                                                 |
 
@@ -263,6 +283,55 @@ disposable workspace and session with `PASEO_GPUI_TEST_ALLOW_SEND=1`. Put
 diagnostic logs/captures in `.artifacts/gpui/`; do not commit them or publish
 private workspace contents as QA.
 
+### Driving Paseo GPUI with `agent-gpui`
+
+`@react-native-gpui/driver` provides both the TypeScript client used by
+`driver-client.ts` and the `agent-gpui` CLI. Launch a driver-enabled build
+inside `xvfb-run` and drive the UI by `@eN` ref or `#testID`:
+
+```sh
+AGENT_GPUI="npx --prefix packages/app/gpui agent-gpui --session paseo-qa"
+xvfb-run -a -s '-screen 0 2560x1600x24' sh -c "
+  set -e
+  trap '$AGENT_GPUI close >/dev/null 2>&1 || true' EXIT
+  $AGENT_GPUI open packages/app/gpui/desktop/target/debug/react-native-gpui-paseo-gpui \
+    --headed --bundle .artifacts/gpui/paseo.bundle --env RN_GPUI_DEV_MODE=0
+  $AGENT_GPUI wait --idle
+  $AGENT_GPUI snapshot -i
+  # Requires Search to be visible in the sidebar (default layout), or pick an @eN ref from snapshot -i:
+  $AGENT_GPUI click '#sidebar-search'
+  $AGENT_GPUI press Escape
+  $AGENT_GPUI keydown Control
+  $AGENT_GPUI press Tab
+  $AGENT_GPUI keyup Control
+  $AGENT_GPUI logs --limit 20
+  $AGENT_GPUI perf
+  $AGENT_GPUI screenshot .artifacts/gpui/qa.png
+"
+```
+
+### V8 Inspector (CDP) in Debug builds
+
+Debug builds compile `rn-gpui-sys` with `opt-level = 0`, which wires
+`v8_inspector::V8Inspector` into React Native's `jsinspector_modern` for
+`Runtime`, `Debugger`, `Profiler`, and `HeapProfiler` over Metro's inspector
+proxy (Release builds omit the inspector).
+
+Start Metro on a chosen port, then launch the Debug binary with `RN_GPUI_DEV_MODE=1`:
+
+```sh
+(cd packages/app/gpui && PASEO_RENDERER=gpui EXPO_PUBLIC_LOCAL_DAEMON=127.0.0.1:6768 \
+  node node_modules/react-native/cli.js start --host 127.0.0.1 --port 8086 --config desktop/metro.config.js)
+
+RN_GPUI_DEV_MODE=1 RN_GPUI_DEV_HOST=127.0.0.1 RN_GPUI_DEV_PORT=8086 \
+  packages/app/gpui/desktop/target/debug/react-native-gpui-paseo-gpui
+```
+
+Discover the target from `http://127.0.0.1:8086/json/list` and connect to its
+`webSocketDebuggerUrl` with Chrome DevTools or a WebSocket CDP client (Metro
+requires a local `Origin` header such as `http://127.0.0.1:8086` on the
+WebSocket upgrade).
+
 For border and hover regressions, bundle the isolated scene from `packages/app/gpui`:
 
 ```sh
@@ -277,6 +346,12 @@ Run `native.test.ts` from the root with the driver URL/token above and
 Pressable hover callbacks and render props, and hover across nested controls.
 No daemon is needed for this scene.
 
+For the workspace pane page and the sidebar resize cursor, bundle `pane-surface-regression.fixture.js`
+the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.native.test.ts`. The driver does
+not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
+its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
+resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
+
 On macOS, test WebSocket cleanup against a compiled native executable:
 
 ```sh
@@ -288,3 +363,29 @@ This opens an isolated native window and uses a loopback peer for 128 rejected
 handshakes, 128 server closes, and 128 client closes under a 256-descriptor limit.
 It needs an active display and the GPUI npm dependencies, but no Paseo daemon.
 Without the executable path it is skipped. Its bundle and logs stay in `.artifacts/gpui/`.
+
+### Runtime globals and the relay regression
+
+V8 gives the app no web platform beyond the language: no `atob`, `btoa`,
+`TextEncoder`, `TextDecoder` or `DOMException`, and React Native's `URL` is a stub
+(its `hostname` is empty). Shared code reads all of them while it parses a
+pairing link and opens a relay session. They are installed by `bootstrap.js`,
+which `index.js` and every native fixture import first: `adapters/text-encoding.js`
+before `adapters/web-globals.js`, because the URL implementation reads
+`TextEncoder` while it loads. Add a missing global there, not behind a platform
+check in `packages/app/src`.
+
+`relay.native.test.ts` runs the real `HostRuntimeStore` inside the V8 binary.
+It imports a pairing link, confirms the new host, completes the E2EE handshake
+with a fake relay and daemon (protected and legacy endpoint security), sends an
+encrypted `ping` and reads the `pong`, then boots a second store from the saved
+registry and does it again. It needs the same executable and display as the
+WebSocket test, and no daemon:
+
+```sh
+PASEO_GPUI_TEST_BINARY="/absolute/path/to/react-native-gpui-paseo-gpui" \
+npx vitest run packages/app/gpui/relay.native.test.ts --bail=1
+```
+
+The first run bundles the whole app and takes several minutes. In tests in this
+directory `ws` resolves to React Native's 6.x, which has no `isBinary` argument.

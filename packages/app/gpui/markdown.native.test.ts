@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import sharp from "sharp";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
@@ -23,28 +28,8 @@ async function nodeWithId(testID: string) {
   return driver.nodeWithId(testID, true);
 }
 
-async function captureRaw(tag: number) {
-  let png: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        try {
-          const res = await driver.request<{ png: string }>("screenshot", { tag });
-          png = res.png;
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 10_000, interval: 100 },
-    )
-    .toBe(true);
-  const bytes = Buffer.from(png!, "base64");
-  const { data, info } = await sharp(bytes)
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  return { bytes, data, width: info.width, height: info.height, channels: info.channels };
+function captureRaw(tag: number) {
+  return driver.captureElement(tag);
 }
 
 function diffPixelCount(
@@ -71,20 +56,43 @@ function diffPixelCount(
   return diff;
 }
 
-function countMatchingPixels(
-  img: { data: Buffer; width: number; height: number; channels: number },
-  pred: (r: number, g: number, b: number, x: number, y: number) => boolean,
-) {
+type Raw = Awaited<ReturnType<typeof captureRaw>>;
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
+
+/** Walks the frame once and reports how many pixels match and the box around them. */
+function scanPixels(img: Raw, pred: PixelPredicate) {
   let count = 0;
+  let minX = img.width;
+  let minY = img.height;
+  let maxX = -1;
+  let maxY = -1;
   for (let y = 0; y < img.height; y++) {
     for (let x = 0; x < img.width; x++) {
       const i = (y * img.width + x) * img.channels;
-      if (pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) {
-        count++;
-      }
+      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) continue;
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
   }
-  return count;
+  const bounds =
+    count === 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX };
+  return { count, bounds };
+}
+
+function countMatchingPixels(img: Raw, pred: PixelPredicate) {
+  return scanPixels(img, pred).count;
+}
+
+function pixelBounds(img: Raw, pred: PixelPredicate) {
+  return scanPixels(img, pred).bounds;
 }
 
 test.skipIf(!endpoint || !markdownFixture)(
@@ -277,4 +285,268 @@ test.skipIf(!endpoint || !markdownFixture)(
     }
   },
   30_000,
+);
+
+const isRed = (r: number, g: number, b: number) => r > 190 && g < 80 && b < 80;
+const isGreen = (r: number, g: number, b: number) => g > 140 && r < 80 && b < 110;
+const isBlue = (r: number, g: number, b: number) => b > 200 && r < 80 && g < 130;
+const isMagenta = (r: number, g: number, b: number) => r > 160 && b > 180 && g < 90;
+const anyImage = (r: number, g: number, b: number) =>
+  isRed(r, g, b) || isGreen(r, g, b) || isBlue(r, g, b) || isMagenta(r, g, b);
+const isTextInk = (r: number, g: number, b: number) => r < 90 && g < 90 && b < 110;
+const isAltLabelInk = (r: number, g: number, b: number) => r < 140 && g < 150 && b < 170;
+
+async function solidPng(width: number, height: number, color: Rgb) {
+  return sharp({ create: { width, height, channels: 3, background: color } })
+    .png()
+    .toBuffer();
+}
+
+test.skipIf(!endpoint || !markdownFixture)(
+  "EnrichedMarkdown paints images from data, file and local HTTP URLs and falls back to alt text",
+  async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "paseo-gpui-markdown-images-"));
+    let server: Server | undefined;
+
+    try {
+      const filePath = path.join(directory, "green.png");
+      writeFileSync(filePath, await solidPng(80, 20, { r: 22, g: 163, b: 74 }));
+      const bluePng = await solidPng(80, 20, { r: 37, g: 99, b: 235 });
+      const imageServer = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "image/png" });
+        response.end(bluePng);
+      });
+      server = imageServer;
+      await new Promise<void>((resolve, reject) => {
+        imageServer.once("error", reject);
+        imageServer.listen(0, "127.0.0.1", resolve);
+      });
+
+      // The fixture's image frame is 320x120 and the pictures are 4:1, so contain letterboxes them top and bottom instead of stretching them.
+      const expectContainedWideImage = async (
+        testID: string,
+        color: (r: number, g: number, b: number) => boolean,
+      ) => {
+        await expect
+          .poll(async () => {
+            const frame = await captureRaw((await nodeWithId(testID)).tag);
+            const bounds = pixelBounds(frame, color);
+            if (!bounds) return null;
+            return {
+              ratio: Math.round(bounds.width / bounds.height),
+              fillsFrameWidth: bounds.width > frame.width * 0.9,
+              letterboxedVertically: bounds.height < frame.height * 0.9,
+            };
+          })
+          .toEqual({ ratio: 4, fillsFrameWidth: true, letterboxedVertically: true });
+      };
+
+      await expectContainedWideImage("image-data", isRed);
+
+      const sources = await nodeWithId("image-sources");
+      await driver.replaceText(
+        sources.tag,
+        `http://127.0.0.1:${(imageServer.address() as AddressInfo).port}/blue.png ${pathToFileURL(filePath).href}`,
+      );
+      await expectContainedWideImage("image-file", isGreen);
+      await expectContainedWideImage("image-http", isBlue);
+
+      // An unreachable URL and a relative path both end on the alt text and never paint a
+      // picture. The unreachable load fails on its own schedule, so wait for its fallback.
+      for (const testID of ["image-unreachable", "image-relative"]) {
+        const { tag } = await nodeWithId(testID);
+        await expect
+          .poll(async () => countMatchingPixels(await captureRaw(tag), isAltLabelInk), {
+            message: testID,
+          })
+          .toBeGreaterThan(20);
+        expect(countMatchingPixels(await captureRaw(tag), anyImage), testID).toBe(0);
+      }
+
+      // An inline image sits inside the text line instead of collapsing to its alt text.
+      const inlineFrame = await captureRaw((await nodeWithId("image-inline")).tag);
+      // One text line tall: the picture shares the sentence's line rather than wrapping below it.
+      expect(inlineFrame.height).toBeLessThan(45);
+      const dot = pixelBounds(inlineFrame, isMagenta);
+      expect(dot).not.toBeNull();
+      expect(Math.abs(dot!.width - dot!.height)).toBeLessThanOrEqual(2);
+      expect(dot!.height).toBeLessThanOrEqual(inlineFrame.height);
+      // The words before and after the picture are both there, and none of their ink
+      // sits in the picture's columns. The picture is a ring, so a word sliding under it
+      // would show through the transparent middle.
+      const inkInPictureColumns = countMatchingPixels(
+        inlineFrame,
+        (r, g, b, x) => x >= dot!.minX && x <= dot!.maxX && isTextInk(r, g, b),
+      );
+      expect(inkInPictureColumns).toBe(0);
+      expect(
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x < dot!.minX && isTextInk(r, g, b)),
+      ).toBeGreaterThan(50);
+      expect(
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x > dot!.maxX && isTextInk(r, g, b)),
+      ).toBeGreaterThan(50);
+
+      // Pressing an inline image reports its URL and alt text.
+      await driver.click((await nodeWithId("image-press-inline")).tag);
+      await expect
+        .poll(async () => (await nodeWithId("image-event")).text)
+        .toBe(`Inline press alt:${MAGENTA_RING_PNG_DATA_URI}`);
+
+      // Pressing a block image reports its URL and alt text.
+      await driver.click((await nodeWithId("image-press")).tag);
+      await expect
+        .poll(async () => (await nodeWithId("image-event")).text)
+        .toBe(`Press alt:${RED_PNG_DATA_URI}`);
+    } finally {
+      server?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
+test.skipIf(!endpoint || !markdownFixture)(
+  "markdown text can be dragged, double and triple clicked, copied and cleared, and links still press",
+  async () => {
+    const directory = path.resolve(
+      import.meta.dirname,
+      "../../../.artifacts/gpui/markdown-selection",
+    );
+    mkdirSync(directory, { recursive: true });
+
+    const view = await nodeWithId("selection-md");
+    // `query` reports the frame in window coordinates; the tree's frames are relative to the parent.
+    const [match] = await driver.query("testID", "selection-md");
+    const { x: left, y: top, height } = match!.frame;
+    const at = (dx: number, dy: number) => ({ x: left + dx, y: top + dy });
+    const clipboard = async () =>
+      (await driver.request<{ text: string | null }>("clipboardText")).text;
+    const copy = async () => {
+      await driver.request("setClipboardText", { text: "" });
+      await driver.pressKey("secondary-c");
+      // An emptied clipboard reads back as null on X11.
+      await expect.poll(clipboard).toBeTruthy();
+      return clipboard();
+    };
+    const releaseAt = async (point: { x: number; y: number }, button: "left" | "right" = "left") =>
+      driver.request("mouseUp", { ...point, button });
+    const clickAt = async (point: { x: number; y: number }, clickCount: number) => {
+      await driver.request("mouseDown", { ...point, clickCount });
+      await releaseAt(point);
+    };
+    const openMenu = async (point: { x: number; y: number }) => {
+      await driver.request("mouseDown", { ...point, button: "right" });
+      await releaseAt(point, "right");
+      const menu = async () =>
+        driver.request<{
+          open: boolean;
+          items?: { id: string; label: string; enabled: boolean }[];
+        }>("gpuiMenuState");
+      await expect.poll(async () => (await menu()).open).toBe(true);
+      return (await menu()).items!;
+    };
+    const chooseFromMenu = (id: string) => driver.request("selectGpuiMenuItem", { id });
+    // Pixels that differ from a capture taken with nothing selected, so the checks
+    // hold whatever color the highlight is.
+    const changedSince = async (from: Raw, tag: number) =>
+      diffPixelCount(from, await captureRaw(tag));
+
+    const before = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "01-before.png"), before.bytes);
+
+    // Start from a focused text input, as a chat composer is: the press must take focus from it,
+    // or Copy and Select All stay with the input.
+    await driver.click((await nodeWithId("selection-composer")).tag);
+
+    // Drag from the start of the heading to below the table's first column, outside the text.
+    // The highlight follows the very first move, while the button is still held.
+    await driver.request("mouseDown", at(2, 6));
+    await driver.request("mouseMove", at(8, height + 40));
+    await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
+    await releaseAt(at(8, height + 40));
+
+    const after = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "02-after-drag.png"), after.bytes);
+    expect(diffPixelCount(before, after)).toBeGreaterThan(2000);
+
+    expect(await copy()).toBe(
+      [
+        "Selection heading",
+        "Alpha paragraph with a few words in it.",
+        "Item one",
+        "Item two",
+        "const answer = 42;",
+        "Name\tRole",
+        "Ada\tMaths",
+      ].join("\n"),
+    );
+
+    // A right click keeps the selection and offers to copy it.
+    const [copyItem, selectAllItem] = await openMenu(at(14, 6));
+    expect([copyItem, selectAllItem]).toMatchObject([
+      { label: "Copy", enabled: true },
+      { label: "Select All", enabled: true },
+    ]);
+    await driver.request("setClipboardText", { text: "" });
+    await chooseFromMenu(copyItem!.id);
+    await expect.poll(clipboard).toContain("Ada\tMaths");
+
+    // A drag that starts on a link selects its text and does not follow it.
+    const linkView = await nodeWithId("selection-link-md");
+    const [linkMatch] = await driver.query("testID", "selection-link-md");
+    const linkFrame = linkMatch!.frame;
+    const onLink = { x: linkFrame.x + 2, y: linkFrame.y + linkFrame.height / 2 };
+    const pastLink = { x: linkFrame.x + linkFrame.width + 60, y: onLink.y };
+    const linkBefore = await captureRaw(linkView.tag);
+    await driver.request("mouseDown", onLink);
+    await driver.request("mouseMove", pastLink);
+    await releaseAt(pastLink);
+    expect(await copy()).toBe("Selection link");
+    expect((await nodeWithId("selection-link-event")).text).toBe("none");
+    // This view asks for a magenta highlight.
+    expect(
+      countMatchingPixels(
+        await captureRaw(linkView.tag),
+        (r, g, b) => r > 230 && g < 30 && b > 230,
+      ),
+    ).toBeGreaterThan(200);
+
+    // Pressing a link without dragging clears the selection and follows the link.
+    await driver.click(linkView.tag);
+    await expect
+      .poll(async () => (await nodeWithId("selection-link-event")).text)
+      .toBe("https://example.com/selection");
+    await expect.poll(() => changedSince(linkBefore, linkView.tag)).toBeLessThan(50);
+    const cleared = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "03-after-clearing.png"), cleared.bytes);
+    expect(diffPixelCount(before, cleared)).toBeLessThan(50);
+
+    // A double click takes a word, a triple click the block.
+    await clickAt(at(14, 6), 2);
+    expect(await copy()).toBe("Selection");
+    const word = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "04-double-click.png"), word.bytes);
+    expect(diffPixelCount(before, word)).toBeGreaterThan(100);
+    await clickAt(at(14, 6), 3);
+    expect(await copy()).toBe("Selection heading");
+
+    // A press that does not drag clears it, and Select All takes the lot.
+    await clickAt(at(14, 6), 1);
+    expect(await changedSince(before, view.tag)).toBeLessThan(50);
+    await driver.pressKey("secondary-a");
+    await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
+    expect(await copy()).toContain("Ada\tMaths");
+    writeFileSync(path.join(directory, "05-select-all.png"), (await captureRaw(view.tag)).bytes);
+
+    // With nothing selected the menu cannot copy, and its Select All takes the lot.
+    await clickAt(at(14, 6), 1);
+    const [emptyCopy, emptySelectAll] = await openMenu(at(14, 6));
+    expect(emptyCopy).toMatchObject({ label: "Copy", enabled: false });
+    await chooseFromMenu(emptySelectAll!.id);
+    await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
+
+    // Pressing outside the view clears it.
+    await driver.click((await nodeWithId("selection-outside")).tag);
+    await expect.poll(() => changedSince(before, view.tag)).toBeLessThan(50);
+  },
 );

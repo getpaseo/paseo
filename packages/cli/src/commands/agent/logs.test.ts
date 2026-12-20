@@ -16,6 +16,9 @@ import {
   runFollowMode,
 } from "./logs.js";
 
+// Two in a row still fit inside Vitest's 5 s test timeout, so a stall reports the unmet expectation.
+const FOLLOW_WAIT = { timeout: 2_000 };
+
 function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
   return {
     requestId: "request",
@@ -160,6 +163,43 @@ function collect(items: readonly AgentTimelineItem[], turnId?: string): string {
 }
 
 describe("createFollowTranscriptWriter", () => {
+  it("keeps matching command output after each rejection in saved and followed logs", () => {
+    const rejection = {
+      type: "notification",
+      level: "error",
+      message: "Retry.",
+    } as const;
+    const output = {
+      type: "assistant_message",
+      text: "[System Error] Retry.",
+    } as const;
+    const items = [rejection, output, rejection, output];
+    const pair = "[Error] Retry.\n[System Error] Retry.";
+    expect.soft(formatAgentActivityTranscript(items)).toBe([pair, pair].join("\n"));
+    expect(collect(items)).toBe([pair, pair, ""].join("\n"));
+  });
+
+  it("preserves multiline error notifications between streamed messages", () => {
+    const items: AgentTimelineItem[] = [
+      { type: "assistant_message", text: "Before.", messageId: "msg_1" },
+      {
+        type: "notification",
+        level: "error",
+        message: "First line.\nSecond line.",
+      },
+      { type: "error", message: "Existing error." },
+      { type: "assistant_message", text: "After.", messageId: "msg_2" },
+    ];
+    const transcript = `Before.\n[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`;
+
+    expect(formatAgentActivityTranscript(items)).toBe(transcript);
+    expect(collect(items)).toBe(`${transcript}\n`);
+    expect(formatAgentActivityTranscript(items, 3)).toBe(
+      `[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`,
+    );
+    expect(formatAgentActivityTranscript(items, 0)).toBe("");
+  });
+
   it("matches one-shot logs when reasoning and assistant text alternate", () => {
     const items: AgentTimelineItem[] = [
       { type: "reasoning", text: "Check " },
@@ -251,6 +291,70 @@ describe("createFollowTranscriptWriter", () => {
     writer.end();
 
     expect(output).toBe("first\nsecond\n");
+  });
+
+  it("prints one row per tool call when interleaved calls receive status updates", () => {
+    const first = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const second = { ...first, callId: "b" };
+    const items: AgentTimelineItem[] = [first, second, { ...first, status: "completed" }];
+    expect(collect(items)).toBe(collect([first, second]));
+  });
+
+  it("recognizes calls in the printed history and forgets them when the turn ends", () => {
+    const call = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const chunks: string[] = [];
+    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, {
+      items: [call],
+      tailCount: 1,
+    });
+    writer.push({ ...call, status: "completed" });
+    expect(chunks.join("")).toBe("[Bash]\n");
+    writer.end();
+    writer.push(call);
+    expect(chunks.join("")).toBe("[Bash]\n[Bash]\n");
+  });
+
+  it.each([
+    { tail: 2, expected: "[Bash]\n[Thought] Before after\n" },
+    { tail: 1, expected: "[Thought] Before after\n[Bash]\n" },
+  ])("uses the printed history when following with --tail $tail", ({ tail, expected }) => {
+    const call = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const history: AgentTimelineItem[] = [
+      call,
+      { type: "reasoning", text: "Before " },
+      { type: "reasoning", text: "after" },
+    ];
+    let output = "";
+    const writer = createFollowTranscriptWriter(
+      (chunk) => {
+        output += chunk;
+      },
+      undefined,
+      { items: history, tailCount: tail },
+    );
+    writer.push({ ...call, status: "completed" });
+    expect(output).toBe(expected);
   });
 
   it("prints the thought prefix once for a merged reasoning stream", () => {
@@ -491,7 +595,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     stopController.abort();
 
@@ -517,7 +621,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.emitConnectionState({ status: "disconnected", reason: "Connection lost" });
 
     let caught: unknown;
@@ -546,7 +650,7 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.rejectReady(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
 
     let caught: unknown;
@@ -574,11 +678,11 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     await vi.waitFor(() => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Following logs"));
-    });
+    }, FOLLOW_WAIT);
 
     harness.emitConnectionState({
       status: "disconnected",
@@ -646,11 +750,11 @@ describe("runFollowMode", () => {
 
     await vi.waitFor(() => {
       expect(harness.timelineSubscriptions).toBe(1);
-    });
+    }, FOLLOW_WAIT);
     harness.resolveReady();
     await vi.waitFor(() => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("Following logs"));
-    });
+    }, FOLLOW_WAIT);
 
     stopController.abort();
     await expect(runPromise).resolves.toBeUndefined();

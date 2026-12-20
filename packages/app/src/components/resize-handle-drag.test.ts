@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
 } from "@/components/resize-handle-drag";
@@ -41,5 +42,15 @@ describe("resolveResizeHandleInteraction", () => {
     );
     expect(resolveResizeHandleInteraction({ finePointer: false, isWeb: false })).toBe("touch");
     expect(resolveResizeHandleInteraction({ finePointer: false, isWeb: true })).toBe("touch");
+  });
+});
+
+describe("resolveResizeHandleCursor", () => {
+  it("shows the column cursor over a vertical divider that resizes horizontally", () => {
+    expect(resolveResizeHandleCursor("horizontal")).toBe("col-resize");
+  });
+
+  it("shows the row cursor over a horizontal divider that resizes vertically", () => {
+    expect(resolveResizeHandleCursor("vertical")).toBe("row-resize");
   });
 });

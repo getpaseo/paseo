@@ -3,10 +3,12 @@ export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,
   hasActiveOverlay,
+  hasFocusManagingOverlay,
   getTopOverlayKeys,
   getTopOverlayLayer,
   subscribeOverlays,
 } from "./internal/overlay-dispatch";
+export { getFocusedEditor } from "./focus-scope";
 export { hasFocusedTextInput, registerFocusedTextInput } from "./internal/focused-text-input";
 export { useKeyboardFocusSurface } from "./internal/use-focus-surface";
 export { KeyboardRoot } from "./internal/keyboard-root";
@@ -18,8 +20,12 @@ export {
   supportsConfigurableComposerSendKeys,
 } from "./internal/conventions";
 export type { BrowserKeyboardPolicy } from "./internal/sources/electron-browser";
-export { useHardwareKeyboardPresent } from "./availability";
-export { readPressModifiers } from "./internal/press-modifiers";
+export {
+  HardwareKeyboardPresenceProvider,
+  useHardwareKeyboardPresent,
+  type HardwareKeyboardPresenceSource,
+} from "./availability";
+export { isMousePress, readPressModifiers } from "./internal/press-modifiers";
 export type { PressModifiers } from "./internal/press-modifiers";
 export {
   createKeybindingRegistry,

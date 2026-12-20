@@ -29,7 +29,7 @@ export function addLsOptions(cmd: Command): Command {
 /** Agent list item for structured output and table display. */
 export interface AgentListItem extends Pick<
   AgentSnapshotPayload,
-  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork"
+  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork" | "waitingOn"
 > {
   id: string;
   shortId: string;
@@ -80,12 +80,12 @@ export const agentLsSchema: OutputSchema<AgentListItem> = {
   ],
 };
 
-/** Inclusive listings mark background agents so they read apart from visible ones. */
 const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
   ...agentLsSchema,
   columns: [
     ...agentLsSchema.columns,
     { header: "BACKGROUND", field: (item) => (item.background ? "yes" : "-"), width: 10 },
+    { header: "ARCHIVED", field: (item) => (item.archivedAt ? "yes" : "-"), width: 8 },
   ],
 };
 
@@ -106,6 +106,7 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     lastUserMessageAt: agent.lastUserMessageAt,
     archivedAt: agent.archivedAt,
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     background: agent.background === true,
     labels: agent.labels,
     workspaceId: agent.workspaceId ?? null,

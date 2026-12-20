@@ -226,9 +226,12 @@ std::optional<boost::wregex> compileJsRegex(
   }
 }
 
+/** A highlighted span: start byte, end byte, `HighlightTokenType`. */
+using HighlightTriple = std::tuple<int64_t, int64_t, int64_t>;
+
 struct HighlightedCodeEntry {
   std::string code;
-  std::vector<std::tuple<int64_t, int64_t, int64_t>> tokens;
+  std::vector<HighlightTriple> tokens;
 };
 
 using HighlightMap = std::unordered_map<const Markdown::MarkdownASTNode*, HighlightedCodeEntry>;
@@ -245,6 +248,31 @@ std::string extractCodeText(const Markdown::MarkdownASTNode& node) {
   return code;
 }
 
+/** Highlighted spans of `code` as UTF-8 byte ranges with their role. */
+std::vector<HighlightTriple> highlightUtf8(const std::string& code, const std::string& language) {
+  std::vector<HighlightTriple> spans;
+  const auto tokens = Markdown::highlightCode(code, language);
+  if (!tokens || tokens->empty()) {
+    return spans;
+  }
+  const std::vector<size_t> utf16Bytes = utf16ToUtf8Bytes(code);
+  spans.reserve(tokens->size());
+  for (const auto& tok : *tokens) {
+    if (tok.end <= tok.start || tok.end >= utf16Bytes.size()) {
+      continue;
+    }
+    const size_t startByte = utf16Bytes[tok.start];
+    const size_t endByte = utf16Bytes[tok.end];
+    if (endByte > startByte) {
+      spans.emplace_back(
+          static_cast<int64_t>(startByte),
+          static_cast<int64_t>(endByte),
+          static_cast<int64_t>(tok.type));
+    }
+  }
+  return spans;
+}
+
 void collectCodeHighlights(const Markdown::MarkdownASTNode& node, HighlightMap& out) {
   if (node.type == Markdown::NodeType::CodeBlock) {
     std::string code = extractCodeText(node);
@@ -254,25 +282,7 @@ void collectCodeHighlights(const Markdown::MarkdownASTNode& node, HighlightMap& 
     }
     HighlightedCodeEntry entry;
     if (!code.empty()) {
-      auto tokens = Markdown::highlightCode(code, lang);
-      if (!tokens.empty()) {
-        std::vector<size_t> utf16Bytes = utf16ToUtf8Bytes(code);
-        entry.tokens.reserve(tokens.size());
-        for (const auto& tok : tokens) {
-          if (tok.end <= tok.start || tok.end >= utf16Bytes.size()) {
-            continue;
-          }
-          size_t startByte = utf16Bytes[tok.start];
-          size_t endByte = utf16Bytes[tok.end];
-          if (endByte <= startByte) {
-            continue;
-          }
-          entry.tokens.emplace_back(
-              static_cast<int64_t>(startByte),
-              static_cast<int64_t>(endByte),
-              static_cast<int64_t>(tok.type));
-        }
-      }
+      entry.tokens = highlightUtf8(code, lang);
       entry.code = std::move(code);
     }
     out.emplace(&node, std::move(entry));
@@ -283,6 +293,14 @@ void collectCodeHighlights(const Markdown::MarkdownASTNode& node, HighlightMap& 
       collectCodeHighlights(*child, out);
     }
   }
+}
+
+folly::dynamic tokensToDynamic(const std::vector<HighlightTriple>& spans) {
+  folly::dynamic tokens = folly::dynamic::array();
+  for (const auto& [start, end, role] : spans) {
+    tokens.push_back(folly::dynamic::array(start, end, role));
+  }
+  return tokens;
 }
 
 folly::dynamic astToDynamic(
@@ -298,11 +316,7 @@ folly::dynamic astToDynamic(
           obj["content"] = it->second.code;
         }
         if (!it->second.tokens.empty()) {
-          folly::dynamic tokArr = folly::dynamic::array();
-          for (const auto& [s, e, t] : it->second.tokens) {
-            tokArr.push_back(folly::dynamic::array(s, e, t));
-          }
-          obj["tokens"] = std::move(tokArr);
+          obj["tokens"] = tokensToDynamic(it->second.tokens);
         }
       }
     } else {
@@ -313,27 +327,9 @@ folly::dynamic astToDynamic(
         if (auto it = node.attributes.find("language"); it != node.attributes.end()) {
           lang = it->second;
         }
-        auto tokens = Markdown::highlightCode(code, lang);
-        if (!tokens.empty()) {
-          std::vector<size_t> utf16Bytes = utf16ToUtf8Bytes(code);
-          folly::dynamic tokArr = folly::dynamic::array();
-          for (const auto& tok : tokens) {
-            if (tok.end <= tok.start || tok.end >= utf16Bytes.size()) {
-              continue;
-            }
-            size_t startByte = utf16Bytes[tok.start];
-            size_t endByte = utf16Bytes[tok.end];
-            if (endByte <= startByte) {
-              continue;
-            }
-            tokArr.push_back(folly::dynamic::array(
-                static_cast<int64_t>(startByte),
-                static_cast<int64_t>(endByte),
-                static_cast<int64_t>(tok.type)));
-          }
-          if (!tokArr.empty()) {
-            obj["tokens"] = std::move(tokArr);
-          }
+        const auto spans = highlightUtf8(code, lang);
+        if (!spans.empty()) {
+          obj["tokens"] = tokensToDynamic(spans);
         }
       }
     }
@@ -471,19 +467,27 @@ folly::dynamic styleToDynamic(const PropsT& props) {
     const auto& sc = st.codeBlock.syntaxColors;
     cb["syntaxColors"] = folly::dynamic::object(
         "keyword", static_cast<int64_t>(colorInt(sc.keyword)))(
-        "operatorColor", static_cast<int64_t>(colorInt(sc.operatorColor)))(
-        "punctuation", static_cast<int64_t>(colorInt(sc.punctuation)))(
+        "comment", static_cast<int64_t>(colorInt(sc.comment)))(
         "string", static_cast<int64_t>(colorInt(sc.string)))(
         "number", static_cast<int64_t>(colorInt(sc.number)))(
-        "constant", static_cast<int64_t>(colorInt(sc.constant)))(
-        "comment", static_cast<int64_t>(colorInt(sc.comment)))(
+        "literal", static_cast<int64_t>(colorInt(sc.literal)))(
         "function", static_cast<int64_t>(colorInt(sc.function)))(
+        "definition", static_cast<int64_t>(colorInt(sc.definition)))(
+        "classColor", static_cast<int64_t>(colorInt(sc.classColor)))(
         "type", static_cast<int64_t>(colorInt(sc.type)))(
-        "variable", static_cast<int64_t>(colorInt(sc.variable)))(
-        "property", static_cast<int64_t>(colorInt(sc.property)))(
         "tag", static_cast<int64_t>(colorInt(sc.tag)))(
         "attribute", static_cast<int64_t>(colorInt(sc.attribute)))(
-        "embedded", static_cast<int64_t>(colorInt(sc.embedded)));
+        "property", static_cast<int64_t>(colorInt(sc.property)))(
+        "variable", static_cast<int64_t>(colorInt(sc.variable)))(
+        "operatorColor", static_cast<int64_t>(colorInt(sc.operatorColor)))(
+        "punctuation", static_cast<int64_t>(colorInt(sc.punctuation)))(
+        "regexp", static_cast<int64_t>(colorInt(sc.regexp)))(
+        "escape", static_cast<int64_t>(colorInt(sc.escape)))(
+        "meta", static_cast<int64_t>(colorInt(sc.meta)))(
+        "heading", static_cast<int64_t>(colorInt(sc.heading)))(
+        "link", static_cast<int64_t>(colorInt(sc.link)))(
+        "diffAddition", static_cast<int64_t>(colorInt(sc.diffAddition)))(
+        "diffDeletion", static_cast<int64_t>(colorInt(sc.diffDeletion)));
     out["codeBlock"] = std::move(cb);
   }
 
@@ -644,6 +648,8 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   key.push_back(props.md4cFlags.latexMath ? '1' : '0');
   key.push_back(props.md4cFlags.preserveBlankLines ? '1' : '0');
   key.push_back('\0');
+  key.append(std::to_string(colorInt(props.selectionColor)));
+  key.push_back('\0');
   key.append(std::to_string(props.numberOfLines));
   key.push_back('\0');
   key.append(props.linkRecognition.text.pattern);
@@ -779,6 +785,8 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   snapshot["isGFM"] = isGFM;
   snapshot["allowTrailingMargin"] = props.allowTrailingMargin;
   snapshot["selectable"] = props.selectable;
+  snapshot["selectionColor"] =
+      static_cast<int64_t>(colorInt(props.selectionColor));
   snapshot["enableImagePress"] = props.enableImagePress;
   snapshot["enableCodeBlockPress"] = props.enableCodeBlockPress;
   snapshot["enableTaskListItemToggle"] = props.enableTaskListItemToggle;

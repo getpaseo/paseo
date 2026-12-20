@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { darkTheme } from "@/styles/theme";
-import { resolveThemeCatalog } from "./theme-catalog";
+import { resolveThemeCatalog, resolveWindowChromeAppearance } from "./theme-catalog";
 import type { PluginThemeOption } from "@/plugins/themes";
 
 const PLUGIN_THEME: PluginThemeOption = {
@@ -8,6 +8,21 @@ const PLUGIN_THEME: PluginThemeOption = {
   serverId: "host-a",
   name: "Catppuccin Mocha",
   swatch: "#1e1e2e",
+  contribution: {
+    id: "mocha",
+    name: "Catppuccin Mocha",
+    appearance: "dark",
+    colors: {
+      background: "#1e1e2e",
+      foreground: "#cdd6f4",
+      raised: "#313244",
+      control: "#45475a",
+      border: "#45475a",
+      accent: "#cba6f7",
+      mutedForeground: "#a6adc8",
+      ring: "#6c7086",
+    },
+  },
   theme: darkTheme,
 };
 
@@ -31,6 +46,7 @@ describe("resolveThemeCatalog", () => {
       "midnight",
       "claude",
       "ghostty",
+      "nikus",
       "pureBlack",
       "catppuccin/theme/mocha",
     ]);
@@ -67,5 +83,44 @@ describe("resolveThemeCatalog", () => {
     ]);
     missingPlugin.find((option) => option.id === "auto")?.select();
     expect(selected).toEqual(["auto"]);
+  });
+
+  it("maps auto and missing plugin fallback to system chrome appearance across Light -> Dark -> System", () => {
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "auto",
+        hasContributedTheme: false,
+        colorScheme: "light",
+      }),
+    ).toBe("system");
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "dark",
+        hasContributedTheme: false,
+        colorScheme: "dark",
+      }),
+    ).toBe("dark");
+    // Switching back to System ("auto") while theme.colorScheme still reads "dark" must emit "system".
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "auto",
+        hasContributedTheme: false,
+        colorScheme: "dark",
+      }),
+    ).toBe("system");
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "plugin",
+        hasContributedTheme: true,
+        colorScheme: "dark",
+      }),
+    ).toBe("dark");
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "plugin",
+        hasContributedTheme: false,
+        colorScheme: "dark",
+      }),
+    ).toBe("system");
   });
 });

@@ -1,18 +1,17 @@
 import { useCallback, useState } from "react";
 import { View, StyleSheet } from "react-native";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ResizeHandle } from "@/components/resize-handle";
 import {
   resolveExplorerSidebarDockSizes,
   resolveExplorerSidebarWidth,
 } from "@/components/explorer-sidebar-layout";
 import type { ExplorerGeometryInput, ExplorerGeometry } from "./geometry-types";
+
 export function useExplorerGeometry({
   width,
   minWidth,
   containerWidth,
   onResize,
-  overlay,
 }: ExplorerGeometryInput): ExplorerGeometry {
   const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   const requestedWidth =
@@ -20,6 +19,7 @@ export function useExplorerGeometry({
       ? resolveExplorerSidebarWidth({ requestedWidth: previewWidth, containerWidth, minWidth })
       : width;
   const sizes = resolveExplorerSidebarDockSizes({ requestedWidth, containerWidth, minWidth });
+  const readContainerWidth = useCallback(() => containerWidth, [containerWidth]);
   const preview = useCallback(
     (_id: string, next: number[]) => {
       setPreviewWidth(
@@ -46,7 +46,8 @@ export function useExplorerGeometry({
     [containerWidth, minWidth, onResize],
   );
   return {
-    frameStyle: inlineUnistylesStyle({ width: overlay ? undefined : requestedWidth }),
+    dockWidth: requestedWidth,
+    dragging: false,
     panelStyle: undefined,
     resizeHandle: (
       <View style={styles.resize}>
@@ -57,7 +58,7 @@ export function useExplorerGeometry({
           groupId="explorer-sidebar"
           index={0}
           sizes={sizes}
-          containerSize={containerWidth}
+          readContainerSize={readContainerWidth}
           onPreviewResizeSplit={preview}
           onResizeSplit={commit}
         />
@@ -65,6 +66,7 @@ export function useExplorerGeometry({
     ),
   };
 }
+
 const styles = StyleSheet.create({
   resize: { position: "absolute", left: 0, top: 0, bottom: 0, zIndex: 2, flexDirection: "row" },
 });

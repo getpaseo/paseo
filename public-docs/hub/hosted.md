@@ -3,7 +3,7 @@ title: Hosted Hub
 description: Use the managed Paseo Hub service or self-host the same open-source software.
 nav: Hosted
 order: 76
-category: Hub
+category: Operations
 ---
 
 # Hosted Hub

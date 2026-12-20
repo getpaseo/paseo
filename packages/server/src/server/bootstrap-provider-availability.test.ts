@@ -38,12 +38,10 @@ describe("bootstrap provider availability", () => {
     process.env.PATH = path.dirname(gitPath);
     expect(execFileSync("git", ["--version"], { encoding: "utf8" })).toMatch(/git version/i);
     const paseoHome = path.join(root, ".paseo");
-    const staticDir = path.join(root, "static");
     const agentStoragePath = path.join(paseoHome, "agents");
     const now = new Date("2026-04-16T00:00:00.000Z").toISOString();
     const agentId = "11111111-1111-4111-8111-111111111111";
     await mkdir(agentStoragePath, { recursive: true });
-    await mkdir(staticDir, { recursive: true });
     await writeFile(
       path.join(agentStoragePath, `${agentId}.json`),
       JSON.stringify({
@@ -75,7 +73,6 @@ describe("bootstrap provider availability", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: false,
-      staticDir,
       mcpDebug: false,
       agentClients: {},
       agentStoragePath,
