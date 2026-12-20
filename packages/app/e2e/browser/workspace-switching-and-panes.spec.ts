@@ -13,6 +13,8 @@ import {
   openNewTabMenuWithShortcut,
   terminalSurfaceLocator,
 } from "../support/helpers/launcher";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { withInstalledDirectoryPlugins } from "../support/helpers/plugin-fixture";
 import { renameModalInput } from "../support/helpers/rename";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -93,6 +95,88 @@ async function expectHighlightedRow(hud: Locator, row: Locator): Promise<void> {
   await expect(row).toHaveAttribute("tabindex", "-1");
   await expect(hud).toBeFocused();
   await expect(hud).toHaveAttribute("aria-activedescendant", (await row.getAttribute("id"))!);
+}
+
+const RECENT_SCREEN_PLUGIN_ID = "recent-screen-e2e";
+
+const RECENT_SCREEN_PLUGIN_SOURCE = `import { useCallback } from "react";
+import { Text } from "react-native";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+
+function Inbox() {
+  return <Text testID="recent-screen-body">Inbox body</Text>;
+}
+
+function InboxItem({ currentScreen, openScreen }) {
+  const open = useCallback(() => openScreen({ screenId: "inbox" }), [openScreen]);
+  return <SidebarRow icon="Inbox" active={currentScreen?.screenId === "inbox"} onPress={open} />;
+}
+
+export default function contribute(plugin) {
+  plugin.addScreen({ id: "inbox", title: "Inbox", icon: "Inbox", Component: Inbox });
+  plugin.addSidebarHeaderItem({ id: "inbox", title: "Inbox", Component: InboxItem });
+}`;
+
+function switcherScreenRowTestId(screenId: string): string {
+  return `workspace-switcher-row-screen:${getServerId()}:${RECENT_SCREEN_PLUGIN_ID}:${screenId}`;
+}
+
+async function expectOpenInboxScreen(page: Page): Promise<void> {
+  await expect(page).toHaveURL(new RegExp(`/plugin/${RECENT_SCREEN_PLUGIN_ID}/surface/inbox$`));
+  await expect(page.getByTestId("recent-screen-body")).toBeVisible();
+}
+
+async function runRecentScreenJourney(
+  page: Page,
+  { alpha, beta }: { alpha: string; beta: string },
+): Promise<void> {
+  const hudRoot = page.getByTestId("workspace-switcher-hud");
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await gotoAppShell(page);
+  await approveClientPluginsInUi(page, [RECENT_SCREEN_PLUGIN_ID]);
+  for (const workspaceId of [alpha, beta]) {
+    await selectWorkspace(page, workspaceId);
+  }
+  await page.getByRole("button", { name: "Inbox", exact: true }).click();
+  await expectOpenInboxScreen(page);
+
+  await test.step("a quick tap on the screen returns to the last workspace", async () => {
+    await page.keyboard.press("Alt+Backquote");
+    await expectOpenWorkspace(page, beta);
+    await expect(hudRoot).toHaveCount(0);
+  });
+
+  await test.step("the screen is listed by its title and icon, and reopens", async () => {
+    const hud = await holdSwitcherOpen(page);
+    try {
+      const rows = page.getByTestId("workspace-switcher-list").getByRole("menuitem");
+      await expect(rows).toHaveCount(3);
+      const screenRow = hud.getByTestId(switcherScreenRowTestId("inbox"));
+      await expect(rows.nth(1)).toHaveAttribute("data-testid", switcherScreenRowTestId("inbox"));
+      await expect(screenRow).toContainText("Inbox");
+      await expect(screenRow.getByTestId("workspace-switcher-screen-icon")).toBeVisible();
+      await expectHighlightedRow(hud, screenRow);
+    } finally {
+      await page.keyboard.up("Alt");
+    }
+    await expect(hudRoot).toHaveCount(0);
+    await expectOpenInboxScreen(page);
+  });
+
+  await test.step("from the screen, the list leads with the screen", async () => {
+    const hud = await holdSwitcherOpen(page);
+    try {
+      await expect(
+        page.getByTestId("workspace-switcher-list").getByRole("menuitem").first(),
+      ).toHaveAttribute("data-testid", switcherScreenRowTestId("inbox"));
+      await expectHighlightedRow(hud, switcherRow(hud, beta));
+      await page.keyboard.press("Tab");
+      await expectHighlightedRow(hud, switcherRow(hud, alpha));
+    } finally {
+      await page.keyboard.up("Alt");
+    }
+    await expectOpenWorkspace(page, alpha);
+  });
 }
 
 // Focus mode
@@ -383,6 +467,28 @@ test.describe("Switching between workspaces", () => {
         await expect(hudRoot).toHaveCount(0);
         await expect(page).toHaveURL(new RegExp(`/workspace/${beta}$`));
       });
+    } finally {
+      await project.cleanup();
+    }
+  });
+
+  test("the switcher returns to a plugin screen the user opened", async ({ page }) => {
+    test.setTimeout(120_000);
+    const project = await seedWorkspace({ repoPrefix: "switcher-screen-", title: "Alpha" });
+
+    try {
+      const created = await project.client.createWorkspace({
+        source: { kind: "directory", path: project.repoPath },
+        title: "Beta",
+      });
+      expect(created.error).toBeNull();
+      const alpha = project.workspaceId;
+      const beta = created.workspace!.id;
+
+      await withInstalledDirectoryPlugins(
+        [{ id: RECENT_SCREEN_PLUGIN_ID, source: RECENT_SCREEN_PLUGIN_SOURCE }],
+        () => runRecentScreenJourney(page, { alpha, beta }),
+      );
     } finally {
       await project.cleanup();
     }

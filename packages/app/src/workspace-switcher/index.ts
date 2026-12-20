@@ -8,6 +8,7 @@ export {
   subscribeWorkspaceSwitcher,
   triggerWorkspaceSwitcherCycle,
 } from "./internal/runtime";
+export { readCurrentPluginScreen } from "./internal/snapshot";
 export type {
   SwitcherKeyUpEvent,
   SwitcherReleaseModifier,

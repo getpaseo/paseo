@@ -516,6 +516,8 @@ export type PluginScreenTitle<Text extends PluginText = string> =
 export interface PluginScreenContribution<Text extends PluginText = string> {
   id: string;
   title: PluginScreenTitle<Text>;
+  /** Drawn in the screen header and next to the screen in Ctrl+Tab's recent list. */
+  icon?: PluginIcon;
   Component: ComponentType<PluginScreenProps>;
 }
 

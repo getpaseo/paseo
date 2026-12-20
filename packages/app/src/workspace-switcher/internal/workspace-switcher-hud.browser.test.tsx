@@ -9,6 +9,7 @@ import type { SwitcherWorkspaceCandidate } from "./candidates";
 
 function makeCandidate(id: string, title: string): SwitcherWorkspaceCandidate {
   return {
+    kind: "workspace",
     serverId: "srv-local",
     workspaceId: id,
     workspaceKey: `srv-local:${id}`,
@@ -67,7 +68,7 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
 
     act(() => {
       workspaceSwitcherSession.openSticky({
-        currentWorkspace: { serverId: "srv-local", workspaceId: "ws-1" },
+        current: { serverId: "srv-local", workspaceId: "ws-1" },
         getItems: () => candidates,
       });
     });
@@ -116,7 +117,7 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
     const scratch = { ...makeCandidate("ws-scratch", "Scratch notes"), project: null };
     act(() => {
       workspaceSwitcherSession.openSticky({
-        currentWorkspace: { serverId: "srv-local", workspaceId: "ws-1" },
+        current: { serverId: "srv-local", workspaceId: "ws-1" },
         getItems: () => [makeCandidate("ws-1", "Workspace One"), scratch],
       });
     });

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { SwitcherWorkspaceCandidate } from "./candidates";
+import type { SwitcherCandidate, SwitcherWorkspaceCandidate } from "./candidates";
 import {
   createWorkspaceSwitcherSession,
   WORKSPACE_SWITCHER_HOLD_DELAY_MS,
   type SwitcherTimerScheduler,
 } from "./session";
+
+function idOf(candidate: SwitcherCandidate): string {
+  return candidate.kind === "workspace" ? candidate.workspaceId : candidate.screenId;
+}
 
 class FakeScheduler implements SwitcherTimerScheduler {
   private nextId = 1;
@@ -46,6 +50,7 @@ class FakeScheduler implements SwitcherTimerScheduler {
 
 function item(id: string): SwitcherWorkspaceCandidate {
   return {
+    kind: "workspace",
     serverId: "host-a",
     workspaceId: id,
     workspaceKey: `host-a:${id}`,
@@ -68,7 +73,7 @@ describe("workspace switcher session", () => {
     const phases: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
     session.subscribe(() => phases.push(session.getSnapshot().phase));
 
@@ -76,7 +81,7 @@ describe("workspace switcher session", () => {
     const started = session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => items,
     });
 
@@ -107,14 +112,14 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     const items = [item("a"), item("b"), item("c"), item("d")];
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => items,
     });
 
@@ -168,7 +173,7 @@ describe("workspace switcher session", () => {
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => items,
     });
 
@@ -176,14 +181,14 @@ describe("workspace switcher session", () => {
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("c"), item("a"), item("b")], // Must NOT overwrite frozen snapshot
     });
 
     const snapshot = session.getSnapshot();
     expect(snapshot.phase).toBe("visible");
     expect(snapshot.selectedIndex).toBe(2);
-    expect(snapshot.items.map((entry) => entry.workspaceId)).toEqual(["a", "b", "c"]);
+    expect(snapshot.items.map((entry) => idOf(entry))).toEqual(["a", "b", "c"]);
     expect(scheduler.pendingCount()).toBe(0);
   });
 
@@ -192,13 +197,13 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     session.triggerCycle({
       delta: -1,
       releaseModifier: "Alt",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("a"), item("b"), item("c")],
     });
     scheduler.advanceBy(WORKSPACE_SWITCHER_HOLD_DELAY_MS);
@@ -232,13 +237,13 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("a"), item("b")],
     });
 
@@ -260,13 +265,13 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("a"), item("b"), item("c")],
     });
     scheduler.advanceBy(WORKSPACE_SWITCHER_HOLD_DELAY_MS);
@@ -284,13 +289,13 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("a"), item("b")],
     });
     session.cancel();
@@ -301,7 +306,7 @@ describe("workspace switcher session", () => {
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("a"), item("b")],
     });
     scheduler.advanceBy(WORKSPACE_SWITCHER_HOLD_DELAY_MS);
@@ -315,11 +320,11 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     session.openSticky({
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [item("a"), item("b")],
     });
 
@@ -348,14 +353,14 @@ describe("workspace switcher session", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
       scheduler,
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
 
     expect(
       session.triggerCycle({
         delta: 1,
         releaseModifier: "Control",
-        currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+        current: { serverId: "host-a", workspaceId: "a" },
         getItems: () => [item("a")],
       }),
     ).toBe(false);
@@ -365,7 +370,7 @@ describe("workspace switcher session", () => {
       session.triggerCycle({
         delta: 1,
         releaseModifier: "Control",
-        currentWorkspace: null,
+        current: null,
         getItems: () => [item("a")],
       }),
     ).toBe(true);

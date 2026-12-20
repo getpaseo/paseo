@@ -13,6 +13,7 @@ import {
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
+import Blocks from "lucide-react-native/icons/blocks";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -37,6 +38,7 @@ import {
 } from "@/keyboard";
 import { getWorkspaceSwitcherCycleKey } from "@/core-actions";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { PluginIconView } from "@/plugins/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
 import { useHosts } from "@/runtime/host-runtime";
@@ -46,7 +48,11 @@ import { formatShortcut } from "@/utils/format-shortcut";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useWorkspaceStatus } from "@/workspace-status";
-import type { SwitcherWorkspaceCandidate } from "./candidates";
+import {
+  switcherCandidateKey,
+  type SwitcherScreenCandidate,
+  type SwitcherWorkspaceCandidate,
+} from "./candidates";
 import { resolveSwitcherHudKeyAction } from "./hud-key-action";
 import {
   getWorkspaceSwitcherSnapshot,
@@ -72,6 +78,10 @@ const PROJECT_ICON_SIZE = 22;
 const NO_PROJECT_ICON_SIZE = 16;
 const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 
+const SCREEN_ICON_SIZE = 16;
+
+const ThemedBlocks = withUnistyles(Blocks);
+const ThemedPluginIconView = withUnistyles(PluginIconView);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedNoProjectFolderIcon = withUnistyles(NoProjectFolderIcon);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
@@ -194,6 +204,7 @@ export function WorkspaceSwitcherHud() {
     const seen = new Set<string>();
     const targets = [];
     for (const item of snapshot.items) {
+      if (item.kind !== "workspace") continue;
       const project = item.project;
       if (!project) continue;
       const key = `${project.viewKey}:${item.serverId}:${project.id}`;
@@ -271,24 +282,37 @@ export function WorkspaceSwitcherHud() {
               </View>
             ) : (
               <View style={styles.list} testID="workspace-switcher-list">
-                {snapshot.items.map((item, index) => (
-                  <WorkspaceSwitcherRow
-                    key={item.workspaceKey}
-                    rowId={`${rowIdPrefix}-row-${index}`}
-                    item={item}
-                    index={index}
-                    selected={index === snapshot.selectedIndex}
-                    showKeycap={shortcutsAvailable}
-                    workspaceTitleSource={workspaceTitleSource}
-                    iconDataUri={
-                      item.project
-                        ? (iconDataByProjectViewKey.get(item.project.viewKey) ?? null)
-                        : null
-                    }
-                    hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
-                    onCommit={commitIndex}
-                  />
-                ))}
+                {snapshot.items.map((item, index) =>
+                  item.kind === "screen" ? (
+                    <ScreenSwitcherRow
+                      key={item.key}
+                      rowId={`${rowIdPrefix}-row-${index}`}
+                      item={item}
+                      index={index}
+                      selected={index === snapshot.selectedIndex}
+                      showKeycap={shortcutsAvailable}
+                      hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
+                      onCommit={commitIndex}
+                    />
+                  ) : (
+                    <WorkspaceSwitcherRow
+                      key={item.workspaceKey}
+                      rowId={`${rowIdPrefix}-row-${index}`}
+                      item={item}
+                      index={index}
+                      selected={index === snapshot.selectedIndex}
+                      showKeycap={shortcutsAvailable}
+                      workspaceTitleSource={workspaceTitleSource}
+                      iconDataUri={
+                        item.project
+                          ? (iconDataByProjectViewKey.get(item.project.viewKey) ?? null)
+                          : null
+                      }
+                      hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
+                      onCommit={commitIndex}
+                    />
+                  ),
+                )}
               </View>
             )}
 
@@ -446,16 +470,96 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
 
         <View style={styles.trailingSlot}>
           <RelativeActivityTime date={item.activityAt} />
-          {showKeycap ? (
-            <View
-              style={[styles.keycap, selected && styles.keycapSelected]}
-              testID={`workspace-switcher-keycap-${index + 1}`}
-            >
-              <Text style={[styles.keycapText, selected && styles.keycapTextSelected]}>
-                {index + 1}
-              </Text>
+          {showKeycap ? <SwitcherRowKeycap index={index} selected={selected} /> : null}
+        </View>
+      </PressHighlight>
+    </View>
+  );
+});
+
+function SwitcherRowKeycap({ index, selected }: { index: number; selected: boolean }) {
+  return (
+    <View
+      style={[styles.keycap, selected && styles.keycapSelected]}
+      testID={`workspace-switcher-keycap-${index + 1}`}
+    >
+      <Text style={[styles.keycapText, selected && styles.keycapTextSelected]}>{index + 1}</Text>
+    </View>
+  );
+}
+
+// A plugin screen: its icon and title, and its host when there is more than one.
+const ScreenSwitcherRow = memo(function ScreenSwitcherRow({
+  rowId,
+  item,
+  index,
+  selected,
+  showKeycap,
+  hostBadge,
+  onCommit,
+}: {
+  rowId: string;
+  item: SwitcherScreenCandidate;
+  index: number;
+  selected: boolean;
+  showKeycap: boolean;
+  hostBadge: HostBadgeModel | null;
+  onCommit: (index: number) => void;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
+  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handlePress = useCallback(() => onCommit(index), [index, onCommit]);
+  const accessibilityState = useMemo(() => ({ selected }), [selected]);
+  let rowStateStyle = null;
+  if (selected) {
+    rowStateStyle = styles.rowSelected;
+  } else if (isHovered) {
+    rowStateStyle = styles.rowHovered;
+  }
+
+  return (
+    <View
+      style={styles.rowHoverEnvelope}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
+      <PressHighlight
+        nativeID={rowId}
+        accessibilityRole="menuitem"
+        accessibilityState={accessibilityState}
+        aria-selected={selected}
+        tabIndex={isWeb ? -1 : undefined}
+        testID={`workspace-switcher-row-${switcherCandidateKey(item)}`}
+        onPress={handlePress}
+        style={[styles.row, rowStateStyle]}
+        highlightStyle={styles.rowPressed}
+      >
+        <View style={styles.leadingSlot} testID="workspace-switcher-screen-icon">
+          {item.icon ? (
+            <ThemedPluginIconView
+              icon={item.icon}
+              size={SCREEN_ICON_SIZE}
+              uniProps={mutedIconMapping}
+            />
+          ) : (
+            <ThemedBlocks size={SCREEN_ICON_SIZE} uniProps={mutedIconMapping} />
+          )}
+        </View>
+
+        <View style={styles.contentColumn}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {item.title}
+          </Text>
+          {hostBadge ? (
+            <View style={styles.metaRow}>
+              <HostBadge badge={hostBadge} />
             </View>
           ) : null}
+        </View>
+
+        <View style={styles.trailingSlot}>
+          {showKeycap ? <SwitcherRowKeycap index={index} selected={selected} /> : null}
         </View>
       </PressHighlight>
     </View>

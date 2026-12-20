@@ -453,10 +453,19 @@ export function runPluginClientBundle(
       if (!isComponentType(contribution.Component)) {
         throw new Error(`Screen ${normalizedId} is not a component`);
       }
+      const icon =
+        contribution.icon === undefined
+          ? undefined
+          : parsePluginIcon(`Screen ${normalizedId}`, contribution.icon);
       surfaceIds.add(normalizedId);
       return register(
         collector.surfaces,
-        { id: normalizedId, title, Component: contribution.Component },
+        {
+          id: normalizedId,
+          title,
+          ...(icon !== undefined ? { icon } : {}),
+          Component: contribution.Component,
+        },
         () => surfaceIds.delete(normalizedId),
       );
     },

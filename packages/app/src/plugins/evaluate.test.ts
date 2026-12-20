@@ -258,7 +258,7 @@ describe("evaluatePluginClientBundle", () => {
         function Screen() { return null; }
         const Item = require("react").memo(function Item() { return null; });
         plugin.addScreen({ id: "main", title: " Main ", Component: Screen });
-        plugin.addScreen({ id: "bot", title: (params) => params.botId, Component: Screen });
+        plugin.addScreen({ id: "bot", title: (params) => params.botId, icon: "Bot", Component: Screen });
         plugin.addSidebarHeaderItem({ id: "main", title: " Example ", Component: Item });
         plugin.addSidebarFooterItem({ id: "main", title: "Status", Component: Item });
       `),
@@ -268,6 +268,8 @@ describe("evaluatePluginClientBundle", () => {
     expect(plugin.surfaces.map((surface) => surface.id)).toEqual(["main", "bot"]);
     expect(plugin.surfaces[0]?.title).toBe("Main");
     expect(plugin.surfaces[1]?.title).toBeTypeOf("function");
+    expect(plugin.surfaces[0]).not.toHaveProperty("icon");
+    expect(plugin.surfaces[1]?.icon).toBe("Bot");
     expect(plugin.sidebarItems.header.map(({ id, title }) => ({ id, title }))).toEqual([
       { id: "main", title: "Example" },
     ]);
@@ -668,6 +670,11 @@ describe("evaluatePluginClientBundle", () => {
       "Command Center item",
       `plugin.addCommandCenterItem({ id: "review", title: "Review", icon: ICON, context: "global", onSelect() {} })`,
       "Command Center item review has an invalid icon: script elements are not allowed",
+    ],
+    [
+      "screen",
+      `plugin.addScreen({ id: "review", title: "Review", icon: ICON, Component() { return null; } })`,
+      "Screen review has an invalid icon: script elements are not allowed",
     ],
     [
       "settings screen",

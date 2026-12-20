@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
-import type { SwitcherWorkspaceCandidate } from "@/workspace-switcher/internal/candidates";
+import type {
+  SwitcherCandidate,
+  SwitcherWorkspaceCandidate,
+} from "@/workspace-switcher/internal/candidates";
 import { createWorkspaceSwitcherSession } from "@/workspace-switcher/internal/session";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
 import { createHardwareKeyboardSource } from "./internal/sources/native";
 import * as gpuiHardware from "./internal/sources/hardware.gpui";
+
+function idOf(candidate: SwitcherCandidate): string {
+  return candidate.kind === "workspace" ? candidate.workspaceId : candidate.screenId;
+}
 
 // The `nativeEvent` GPUI gives a root view's `onKeyDown`: web key names, the
 // physical `code`, and `metaKey` for Command on macOS.
@@ -54,6 +61,7 @@ function attachGpuiShortcuts(isMac: boolean) {
 
 function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
   return {
+    kind: "workspace",
     serverId: "host-a",
     workspaceId: id,
     workspaceKey: `host-a:${id}`,
@@ -110,7 +118,7 @@ describe("GPUI keyboard shortcuts", () => {
   it("commits the workspace switcher when the runtime reports Control released", () => {
     const committed: string[] = [];
     const session = createWorkspaceSwitcherSession({
-      onCommit: (target) => committed.push(target.workspaceId),
+      onCommit: (target) => committed.push(idOf(target)),
     });
     const detach = createHardwareKeyboardSource({
       subscribe: gpuiHardware.subscribeHardwareKeyboard,
@@ -128,7 +136,7 @@ describe("GPUI keyboard shortcuts", () => {
     session.triggerCycle({
       delta: 1,
       releaseModifier: "Control",
-      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      current: { serverId: "host-a", workspaceId: "a" },
       getItems: () => [workspaceCandidate("a"), workspaceCandidate("b")],
     });
     expect(session.getSnapshot().phase).toBe("pending");

@@ -738,8 +738,8 @@ function workspaceResultId(workspace: WorkspaceRef | null): string | null {
 function useWorkspaceVisitOrder(): WorkspaceVisitOrder {
   return useSyncExternalStore(
     workspaceMruStore.subscribe,
-    workspaceMruStore.getOrder,
-    workspaceMruStore.getOrder,
+    workspaceMruStore.getWorkspaceOrder,
+    workspaceMruStore.getWorkspaceOrder,
   );
 }
 

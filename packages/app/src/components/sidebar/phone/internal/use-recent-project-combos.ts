@@ -29,7 +29,7 @@ function subscribeMru(listener: () => void): () => void {
 }
 
 function getMruOrder(): readonly ActiveWorkspaceSelection[] {
-  return workspaceMruStore.getOrder();
+  return workspaceMruStore.getWorkspaceOrder();
 }
 
 export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[] {

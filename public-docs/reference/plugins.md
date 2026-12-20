@@ -2437,11 +2437,15 @@ if (navigation?.supportsFocusHost) {
 
 Paseo owns the route, header, close action, host picker, error boundary, and query client. The plugin owns the screen body.
 
-`addScreen({ id, title, Component })` registers a screen. `title` is the screen header's title: a
+`addScreen({ id, title, icon, Component })` registers a screen. `title` is the screen header's title: a
 [display text](#runtime-translations), or a function that takes the screen's params and returns
 display text. The function runs again when params or language change. Invalid or empty literal
 titles are rejected. A title function that throws or resolves to an empty string shows the screen
 ID instead; the screen still renders.
+
+The optional `icon` takes any [icon](#icons) form. Paseo draws it in the screen header and in the
+recent list that Ctrl+Tab opens, where a screen the user opened sits next to their recent
+workspaces and reopens with its last params.
 
 `openScreen({ screenId, params })` opens a screen with params, such as the bot a bot screen shows.
 Params live in the screen's URL query, so a reload, back and forward, and a link to the screen keep

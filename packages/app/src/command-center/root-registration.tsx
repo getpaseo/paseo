@@ -1,6 +1,6 @@
 import { scheduleKeywords } from "./schedules";
 import { useMemo } from "react";
-import { router, type Href } from "expo-router";
+import { router, usePathname, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
@@ -28,7 +28,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
+import { openWorkspaceSwitcherSticky, readCurrentPluginScreen } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
@@ -133,6 +133,7 @@ export function CommandCenterRootActions() {
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
   const isCompact = useIsCompactFormFactor();
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const pathname = usePathname();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
@@ -189,7 +190,9 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          openWorkspaceSwitcherSticky(activeWorkspaceSelection);
+          openWorkspaceSwitcherSticky(
+            activeWorkspaceSelection ?? readCurrentPluginScreen(pathname),
+          );
         },
         presentation: {
           kind: "action",
@@ -384,6 +387,7 @@ export function CommandCenterRootActions() {
     return availableActions;
   }, [
     activeWorkspaceSelection,
+    pathname,
     browserHostLabel,
     groupMode,
     homeRoute,

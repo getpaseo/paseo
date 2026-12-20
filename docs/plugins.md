@@ -399,6 +399,11 @@ keys are stored under a `param.` prefix; plugins never see it and may use any ke
 `openScreen` validates its input once (`parsePluginOpenScreenInput`); code past it trusts the
 params.
 
+A focused screen records a visit in the switcher's recent list (`workspace-switcher/mru.ts`), next
+to workspace visits, so Ctrl+Tab can return to it. The entry is keyed by host, plugin, and screen
+id, not params: opening the screen again with other params replaces it, and the switcher reopens
+the last params. An entry whose plugin or screen is gone stays in the list but is not offered.
+
 RPC and subscription contracts validate inputs, outputs, and events in both the app and plugin
 subprocess. `useRpc` returns a typed async function. Use the host-provided `@tanstack/react-query`
 for request state and caching; Paseo gives each plugin installation its own query client.
