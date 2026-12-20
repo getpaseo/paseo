@@ -2,6 +2,7 @@ import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import {
   resolveWorkspaceHeaderRenderState,
   type WorkspaceHeaderCheckoutState,
+  type WorkspaceHeaderRenderState,
 } from "@/screens/workspace/workspace-header-source";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 
@@ -38,6 +39,15 @@ function toCheckoutState(status: CheckoutStatusInput): WorkspaceHeaderCheckoutSt
   };
 }
 
+/** The one reading of a render state into labels, placeholders included. */
+function toHeaderLabels(renderState: WorkspaceHeaderRenderState): WorkspaceHeaderLabels {
+  if (renderState.kind !== "ready") {
+    return { isLoading: true, title: "", subtitle: null, isSubtitleDistinct: false };
+  }
+  const { title, subtitle, isSubtitleDistinct } = renderState;
+  return { isLoading: false, title, subtitle, isSubtitleDistinct };
+}
+
 export function deriveWorkspaceHeaderFields(input: {
   workspace: WorkspaceDescriptor | null;
   checkoutStatus: CheckoutStatusInput;
@@ -46,36 +56,18 @@ export function deriveWorkspaceHeaderFields(input: {
     workspace: input.workspace,
     checkoutState: toCheckoutState(input.checkoutStatus),
   });
-  if (renderState.kind !== "ready") {
-    return {
-      isLoading: true,
-      title: "",
-      subtitle: null,
-      isSubtitleDistinct: false,
-      isGitCheckout: false,
-      currentBranchName: null,
-    };
-  }
+  const ready = renderState.kind === "ready" ? renderState : null;
   return {
-    isLoading: false,
-    title: renderState.title,
-    subtitle: renderState.subtitle,
-    isSubtitleDistinct: renderState.isSubtitleDistinct,
-    isGitCheckout: renderState.isGitCheckout,
-    currentBranchName: renderState.currentBranchName,
+    ...toHeaderLabels(renderState),
+    isGitCheckout: ready?.isGitCheckout ?? false,
+    currentBranchName: ready?.currentBranchName ?? null,
   };
 }
 
 export function deriveWorkspaceHeaderLabels(
   workspace: WorkspaceDescriptor | null,
 ): WorkspaceHeaderLabels {
-  const renderState = resolveWorkspaceHeaderRenderState({
-    workspace,
-    checkoutState: { kind: "pending" },
-  });
-  if (renderState.kind !== "ready") {
-    return { isLoading: true, title: "", subtitle: null, isSubtitleDistinct: false };
-  }
-  const { title, subtitle, isSubtitleDistinct } = renderState;
-  return { isLoading: false, title, subtitle, isSubtitleDistinct };
+  return toHeaderLabels(
+    resolveWorkspaceHeaderRenderState({ workspace, checkoutState: { kind: "pending" } }),
+  );
 }

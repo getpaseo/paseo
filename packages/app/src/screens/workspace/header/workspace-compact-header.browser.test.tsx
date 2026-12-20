@@ -12,8 +12,6 @@ import { createSwitchFixture } from "@/mobile-panels/testing";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import { usePanelStore } from "@/stores/panel-store";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { seedSessionWorkspaces } from "@/test/seed-session";
 import { WindowLayoutActionsHost, type WindowLayout } from "@/window-layout";
 import { WindowLayoutContext } from "@/window-layout/context";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -61,26 +59,6 @@ function windowWithBar(size: typeof PHONE): WindowLayout {
 const PHONE_WINDOW = windowWithBar(PHONE);
 const WIDE_WINDOW = windowWithBar(WIDE);
 
-function nextWorkspaceDescriptor(): WorkspaceDescriptor {
-  return {
-    id: NEXT_WORKSPACE.workspaceId,
-    name: "Next workspace",
-    projectId: "project-next",
-    projectDisplayName: "Next project",
-    projectRootPath: "/repo/next",
-    workspaceDirectory: "/repo/next",
-    projectKind: "git",
-    workspaceKind: "worktree",
-    createdAt: null,
-    lastUserMessageAt: null,
-    status: "done",
-    statusEnteredAt: null,
-    archivingAt: null,
-    diffStat: null,
-    scripts: [],
-  };
-}
-
 function draftTarget() {
   return { kind: "draft" as const, draftId: "draft-1" };
 }
@@ -104,7 +82,7 @@ beforeEach(() => page.viewport(PHONE.width, PHONE.height));
 afterEach(async () => {
   await act(async () => root.render(null));
   usePanelStore.setState(initialPanel, true);
-  useSessionStore.getState().clearSession(NEXT_WORKSPACE.serverId);
+  switching.reset();
 });
 
 /** Mirrors the app: the window action host sits above the workspace providers. */
@@ -240,11 +218,7 @@ it("closes its menu when rebound to another workspace", async () => {
 });
 
 it("names the workspace a switch is heading to before the screen gets there", async () => {
-  useSessionStore.getState().initializeSession(NEXT_WORKSPACE.serverId, null, 1);
-  seedSessionWorkspaces(
-    NEXT_WORKSPACE.serverId,
-    new Map([[NEXT_WORKSPACE.workspaceId, nextWorkspaceDescriptor()]]),
-  );
+  switching.seedDestination(NEXT_WORKSPACE);
   const title = page.getByTestId("workspace-header-title");
   await showPanel("showMobileAgent");
   await renderHeader();

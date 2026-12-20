@@ -10,8 +10,6 @@ import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
 } from "@/screens/workspace/post-unarchive-reveal-holds";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { seedSessionWorkspaces } from "@/test/seed-session";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
@@ -21,23 +19,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
 const NEXT_WORKSPACE = workspaceRef("srv-gate", "ws-next");
-const NEXT_DESCRIPTOR: WorkspaceDescriptor = {
-  id: NEXT_WORKSPACE.workspaceId,
-  name: "Next workspace",
-  projectId: "project-next",
-  projectDisplayName: "Next project",
-  projectRootPath: "/repo/next",
-  workspaceDirectory: "/repo/next",
-  projectKind: "git",
-  workspaceKind: "worktree",
-  createdAt: null,
-  lastUserMessageAt: null,
-  status: "done",
-  statusEnteredAt: null,
-  archivingAt: null,
-  diffStat: null,
-  scripts: [],
-};
 const noop = () => {};
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
@@ -112,7 +93,7 @@ function unmount() {
 
 afterEach(() => {
   unmount();
-  useSessionStore.getState().clearSession(NEXT_WORKSPACE.serverId);
+  switching.reset();
 });
 
 const READY: WorkspaceRouteState = { kind: "ready" };
@@ -165,11 +146,7 @@ describe("WorkspaceGate", () => {
   });
 
   it("names the destination over its own cover while a switch leaves a gated workspace", async () => {
-    useSessionStore.getState().initializeSession(NEXT_WORKSPACE.serverId, null, 1);
-    seedSessionWorkspaces(
-      NEXT_WORKSPACE.serverId,
-      new Map([[NEXT_WORKSPACE.workspaceId, NEXT_DESCRIPTOR]]),
-    );
+    switching.seedDestination(NEXT_WORKSPACE);
     render(gateState(LOADING));
     expect(query("composer-dock-header")!.textContent).not.toContain("Next workspace");
 

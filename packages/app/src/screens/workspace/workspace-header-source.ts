@@ -5,7 +5,7 @@ export type WorkspaceHeaderCheckoutState =
   | { kind: "error" }
   | { kind: "ready"; checkout: { isGit: boolean; currentBranch: string | null } };
 
-type WorkspaceHeaderRenderState =
+export type WorkspaceHeaderRenderState =
   | { kind: "skeleton" }
   | {
       kind: "ready";
