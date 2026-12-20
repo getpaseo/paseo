@@ -21,12 +21,13 @@ import {
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
 import type { WorkspaceArchive } from "../../workspace-archive/index.js";
-import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
+import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
+import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import type { ToolHosts } from "../host-operations/index.js";
@@ -203,11 +204,14 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     name: "Shell",
     cwd: REPO_CWD,
     workspaceId: WORKSPACE_ID,
-    getActivity: () => ({ status: "idle", lastActivityAt: null }),
+    getActivity: () => ({ state: "idle", changedAt: 0 }),
     kill: () => {},
     send: () => {},
     getReplayPreamble: () => "",
-  };
+  } satisfies Pick<
+    TerminalSession,
+    "id" | "name" | "cwd" | "workspaceId" | "getActivity" | "kill" | "send" | "getReplayPreamble"
+  >;
   const profile: AgentProfile = {
     id: "prof-1",
     name: "Default Codex",
@@ -216,85 +220,72 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     notes: "Conformance profile",
   };
   const agentManager = {
-    getAgent: (id: string) => agents.get(id),
+    getAgent: (id) => agents.get(id) ?? null,
     listAgents: () => [...agents.values()],
     getTimeline: async () => [],
     getPluginTools: () => [],
-    getPendingPermissions: () => [],
-    getAgentDirectoryState: () => ({
-      backgroundWorkCount: 0,
-      hasRunningRun: false,
-      activeTurnId: null,
-      settledTurnId: null,
-    }),
     canSteer: () => true,
-    isActive: () => false,
     hasInFlightRun: () => false,
     hasPendingWakeup: () => false,
     hasPendingPermissions: () => false,
     tryRunOutOfBand: async () => false,
-    streamAgent: (
-      _id: string,
-      _prompt: unknown,
-      _opts: unknown,
-      promptStart?: {
-        bind?: (run: {
-          start: { status: "started"; turnId: string };
-          turnStartedPromise: Promise<void>;
-          settledPromise: Promise<void>;
-        }) => void;
-      },
-    ) => {
+    streamAgent: (_id, _prompt, _opts, promptStart) => {
       promptStart?.bind?.({
         start: { status: "started", turnId: "turn-1" },
         turnStartedPromise: Promise.resolve(),
         settledPromise: new Promise(() => {}),
-      });
+      } as Parameters<NonNullable<typeof promptStart>["bind"]>[0]);
       return (async function* () {})();
     },
-    waitForAgentRunStart: async () => undefined,
-    reloadStalePluginSession: async () => targetAgent,
+    reloadStalePluginSession: async () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
     assertSettingsMutationAllowedDuringSwitch: () => {},
     createAgent: async () => targetAgent,
-    setAgentMode: async () => ({ modeId: "default" }),
-    setAgentModel: async () => {},
-    setAgentThinkingOption: async () => {},
-    setAgentOptions: async () => {},
-    updateAgent: async () => {},
+    setAgentMode: async () => null,
     updateAgentMetadata: async () => {},
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
-    cancelAgentRun: async () => ({ cancelled: true }),
+    cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
-    sendPrompt: async () => ({
-      disposition: "turn_started",
-      status: "running",
-      messageId: "msg-1",
-    }),
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
-    getRuntimeInfo: () => ({
-      requiresAttention: false,
-      attentionReason: null,
-      attentionTimestamp: null,
-    }),
-    getPendingPermissionRequests: () => [],
     listProviderSubagentActivity: async () => [],
-    listBackgroundWork: () => [],
-  } as unknown as AgentManager;
+  } satisfies Pick<
+    AgentManager,
+    | "getAgent"
+    | "listAgents"
+    | "getTimeline"
+    | "getPluginTools"
+    | "canSteer"
+    | "hasInFlightRun"
+    | "hasPendingWakeup"
+    | "hasPendingPermissions"
+    | "tryRunOutOfBand"
+    | "streamAgent"
+    | "reloadStalePluginSession"
+    | "getAgentWaitingOn"
+    | "getAgentBackgroundWorkSummary"
+    | "assertSettingsMutationAllowedDuringSwitch"
+    | "createAgent"
+    | "setAgentMode"
+    | "updateAgentMetadata"
+    | "archiveAgentForClient"
+    | "cancelAgentRun"
+    | "closeAgent"
+    | "respondToPermission"
+    | "listDraftControls"
+    | "listProviderSubagentActivity"
+  > as unknown as AgentManager;
 
   const agentStorage = {
     get: async () => null,
-    getAgent: async () => null,
-    listAgents: async () => [],
     listActive: async () => [],
     listByWorkspaces: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map(),
-    list: async () => [],
-    upsert: async () => {},
-    markArchived: async () => {},
-  } as unknown as AgentStorage;
+  } satisfies Pick<
+    AgentStorage,
+    "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
+  > as unknown as AgentStorage;
 
   const providerEntries = [
     {
@@ -363,11 +354,6 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     list: async () => [projectRecord],
   } satisfies Pick<ProjectRegistry, "get" | "list">;
 
-  const workspaceRuntimeStore = {
-    get: () => null,
-    list: () => [],
-  } as unknown as WorkspaceRuntimeStore;
-
   const workspaceScripts = {
     list: async () => [scriptPayload],
     launch: async () => ({ ...scriptPayload, lifecycle: "running" as const, terminalId: "term-1" }),
@@ -376,31 +362,48 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
 
   const terminalManager = {
     listDirectories: () => [REPO_CWD],
-    getTerminals: async () => [terminalRecord],
-    getTerminal: (id: string) => (id === "term-1" ? terminalRecord : undefined),
-    createTerminal: async () => terminalRecord,
+    getTerminals: async () => [terminalRecord as unknown as TerminalSession],
+    getTerminal: (id) =>
+      id === "term-1" ? (terminalRecord as unknown as TerminalSession) : undefined,
+    createTerminal: async () => terminalRecord as unknown as TerminalSession,
     captureTerminal: async () => ({ lines: ["hello"], totalLines: 1 }),
-  } as unknown as TerminalManager;
+  } satisfies Pick<
+    TerminalManager,
+    "listDirectories" | "getTerminals" | "getTerminal" | "createTerminal" | "captureTerminal"
+  > as unknown as TerminalManager;
 
   const scheduleService = {
-    createOrReplace: async (input: { target: StoredSchedule["target"] }) =>
-      input.target.type === "agent" ? heartbeat : schedule,
+    createOrReplace: async (input) => (input.target.type === "agent" ? heartbeat : schedule),
     list: async () => [schedule, heartbeat],
-    get: async (id: string) => (id === "hb-1" ? heartbeat : schedule),
-    inspect: async (id: string) => (id === "hb-1" ? heartbeat : schedule),
+    inspect: async (id) => (id === "hb-1" ? heartbeat : schedule),
     pause: async () => schedule,
     resume: async () => schedule,
     delete: async () => {},
     update: async () => schedule,
     logs: async () => schedule.runs,
     runOnce: async () => schedule,
-  } as unknown as ScheduleService;
+  } satisfies Pick<
+    ScheduleService,
+    | "createOrReplace"
+    | "list"
+    | "inspect"
+    | "pause"
+    | "resume"
+    | "delete"
+    | "update"
+    | "logs"
+    | "runOnce"
+  > as unknown as ScheduleService;
 
   const subscriptionRecord = {
+    id: "sub-1",
+    subscriberAgentId: CALLER_AGENT_ID,
     targetAgentId: TARGET_AGENT_ID,
     targetServerId: null,
     boundToParent: false,
+    lastNotifiedTurnId: null,
     createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
   };
   const listedSubscription = {
     agentId: TARGET_AGENT_ID,
@@ -412,7 +415,10 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     unsubscribe: async () => true,
     listBySubscriber: async () => [listedSubscription],
     isSubscribed: () => false,
-  } as unknown as AgentSubscriptions;
+  } satisfies Pick<
+    AgentSubscriptions,
+    "subscribe" | "unsubscribe" | "listBySubscriber" | "isSubscribed"
+  > as unknown as AgentSubscriptions;
 
   const changeRequestWatches = {
     subscribe: async () => ({
@@ -487,28 +493,33 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
 
   const agentMessages = {
     hasPending: () => false,
-    sendDirect: async () => ({
-      disposition: "turn_started" as const,
-      status: "queued" as const,
-      messageId: "msg-1",
-      activeTurnBehavior: "queue" as const,
-    }),
+    sendDirect: async (direct, send) =>
+      send({
+        prompt: direct.prompt,
+        uploadedImages: direct.uploadedImages ?? [],
+        authorsByMessageId: new Map(),
+        messageId: direct.messageId,
+        sessionMode: direct.sessionMode,
+        unarchive: direct.unarchive ?? false,
+      }),
     enqueue: async () => ({
       status: "queued" as const,
       messageId: "msg-1",
       activeTurnBehavior: "queue" as const,
+      guidance: "Queued.",
+      dispatched: Promise.resolve("turn_started" as const),
     }),
-  };
+  } satisfies Pick<
+    AgentMessageDelivery,
+    "hasPending" | "sendDirect" | "enqueue"
+  > as unknown as AgentMessageDelivery;
 
   return {
     serverId: SERVER_ID,
     hosts: () => hosts,
     agentManager,
     agentStorage,
-    agentMessages: () =>
-      agentMessages as unknown as ReturnType<
-        NonNullable<PaseoToolHostDependencies["agentMessages"]>
-      >,
+    agentMessages: () => agentMessages,
     agentSubscriptions: () => agentSubscriptions,
     changeRequestWatches,
     providerSnapshotManager,
@@ -517,7 +528,6 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
     } as PaseoToolHostDependencies["daemonConfigStore"],
     workspaceRegistry,
     projectRegistry,
-    workspaceRuntimeStore,
     workspaceScripts,
     terminalManager,
     scheduleService,
