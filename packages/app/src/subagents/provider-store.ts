@@ -9,6 +9,7 @@ import {
   getProviderSubagentDescriptor,
   replaceProviderDescriptorBucket,
   updateProviderDescriptor,
+  removeProviderDescriptor,
   type ProviderDescriptors,
   parentPrefix,
   providerSubagentKey,
@@ -438,7 +439,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       }
       if (payload.kind === "remove") {
         const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
-        const descriptors = updateProviderDescriptor(state.descriptors, key);
+        const descriptors = removeProviderDescriptor(state.descriptors, key);
         const timelines = new Map(state.timelines);
         timelines.delete(key);
         const pendingArchivedIds = new Set(state.pendingArchivedIds);

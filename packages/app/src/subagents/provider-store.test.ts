@@ -1,7 +1,7 @@
-import { getProviderSubagentDescriptor } from "./provider-index";
+import { getProviderSubagentDescriptor, updateProviderDescriptor } from "./provider-index";
 import { createHistoryStartPagination } from "@/agent-stream/history-start-pagination";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   archiveProviderSubagentsOptimistic,
@@ -50,6 +50,11 @@ afterEach(() => {
 });
 
 describe("provider subagent client store", () => {
+  test("requires a descriptor for updates", () => {
+    expectTypeOf(updateProviderDescriptor)
+      .parameter(2)
+      .toEqualTypeOf<ProviderSubagentDescriptorPayload>();
+  });
   test("keeps a finished subagent listed without creating a transcript nobody opened", () => {
     const store = useProviderSubagentStore.getState();
     const subagent: ProviderSubagentDescriptorPayload = {

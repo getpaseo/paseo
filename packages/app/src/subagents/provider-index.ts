@@ -41,13 +41,28 @@ export function replaceProviderDescriptorBucket(
 export function updateProviderDescriptor(
   descriptors: ProviderDescriptors,
   key: string,
-  descriptor?: ProviderSubagentDescriptorPayload,
+  descriptor: ProviderSubagentDescriptorPayload,
+): ProviderDescriptors {
+  return changeProviderDescriptor(descriptors, key, descriptor);
+}
+
+export function removeProviderDescriptor(
+  descriptors: ProviderDescriptors,
+  key: string,
+): ProviderDescriptors {
+  return changeProviderDescriptor(descriptors, key, null);
+}
+
+function changeProviderDescriptor(
+  descriptors: ProviderDescriptors,
+  key: string,
+  descriptor: ProviderSubagentDescriptorPayload | null,
 ): ProviderDescriptors {
   const prefix = parentPrefixFromKey(key);
   const previous = descriptors.get(prefix);
-  if (previous?.get(key) === descriptor) return descriptors;
+  if ((previous?.get(key) ?? null) === descriptor) return descriptors;
   const bucket = new Map(previous);
-  if (descriptor) bucket.set(key, descriptor);
+  if (descriptor !== null) bucket.set(key, descriptor);
   else bucket.delete(key);
   return replaceProviderDescriptorBucket(descriptors, prefix, bucket);
 }

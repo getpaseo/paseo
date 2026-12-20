@@ -21,6 +21,18 @@ function readDescriptor(id: string) {
   );
 }
 
+const PROVIDER_CHILD = {
+  id: "provider-child",
+  parentAgentId: "parent-a",
+  provider: "codex",
+  title: "Provider child",
+  description: null,
+  status: "completed",
+  createdAt: "2026-03-08T10:01:00.000Z",
+  updatedAt: "2026-03-08T10:02:00.000Z",
+  toolCallId: "call-1",
+} as const;
+
 const AGENT_DEFAULTS: Agent = {
   serverId: SERVER_ID,
   id: "agent",
@@ -127,18 +139,7 @@ describe("selectSubagentsForParent", () => {
   it("hides cached provider children when the host does not support them", () => {
     useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
       kind: "upsert",
-      subagent: {
-        id: "provider-child",
-        parentAgentId: "parent-a",
-        provider: "codex",
-        title: "Provider child",
-        description: null,
-        subtitle: "Codex worker · 4.2k tokens",
-        status: "completed",
-        createdAt: "2026-03-08T10:01:00.000Z",
-        updatedAt: "2026-03-08T10:02:00.000Z",
-        toolCallId: "call-1",
-      },
+      subagent: { ...PROVIDER_CHILD, subtitle: "Codex worker · 4.2k tokens" },
     });
     const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
 
@@ -158,17 +159,7 @@ describe("selectSubagentsForParent", () => {
 
   it("selects updated children without scanning the global descriptor map", () => {
     const store = useProviderSubagentStore.getState();
-    const subagent = {
-      id: "provider-child",
-      parentAgentId: "parent-a",
-      provider: "codex" as const,
-      title: "Provider child",
-      description: null,
-      status: "running" as const,
-      createdAt: "2026-03-08T10:01:00.000Z",
-      updatedAt: "2026-03-08T10:02:00.000Z",
-      toolCallId: null,
-    };
+    const subagent = { ...PROVIDER_CHILD, status: "running" as const, toolCallId: null };
     const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
     store.applyUpdate(SERVER_ID, { kind: "upsert", subagent });
     const select = () =>
@@ -207,17 +198,7 @@ describe("selectSubagentsForParent", () => {
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
-      subagent: {
-        id: "provider-child",
-        parentAgentId: "parent-a",
-        provider: "codex",
-        title: "Provider child",
-        description: null,
-        status: "completed",
-        createdAt: "2026-03-08T10:01:00.000Z",
-        updatedAt: "2026-03-08T10:02:00.000Z",
-        toolCallId: "call-1",
-      },
+      subagent: PROVIDER_CHILD,
     });
     store.hideFromTrack(SERVER_ID, "parent-a", ["provider-child"]);
 
