@@ -225,7 +225,11 @@ import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
-import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
+import {
+  intersectPermissions,
+  OWNER_PERMISSIONS,
+  type DaemonPermission,
+} from "./authorization/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
@@ -743,6 +747,7 @@ export interface HelloRejectionSpec {
   readonly reason: string;
   readonly accepts?: readonly string[];
   readonly message?: string;
+  readonly authMethod?: PluginAccessAuthMethod;
 }
 
 // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03 once client floor >= v0.20.0.
@@ -2793,7 +2798,7 @@ export class VoiceAssistantWebSocketServer {
   private async handleHelloResolutionRejection(
     ws: WebSocketLike,
     hello: WSHelloMessage,
-    rejection: { reason: string; message?: string },
+    rejection: { reason: string; message?: string; authMethod?: PluginAccessAuthMethod },
   ): Promise<void> {
     if (rejection.reason === "throttled") {
       this.closeThrottledHello(ws);
@@ -2803,6 +2808,7 @@ export class VoiceAssistantWebSocketServer {
       reason: rejection.reason,
       accepts: this.acceptsForHelloRejection(rejection.reason),
       message: rejection.message,
+      ...(rejection.authMethod !== undefined ? { authMethod: rejection.authMethod } : {}),
     });
   }
 
@@ -2997,6 +3003,7 @@ export class VoiceAssistantWebSocketServer {
         reason: "invalid_credential",
         accepts: this.acceptsForHelloRejection("invalid_credential"),
         message: "Device signature verification failed",
+        authMethod: "device_key",
       });
       return;
     }
@@ -3023,6 +3030,7 @@ export class VoiceAssistantWebSocketServer {
       await this.rejectHello(ws, challengeState.hello, {
         reason: "incorrect_password",
         accepts: ["password"],
+        authMethod: "password",
       });
       return;
     }
@@ -3054,7 +3062,7 @@ export class VoiceAssistantWebSocketServer {
     const effectiveReason = resolveEffectiveHelloRejectionReason(hello, rejection);
     this.emitAdmitAuditHook({
       outcome: "rejected",
-      authMethod: inferRejectedAuthMethod(hello),
+      authMethod: rejection.authMethod ?? inferRejectedAuthMethod(hello),
       reason: effectiveReason,
       origin: this.socketOriginOf(ws),
     });
@@ -3769,13 +3777,17 @@ export class VoiceAssistantWebSocketServer {
       connection.accountId && this.accessService
         ? this.accessService.resolveAccount(connection.accountId, connection.permissionCeiling)
         : null;
+    const effectivePermissions =
+      connection.accountId && this.accessService
+        ? (resolved?.permissions ?? [])
+        : intersectPermissions(connection.session.getPermissions(), connection.permissionCeiling);
     const account: PluginAccount = resolved
       ? toPluginAccount(resolved)
       : {
           ...SYSTEM_PLUGIN_ACCOUNT,
           id: connection.accountId ?? connection.principalId,
           label: connection.accountLabel ?? connection.principalId,
-          permissions: connection.session.getPermissions(),
+          permissions: effectivePermissions,
         };
     const transport = this.accessTransportOf(connection);
     const origin: PluginCallOrigin = {
@@ -3785,7 +3797,7 @@ export class VoiceAssistantWebSocketServer {
     return {
       account,
       origin,
-      hasPermission: (permission) => connection.session.allowsPermission(permission),
+      hasPermission: (permission) => effectivePermissions.includes(permission),
       scopedSession: {
         principalId: connection.principalId,
         accountId: connection.accountId,
@@ -3793,7 +3805,7 @@ export class VoiceAssistantWebSocketServer {
         credentialId: connection.credentialId,
         provenDevice: connection.provenDevice,
         authMethod: connection.authMethod,
-        permissions: connection.session.getPermissions(),
+        permissions: effectivePermissions,
         permissionCeiling: connection.permissionCeiling,
         parentSessionId: connection.session.getSessionId(),
         transport,
@@ -4530,12 +4542,7 @@ export class VoiceAssistantWebSocketServer {
           ?.permissions ?? []
       );
     }
-    if (caller.permissionCeiling) {
-      return caller.permissions.filter((permission) =>
-        caller.permissionCeiling!.includes(permission),
-      );
-    }
-    return [...caller.permissions];
+    return intersectPermissions(caller.permissions, caller.permissionCeiling);
   }
 
   private isAnyPluginSocket(ws: WebSocketLike): boolean {
@@ -5345,9 +5352,7 @@ function applySessionPermissionCeiling(
   if (!sessionPermissions) return admission;
   return {
     ...admission,
-    permissions: admission.permissions.filter((permission) =>
-      sessionPermissions.includes(permission),
-    ),
+    permissions: intersectPermissions(admission.permissions, sessionPermissions),
   };
 }
 

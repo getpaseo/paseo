@@ -26,7 +26,8 @@ export type PluginAccessRequirement =
   | { readonly kind: "any_permission"; readonly permissions: readonly DaemonPermission[] }
   | { readonly kind: "all_permissions"; readonly permissions: readonly DaemonPermission[] }
   | { readonly kind: "proven_device" }
-  | { readonly kind: "owner_account" };
+  | { readonly kind: "owner_account" }
+  | { readonly kind: "authenticated_account" };
 
 /** Where a plugin RPC call, subscription, or hook originated. */
 export interface PluginCallOrigin {

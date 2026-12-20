@@ -168,10 +168,32 @@ export class SessionDelivery {
     await this.releaseMatching((owner) => owner.family === family);
   }
 
-  async releaseDisallowed(family: string): Promise<void> {
-    await this.releaseMatching(
-      (owner) => owner.family === family && owner.allow !== undefined && !owner.allow(),
-    );
+  async releaseDisallowed(
+    family: string,
+    onRevoke?: (owner: {
+      responseId: string;
+      emitTerminal: (message: SessionOutboundMessage) => void;
+    }) => void,
+  ): Promise<void> {
+    await this.releaseMatching((owner) => {
+      if (owner.family !== family || owner.allow === undefined || owner.allow()) return false;
+      if (owner.active && owner.source.active && onRevoke) {
+        onRevoke({
+          responseId: owner.responseId,
+          emitTerminal: (message) => {
+            if (!owner.active || !owner.source.active) return;
+            // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
+            const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
+            try {
+              this.sendOwned(terminalOwner, message);
+            } finally {
+              terminalOwner.active = false;
+            }
+          },
+        });
+      }
+      return true;
+    });
   }
 
   private async releaseMatching(predicate: (owner: SubscriptionOwner) => boolean): Promise<void> {

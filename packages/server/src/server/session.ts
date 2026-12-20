@@ -3254,7 +3254,15 @@ export class Session {
     }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
-      .releaseDisallowed("plugin-rpc")
+      .releaseDisallowed("plugin-rpc", ({ responseId, emitTerminal }) => {
+        emitTerminal({
+          type: "plugin.rpc.closed",
+          payload: {
+            subscriptionId: responseId,
+            error: "Session is no longer authorized for this plugin subscription",
+          },
+        });
+      })
       .catch((error) =>
         this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
       );
@@ -3713,9 +3721,7 @@ export class Session {
     output: unknown,
     requiredPermissions: readonly DaemonPermission[],
   ): Promise<void> {
-    if (
-      !requiredPermissions.some((permission) => this.authorization.allowsPermission(permission))
-    ) {
+    if (!this.authorization.allows(requiredPermissions)) {
       return;
     }
     const response: SessionOutboundMessage = {
@@ -3749,10 +3755,7 @@ export class Session {
       request.input,
       caller,
     );
-    const allow = () =>
-      subscription.requiredPermissions.some((permission) =>
-        this.authorization.allowsPermission(permission),
-      );
+    const allow = () => this.authorization.allows(subscription.requiredPermissions);
     const owner = this.delivery.begin(
       "plugin-rpc",
       undefined,
@@ -3766,7 +3769,16 @@ export class Session {
       await owner.release();
       throw error;
     }
-    if (owner.signal.aborted) return;
+    if (owner.signal.aborted) {
+      if (!allow()) {
+        throw new PluginAccessDeniedError(
+          request.pluginId,
+          request.method,
+          subscription.requiredPermissions,
+        );
+      }
+      return;
+    }
     this.emit({
       type: "plugin.rpc.subscribe.response",
       payload: { requestId: request.requestId, subscriptionId: owner.responseId },

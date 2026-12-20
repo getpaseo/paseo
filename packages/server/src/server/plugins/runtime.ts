@@ -219,7 +219,6 @@ interface LoadedPlugin {
   subscriptionPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   callScopes: Map<string, PluginCallScope>;
   subscriptions: Map<string, BufferedPluginSubscription>;
-  subscriptionScopes: Map<string, string>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
   providers: readonly PluginProviderMetadata[];
@@ -988,6 +987,19 @@ export class PluginRuntime {
     }
   }
 
+  private removeSubscription(
+    loaded: LoadedPlugin,
+    subscriptionId: string,
+  ): BufferedPluginSubscription | undefined {
+    const subscription = loaded.subscriptions.get(subscriptionId);
+    if (!subscription) return undefined;
+    loaded.subscriptions.delete(subscriptionId);
+    if (subscription.callScopeId !== undefined) {
+      this.closeCallScope(loaded, subscription.callScopeId);
+    }
+    return subscription;
+  }
+
   /** Starts one subscriber's handler in the plugin process. */
   startSubscription(
     pluginId: string,
@@ -1003,17 +1015,8 @@ export class PluginRuntime {
     );
     const subscriptionId = randomUUID();
     const callScopeId = caller ? this.openCallScope(loaded, caller) : undefined;
-    if (callScopeId !== undefined) {
-      loaded.subscriptionScopes.set(subscriptionId, callScopeId);
-    }
-    const subscription = new BufferedPluginSubscription();
+    const subscription = new BufferedPluginSubscription(callScopeId);
     loaded.subscriptions.set(subscriptionId, subscription);
-    const closeScope = () => {
-      const scopeId = loaded.subscriptionScopes.get(subscriptionId);
-      if (scopeId === undefined) return;
-      loaded.subscriptionScopes.delete(subscriptionId);
-      this.closeCallScope(loaded, scopeId);
-    };
     const ready = this.request(loaded, {
       type: "subscribe",
       requestId: randomUUID(),
@@ -1025,8 +1028,7 @@ export class PluginRuntime {
     }).then(
       () => undefined,
       (error: unknown) => {
-        loaded.subscriptions.delete(subscriptionId);
-        closeScope();
+        this.removeSubscription(loaded, subscriptionId);
         throw error;
       },
     );
@@ -1036,8 +1038,7 @@ export class PluginRuntime {
       attach: (sink) => subscription.attach(sink),
       release: () => {
         subscription.released();
-        if (!loaded.subscriptions.delete(subscriptionId)) return;
-        closeScope();
+        if (!this.removeSubscription(loaded, subscriptionId)) return;
         if (loaded.child?.connected)
           void send(loaded.child, { type: "unsubscribe", subscriptionId }).catch(() => undefined);
       },
@@ -1489,7 +1490,6 @@ export class PluginRuntime {
         subscriptionPermissions: new Map(),
         callScopes: new Map(),
         subscriptions: new Map(),
-        subscriptionScopes: new Map(),
         hooks: [],
         worktreeManager: null,
         providers: [],
@@ -1644,7 +1644,6 @@ export class PluginRuntime {
       ),
       callScopes: new Map(),
       subscriptions: new Map(),
-      subscriptionScopes: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,
       providers: ready.providers ?? [],
@@ -1810,14 +1809,7 @@ export class PluginRuntime {
       return;
     }
     if (message.type === "subscription.closed") {
-      const subscription = loaded.subscriptions.get(message.subscriptionId);
-      loaded.subscriptions.delete(message.subscriptionId);
-      const scopeId = loaded.subscriptionScopes.get(message.subscriptionId);
-      if (scopeId !== undefined) {
-        loaded.subscriptionScopes.delete(message.subscriptionId);
-        this.closeCallScope(loaded, scopeId);
-      }
-      subscription?.closed(message.error);
+      this.removeSubscription(loaded, message.subscriptionId)?.closed(message.error);
       return;
     }
     if (message.type === "notification.send") {
@@ -2253,7 +2245,6 @@ export class PluginRuntime {
     const subscriptions = [...loaded.subscriptions.values()];
     loaded.subscriptions.clear();
     for (const subscription of subscriptions) subscription.closed(message);
-    loaded.subscriptionScopes.clear();
     for (const scopeId of loaded.callScopes.keys()) {
       this.closeCallScope(loaded, scopeId);
     }

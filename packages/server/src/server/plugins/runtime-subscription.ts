@@ -29,6 +29,8 @@ export class BufferedPluginSubscription {
   private pending: Pending[] = [];
   private ended = false;
 
+  constructor(readonly callScopeId?: string) {}
+
   attach(sink: PluginSubscriptionSink): void {
     if (this.sink) throw new Error("Plugin subscription is already attached");
     this.sink = sink;

@@ -80,7 +80,21 @@ const callerEvents = defineSubscription({
   name: "caller-events",
   permissions: ["workspace.read"],
   input: z.object({}),
+  event: z.object({ accountId: z.string(), seq: z.number() }),
+});
+
+const writeEvents = defineSubscription({
+  name: "write-events",
+  permissions: ["workspace.write"],
+  input: z.object({}),
   event: z.object({ accountId: z.string() }),
+});
+
+const pushReadEvent = defineRpc({
+  name: "push-read-event",
+  permissions: ["daemon.manage"],
+  input: z.object({}),
+  output: z.object({ ok: z.boolean() }),
 });
 
 const auditEntrySchema = z.object({
@@ -104,6 +118,7 @@ const readState = defineRpc({
 
 export default function contribute(server: PluginServerContext) {
   let subscriptionAborted = false;
+  const pushers = new Set<() => Promise<void>>();
   const audit: Array<z.infer<typeof auditEntrySchema>> = [];
 
   for (const hook of [
@@ -196,17 +211,36 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(callerEvents, async (_input, ctx) => {
-    await ctx.push({ accountId: ctx.account.id });
+    let seq = 1;
+    await ctx.push({ accountId: ctx.account.id, seq });
+    const pushNext = async () => {
+      seq += 1;
+      await ctx.push({ accountId: ctx.account.id, seq });
+    };
+    pushers.add(pushNext);
     await new Promise<void>((resolve) => {
       ctx.signal.addEventListener(
         "abort",
         () => {
+          pushers.delete(pushNext);
           subscriptionAborted = true;
           resolve();
         },
         { once: true },
       );
     });
+  });
+
+  server.handle(writeEvents, async (_input, ctx) => {
+    await ctx.push({ accountId: ctx.account.id });
+    await new Promise<void>((resolve) => {
+      ctx.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  });
+
+  server.handle(pushReadEvent, async () => {
+    for (const push of pushers) await push();
+    return { ok: true };
   });
 
   server.handle(readState, () => ({ subscriptionAborted, audit }));
@@ -228,6 +262,7 @@ export default function contribute(server: PluginServerContext) {
   });
   let collaborator: DaemonClient | null = null;
   let badInviteClient: DaemonClient | null = null;
+  let badPasswordClient: DaemonClient | null = null;
 
   try {
     await owner.connect();
@@ -251,6 +286,18 @@ export default function contribute(server: PluginServerContext) {
       capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
     });
     await expect(badInviteClient.connect()).rejects.toThrow();
+
+    await owner.setDaemonPassword({ password: "correct password" });
+    badPasswordClient = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: version,
+      clientId: "clid_bad_password_device",
+      password: "wrong password",
+      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+      capabilities: { [CLIENT_CAPS.deviceAuth]: true, [CLIENT_CAPS.evolvableHelloRejection]: true },
+    });
+    await expect(badPasswordClient.connect()).rejects.toThrow();
+    await owner.setDaemonPassword({ password: null, currentPassword: "correct password" });
 
     collaborator = new DaemonClient({
       url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -339,19 +386,59 @@ export default function contribute(server: PluginServerContext) {
         ]),
       );
 
-    // 5. Subscription receives caller account and aborts cleanly when caller is evicted.
+    // 5. Subscriptions receive caller account; narrowing closes only the disallowed stream
+    // with a terminal error while the retained stream stays active until eviction.
+    const readEvents: unknown[] = [];
     const sub = collaborator.observePluginRpc("access-guard", "caller-events", {});
-    const firstEvent = new Promise<unknown>((resolve) => {
-      sub.subscribe({
-        snapshot: () => undefined,
-        update: (event) => resolve(event),
-      });
+    sub.subscribe({
+      snapshot: () => undefined,
+      update: (event) => readEvents.push(event),
     });
     await sub.ready;
-    await expect(firstEvent).resolves.toMatchObject({
-      type: "plugin.rpc.event",
-      payload: { event: { accountId: aliceStatus.currentAccount.id } },
+    await expect
+      .poll(() => readEvents, { timeout: 10_000 })
+      .toContainEqual(
+        expect.objectContaining({
+          type: "plugin.rpc.event",
+          payload: expect.objectContaining({
+            event: { accountId: aliceStatus.currentAccount.id, seq: 1 },
+          }),
+        }),
+      );
+
+    const writeSub = collaborator.observePluginRpc("access-guard", "write-events", {});
+    let writeClosed: unknown;
+    writeSub.subscribe({
+      snapshot: () => undefined,
+      update: (event) => {
+        if ((event as { type?: string }).type === "plugin.rpc.closed") writeClosed = event;
+      },
     });
+    await writeSub.ready;
+
+    await owner.updateAccessAccount({
+      accountId: aliceStatus.currentAccount.id,
+      permissions: ["workspace.read"],
+    });
+    await expect
+      .poll(() => writeClosed, { timeout: 10_000 })
+      .toMatchObject({
+        type: "plugin.rpc.closed",
+        payload: { error: expect.stringMatching(/no longer authorized/i) },
+      });
+    expect(collaborator.isConnected).toBe(true);
+
+    await owner.invokePluginRpc("access-guard", "push-read-event", {});
+    await expect
+      .poll(() => readEvents, { timeout: 10_000 })
+      .toContainEqual(
+        expect.objectContaining({
+          type: "plugin.rpc.event",
+          payload: expect.objectContaining({
+            event: { accountId: aliceStatus.currentAccount.id, seq: 2 },
+          }),
+        }),
+      );
 
     // 6. Explicit service account (server.paseo): upsert external, evict Alice, revoke external.
     const upserted = (await owner.invokePluginRpc("access-guard", "manage-external", {
@@ -392,15 +479,29 @@ export default function contribute(server: PluginServerContext) {
           }),
           expect.objectContaining({
             hook: "access.invitation.change.after",
-            event: expect.objectContaining({ action: "created" }),
+            event: expect.objectContaining({
+              action: "created",
+              invitationId: invite.invitation.id,
+            }),
           }),
           expect.objectContaining({
             hook: "access.invitation.change.after",
-            event: expect.objectContaining({ action: "redeemed" }),
+            event: expect.objectContaining({
+              action: "redeemed",
+              invitationId: invite.invitation.id,
+            }),
           }),
           expect.objectContaining({
             hook: "access.admit.after",
             event: expect.objectContaining({ outcome: "rejected", authMethod: "invite" }),
+          }),
+          expect.objectContaining({
+            hook: "access.admit.after",
+            event: expect.objectContaining({
+              outcome: "rejected",
+              authMethod: "password",
+              reason: "incorrect_password",
+            }),
           }),
           expect.objectContaining({
             hook: "access.admit.after",
@@ -449,6 +550,7 @@ export default function contribute(server: PluginServerContext) {
     await owner.revokeAccessAccount("plugin:access-guard");
     await expect(owner.reloadPlugin("access-guard")).rejects.toThrow(/revoked/i);
   } finally {
+    await badPasswordClient?.close().catch(() => undefined);
     await badInviteClient?.close().catch(() => undefined);
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);

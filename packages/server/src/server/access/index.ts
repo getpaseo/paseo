@@ -19,6 +19,7 @@ import type {
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
+  intersectPermissions,
   OWNER_PERMISSIONS,
   PermissionCeilingError,
 } from "../authorization/index.js";
@@ -84,7 +85,12 @@ export type AccessWsUpgradeResult =
 
 export type AccessHelloResolution =
   | { kind: "admitted"; admission: AccessAdmission }
-  | { kind: "rejected"; reason: KnownHelloRejectedReason | "throttled"; message: string };
+  | {
+      kind: "rejected";
+      reason: KnownHelloRejectedReason | "throttled";
+      message: string;
+      authMethod: AccessAuthMethod | "invite";
+    };
 
 type PasswordAdmissionCheck =
   | { ok: true }
@@ -281,9 +287,7 @@ export class AccessService {
       return null;
     }
     const livePermissions = account.revokedAt === null ? account.permissions : [];
-    const permissions = permissionCeiling
-      ? livePermissions.filter((permission) => permissionCeiling.includes(permission))
-      : livePermissions;
+    const permissions = intersectPermissions(livePermissions, permissionCeiling);
     return { ...account, permissions };
   }
 
@@ -547,6 +551,7 @@ export class AccessService {
         kind: "rejected",
         reason: "invalid_invite",
         message: "Device authentication is required to redeem an invitation",
+        authMethod: "invite",
       };
     }
     const redemption = this.store.redeemInvitation({
@@ -561,6 +566,7 @@ export class AccessService {
         kind: "rejected",
         reason: redemption.reason,
         message: redemption.message,
+        authMethod: "invite",
       };
     }
     if (redemption.createdAccount) {
@@ -608,6 +614,7 @@ export class AccessService {
             kind: "rejected",
             reason: passwordCheck.reason,
             message: passwordCheck.message,
+            authMethod: "password",
           };
         }
       }
@@ -632,11 +639,17 @@ export class AccessService {
       });
     }
     return resolved.account.revokedAt !== null
-      ? { kind: "rejected", reason: "account_revoked", message: "Account has been revoked" }
+      ? {
+          kind: "rejected",
+          reason: "account_revoked",
+          message: "Account has been revoked",
+          authMethod: "device_key",
+        }
       : {
           kind: "rejected",
           reason: "invalid_credential",
           message: "Device credential has been revoked",
+          authMethod: "device_key",
         };
   }
 
@@ -659,6 +672,7 @@ export class AccessService {
         kind: "rejected",
         reason: "auth_required",
         message: "Daemon requires authentication",
+        authMethod: input.provenDevice ? "device_key" : "unprotected",
       };
     }
     return {
@@ -682,6 +696,7 @@ export class AccessService {
         kind: "rejected",
         reason: passwordCheck.reason,
         message: passwordCheck.message,
+        authMethod: "password",
       };
     }
     if (provenDevice) {
@@ -1005,7 +1020,9 @@ export class AccessService {
   ): { invitation: AccessInvitationSummary; token: string } {
     this.requireManagePermission(caller);
     if (!caller.accountId) {
-      throw new AccessError("permission_denied", "Authenticated daemon account is required");
+      throw new AccessError("permission_denied", "Authenticated daemon account is required", {
+        kind: "authenticated_account",
+      });
     }
 
     const expiresInMs = input.expiresInMs ?? DEFAULT_INVITATION_TTL_MS;

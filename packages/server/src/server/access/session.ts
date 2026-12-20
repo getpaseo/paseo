@@ -112,9 +112,12 @@ export class AccessSession {
   // Only `AccessError` messages are written for callers; anything else is an internal failure.
   private fail(message: AccessInboundMessage, error: unknown): void {
     if (error instanceof AccessError && error.code === "permission_denied") {
+      if (!error.denial) {
+        throw new Error("permission_denied AccessError must carry a denial requirement");
+      }
       this.onAccessDenied?.({
         operation: message.type,
-        requirement: error.denial ?? { kind: "any_permission", permissions: ["access.manage"] },
+        requirement: error.denial,
         reason: error.message,
       });
     }
@@ -137,7 +140,9 @@ export class AccessSession {
     switch (message.type) {
       case "access.status.get.request": {
         if (!caller.accountId) {
-          throw new AccessError("permission_denied", "Authenticated daemon account is required");
+          throw new AccessError("permission_denied", "Authenticated daemon account is required", {
+            kind: "authenticated_account",
+          });
         }
         const status = this.accessService.getStatus(caller.accountId);
         this.emit({

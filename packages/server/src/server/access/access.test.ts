@@ -245,6 +245,7 @@ describe("AccessService", () => {
       kind: "rejected",
       reason: "invalid_invite",
       message: expect.any(String),
+      authMethod: "invite",
     });
   });
 

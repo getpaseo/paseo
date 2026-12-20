@@ -681,16 +681,37 @@ export function createPluginWorker(options: {
     },
   });
 
+  function createPluginDaemonClient(clientOptions: {
+    url: string;
+    clientId: string;
+    appVersion: string;
+    reconnect: boolean;
+    transportFactory: typeof transportFactory;
+  }): DaemonClient {
+    return new DaemonClient({
+      url: clientOptions.url,
+      clientId: clientOptions.clientId,
+      clientType: "cli",
+      appVersion: clientOptions.appVersion,
+      reconnect: { enabled: clientOptions.reconnect },
+      transportFactory: clientOptions.transportFactory,
+      // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
+      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
+      // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
+      // loss is reported directly, so a 10 s ping would only wake both sides.
+      livenessHeartbeat: false,
+    });
+  }
+
   async function openScopedPaseo(callScopeId: string): Promise<{
     paseo: PaseoApi;
     dispose(): Promise<void>;
   }> {
-    const client = new DaemonClient({
+    const client = createPluginDaemonClient({
       url: `ipc://plugin/${encodeURIComponent(initializedPluginId)}/scope/${encodeURIComponent(callScopeId)}`,
       clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
-      clientType: "cli",
       appVersion: initializedAppVersion,
-      reconnect: { enabled: false },
+      reconnect: false,
       transportFactory: createPluginDaemonTransportFactory(
         {
           send,
@@ -700,8 +721,6 @@ export function createPluginWorker(options: {
         },
         callScopeId,
       ),
-      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
-      livenessHeartbeat: false,
     });
     const api = createPaseoApi(client);
     let disposed = false;
@@ -737,19 +756,13 @@ export function createPluginWorker(options: {
   async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {
     initializedPluginId = message.pluginId;
     initializedAppVersion = message.appVersion;
-    daemonClient = new DaemonClient({
+    daemonClient = createPluginDaemonClient({
       url: `ipc://plugin/${encodeURIComponent(message.pluginId)}`,
       clientId: createPluginClientId(message.pluginId),
-      clientType: "cli",
       appVersion: message.appVersion,
       // The runtime re-attaches a session when the daemon drops this socket.
-      reconnect: { enabled: true },
+      reconnect: true,
       transportFactory,
-      // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
-      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
-      // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
-      // loss is reported directly, so a 10 s ping would only wake both sides.
-      livenessHeartbeat: false,
     });
     paseo = createPaseoApi(daemonClient);
     await daemonClient.connect();

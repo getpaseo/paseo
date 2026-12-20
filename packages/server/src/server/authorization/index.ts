@@ -44,6 +44,15 @@ export function assertPermissionsWithinCeiling(
   }
 }
 
+/** Intersects live permissions with an optional session ceiling. */
+export function intersectPermissions(
+  permissions: readonly DaemonPermission[],
+  ceiling?: readonly DaemonPermission[],
+): DaemonPermission[] {
+  if (!ceiling) return [...permissions];
+  return permissions.filter((permission) => ceiling.includes(permission));
+}
+
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
 
@@ -71,7 +80,7 @@ export class SessionAuthorization {
     return this.permissions.has(permission);
   }
 
-  private allows(requirement: PermissionRequirement): boolean {
+  allows(requirement: PermissionRequirement): boolean {
     if (requirement === null) return true;
     if (typeof requirement === "string") return this.permissions.has(requirement);
     if (Array.isArray(requirement)) {
