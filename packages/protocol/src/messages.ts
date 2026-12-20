@@ -645,7 +645,7 @@ const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
   totalCostUsd: z.number().optional(),
   contextWindowMaxTokens: z.number().optional(),
   contextWindowUsedTokens: z.number().optional(),
-});
+} satisfies Record<keyof AgentUsage, z.ZodType>);
 
 export const AgentMetricSchema: z.ZodType<AgentMetric> = z.object({
   label: z.string(),

@@ -1407,7 +1407,7 @@ const usageSchema = z
     totalCostUsd: z.number().optional(),
     contextWindowMaxTokens: z.number().optional(),
     contextWindowUsedTokens: z.number().optional(),
-  })
+  } satisfies Record<keyof ProviderUsage, z.ZodType>)
   .strip();
 const metricSchema = z
   .object({

@@ -1,3 +1,4 @@
+import { mapAcpTokenUsage } from "@getpaseo/plugin/internal/acp-usage";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
@@ -774,13 +775,7 @@ export function mapACPUsage(usage: Usage | null | undefined): AgentUsage | undef
     return undefined;
   }
 
-  return {
-    inputTokens: usage.inputTokens ?? undefined,
-    outputTokens: usage.outputTokens ?? undefined,
-    cachedInputTokens: usage.cachedReadTokens ?? undefined,
-    cacheWriteTokens: usage.cachedWriteTokens ?? undefined,
-    reasoningTokens: usage.thoughtTokens ?? undefined,
-  };
+  return mapAcpTokenUsage(usage);
 }
 
 export function resolveACPModeSelection({

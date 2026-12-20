@@ -1,3 +1,4 @@
+import { mapAcpTokenUsage } from "./usage.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
@@ -2904,11 +2905,7 @@ class AcpRuntime {
   private recordTurnUsage(turnId: string, usage: Usage): void {
     this.lastUsage = {
       ...this.lastUsage,
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      cachedInputTokens: usage.cachedReadTokens ?? undefined,
-      cacheWriteTokens: usage.cachedWriteTokens ?? undefined,
-      reasoningTokens: usage.thoughtTokens ?? undefined,
+      ...mapAcpTokenUsage(usage),
     };
     this.emit({
       type: "session.usage",

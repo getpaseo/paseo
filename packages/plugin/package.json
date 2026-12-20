@@ -64,6 +64,11 @@
       "source": "./src/server/lifecycle.ts",
       "default": "./dist/server/lifecycle.js"
     },
+    "./internal/acp-usage": {
+      "types": "./dist/server/acp-internal/usage.d.ts",
+      "source": "./src/server/acp-internal/usage.ts",
+      "default": "./dist/server/acp-internal/usage.js"
+    },
     "./internal/windows-command": {
       "types": "./dist/server/process-internal/windows-command.d.ts",
       "source": "./src/server/process-internal/windows-command.ts",
