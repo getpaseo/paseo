@@ -438,7 +438,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
   type InternalClientRequestRouteHandle = ClientRequestRouteHandle & {
     heldCount(): number;
-    remove(): void;
   };
   const addClientRequestRoute = (
     decide: (request: ClientRequest) => ClientRequestRouteDecision | null,

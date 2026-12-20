@@ -6,7 +6,7 @@ type SeedClient = Awaited<ReturnType<typeof connectSeedClient>>;
 type WorktreeClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
 
 export async function cleanupWorktreeTestResources(input: {
-  worktreeClient?: WorktreeClient;
+  worktreeClient: WorktreeClient | undefined;
   client?: SeedClient;
   createdWorktreeDirectories: Set<string>;
   createdProjectIds?: Set<string>;
