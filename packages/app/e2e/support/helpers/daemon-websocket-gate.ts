@@ -400,6 +400,28 @@ function readFileSubscriptionPath(message: ServerMessage | null): string | null 
     : null;
 }
 
+function createKeyedWaiters() {
+  const waitersByKey = new Map<string, Set<() => void>>();
+  return {
+    wait(key: string): Promise<void> {
+      return new Promise((resolve) => {
+        let waiters = waitersByKey.get(key);
+        if (!waiters) {
+          waiters = new Set();
+          waitersByKey.set(key, waiters);
+        }
+        waiters.add(resolve);
+      });
+    },
+    notify(key: string): void {
+      const waiters = waitersByKey.get(key);
+      if (!waiters) return;
+      waitersByKey.delete(key);
+      for (const resolve of waiters) resolve();
+    },
+  };
+}
+
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
 export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
   let acceptingConnections = true;
@@ -415,7 +437,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const heldTimelineResponseWaiters = new Set<() => void>();
   const clientRequestRoutes: ClientRequestRouteRule[] = [];
   const answeredRequestIds = new Set<string>();
-  const responseWaiters = new Map<string, Set<() => void>>();
+  const responseWaiters = createKeyedWaiters();
   const deliverServerFrames = (
     browser: WebSocketRoute,
     frames: Array<string | Buffer>,
@@ -426,18 +448,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     const subscribedPath = readFileSubscriptionPath(serverMessage as ServerMessage | null);
     if (subscribedPath) {
       forwardedFileSubscriptions.add(subscribedPath);
-      const waiters = forwardedFileSubscriptionWaiters.get(subscribedPath);
-      if (waiters) {
-        forwardedFileSubscriptionWaiters.delete(subscribedPath);
-        for (const resolve of waiters) resolve();
-      }
+      forwardedFileSubscriptionWaiters.notify(subscribedPath);
     }
     const listingPath = readDirectoryListingPath(serverMessage);
-    if (!listingPath) return;
-    const waiters = forwardedDirectoryListingWaiters.get(listingPath);
-    if (!waiters) return;
-    forwardedDirectoryListingWaiters.delete(listingPath);
-    for (const resolve of waiters) resolve();
+    if (listingPath) forwardedDirectoryListingWaiters.notify(listingPath);
   };
   const handleRoutedRequest = (
     ws: WebSocketRoute,
@@ -517,10 +531,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     }
     if (!responseRequestId) return;
     answeredRequestIds.add(responseRequestId);
-    const waiters = responseWaiters.get(responseRequestId);
-    if (!waiters) return;
-    for (const resolve of waiters) resolve();
-    responseWaiters.delete(responseRequestId);
+    responseWaiters.notify(responseRequestId);
   };
   const maybeRewriteHello = (server: WebSocketRoute, text: string | null): boolean => {
     if (!reconnectWithFreshClient || text === null) return false;
@@ -574,14 +585,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       },
       async waitForResponse(requestId: string): Promise<void> {
         if (answeredRequestIds.has(requestId)) return;
-        await new Promise<void>((resolve) => {
-          let waiters = responseWaiters.get(requestId);
-          if (!waiters) {
-            waiters = new Set();
-            responseWaiters.set(requestId, waiters);
-          }
-          waiters.add(resolve);
-        });
+        await responseWaiters.wait(requestId);
       },
     };
   };
@@ -625,7 +629,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
-  const forwardedDirectoryListingWaiters = new Map<string, Set<() => void>>();
+  const forwardedDirectoryListingWaiters = createKeyedWaiters();
   const suppressedServerMessageTypes = new Set<string>();
   const suppressedAgentStreamEventTypes = new Set<string>();
   const suppressedAgentStreamItemTypes = new Set<string>();
@@ -647,16 +651,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const agentStreamItemCounts = new Map<string, number>();
   const serverMessageWaiters = new Set<() => void>();
   const forwardedFileSubscriptions = new Set<string>();
-  const forwardedFileSubscriptionWaiters = new Map<string, Set<() => void>>();
-  const waitForNextFileSubscription = (path: string): Promise<void> =>
-    new Promise((resolve) => {
-      let waiters = forwardedFileSubscriptionWaiters.get(path);
-      if (!waiters) {
-        waiters = new Set();
-        forwardedFileSubscriptionWaiters.set(path, waiters);
-      }
-      waiters.add(resolve);
-    });
+  const forwardedFileSubscriptionWaiters = createKeyedWaiters();
   const observedFileUpdates = new Set<string>();
   const fileUpdateWaiters = new Map<string, () => void>();
   let fileReadPathToHold: string | null = null;
@@ -928,10 +923,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   return {
     waitForFileSubscription(path: string): Promise<void> {
       if (forwardedFileSubscriptions.has(path)) return Promise.resolve();
-      return waitForNextFileSubscription(path);
+      return forwardedFileSubscriptionWaiters.wait(path);
     },
     waitForNextFileSubscription(path: string): Promise<void> {
-      return waitForNextFileSubscription(path);
+      return forwardedFileSubscriptionWaiters.wait(path);
     },
     waitForFileUpdate(path: string, status: "ready" | "missing" | "error"): Promise<void> {
       const key = `${path}:${status}`;
@@ -1059,14 +1054,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       );
     },
     waitForNextDirectoryListingResponse(directoryPath: string): Promise<void> {
-      return new Promise((resolve) => {
-        let waiters = forwardedDirectoryListingWaiters.get(directoryPath);
-        if (!waiters) {
-          waiters = new Set();
-          forwardedDirectoryListingWaiters.set(directoryPath, waiters);
-        }
-        waiters.add(resolve);
-      });
+      return forwardedDirectoryListingWaiters.wait(directoryPath);
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };

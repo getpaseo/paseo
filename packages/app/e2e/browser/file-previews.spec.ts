@@ -147,7 +147,7 @@ async function scrollDown(page: Page, view: FileView): Promise<number> {
     .poll(
       async () => {
         const current = await viewScroll(page, view);
-        const settled = previous >= 0 && current === previous;
+        const settled = previous > 1000 && current === previous;
         previous = current;
         return settled;
       },
