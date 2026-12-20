@@ -71,7 +71,6 @@ import {
   expectSidebarNavSettingsOrder,
   expectSidebarNavSettingsRow,
   expectSidebarOrder,
-  expectTestIdOrder,
   hoverFooterAddProject,
   leaveSettings,
   moveFooterItemUp,
@@ -240,18 +239,31 @@ async function createPlacePluginsFixture() {
       installedIds.push(id);
     },
     async cleanup(): Promise<void> {
+      const cleanupErrors: unknown[] = [];
+      const runCleanup = async (step: () => Promise<unknown>) => {
+        try {
+          await step();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+      };
       for (const id of installedIds.toReversed()) {
-        await client.removePlugin(id).catch(() => undefined);
+        await runCleanup(() => client.removePlugin(id));
       }
       if (originalPluginsEnabled !== undefined) {
-        await client
-          .patchDaemonConfig({ pluginsEnabled: originalPluginsEnabled })
-          .catch(() => undefined);
+        await runCleanup(() =>
+          client.patchDaemonConfig({ pluginsEnabled: originalPluginsEnabled! }),
+        );
       }
-      await client.close().catch(() => undefined);
-      await Promise.all(
-        directories.map((directory) => rm(directory, { recursive: true, force: true })),
+      await runCleanup(() => client.close());
+      await runCleanup(() =>
+        Promise.all(
+          directories.map((directory) => rm(directory, { recursive: true, force: true })),
+        ),
       );
+      if (cleanupErrors.length > 0) {
+        throw new AggregateError(cleanupErrors, "Failed to clean up place plugins fixture");
+      }
     },
   };
 }
@@ -639,6 +651,7 @@ test.describe("Sidebar plugin navigation and views", () => {
     test.setTimeout(150_000);
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-settings-places-" });
     const placePlugins = await createPlacePluginsFixture();
+    const cleanupErrors: unknown[] = [];
 
     try {
       await test.step("stock phone hides place cards while More keeps Usage and Schedules", async () => {
@@ -706,29 +719,23 @@ test.describe("Sidebar plugin navigation and views", () => {
         );
 
         await openPhoneSidebarControls(page, workspace.workspaceId);
-        const [first, second] =
-          secondKey === inboxKey
-            ? ([
-                [PLACES_INBOX_PLUGIN, "inbox"],
-                [PLACES_DEPLOYS_PLUGIN, "deploys"],
-              ] as const)
-            : ([
-                [PLACES_DEPLOYS_PLUGIN, "deploys"],
-                [PLACES_INBOX_PLUGIN, "inbox"],
-              ] as const);
-        await expectTestIdOrder(
-          page,
-          [`plugin-sidebar-${first[0]}-${first[1]}`, `plugin-sidebar-${second[0]}-${second[1]}`],
-          "phone sidebar plugin pills",
-        );
+        await expectSidebarOrder(page, [secondKey, firstKey]);
 
         await page.setViewportSize(DESKTOP_PLACES);
         await openSidebarSettingsScreen(page);
         await expectPlaceCards(page, ["header", "footer"]);
       });
     } finally {
-      await placePlugins.cleanup();
-      await workspace.cleanup();
+      for (const step of [() => placePlugins.cleanup(), () => workspace.cleanup()]) {
+        try {
+          await step();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, "Failed to clean up places settings test");
     }
   });
 });

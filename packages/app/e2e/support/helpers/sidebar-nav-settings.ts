@@ -149,11 +149,7 @@ export async function expectStoredSidebarNav(
     .toEqual(expected);
 }
 
-export async function expectTestIdOrder(
-  page: Page,
-  testIDs: string[],
-  subject: string,
-): Promise<void> {
+async function expectTestIdOrder(page: Page, testIDs: string[], subject: string): Promise<void> {
   const selector = testIDs.map((testID) => `[data-testid="${testID}"]:visible`).join(",");
   await expect
     .poll(

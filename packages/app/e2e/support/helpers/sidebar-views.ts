@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
-import { connectDaemonClient } from "./daemon-client-loader";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
@@ -14,50 +13,10 @@ import { closeMobileAgentSidebar, openMobileAgentSidebar } from "./sidebar";
 
 const EXAMPLE_LABEL_NAMES = ["Inbox", "Later", "Unlabelled"] as const;
 
-interface LabelCleanupClient {
-  connect(): Promise<void>;
-  close(): Promise<void>;
-  listWorkspaceLabels(): Promise<{ labels: { name: string }[] }>;
-  deleteWorkspaceLabel(input: { name: string }): Promise<unknown>;
-}
-
-async function listExistingLabels(): Promise<Set<string>> {
-  const labelClient = await connectDaemonClient<LabelCleanupClient>({
-    clientIdPrefix: "sidebar-views-labels-before",
-  });
-  try {
-    const { labels } = await labelClient.listWorkspaceLabels();
-    return new Set(labels.map((label) => label.name));
-  } finally {
-    await labelClient.close();
-  }
-}
-
-async function cleanupAddedLabels(preexisting: Set<string>): Promise<void> {
-  const labelClient = await connectDaemonClient<LabelCleanupClient>({
-    clientIdPrefix: "sidebar-views-labels-after",
-  });
-  try {
-    const { labels } = await labelClient.listWorkspaceLabels();
-    const added = labels
-      .map((label) => label.name)
-      .filter(
-        (name) =>
-          (EXAMPLE_LABEL_NAMES as readonly string[]).includes(name) && !preexisting.has(name),
-      );
-    for (const name of added) {
-      await labelClient.deleteWorkspaceLabel({ name });
-    }
-  } finally {
-    await labelClient.close();
-  }
-}
-
 export async function withSidebarViews(
   page: Page,
   run: (views: ReturnType<typeof sidebarViews>) => Promise<void>,
 ) {
-  const preexistingLabels = await listExistingLabels();
   const example = await copyPluginExample("sidebar-views");
   const entry = path.join(example.directory, "index.client.tsx");
   const original = await readFile(entry, "utf8");
@@ -73,7 +32,18 @@ export async function withSidebarViews(
     repoPrefix: "sidebar-views-",
     title: "Sidebar view workspace",
   });
+  let preexistingLabels = new Set<string>();
+  const cleanupErrors: unknown[] = [];
+  const runCleanup = async (step: () => Promise<unknown>) => {
+    try {
+      await step();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  };
   try {
+    const before = await client.listWorkspaceLabels();
+    preexistingLabels = new Set(before.labels.map((label) => label.name));
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(example.directory);
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -81,11 +51,26 @@ export async function withSidebarViews(
     await approveClientPluginsInUi(page, ["sidebar-views"]);
     await run(sidebarViews(page, workspace.workspaceId, client));
   } finally {
-    await client.removePlugin("sidebar-views");
-    await client.close();
-    await workspace.cleanup();
-    await example.cleanup();
-    await cleanupAddedLabels(preexistingLabels);
+    await runCleanup(() => client.removePlugin("sidebar-views"));
+    await runCleanup(async () => {
+      const { labels } = await client.listWorkspaceLabels();
+      const added = labels
+        .map((label) => label.name)
+        .filter(
+          (name) =>
+            (EXAMPLE_LABEL_NAMES as readonly string[]).includes(name) &&
+            !preexistingLabels.has(name),
+        );
+      for (const name of added) {
+        await client.deleteWorkspaceLabel({ name });
+      }
+    });
+    await runCleanup(() => client.close());
+    await runCleanup(() => workspace.cleanup());
+    await runCleanup(() => example.cleanup());
+  }
+  if (cleanupErrors.length > 0) {
+    throw new AggregateError(cleanupErrors, "Failed to clean up sidebar-views fixture");
   }
 }
 function sidebarViews(
