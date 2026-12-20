@@ -1,4 +1,5 @@
 import nodePath from "node:path";
+import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import type {
   ProjectScopeTarget,
@@ -6,6 +7,10 @@ import type {
   SessionAuthorization,
   WorkspaceScopeTarget,
 } from "../authorization/index.js";
+
+export type ScheduleScopeTarget =
+  | { readonly type: "agent"; readonly agentId: string }
+  | { readonly type: "new-agent"; readonly cwd: string };
 
 /** Narrow lookup surface supplied by `Session` so all scope checks share one ownership rule. */
 export interface SessionScopeResolver {
@@ -16,7 +21,9 @@ export interface SessionScopeResolver {
   getWorkspaceForPath(candidatePath: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
   getAgentSync(agentId: string): ScopedLocationTarget | undefined;
+  getAgentByHandle(handle: AgentPersistenceHandle): Promise<ScopedLocationTarget | undefined>;
   getTerminal(terminalId: string): ScopedLocationTarget | undefined;
+  getScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined>;
   listWorkspaceIdsForProject(projectId: string): readonly string[];
   allowsProjectId(projectId: string): boolean;
   allowsWorkspaceId(workspaceId: string): boolean;
@@ -27,6 +34,8 @@ export interface SessionScopeResolver {
   allowsAgentId(agentId: string): Promise<boolean>;
   allowsAgentIdSync(agentId: string): boolean;
   allowsTerminalId(terminalId: string): boolean;
+  allowsScheduleTarget(target: ScheduleScopeTarget): Promise<boolean>;
+  allowsScheduleTargetSync(target: ScheduleScopeTarget): boolean;
   allowsLocationSync(target: ScopedLocationTarget): boolean;
 }
 
@@ -41,7 +50,9 @@ export function createSessionScopeResolver(
     | "getWorkspaceForPath"
     | "getAgent"
     | "getAgentSync"
+    | "getAgentByHandle"
     | "getTerminal"
+    | "getScheduleTarget"
     | "listWorkspaceIdsForProject"
   >,
 ): SessionScopeResolver {
@@ -111,6 +122,10 @@ export function createSessionScopeResolver(
     const terminal = deps.getTerminal(terminalId);
     return terminal !== undefined && allowsLocationSync(terminal);
   };
+  const allowsScheduleTarget = async (target: ScheduleScopeTarget): Promise<boolean> =>
+    target.type === "agent" ? allowsAgentId(target.agentId) : allowsRawPath(target.cwd);
+  const allowsScheduleTargetSync = (target: ScheduleScopeTarget): boolean =>
+    target.type === "agent" ? allowsAgentIdSync(target.agentId) : allowsRawPath(target.cwd);
   return {
     ...deps,
     allowsProjectId,
@@ -122,6 +137,8 @@ export function createSessionScopeResolver(
     allowsAgentId,
     allowsAgentIdSync,
     allowsTerminalId,
+    allowsScheduleTarget,
+    allowsScheduleTargetSync,
     allowsLocationSync,
   };
 }
@@ -131,59 +148,179 @@ export type ScopeCheckResult =
   | { readonly allowed: false; readonly reason: string };
 
 const ALLOW: ScopeCheckResult = { allowed: true };
+const deny = (reason: string): ScopeCheckResult => ({ allowed: false, reason });
 
-function deny(reason: string): ScopeCheckResult {
-  return { allowed: false, reason };
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringField(record: Record<string, unknown>, key: string): string | undefined {
-  const value = record[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function asIdArray(value: unknown): readonly unknown[] {
-  return Array.isArray(value) ? value : [value];
-}
+type InboundOf<T extends SessionInboundMessage["type"]> = Extract<
+  SessionInboundMessage,
+  { type: T }
+>;
+type OutboundOf<T extends SessionOutboundMessage["type"]> = Extract<
+  SessionOutboundMessage,
+  { type: T }
+>;
 
 async function checkAllIds(
-  ids: readonly unknown[],
+  ids: readonly string[],
   allow: (id: string) => boolean | Promise<boolean>,
   label: string,
 ): Promise<ScopeCheckResult> {
   for (const id of ids) {
-    if (typeof id === "string" && !(await allow(id))) {
-      return deny(`${label} ${id} is outside session scope`);
-    }
+    if (!(await allow(id))) return deny(`${label} ${id} is outside session scope`);
   }
   return ALLOW;
 }
 
-/** Explicit scope enforcement policy required for every inbound session RPC. */
-export type InboundScopePolicy =
+async function checkTypedLocation(
+  target: {
+    projectId?: string;
+    workspaceId?: string;
+    agentId?: string;
+    parentAgentId?: string;
+    callerAgentId?: string;
+    terminalId?: string;
+    cwd?: string;
+    repoRoot?: string;
+    worktreePath?: string;
+    filePath?: string;
+  },
+  ctx: SessionScopeResolver,
+  requireTarget = false,
+): Promise<ScopeCheckResult> {
+  const fields: Array<[string | undefined, () => boolean | Promise<boolean>, string]> = [
+    [target.projectId, () => ctx.allowsProjectId(target.projectId!), `Project ${target.projectId}`],
+    [
+      target.workspaceId,
+      () => ctx.allowsWorkspaceId(target.workspaceId!),
+      `Workspace ${target.workspaceId}`,
+    ],
+    [
+      target.terminalId,
+      () => ctx.allowsTerminalId(target.terminalId!),
+      `Terminal ${target.terminalId}`,
+    ],
+    ...[target.agentId, target.parentAgentId, target.callerAgentId].map(
+      (id): [string | undefined, () => Promise<boolean>, string] => [
+        id,
+        () => ctx.allowsAgentId(id!),
+        `Agent ${id}`,
+      ],
+    ),
+    ...[target.cwd, target.repoRoot, target.worktreePath].map(
+      (p): [string | undefined, () => boolean, string] => [
+        p,
+        () => ctx.allowsRawPath(p!),
+        `Path ${p}`,
+      ],
+    ),
+  ];
+  let hasAny = false;
+  for (const [value, check, label] of fields) {
+    if (!value) continue;
+    hasAny = true;
+    if (!(await check())) return deny(`${label} is outside session scope`);
+  }
+  if (
+    target.filePath &&
+    nodePath.isAbsolute(target.filePath) &&
+    !ctx.allowsRawPath(target.filePath)
+  ) {
+    return deny(`Path ${target.filePath} is outside session scope`);
+  }
+  return requireTarget && !hasAny ? deny("Target is outside session scope") : ALLOW;
+}
+
+function checkFsRename(msg: InboundOf<"fs.entry.rename.request">, ctx: SessionScopeResolver) {
+  const parentDir = nodePath.posix.dirname(msg.path);
+  const nextRel = parentDir === "." ? msg.name : nodePath.posix.join(parentDir, msg.name);
+  return ctx.allowsCwdAndOptionalRelative(msg.cwd, msg.path) &&
+    ctx.allowsCwdAndOptionalRelative(msg.cwd, nextRel)
+    ? ALLOW
+    : deny("Filesystem path is outside session scope");
+}
+
+async function checkScheduleMessage(
+  msg: InboundOf<
+    | "schedule/create"
+    | "schedule/inspect"
+    | "schedule/logs"
+    | "schedule/pause"
+    | "schedule/resume"
+    | "schedule/delete"
+    | "schedule/run-once"
+    | "schedule/update"
+  >,
+  ctx: SessionScopeResolver,
+): Promise<ScopeCheckResult> {
+  if (msg.type === "schedule/create") {
+    const target =
+      msg.target.type === "new-agent"
+        ? ({ type: "new-agent", cwd: msg.target.config.cwd } as const)
+        : ({ type: "agent", agentId: msg.target.agentId } as const);
+    return (await ctx.allowsScheduleTarget(target))
+      ? ALLOW
+      : deny("Schedule target is outside session scope");
+  }
+  const existing = await ctx.getScheduleTarget(msg.scheduleId);
+  if (!existing || !(await ctx.allowsScheduleTarget(existing))) {
+    return deny(`Schedule ${msg.scheduleId} is outside session scope`);
+  }
+  if (msg.type === "schedule/update" && msg.newAgentConfig?.cwd) {
+    return ctx.allowsRawPath(msg.newAgentConfig.cwd)
+      ? ALLOW
+      : deny(`Path ${msg.newAgentConfig.cwd} is outside session scope`);
+  }
+  return ALLOW;
+}
+
+async function checkResumeAgent(
+  msg: InboundOf<"resume_agent_request">,
+  ctx: SessionScopeResolver,
+): Promise<ScopeCheckResult> {
+  if (msg.overrides?.cwd && !ctx.allowsRawPath(msg.overrides.cwd)) {
+    return deny(`Path ${msg.overrides.cwd} is outside session scope`);
+  }
+  const existing = msg.handle ? await ctx.getAgentByHandle(msg.handle) : undefined;
+  if (existing) {
+    return ctx.allowsLocationSync(existing)
+      ? ALLOW
+      : deny("Agent persistence handle is outside session scope");
+  }
+  return msg.overrides?.cwd ? ALLOW : deny("Agent persistence handle is outside session scope");
+}
+
+type InboundChecker<T extends SessionInboundMessage["type"]> =
   | "unrestricted"
   | "deny_scoped"
-  | "collection"
-  | "location"
-  | "sync_args"
-  | "workspace_create"
-  | "project_create_dir"
-  | "project_clone"
-  | "fs_create"
-  | "fs_rename"
-  | "fs_single"
-  | "agent_create"
-  | "terminal_create"
-  | "timeline_subscribe"
-  | "close_items"
-  | "workspace_batch"
-  | "agent_batch";
+  | ((
+      msg: InboundOf<T>,
+      ctx: SessionScopeResolver,
+    ) => ScopeCheckResult | Promise<ScopeCheckResult>);
 
-/** Compile-time exhaustive policy map matching `operation-permissions.ts`. */
-export const INBOUND_SCOPE_POLICY = {
+const loc = (
+  msg: {
+    projectId?: string;
+    workspaceId?: string;
+    agentId?: string;
+    parentAgentId?: string;
+    callerAgentId?: string;
+    terminalId?: string;
+    cwd?: string;
+    repoRoot?: string;
+    worktreePath?: string;
+    filePath?: string;
+  },
+  ctx: SessionScopeResolver,
+) => checkTypedLocation(msg, ctx, false);
+
+const fsSingle = (msg: { cwd: string; path?: string }, ctx: SessionScopeResolver) =>
+  ctx.allowsCwdAndOptionalRelative(msg.cwd, msg.path)
+    ? ALLOW
+    : deny("Filesystem path is outside session scope");
+
+/** Compile-time exhaustive, schema-typed scope check table over every `SessionInboundMessage`. */
+export const INBOUND_SCOPE_CHECKERS: {
+  [T in SessionInboundMessage["type"]]: InboundChecker<T>;
+} = {
   "access.status.get.request": "unrestricted",
   "access.policy.set.request": "unrestricted",
   "access.accounts.list.request": "unrestricted",
@@ -225,42 +362,43 @@ export const INBOUND_SCOPE_POLICY = {
   "authentication.cancel.request": "unrestricted",
   "authentication.disconnect.request": "unrestricted",
   "authentication.revoke.request": "unrestricted",
-  abort_request: "location",
-  "agent.config.apply.request": "location",
-  "agent.detach.request": "location",
-  "agent.fork_context.request": "location",
-  "agent.provider_subagents.list.request": "location",
-  "agent.provider_subagents.archive.request": "location",
-  "agent.background_work.list.request": "location",
-  "agent.background_work.stop.request": "location",
-  "agent.queue.sync.request": "sync_args",
-  "agent.archive.sync.request": "sync_args",
-  "agent.queue.withdraw.request": "location",
-  "agent.queue.promote.request": "location",
-  "agent.provider_subagents.timeline.get.request": "location",
-  "agent.provider.switch.request": "location",
-  "agent.rewind.request": "location",
+  abort_request: "unrestricted",
+  "agent.config.apply.request": loc,
+  "agent.detach.request": loc,
+  "agent.fork_context.request": loc,
+  "agent.provider_subagents.list.request": loc,
+  "agent.provider_subagents.archive.request": loc,
+  "agent.background_work.list.request": loc,
+  "agent.background_work.stop.request": loc,
+  "agent.queue.sync.request": (msg, ctx) => checkTypedLocation(msg.args, ctx, true),
+  "agent.archive.sync.request": (msg, ctx) => checkTypedLocation(msg.args, ctx, true),
+  "agent.queue.withdraw.request": loc,
+  "agent.queue.promote.request": loc,
+  "agent.provider_subagents.timeline.get.request": loc,
+  "agent.provider.switch.request": loc,
+  "agent.rewind.request": loc,
   "agent.skills.get_status.request": "unrestricted",
   "agent.skills.import_legacy_selection.request": "unrestricted",
   "agent.skills.reconcile.request": "unrestricted",
   "agent.skills.save_selection.request": "unrestricted",
   "agent.skills.uninstall.request": "unrestricted",
-  "agent.timeline.search.request": "location",
-  "agent.timeline.list_prompts.request": "location",
-  "agent.timeline.append.request": "location",
+  "agent.timeline.search.request": loc,
+  "agent.timeline.list_prompts.request": loc,
+  "agent.timeline.append.request": loc,
   "browser.host.register.request": "unrestricted",
   "subscription.release.request": "unrestricted",
   "session.events.set_subscription.request": "unrestricted",
-  "agent.timeline.set_subscription.request": "timeline_subscribe",
-  agent_permission_response: "location",
-  "agent.unarchive.request": "location",
-  archive_agent_request: "location",
-  archive_workspace_request: "location",
+  "agent.timeline.set_subscription.request": (msg, ctx) =>
+    checkAllIds(msg.agentIds, (id) => ctx.allowsAgentId(id), "Agent"),
+  agent_permission_response: loc,
+  "agent.unarchive.request": loc,
+  archive_agent_request: loc,
+  archive_workspace_request: loc,
   audio_played: "unrestricted",
-  branch_suggestions_request: "location",
+  branch_suggestions_request: loc,
   "browser.automation.execute.response": "unrestricted",
-  cancel_agent_request: "location",
-  capture_terminal_request: "location",
+  cancel_agent_request: loc,
+  capture_terminal_request: loc,
   "chat/create": "unrestricted",
   "chat/delete": "unrestricted",
   "chat/inspect": "unrestricted",
@@ -268,34 +406,59 @@ export const INBOUND_SCOPE_POLICY = {
   "chat/post": "unrestricted",
   "chat/read": "unrestricted",
   "chat/wait": "unrestricted",
-  "checkout.commits.file_diff.request": "location",
-  "checkout.commits.list.request": "location",
-  "checkout.worktrees.list.request": "location",
-  "checkout.discard_changes.request": "location",
-  "checkout.forge.get_check_details.request": "location",
-  "checkout.forge.set_auto_merge.request": "location",
-  "checkout.github.get_check_details.request": "location",
-  "checkout.github.set_auto_merge.request": "location",
-  "checkout.refresh.request": "location",
-  "checkout.rename_branch.request": "location",
-  checkout_commit_request: "location",
-  checkout_merge_from_base_request: "location",
-  checkout_merge_request: "location",
-  checkout_pr_create_request: "location",
-  checkout_pr_merge_request: "location",
-  checkout_pr_status_request: "location",
-  checkout_pull_request: "location",
-  checkout_push_request: "location",
-  checkout_status_request: "location",
-  checkout_switch_branch_request: "location",
-  clear_agent_attention: "agent_batch",
+  "checkout.commits.file_diff.request": loc,
+  "checkout.commits.list.request": loc,
+  "checkout.worktrees.list.request": loc,
+  "checkout.discard_changes.request": loc,
+  "checkout.forge.get_check_details.request": loc,
+  "checkout.forge.set_auto_merge.request": loc,
+  "checkout.github.get_check_details.request": loc,
+  "checkout.github.set_auto_merge.request": loc,
+  "checkout.refresh.request": loc,
+  "checkout.rename_branch.request": loc,
+  checkout_commit_request: loc,
+  checkout_merge_from_base_request: loc,
+  checkout_merge_request: loc,
+  checkout_pr_create_request: loc,
+  checkout_pr_merge_request: loc,
+  checkout_pr_status_request: loc,
+  checkout_pull_request: loc,
+  checkout_push_request: loc,
+  checkout_status_request: loc,
+  checkout_switch_branch_request: loc,
+  clear_agent_attention: (msg, ctx) =>
+    checkAllIds(
+      Array.isArray(msg.agentId) ? msg.agentId : [msg.agentId],
+      (id) => ctx.allowsAgentId(id),
+      "Agent",
+    ),
   client_heartbeat: "unrestricted",
-  close_items_request: "close_items",
-  create_agent_request: "agent_create",
-  "agent.create.request": "agent_create",
+  close_items_request: async (msg, ctx) => {
+    const agents = await checkAllIds(msg.agentIds, (id) => ctx.allowsAgentId(id), "Agent");
+    if (!agents.allowed) return agents;
+    return checkAllIds(msg.terminalIds, (id) => ctx.allowsTerminalId(id), "Terminal");
+  },
+  create_agent_request: (msg, ctx) =>
+    checkTypedLocation(
+      { workspaceId: msg.workspaceId, cwd: msg.config.cwd, callerAgentId: msg.callerAgentId },
+      ctx,
+      true,
+    ),
+  "agent.create.request": (msg, ctx) =>
+    checkTypedLocation(
+      { workspaceId: msg.workspaceId, cwd: msg.config.cwd, callerAgentId: msg.callerAgentId },
+      ctx,
+      true,
+    ),
+  // Enforced in Session.handleCreationSubscription once the snapshot is resolved.
   "creation.subscribe.request": "unrestricted",
-  create_paseo_worktree_request: "location",
-  create_terminal_request: "terminal_create",
+  create_paseo_worktree_request: loc,
+  create_terminal_request: (msg, ctx) =>
+    checkTypedLocation(
+      { workspaceId: msg.workspaceId, cwd: msg.cwd, agentId: msg.agentId },
+      ctx,
+      true,
+    ),
   "daemon.auth.password.set.request": "unrestricted",
   "daemon.clients.list.request": "unrestricted",
   "daemon.config.reload.request": "unrestricted",
@@ -303,34 +466,37 @@ export const INBOUND_SCOPE_POLICY = {
   "daemon.get_status.request": "unrestricted",
   "daemon.tailscale.set.request": "unrestricted",
   "daemon.update.request": "unrestricted",
-  delete_agent_request: "location",
+  delete_agent_request: loc,
   "diagnostics.request": "unrestricted",
   dictation_stream_cancel: "unrestricted",
   dictation_stream_chunk: "unrestricted",
   dictation_stream_finish: "unrestricted",
   dictation_stream_start: "unrestricted",
-  directory_suggestions_request: "collection",
-  fetch_agent_history_request: "collection",
-  fetch_agent_request: "location",
-  fetch_agent_timeline_request: "location",
-  fetch_agents_request: "collection",
-  fetch_recent_provider_sessions_request: "collection",
-  fetch_workspace_request: "location",
-  fetch_workspaces_request: "collection",
+  directory_suggestions_request: loc,
+  fetch_agent_history_request: "unrestricted",
+  fetch_agent_request: loc,
+  fetch_agent_timeline_request: loc,
+  fetch_agents_request: "unrestricted",
+  fetch_recent_provider_sessions_request: loc,
+  fetch_workspace_request: loc,
+  fetch_workspaces_request: "unrestricted",
   "file.upload.request": "deny_scoped",
-  file_download_token_request: "fs_single",
-  file_explorer_request: "fs_single",
-  "forge.search.request": "location",
-  "fs.entry.create.request": "fs_create",
-  "fs.entry.delete.request": "fs_single",
-  "fs.entry.duplicate.request": "fs_single",
-  "fs.entry.rename.request": "fs_rename",
-  "fs.file.subscribe.request": "fs_single",
+  file_download_token_request: fsSingle,
+  file_explorer_request: fsSingle,
+  "forge.search.request": loc,
+  "fs.entry.create.request": (msg, ctx) => {
+    const rel = msg.parentPath ? nodePath.join(msg.parentPath, msg.name) : msg.name;
+    return fsSingle({ cwd: msg.cwd, path: rel }, ctx);
+  },
+  "fs.entry.delete.request": fsSingle,
+  "fs.entry.duplicate.request": fsSingle,
+  "fs.entry.rename.request": checkFsRename,
+  "fs.file.subscribe.request": fsSingle,
   "fs.file.unsubscribe.request": "unrestricted",
-  "fs.file.write.request": "fs_single",
+  "fs.file.write.request": fsSingle,
   get_daemon_config_request: "unrestricted",
   get_providers_snapshot_request: "unrestricted",
-  github_search_request: "location",
+  github_search_request: loc,
   "hub.execution.agent.create.request": "unrestricted",
   "hub.execution.agent.validate.request": "unrestricted",
   "hub.execution.control.request": "unrestricted",
@@ -338,8 +504,8 @@ export const INBOUND_SCOPE_POLICY = {
   "hub.management.daemon.disconnect.request": "unrestricted",
   "hub.management.daemon.get_status.request": "unrestricted",
   "hub.management.daemon.permissions.update.request": "unrestricted",
-  import_agent_request: "location",
-  kill_terminal_request: "location",
+  import_agent_request: loc,
+  kill_terminal_request: loc,
   list_available_editors_request: "unrestricted",
   list_available_providers_request: "unrestricted",
   list_commands_request: "unrestricted",
@@ -347,17 +513,17 @@ export const INBOUND_SCOPE_POLICY = {
   "provider.controls.list.request": "unrestricted",
   list_provider_models_request: "unrestricted",
   list_provider_modes_request: "unrestricted",
-  list_terminals_request: "collection",
+  list_terminals_request: loc,
   "loop/inspect": "unrestricted",
   "loop/list": "unrestricted",
   "loop/logs": "unrestricted",
   "loop/run": "unrestricted",
   "loop/stop": "unrestricted",
   "network.tunnel.create_ticket.request": "unrestricted",
-  open_in_editor_request: "location",
-  open_project_request: "location",
-  paseo_worktree_archive_request: "location",
-  paseo_worktree_list_request: "collection",
+  open_in_editor_request: loc,
+  open_project_request: loc,
+  paseo_worktree_archive_request: loc,
+  paseo_worktree_list_request: loc,
   ping: "unrestricted",
   "plugin.catalog.get.request": "unrestricted",
   "plugin.directory.inspect.request": "unrestricted",
@@ -378,16 +544,20 @@ export const INBOUND_SCOPE_POLICY = {
   "plugin.source.update.request": "unrestricted",
   "plugin.source.update.preview.request": "unrestricted",
   "plugin.source.update.apply.request": "unrestricted",
-  "project.add.request": "location",
-  "project.create_directory.request": "project_create_dir",
-  "project.github.clone.request": "project_clone",
-  "project.icon.get.request": "location",
-  "project.icon.set.request": "location",
-  "project.list.request": "collection",
-  "project.suggestions.request": "collection",
-  "project.remove.request": "location",
-  "project.rename.request": "location",
-  project_icon_request: "location",
+  "project.add.request": loc,
+  "project.create_directory.request": (msg, ctx) =>
+    fsSingle({ cwd: msg.parentPath, path: msg.name }, ctx),
+  "project.github.clone.request": (msg, ctx) =>
+    ctx.allowsRawPath(msg.targetDirectory)
+      ? ALLOW
+      : deny("Clone target directory is outside session scope"),
+  "project.icon.get.request": loc,
+  "project.icon.set.request": loc,
+  "project.list.request": "unrestricted",
+  "project.suggestions.request": "unrestricted",
+  "project.remove.request": loc,
+  "project.rename.request": loc,
+  project_icon_request: loc,
   "provider.installation.inspect.request": "unrestricted",
   "provider.installation.check_updates.request": "unrestricted",
   "provider.installation.update.request": "unrestricted",
@@ -396,381 +566,289 @@ export const INBOUND_SCOPE_POLICY = {
   "provider.usage.list.request": "unrestricted",
   "usage.list_reports.request": "unrestricted",
   provider_diagnostic_request: "unrestricted",
-  pull_request_timeline_request: "location",
+  pull_request_timeline_request: loc,
   "push.unregister.request": "unrestricted",
-  read_project_config_request: "location",
-  refresh_agent_request: "location",
+  read_project_config_request: loc,
+  refresh_agent_request: loc,
   refresh_providers_snapshot_request: "unrestricted",
   register_push_token: "unrestricted",
   restart_server_request: "unrestricted",
-  resume_agent_request: "location",
-  "schedule/create": "unrestricted",
-  "schedule/delete": "unrestricted",
-  "schedule/inspect": "unrestricted",
+  resume_agent_request: checkResumeAgent,
+  "schedule/create": checkScheduleMessage,
+  "schedule/delete": checkScheduleMessage,
+  "schedule/inspect": checkScheduleMessage,
   "schedule/list": "unrestricted",
-  "schedule/logs": "unrestricted",
-  "schedule/pause": "unrestricted",
-  "schedule/resume": "unrestricted",
-  "schedule/run-once": "unrestricted",
-  "schedule/update": "unrestricted",
-  send_agent_message_request: "location",
-  set_agent_feature_request: "location",
-  set_agent_mode_request: "location",
-  set_agent_model_request: "location",
-  set_agent_thinking_request: "location",
+  "schedule/logs": checkScheduleMessage,
+  "schedule/pause": checkScheduleMessage,
+  "schedule/resume": checkScheduleMessage,
+  "schedule/run-once": checkScheduleMessage,
+  "schedule/update": checkScheduleMessage,
+  send_agent_message_request: loc,
+  set_agent_feature_request: loc,
+  set_agent_mode_request: loc,
+  set_agent_model_request: loc,
+  set_agent_thinking_request: loc,
   set_daemon_config_request: "unrestricted",
   "speech.local_models.list.request": "unrestricted",
   "speech.local_models.download.request": "unrestricted",
   "speech.local_models.delete.request": "unrestricted",
-  set_voice_mode: "location",
+  set_voice_mode: loc,
   shutdown_server_request: "unrestricted",
-  start_workspace_script_request: "location",
-  stash_list_request: "location",
-  stash_pop_request: "location",
-  stash_save_request: "location",
-  "checkout.diff.get.request": "location",
-  "diff.subscribe.request": "location",
+  start_workspace_script_request: loc,
+  stash_list_request: loc,
+  stash_pop_request: loc,
+  stash_save_request: loc,
+  "checkout.diff.get.request": loc,
+  "diff.subscribe.request": loc,
   "diff.unsubscribe.request": "unrestricted",
-  subscribe_checkout_diff_request: "location",
-  subscribe_terminal_request: "location",
-  subscribe_terminals_request: "collection",
-  "terminal.rename.request": "location",
-  terminal_input: "location",
+  subscribe_checkout_diff_request: loc,
+  subscribe_terminal_request: loc,
+  subscribe_terminals_request: loc,
+  "terminal.rename.request": loc,
+  terminal_input: loc,
   unsubscribe_checkout_diff_request: "unrestricted",
   unsubscribe_terminal_request: "unrestricted",
-  unsubscribe_terminals_request: "collection",
-  update_agent_request: "location",
-  validate_branch_request: "location",
-  voice_audio_chunk: "location",
-  wait_for_finish_request: "location",
-  "workspace.clear_attention.request": "workspace_batch",
-  "workspace.mark_unread.request": "location",
-  "workspace.create.request": "workspace_create",
-  "workspace.github.search_repositories.request": "unrestricted",
-  "workspace.label.assignment.set.request": "location",
-  "workspace.label.delete.inspect.request": "unrestricted",
-  "workspace.label.delete.request": "unrestricted",
-  "workspace.label.list.request": "collection",
-  "workspace.label.update.request": "unrestricted",
-  "agent.metadata.update.request": "location",
-  "workspace.metadata.update.request": "location",
-  "workspace.pin.set.request": "location",
-  "workspace.base_branch.set.request": "location",
-  "workspace.recovery.inspect.request": "location",
-  "workspace.archive.inspect.request": "location",
-  "workspace.archive.list.request": "collection",
-  "workspace.archive.sync.request": "collection",
-  "workspace.recovery.restore.request": "location",
-  "workspace.archive.undo.request": "location",
-  "workspace.script.list.request": "location",
-  "workspace.script.start.request": "location",
-  "workspace.script.stop.request": "location",
-  "workspace.script.tunnel.open.request": "location",
-  "workspace.script.tunnel.close.request": "location",
-  "workspace.title.set.request": "location",
-  workspace_setup_status_request: "location",
-  "workspace.setup.subscribe.request": "location",
-  "workspace.setup.run.request": "location",
-  write_project_config_request: "location",
-} as const satisfies Record<SessionInboundMessage["type"], InboundScopePolicy>;
-
-function checkWorkspaceCreateScope(
-  record: Record<string, unknown>,
-  ctx: SessionScopeResolver,
-): ScopeCheckResult {
-  const source = isObjectRecord(record.source) ? record.source : undefined;
-  if (!source) return deny("workspace.create.request target is outside session scope");
-  const kind = stringField(source, "kind");
-  if (kind === "managed_directory") {
-    return deny("Managed directory workspace creation is not allowed under a scoped session");
-  }
-  const projectId = stringField(source, "projectId");
-  const targetPath = stringField(source, kind === "directory" ? "path" : "cwd");
-  if (projectId && !ctx.allowsProjectId(projectId)) {
-    return deny(`Project ${projectId} is outside session scope`);
-  }
-  if (targetPath && !ctx.allowsRawPath(targetPath)) {
-    return deny(`Path ${targetPath} is outside session scope`);
-  }
-  return projectId || targetPath
-    ? ALLOW
-    : deny("workspace.create.request target is outside session scope");
-}
-
-function checkFsRenameScope(
-  record: Record<string, unknown>,
-  ctx: SessionScopeResolver,
-): ScopeCheckResult {
-  const cwd = stringField(record, "cwd");
-  const relPath = stringField(record, "path");
-  const name = stringField(record, "name");
-  if (!cwd || !relPath || !name) return deny("Filesystem path is outside session scope");
-  const parentDir = nodePath.posix.dirname(relPath);
-  const nextRel = parentDir === "." ? name : nodePath.posix.join(parentDir, name);
-  return ctx.allowsCwdAndOptionalRelative(cwd, relPath) &&
-    ctx.allowsCwdAndOptionalRelative(cwd, nextRel)
-    ? ALLOW
-    : deny("Filesystem path is outside session scope");
-}
-
-function checkFsCreateScope(
-  record: Record<string, unknown>,
-  ctx: SessionScopeResolver,
-): ScopeCheckResult {
-  const cwd = stringField(record, "cwd");
-  const parentPath = typeof record.parentPath === "string" ? record.parentPath : "";
-  const name = typeof record.name === "string" ? record.name : "";
-  const rel = parentPath ? nodePath.join(parentPath, name) : name;
-  return cwd && ctx.allowsCwdAndOptionalRelative(cwd, rel)
-    ? ALLOW
-    : deny("Filesystem path is outside session scope");
-}
-
-function checkLocationPathFields(
-  record: Record<string, unknown>,
-  ctx: SessionScopeResolver,
-): { result: ScopeCheckResult; hasPath: boolean } {
-  let hasPath = false;
-  for (const field of ["repoRoot", "cwd"] as const) {
-    const value = stringField(record, field);
-    if (!value) continue;
-    hasPath = true;
-    if (!ctx.allowsRawPath(value)) {
-      return { result: deny(`Path ${value} is outside session scope`), hasPath };
-    }
-  }
-  const filePath = stringField(record, "filePath");
-  if (filePath && nodePath.isAbsolute(filePath) && !ctx.allowsRawPath(filePath)) {
-    return { result: deny(`Path ${filePath} is outside session scope`), hasPath };
-  }
-  return { result: ALLOW, hasPath };
-}
-
-async function checkLocationFields(
-  record: Record<string, unknown>,
-  ctx: SessionScopeResolver,
-  requireTarget: boolean,
-): Promise<ScopeCheckResult> {
-  const projectId = stringField(record, "projectId");
-  if (projectId && !ctx.allowsProjectId(projectId)) {
-    return deny(`Project ${projectId} is outside session scope`);
-  }
-  const workspaceId = stringField(record, "workspaceId");
-  if (workspaceId && !ctx.allowsWorkspaceId(workspaceId)) {
-    return deny(`Workspace ${workspaceId} is outside session scope`);
-  }
-  const agentId = stringField(record, "agentId");
-  if (agentId && !(await ctx.allowsAgentId(agentId))) {
-    return deny(`Agent ${agentId} is outside session scope`);
-  }
-  const terminalId = stringField(record, "terminalId");
-  if (terminalId && !ctx.allowsTerminalId(terminalId)) {
-    return deny(`Terminal ${terminalId} is outside session scope`);
-  }
-  const paths = checkLocationPathFields(record, ctx);
-  if (!paths.result.allowed) return paths.result;
-  const hasAny = Boolean(projectId || workspaceId || agentId || terminalId || paths.hasPath);
-  return requireTarget && !hasAny ? deny("Target is outside session scope") : ALLOW;
-}
-
-const INBOUND_POLICY_HANDLERS: Record<
-  Exclude<InboundScopePolicy, "unrestricted">,
-  (
-    record: Record<string, unknown>,
-    ctx: SessionScopeResolver,
-  ) => ScopeCheckResult | Promise<ScopeCheckResult>
-> = {
-  deny_scoped: () => deny("Operation is not allowed under a scoped session"),
-  collection: (record, ctx) => checkLocationFields(record, ctx, false),
-  location: (record, ctx) => checkLocationFields(record, ctx, false),
-  sync_args: (record, ctx) =>
-    isObjectRecord(record.args)
-      ? checkLocationFields(record.args, ctx, true)
-      : deny("Sync target is outside session scope"),
-  workspace_create: checkWorkspaceCreateScope,
-  project_create_dir: (record, ctx) => {
-    const parentPath = stringField(record, "parentPath");
-    const name = stringField(record, "name");
-    return parentPath && name && ctx.allowsCwdAndOptionalRelative(parentPath, name)
-      ? ALLOW
-      : deny("Target directory is outside session scope");
-  },
-  project_clone: (record, ctx) => {
-    const targetDirectory = stringField(record, "targetDirectory");
-    return targetDirectory && ctx.allowsRawPath(targetDirectory)
-      ? ALLOW
-      : deny("Clone target directory is outside session scope");
-  },
-  fs_create: checkFsCreateScope,
-  fs_rename: checkFsRenameScope,
-  fs_single: (record, ctx) => {
-    const cwd = stringField(record, "cwd");
-    const relPath = typeof record.path === "string" ? record.path : undefined;
-    return cwd && ctx.allowsCwdAndOptionalRelative(cwd, relPath)
-      ? ALLOW
-      : deny("Filesystem path is outside session scope");
-  },
-  agent_create: (record, ctx) => {
-    const config = isObjectRecord(record.config) ? record.config : undefined;
-    const merged = config ? { ...record, cwd: stringField(config, "cwd") } : record;
-    return checkLocationFields(merged, ctx, true);
-  },
-  terminal_create: (record, ctx) => checkLocationFields(record, ctx, true),
-  timeline_subscribe: (record, ctx) =>
-    checkAllIds(asIdArray(record.agentIds), (id) => ctx.allowsAgentId(id), "Agent"),
-  close_items: async (record, ctx) => {
-    const wsCheck = await checkAllIds(
-      Array.isArray(record.workspaceIds) ? record.workspaceIds : [],
+  unsubscribe_terminals_request: loc,
+  update_agent_request: loc,
+  validate_branch_request: loc,
+  voice_audio_chunk: "unrestricted",
+  wait_for_finish_request: loc,
+  "workspace.clear_attention.request": (msg, ctx) =>
+    checkAllIds(
+      Array.isArray(msg.workspaceId) ? msg.workspaceId : [msg.workspaceId],
       (id) => ctx.allowsWorkspaceId(id),
       "Workspace",
-    );
-    if (!wsCheck.allowed) return wsCheck;
-    return checkAllIds(
-      Array.isArray(record.agentIds) ? record.agentIds : [],
-      (id) => ctx.allowsAgentId(id),
-      "Agent",
+    ),
+  "workspace.mark_unread.request": loc,
+  "workspace.create.request": async (msg, ctx) => {
+    if (msg.callerAgentId && !(await ctx.allowsAgentId(msg.callerAgentId))) {
+      return deny(`Agent ${msg.callerAgentId} is outside session scope`);
+    }
+    if (msg.source.kind === "managed_directory") {
+      return deny("Managed directory workspace creation is not allowed under a scoped session");
+    }
+    return checkTypedLocation(
+      {
+        projectId: msg.source.projectId,
+        cwd: msg.source.kind === "directory" ? msg.source.path : msg.source.cwd,
+      },
+      ctx,
+      true,
     );
   },
-  workspace_batch: (record, ctx) =>
-    checkAllIds(asIdArray(record.workspaceId), (id) => ctx.allowsWorkspaceId(id), "Workspace"),
-  agent_batch: (record, ctx) =>
-    checkAllIds(asIdArray(record.agentId), (id) => ctx.allowsAgentId(id), "Agent"),
+  "workspace.github.search_repositories.request": "unrestricted",
+  "workspace.label.assignment.set.request": loc,
+  "workspace.label.delete.inspect.request": "unrestricted",
+  "workspace.label.delete.request": "unrestricted",
+  "workspace.label.list.request": "unrestricted",
+  "workspace.label.update.request": "unrestricted",
+  "agent.metadata.update.request": loc,
+  "workspace.metadata.update.request": loc,
+  "workspace.pin.set.request": loc,
+  "workspace.base_branch.set.request": loc,
+  "workspace.recovery.inspect.request": loc,
+  "workspace.archive.inspect.request": (msg, ctx) =>
+    checkAllIds(msg.workspaceIds, (id) => ctx.allowsWorkspaceId(id), "Workspace"),
+  "workspace.archive.list.request": "unrestricted",
+  "workspace.archive.sync.request": "unrestricted",
+  "workspace.recovery.restore.request": loc,
+  "workspace.archive.undo.request": loc,
+  "workspace.script.list.request": loc,
+  "workspace.script.start.request": loc,
+  "workspace.script.stop.request": loc,
+  "workspace.script.tunnel.open.request": loc,
+  "workspace.script.tunnel.close.request": loc,
+  "workspace.title.set.request": loc,
+  workspace_setup_status_request: loc,
+  "workspace.setup.subscribe.request": loc,
+  "workspace.setup.run.request": loc,
+  write_project_config_request: loc,
 };
 
-/** Checks an inbound message against its explicit policy in {@link INBOUND_SCOPE_POLICY}. */
+/** Checks an inbound message against its schema-typed policy in {@link INBOUND_SCOPE_CHECKERS}. */
 export async function checkInboundScope(
   msg: SessionInboundMessage,
   ctx: SessionScopeResolver,
 ): Promise<ScopeCheckResult> {
   if (!ctx.authorization.hasScope()) return ALLOW;
-  const policy = INBOUND_SCOPE_POLICY[msg.type];
-  if (policy === "unrestricted") return ALLOW;
-  return INBOUND_POLICY_HANDLERS[policy](msg as unknown as Record<string, unknown>, ctx);
+  const checker = INBOUND_SCOPE_CHECKERS[msg.type] as
+    | "unrestricted"
+    | "deny_scoped"
+    | ((
+        m: SessionInboundMessage,
+        c: SessionScopeResolver,
+      ) => ScopeCheckResult | Promise<ScopeCheckResult>);
+  if (typeof checker === "string") {
+    return checker === "unrestricted"
+      ? ALLOW
+      : deny("Operation is not allowed under a scoped session");
+  }
+  return checker(msg, ctx);
 }
 
-type OutboundFilter = (
-  msg: SessionOutboundMessage,
+/** Checks whether a `CreationSnapshot` (workspace or agent) falls inside session scope. */
+export function allowsCreationSnapshot(
+  snapshot: OutboundOf<"creation.subscribe.response">["payload"]["snapshot"],
+  ctx: SessionScopeResolver,
+): boolean {
+  if (!ctx.authorization.hasScope()) return true;
+  if (!snapshot) return false;
+  if (snapshot.workspace) {
+    return ctx.allowsWorkspace({
+      id: snapshot.workspace.id,
+      projectId: snapshot.workspace.projectId,
+      cwd: snapshot.workspace.workspaceDirectory,
+    });
+  }
+  if (snapshot.agent) {
+    return ctx.allowsLocationSync({
+      workspaceId: snapshot.agent.workspaceId,
+      cwd: snapshot.agent.cwd,
+    });
+  }
+  if (snapshot.workspaceId) return ctx.allowsWorkspaceId(snapshot.workspaceId);
+  if (snapshot.agentId) return ctx.allowsAgentIdSync(snapshot.agentId);
+  return false;
+}
+
+type OutboundFilter<T extends SessionOutboundMessage["type"]> = (
+  msg: OutboundOf<T>,
   ctx: SessionScopeResolver,
 ) => SessionOutboundMessage | null;
 
-const OUTBOUND_FILTERS: Partial<Record<SessionOutboundMessage["type"], OutboundFilter>> = {
-  "project.list.response": (msg, ctx) => {
-    if (msg.type !== "project.list.response") return msg;
-    const projects = msg.payload.projects.filter((project) =>
-      ctx.allowsProject({ id: project.projectId, path: project.projectRootPath }),
-    );
-    return { ...msg, payload: { ...msg.payload, projects } };
-  },
+const filterByAgentId = (
+  msg: { payload: { agentId: string } },
+  ctx: SessionScopeResolver,
+): SessionOutboundMessage | null =>
+  ctx.allowsAgentIdSync(msg.payload.agentId) ? (msg as SessionOutboundMessage) : null;
+
+const OUTBOUND_FILTERS: {
+  [T in SessionOutboundMessage["type"]]?: OutboundFilter<T>;
+} = {
+  "project.list.response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      projects: msg.payload.projects.filter((project) =>
+        ctx.allowsProject({ id: project.projectId, path: project.projectRootPath }),
+      ),
+    },
+  }),
   "project.update": (msg, ctx) => {
-    if (msg.type !== "project.update") return msg;
-    if (msg.payload.kind === "upsert") {
-      return ctx.allowsProject({
-        id: msg.payload.project.projectId,
-        path: msg.payload.project.projectRootPath,
-      })
-        ? msg
-        : null;
-    }
-    return ctx.allowsProjectId(msg.payload.projectId) ? msg : null;
+    const allowed =
+      msg.payload.kind === "upsert"
+        ? ctx.allowsProject({
+            id: msg.payload.project.projectId,
+            path: msg.payload.project.projectRootPath,
+          })
+        : ctx.allowsProjectId(msg.payload.projectId);
+    return allowed ? msg : null;
   },
-  fetch_workspaces_response: (msg, ctx) => {
-    if (msg.type !== "fetch_workspaces_response") return msg;
-    const entries = msg.payload.entries.filter((workspace) =>
-      ctx.allowsWorkspace({
-        id: workspace.id,
-        projectId: workspace.projectId,
-        cwd: workspace.workspaceDirectory,
-      }),
-    );
-    const emptyProjects = msg.payload.emptyProjects.filter((project) =>
-      ctx.allowsProject({ id: project.projectId, path: project.projectRootPath }),
-    );
-    return { ...msg, payload: { ...msg.payload, entries, emptyProjects } };
-  },
+  fetch_workspaces_response: (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      entries: msg.payload.entries.filter((workspace) =>
+        ctx.allowsWorkspace({
+          id: workspace.id,
+          projectId: workspace.projectId,
+          cwd: workspace.workspaceDirectory,
+        }),
+      ),
+      emptyProjects: msg.payload.emptyProjects.filter((project) =>
+        ctx.allowsProject({ id: project.projectId, path: project.projectRootPath }),
+      ),
+    },
+  }),
   workspace_update: (msg, ctx) => {
-    if (msg.type !== "workspace_update") return msg;
-    if (msg.payload.kind === "upsert") {
-      return ctx.allowsWorkspace({
-        id: msg.payload.workspace.id,
-        projectId: msg.payload.workspace.projectId,
-        cwd: msg.payload.workspace.workspaceDirectory,
-      })
-        ? msg
-        : null;
-    }
-    return ctx.allowsWorkspaceId(msg.payload.id) ? msg : null;
+    const allowed =
+      msg.payload.kind === "upsert"
+        ? ctx.allowsWorkspace({
+            id: msg.payload.workspace.id,
+            projectId: msg.payload.workspace.projectId,
+            cwd: msg.payload.workspace.workspaceDirectory,
+          })
+        : ctx.allowsWorkspaceId(msg.payload.id);
+    return allowed ? msg : null;
   },
-  "workspace.create.update": (msg, ctx) => {
-    const wsId = (msg as { payload?: { workspaceId?: string } }).payload?.workspaceId;
-    return wsId !== undefined && ctx.allowsWorkspaceId(wsId) ? msg : null;
-  },
+  "creation.subscribe.response": (msg, ctx) =>
+    msg.payload.snapshot === null || allowsCreationSnapshot(msg.payload.snapshot, ctx)
+      ? msg
+      : { ...msg, payload: { ...msg.payload, snapshot: null } },
+  "workspace.create.update": (msg, ctx) => (allowsCreationSnapshot(msg.payload, ctx) ? msg : null),
+  "agent.create.update": (msg, ctx) => (allowsCreationSnapshot(msg.payload, ctx) ? msg : null),
   workspace_setup_progress: (msg, ctx) =>
-    msg.type === "workspace_setup_progress" && ctx.allowsWorkspaceId(msg.payload.workspaceId)
-      ? msg
-      : null,
-  script_status_update: (msg, ctx) =>
-    msg.type === "script_status_update" && ctx.allowsWorkspaceId(msg.payload.workspaceId)
-      ? msg
-      : null,
-  "workspace.archive.list.response": (msg, ctx) => {
-    if (msg.type !== "workspace.archive.list.response") return msg;
-    const workspaces = msg.payload.workspaces.filter((ws) =>
-      ctx.allowsWorkspace({
-        id: ws.workspaceId,
-        projectId: ws.projectId,
-        cwd: ctx.getWorkspace(ws.workspaceId)?.cwd,
-      }),
-    );
-    return { ...msg, payload: { ...msg.payload, workspaces } };
-  },
-  fetch_agents_response: (msg, ctx) => {
-    if (msg.type !== "fetch_agents_response") return msg;
-    const entries = msg.payload.entries.filter((entry) =>
-      ctx.allowsLocationSync({ workspaceId: entry.agent.workspaceId, cwd: entry.agent.cwd }),
-    );
-    return { ...msg, payload: { ...msg.payload, entries } };
-  },
-  fetch_agent_history_response: (msg, ctx) => {
-    if (msg.type !== "fetch_agent_history_response") return msg;
-    const entries = msg.payload.entries.filter((entry) =>
-      ctx.allowsLocationSync({ workspaceId: entry.agent.workspaceId, cwd: entry.agent.cwd }),
-    );
-    return { ...msg, payload: { ...msg.payload, entries } };
-  },
-  fetch_recent_provider_sessions_response: (msg, ctx) => {
-    if (msg.type !== "fetch_recent_provider_sessions_response") return msg;
-    const entries = msg.payload.entries.filter((entry) => ctx.allowsRawPath(entry.cwd));
-    return { ...msg, payload: { ...msg.payload, entries } };
-  },
+    ctx.allowsWorkspaceId(msg.payload.workspaceId) ? msg : null,
+  script_status_update: (msg, ctx) => (ctx.allowsWorkspaceId(msg.payload.workspaceId) ? msg : null),
+  "workspace.archive.list.response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      workspaces: msg.payload.workspaces.filter((ws) =>
+        ctx.allowsWorkspace({
+          id: ws.workspaceId,
+          projectId: ws.projectId,
+          cwd: ctx.getWorkspace(ws.workspaceId)?.cwd,
+        }),
+      ),
+    },
+  }),
+  "schedule/list/response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      schedules: msg.payload.schedules.filter((schedule) =>
+        schedule.target.type === "agent"
+          ? ctx.allowsAgentIdSync(schedule.target.agentId)
+          : ctx.allowsRawPath(schedule.target.config.cwd),
+      ),
+    },
+  }),
+  fetch_agents_response: (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      entries: msg.payload.entries.filter((entry) =>
+        ctx.allowsLocationSync({ workspaceId: entry.agent.workspaceId, cwd: entry.agent.cwd }),
+      ),
+    },
+  }),
+  fetch_agent_history_response: (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      entries: msg.payload.entries.filter((entry) =>
+        ctx.allowsLocationSync({ workspaceId: entry.agent.workspaceId, cwd: entry.agent.cwd }),
+      ),
+    },
+  }),
+  fetch_recent_provider_sessions_response: (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      entries: msg.payload.entries.filter((entry) => ctx.allowsRawPath(entry.cwd)),
+    },
+  }),
   agent_update: (msg, ctx) => {
-    if (msg.type !== "agent_update") return msg;
-    if (msg.payload.kind === "upsert") {
-      return ctx.allowsLocationSync({
-        workspaceId: msg.payload.agent.workspaceId,
-        cwd: msg.payload.agent.cwd,
-      })
-        ? msg
-        : null;
-    }
-    return ctx.allowsAgentIdSync(msg.payload.agentId) ? msg : null;
+    const allowed =
+      msg.payload.kind === "upsert"
+        ? ctx.allowsLocationSync({
+            workspaceId: msg.payload.agent.workspaceId,
+            cwd: msg.payload.agent.cwd,
+          })
+        : ctx.allowsAgentIdSync(msg.payload.agentId);
+    return allowed ? msg : null;
   },
   agent_status: (msg, ctx) =>
-    msg.type === "agent_status" &&
     ctx.allowsLocationSync({ workspaceId: msg.payload.info.workspaceId, cwd: msg.payload.info.cwd })
       ? msg
       : null,
   "agent.provider_subagents.update": (msg, ctx) => {
-    if (msg.type !== "agent.provider_subagents.update") return msg;
     const parentAgentId =
       msg.payload.kind === "upsert"
         ? msg.payload.subagent.parentAgentId
         : msg.payload.parentAgentId;
     return ctx.allowsAgentIdSync(parentAgentId) ? msg : null;
-  },
-  "agent.create.update": (msg, ctx) => {
-    const payload = (msg as { payload?: { workspaceId?: string; agentId?: string } }).payload;
-    if (payload?.workspaceId) return ctx.allowsWorkspaceId(payload.workspaceId) ? msg : null;
-    return payload?.agentId !== undefined && ctx.allowsAgentIdSync(payload.agentId) ? msg : null;
   },
   agent_stream: filterByAgentId,
   agent_attention_required: filterByAgentId,
@@ -781,80 +859,70 @@ const OUTBOUND_FILTERS: Partial<Record<SessionOutboundMessage["type"], OutboundF
   "agent.timeline.replacement": filterByAgentId,
   "agent.timeline.rewind": filterByAgentId,
   "agent.background_work.update": filterByAgentId,
-  list_terminals_response: (msg, ctx) => {
-    if (msg.type !== "list_terminals_response") return msg;
-    const terminals = msg.payload.terminals.filter((terminal) => {
-      const resolved = ctx.getTerminal(terminal.id);
-      return ctx.allowsLocationSync({
-        workspaceId: resolved?.workspaceId,
-        cwd: resolved?.cwd ?? terminal.cwd,
-      });
-    });
-    return { ...msg, payload: { ...msg.payload, terminals } };
-  },
+  list_terminals_response: (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      terminals: msg.payload.terminals.filter((terminal) => {
+        const resolved = ctx.getTerminal(terminal.id);
+        return ctx.allowsLocationSync({
+          workspaceId: resolved?.workspaceId,
+          cwd: resolved?.cwd ?? terminal.cwd,
+        });
+      }),
+    },
+  }),
   terminals_changed: (msg, ctx) => {
-    if (msg.type !== "terminals_changed") return msg;
     const workspaceId = msg.payload.workspaceId;
     if (workspaceId && !ctx.allowsWorkspaceId(workspaceId)) return null;
-    const terminals = msg.payload.terminals.filter((terminal) => {
-      const resolved = ctx.getTerminal(terminal.id);
-      return ctx.allowsLocationSync({
-        workspaceId: resolved?.workspaceId ?? workspaceId,
-        cwd: resolved?.cwd ?? terminal.cwd,
-      });
-    });
-    return { ...msg, payload: { ...msg.payload, terminals } };
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        terminals: msg.payload.terminals.filter((terminal) => {
+          const resolved = ctx.getTerminal(terminal.id);
+          return ctx.allowsLocationSync({
+            workspaceId: resolved?.workspaceId ?? workspaceId,
+            cwd: resolved?.cwd ?? terminal.cwd,
+          });
+        }),
+      },
+    };
   },
-  terminal_stream_exit: (msg, ctx) =>
-    msg.type === "terminal_stream_exit" && ctx.allowsTerminalId(msg.payload.terminalId)
-      ? msg
-      : null,
+  terminal_stream_exit: (msg, ctx) => (ctx.allowsTerminalId(msg.payload.terminalId) ? msg : null),
   terminal_attention_required: (msg, ctx) =>
-    msg.type === "terminal_attention_required" &&
     ctx.allowsLocationSync({ workspaceId: msg.payload.workspaceId, cwd: msg.payload.cwd })
       ? msg
       : null,
-  checkout_status_update: (msg, ctx) =>
-    msg.type === "checkout_status_update" && ctx.allowsRawPath(msg.payload.cwd) ? msg : null,
-  checkout_diff_update: (msg, ctx) =>
-    msg.type === "checkout_diff_update" && ctx.allowsRawPath(msg.payload.cwd) ? msg : null,
+  checkout_status_update: (msg, ctx) => (ctx.allowsRawPath(msg.payload.cwd) ? msg : null),
+  checkout_diff_update: (msg, ctx) => (ctx.allowsRawPath(msg.payload.cwd) ? msg : null),
   "fs.file.update": (msg, ctx) =>
-    msg.type === "fs.file.update" &&
     ctx.allowsCwdAndOptionalRelative(msg.payload.version.cwd, msg.payload.version.path)
       ? msg
       : null,
-  directory_suggestions_response: (msg, ctx) => {
-    if (msg.type !== "directory_suggestions_response") return msg;
-    const entries = msg.payload.entries.filter((entry) => ctx.allowsRawPath(entry.path));
-    return { ...msg, payload: { ...msg.payload, entries } };
-  },
-  "project.suggestions.response": (msg, ctx) => {
-    if (msg.type !== "project.suggestions.response") return msg;
-    const suggestions = msg.payload.suggestions.filter((suggestion) =>
-      ctx.allowsRawPath(suggestion.rootPath),
-    );
-    return { ...msg, payload: { ...msg.payload, suggestions } };
-  },
+  "project.suggestions.response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      suggestions: msg.payload.suggestions.filter((suggestion) =>
+        ctx.allowsRawPath(suggestion.rootPath),
+      ),
+    },
+  }),
 };
 
-function filterByAgentId(
-  msg: SessionOutboundMessage,
-  ctx: SessionScopeResolver,
-): SessionOutboundMessage | null {
-  const agentId = (msg as { payload?: { agentId?: string } }).payload?.agentId;
-  return agentId !== undefined && ctx.allowsAgentIdSync(agentId) ? msg : null;
-}
-
 /**
- * Projects or drops an outbound message in one place before delivery.
- * Collection sync streams (`agent.queue`, `agent.archive`, `workspace.archive`) project per-item
- * inside `handleSyncRequest` and revoke via `allow()` on scope narrowing.
+ * Projects or drops an outbound message in one place before delivery using typed payload shapes.
+ * `directory_suggestions_response` filters relative/absolute entries against `searchRoot` inside
+ * `handleDirectorySuggestionsRequest`; sync streams project per-item in `handleSyncRequest`.
  */
 export function filterOutboundScope(
   msg: SessionOutboundMessage,
   ctx: SessionScopeResolver,
 ): SessionOutboundMessage | null {
   if (!ctx.authorization.hasScope()) return msg;
-  const handler = OUTBOUND_FILTERS[msg.type];
+  const handler = OUTBOUND_FILTERS[msg.type] as
+    | ((m: SessionOutboundMessage, c: SessionScopeResolver) => SessionOutboundMessage | null)
+    | undefined;
   return handler ? handler(msg, ctx) : msg;
 }

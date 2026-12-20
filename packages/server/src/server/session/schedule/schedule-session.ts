@@ -23,6 +23,23 @@ export class ScheduleSession {
     this.logger = options.logger;
   }
 
+  async inspectScheduleTarget(
+    scheduleId: string,
+  ): Promise<
+    | { readonly type: "agent"; readonly agentId: string }
+    | { readonly type: "new-agent"; readonly cwd: string }
+    | undefined
+  > {
+    try {
+      const schedule = await this.scheduleService.inspect(scheduleId);
+      return schedule.target.type === "agent"
+        ? { type: "agent", agentId: schedule.target.agentId }
+        : { type: "new-agent", cwd: schedule.target.config.cwd };
+    } catch {
+      return undefined;
+    }
+  }
+
   private toScheduleSummary(
     schedule: Awaited<ReturnType<ScheduleService["inspect"]>>,
   ): Extract<

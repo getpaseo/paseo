@@ -71,6 +71,7 @@ const listViaCtx = defineRpc({
     projectIds: z.array(z.string()),
     workspaceIds: z.array(z.string()),
     agentIds: z.array(z.string()),
+    terminalIds: z.array(z.string()),
   }),
 });
 const probeScope = defineRpc({
@@ -92,7 +93,13 @@ export default function contribute(server: PluginServerContext) {
             provider: "oidc",
             subject: "alice",
             label: "Alice",
-            permissions: ["daemon.read", "workspace.read", "workspace.write", "workspace.manage"],
+            permissions: [
+              "daemon.read",
+              "workspace.read",
+              "workspace.write",
+              "workspace.manage",
+              "automation.manage",
+            ],
           },
           scope: { pathPrefixes: [${JSON.stringify(dirA)}, ${JSON.stringify(dirB)}] },
           sessionMetadata: { user: "alice" },
@@ -107,15 +114,17 @@ export default function contribute(server: PluginServerContext) {
   server.handle(getDenied, async () => ({ events: [...deniedEvents] }));
   server.handle(probeScope, async (_input, ctx) => ({ sessionId: ctx.origin.sessionId ?? null }));
   server.handle(listViaCtx, async (_input, ctx) => {
-    const [projects, workspaces, agents] = await Promise.all([
+    const [projects, workspaces, agents, terminals] = await Promise.all([
       ctx.paseo.projects.list(),
       ctx.paseo.workspaces.list(),
       ctx.paseo.agents.list(),
+      ctx.paseo.terminals.list(),
     ]);
     return {
       projectIds: projects.projects.map((p) => p.projectId),
       workspaceIds: workspaces.entries.map((w) => w.id),
       agentIds: agents.entries.map((a) => a.agent.id),
+      terminalIds: terminals.entries.map((t) => t.id),
     };
   });
   return () => {};
@@ -228,6 +237,7 @@ export default function contribute(server: PluginServerContext) {
       projectIds: [projectAId],
       workspaceIds: [wsA.workspace.id],
       agentIds: [agentA.id],
+      terminalIds: [termA.terminal!.id],
     });
 
     // workspace.archive.sync returns ONLY archived A (never archived B).
@@ -264,6 +274,85 @@ export default function contribute(server: PluginServerContext) {
     await expectAccessDenied(
       alice.setAccessSessionScope(aliceSessionId, null),
       "alice self set_scope",
+    );
+    await expectAccessDenied(
+      alice.closeItems({ agentIds: [], terminalIds: [termB.terminal!.id] }),
+      "close_items terminalIds B",
+    );
+    await expectAccessDenied(
+      alice.archivePaseoWorktree({ worktreePath: dirB }),
+      "paseo_worktree_archive worktreePath B",
+    );
+    await expectAccessDenied(
+      alice.resumeAgent({ provider: "claude", sessionId: "foreign-session" }, { cwd: dirB }),
+      "resume_agent overrides.cwd B",
+    );
+    await expectAccessDenied(
+      alice.createAgent({
+        workspaceId: wsA.workspace.id,
+        provider: "claude",
+        cwd: dirA,
+        callerAgentId: agentB.id,
+      }),
+      "create_agent callerAgentId B",
+    );
+    await expectAccessDenied(
+      alice.listProviderSubagents(agentB.id),
+      "agent.provider_subagents.list parentAgentId B",
+    );
+    await expectAccessDenied(
+      alice.inspectWorkspaceArchive([archivedB.workspace.id]),
+      "workspace.archive.inspect workspaceIds B",
+    );
+    const ownerSchedA = await owner.scheduleCreate({
+      prompt: "run in A",
+      cadence: { type: "every", everyMs: 3_600_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: dirA } },
+    });
+    const ownerSchedB = await owner.scheduleCreate({
+      prompt: "run in B",
+      cadence: { type: "every", everyMs: 3_600_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: dirB } },
+    });
+    const aliceSchedules = await alice.scheduleList();
+    expect(aliceSchedules.schedules.map((s) => s.id)).toEqual([ownerSchedA.schedule!.id]);
+    await expectAccessDenied(
+      alice.scheduleInspect({ id: ownerSchedB.schedule!.id }),
+      "schedule/inspect B",
+    );
+    await expectAccessDenied(
+      alice.schedulePause({ id: ownerSchedB.schedule!.id }),
+      "schedule/pause B",
+    );
+    await expectAccessDenied(
+      alice.scheduleDelete({ id: ownerSchedB.schedule!.id }),
+      "schedule/delete B",
+    );
+    await expectAccessDenied(
+      alice.scheduleCreate({
+        prompt: "escape to B",
+        cadence: { type: "every", everyMs: 3_600_000 },
+        target: { type: "new-agent", config: { provider: "claude", cwd: dirB } },
+      }),
+      "schedule/create B",
+    );
+    const dirSuggestions = await alice.getDirectorySuggestions({ query: "secret" });
+    expect(dirSuggestions.directories.filter((d) => d.includes("dirB"))).toEqual([]);
+    expect(dirSuggestions.entries.filter((e) => e.path.includes("dirB"))).toEqual([]);
+    const creationKey = "owner-only-creation-key";
+    await owner.createWorkspace({
+      source: { kind: "directory", path: dirB, projectId: projectBId },
+      title: "WS B Created",
+      idempotencyKey: creationKey,
+    });
+    await expectAccessDenied(
+      alice.observe("creation.subscribe.response", {
+        type: "creation.subscribe.request",
+        kind: "workspace",
+        idempotencyKey: creationKey,
+        subscribe: false,
+      }).ready,
+      "creation.subscribe B",
     );
 
     // Deterministic outbound broadcast isolation: allowed owner observer confirms B mutations arrived
@@ -367,6 +456,7 @@ export default function contribute(server: PluginServerContext) {
       projectIds: [],
       workspaceIds: [],
       agentIds: [],
+      terminalIds: [],
     });
 
     await waitForCondition(

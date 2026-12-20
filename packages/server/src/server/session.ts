@@ -385,6 +385,7 @@ import {
   type WorkspaceScopeTarget,
 } from "./authorization/index.js";
 import {
+  allowsCreationSnapshot,
   checkInboundScope,
   createSessionScopeResolver,
   filterOutboundScope,
@@ -3418,10 +3419,28 @@ export class Session {
         const stored = await this.agentStorage.get(agentId);
         return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
       },
+      getAgentByHandle: async (handle) => {
+        const matches = (candidate: {
+          provider: string;
+          persistence?: { sessionId?: string; nativeHandle?: string } | null;
+        }) =>
+          candidate.provider === handle.provider &&
+          (candidate.persistence?.sessionId === handle.sessionId ||
+            (handle.nativeHandle !== undefined &&
+              candidate.persistence?.nativeHandle === handle.nativeHandle));
+        for (const live of this.agentManager.listAgents()) {
+          if (matches(live)) return { workspaceId: live.workspaceId, cwd: live.cwd };
+        }
+        for (const stored of await this.agentStorage.listAll()) {
+          if (matches(stored)) return { workspaceId: stored.workspaceId, cwd: stored.cwd };
+        }
+        return undefined;
+      },
       getTerminal: (terminalId) => {
         const terminal = this.terminalManager?.getTerminal(terminalId);
         return terminal ? { workspaceId: terminal.workspaceId, cwd: terminal.cwd } : undefined;
       },
+      getScheduleTarget: (scheduleId) => this.scheduleSession.inspectScheduleTarget(scheduleId),
       listWorkspaceIdsForProject: (projectId) => {
         const ids: string[] = [];
         for (const ws of this.scopeWorkspaces.values()) {
@@ -6006,6 +6025,7 @@ export class Session {
     source?: object,
   ): Promise<void> {
     let unsubscribe = () => {};
+    let latestSnapshot: CreationSnapshot | null = null;
     const owner =
       request.subscribe === false
         ? undefined
@@ -6014,14 +6034,57 @@ export class Session {
             undefined,
             () => unsubscribe(),
             JSON.stringify([request.kind, request.idempotencyKey]),
+            {
+              allow: () =>
+                !this.authorization.hasScope() ||
+                latestSnapshot === null ||
+                allowsCreationSnapshot(latestSnapshot, this.scopeResolver),
+            },
           );
     try {
       const observation = await this.creationService.subscribe(
         request.kind,
         request.idempotencyKey,
-        (snapshot) => owner?.emit(this.creationUpdate(snapshot)),
+        (snapshot) => {
+          latestSnapshot = snapshot;
+          if (
+            this.authorization.hasScope() &&
+            !allowsCreationSnapshot(snapshot, this.scopeResolver)
+          ) {
+            return;
+          }
+          owner?.emit(this.creationUpdate(snapshot));
+        },
       );
       unsubscribe = observation.unsubscribe;
+      latestSnapshot = observation.snapshot;
+      if (
+        this.authorization.hasScope() &&
+        observation.snapshot !== null &&
+        !allowsCreationSnapshot(observation.snapshot, this.scopeResolver)
+      ) {
+        unsubscribe();
+        await owner?.release();
+        const reason = `Creation ${request.idempotencyKey} is outside session scope`;
+        this.emitAccessDenied({
+          operation: request.type,
+          requirement: { kind: "authenticated_account" },
+          reason,
+        });
+        this.emitForSource(
+          {
+            type: "rpc_error",
+            payload: {
+              requestId: request.requestId,
+              requestType: request.type,
+              error: reason,
+              code: "access_denied",
+            },
+          },
+          source,
+        );
+        return;
+      }
       if (!owner || owner.signal.aborted) unsubscribe();
       this.emitForSource(
         {
@@ -7275,7 +7338,9 @@ export class Session {
       });
       const entries = foundEntries.filter(
         (entry) =>
-          !this.daemonState.reachesDaemonState({ cwd: searchRoot, relativePath: entry.path }),
+          !this.daemonState.reachesDaemonState({ cwd: searchRoot, relativePath: entry.path }) &&
+          (!this.authorization.hasScope() ||
+            this.scopeResolver.allowsCwdAndOptionalRelative(searchRoot, entry.path)),
       );
       const directories = entries
         .filter((entry) => entry.kind === "directory")
