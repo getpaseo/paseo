@@ -43,6 +43,7 @@ import {
   filterSidebarByLabel,
   listOfferedSidebarSorts,
   openMobileAgentSidebar,
+  openWorkspaceFromSidebar,
   pinWorkspaceFromSidebar,
   readSidebarSortValue,
   selectSidebarGrouping,
@@ -250,11 +251,6 @@ async function expectTrackedWorkspaceOrder(
 
 async function revealWorkspaces(list: Locator, action: `Show ${number} more` | "Show less") {
   await list.getByLabel(action, { exact: true }).click();
-}
-
-async function openWorkspaceRow(page: Page, workspaceId: string) {
-  await workspaceRow(page, workspaceId).click();
-  await expect(page).toHaveURL(new RegExp(`/workspace/${workspaceId}`));
 }
 
 async function seedFinishedWorkspace(title: string): Promise<MockAgentWorkspace> {
@@ -584,7 +580,7 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
         await selectWorkspaceSort(page, "Created");
         await expectWorkspaceOrder(list, ids.slice(0, 7));
         await revealWorkspaces(group, "Show 5 more");
-        await openWorkspaceRow(page, ids[9]!);
+        await openWorkspaceFromSidebar(page, ids[9]!);
         await expectWorkspaceOrder(list, ids);
 
         await revealWorkspaces(group, "Show less");
@@ -595,7 +591,7 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
         await expectWorkspaceOrder(list, [ids[9]!, ...ids.slice(0, 7)]);
         await expect(workspaceRow(page, ids[9]!)).toHaveAttribute("aria-selected", "true");
 
-        await openWorkspaceRow(page, ids[2]!);
+        await openWorkspaceFromSidebar(page, ids[2]!);
         await expectWorkspaceOrder(list, ids.slice(0, 7));
         await expect(workspaceRow(page, ids[2]!)).toHaveAttribute("aria-selected", "true");
       });
@@ -612,7 +608,7 @@ async function runCompactGroupOverflowJourney(page: Page): Promise<void> {
 
         await expectTrackedWorkspaceOrder(page, ids, ids.slice(0, 7));
         await toggle.click();
-        await openWorkspaceRow(page, ids[9]!);
+        await openWorkspaceFromSidebar(page, ids[9]!);
         await toggle.click();
         await expectTrackedWorkspaceOrder(page, ids, [ids[9]!, ...ids.slice(0, 7)]);
 

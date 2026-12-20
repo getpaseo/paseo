@@ -36,8 +36,8 @@ export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
 export interface ClientRequestRouteHandle {
   /** Releases held requests onto the server and returns their non-null request IDs. */
   release(): string[];
-  /** Resolves once at least one held request carrying a `requestId` is buffered. */
-  waitForHeldRequest(): Promise<void>;
+  /** Resolves once at least one held request (optionally carrying a `requestId`) is buffered. */
+  waitForHeldRequest(options?: { requireRequestId?: boolean }): Promise<void>;
   /** Resolves once the server reply for `requestId` has been forwarded to the browser socket. */
   waitForResponse(requestId: string): Promise<void>;
 }
@@ -355,10 +355,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
             }
           },
         });
-        if (requestId !== null) {
-          for (const resolve of rule.heldWaiters) resolve();
-          rule.heldWaiters.clear();
-        }
+        for (const resolve of rule.heldWaiters) resolve();
+        rule.heldWaiters.clear();
         return true;
       }
       try {
@@ -410,9 +408,53 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     server.send(JSON.stringify(parsed));
     return true;
   };
-  let heldClientRequestType: string | null = null;
-  let heldClientRequest: { server: WebSocketRoute; frames: Array<string | Buffer> } | null = null;
-  let resolveHeldClientRequest: (() => void) | null = null;
+  type InternalClientRequestRouteHandle = ClientRequestRouteHandle & {
+    heldCount(): number;
+    remove(): void;
+  };
+  const addClientRequestRoute = (
+    decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
+    error: string,
+  ): InternalClientRequestRouteHandle => {
+    const rule: ClientRequestRouteRule = { decide, error, held: [], heldWaiters: new Set() };
+    clientRequestRoutes.push(rule);
+    return {
+      release(): string[] {
+        const requestIds: string[] = [];
+        for (const entry of rule.held.splice(0)) {
+          if (entry.requestId) requestIds.push(entry.requestId);
+          entry.send();
+        }
+        return requestIds;
+      },
+      heldCount(): number {
+        return rule.held.length;
+      },
+      remove(): void {
+        const index = clientRequestRoutes.indexOf(rule);
+        if (index >= 0) clientRequestRoutes.splice(index, 1);
+      },
+      async waitForHeldRequest(waitOptions: { requireRequestId?: boolean } = {}): Promise<void> {
+        const ready = () =>
+          rule.held.some((entry) => !waitOptions.requireRequestId || entry.requestId !== null);
+        while (!ready()) {
+          await new Promise<void>((resolve) => rule.heldWaiters.add(resolve));
+        }
+      },
+      async waitForResponse(requestId: string): Promise<void> {
+        if (answeredRequestIds.has(requestId)) return;
+        await new Promise<void>((resolve) => {
+          let waiters = responseWaiters.get(requestId);
+          if (!waiters) {
+            waiters = new Set();
+            responseWaiters.set(requestId, waiters);
+          }
+          waiters.add(resolve);
+        });
+      },
+    };
+  };
+  let heldSingleRequestRoute: InternalClientRequestRouteHandle | null = null;
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
@@ -614,12 +656,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         requests.push(request);
         clientRequests.set(request.type, requests);
       }
-      if (request?.type === heldClientRequestType) {
-        heldClientRequest = { server, frames: assembled.frames };
-        resolveHeldClientRequest?.();
-        resolveHeldClientRequest = null;
-        return;
-      }
       if (handleRoutedRequest(ws, server, assembled.frames, request)) return;
       if (
         request?.type === "file_explorer_request" &&
@@ -779,20 +815,25 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       acceptingConnections = true;
     },
     holdNextClientRequest(type: string): void {
-      heldClientRequestType = type;
-      heldClientRequest = null;
+      heldSingleRequestRoute?.remove();
+      let captured = false;
+      heldSingleRequestRoute = addClientRequestRoute((request) => {
+        if (captured || request.type !== type) return null;
+        captured = true;
+        return "hold";
+      }, "Held client request does not fail.");
     },
     waitForHeldClientRequest(): Promise<void> {
-      if (heldClientRequest) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        resolveHeldClientRequest = resolve;
-      });
+      if (!heldSingleRequestRoute) throw new Error("No client request hold is active");
+      return heldSingleRequestRoute.waitForHeldRequest();
     },
     releaseHeldClientRequest(): void {
-      if (!heldClientRequest) throw new Error("No held client request to release");
-      sendWsFrames(heldClientRequest.server, heldClientRequest.frames);
-      heldClientRequest = null;
-      heldClientRequestType = null;
+      if (!heldSingleRequestRoute || heldSingleRequestRoute.heldCount() === 0) {
+        throw new Error("No held client request to release");
+      }
+      heldSingleRequestRoute.release();
+      heldSingleRequestRoute.remove();
+      heldSingleRequestRoute = null;
     },
     holdNextServerMessage(type: string): void {
       pendingServerMessageHolds.set(serverMessageKey(type), {
@@ -1036,34 +1077,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
       error: string,
     ): ClientRequestRouteHandle {
-      const rule: ClientRequestRouteRule = { decide, error, held: [], heldWaiters: new Set() };
-      clientRequestRoutes.push(rule);
-      return {
-        release(): string[] {
-          const requestIds: string[] = [];
-          for (const entry of rule.held.splice(0)) {
-            if (entry.requestId) requestIds.push(entry.requestId);
-            entry.send();
-          }
-          return requestIds;
-        },
-        async waitForHeldRequest(): Promise<void> {
-          while (!rule.held.some((entry) => entry.requestId !== null)) {
-            await new Promise<void>((resolve) => rule.heldWaiters.add(resolve));
-          }
-        },
-        async waitForResponse(requestId: string): Promise<void> {
-          if (answeredRequestIds.has(requestId)) return;
-          await new Promise<void>((resolve) => {
-            let waiters = responseWaiters.get(requestId);
-            if (!waiters) {
-              waiters = new Set();
-              responseWaiters.set(requestId, waiters);
-            }
-            waiters.add(resolve);
-          });
-        },
-      };
+      return addClientRequestRoute(decide, error);
     },
   };
 }

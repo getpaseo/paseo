@@ -35,6 +35,7 @@ import {
   focusWorkspaceRowWithKeyboard,
   movePointerAwayFromWorkspaceHoverCard,
   openMobileAgentSidebar,
+  openWorkspaceFromSidebar,
   openWorkspaceSidebarKebab,
   pinWorkspaceFromSidebar,
   scrollWorkspaceList,
@@ -93,13 +94,6 @@ async function waitForSidebarProject(page: Page, projectName: string): Promise<L
 async function waitForSidebarWorkspace(page: Page, workspaceId: string): Promise<Locator> {
   const row = workspaceRow(page, workspaceId);
   await expect(row).toBeVisible({ timeout: 30_000 });
-  return row;
-}
-
-async function openWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<Locator> {
-  const row = await waitForSidebarWorkspace(page, workspaceId);
-  await row.click();
-  await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
   return row;
 }
 
@@ -350,11 +344,6 @@ async function withFinishedWorkspaces(
   );
 }
 
-async function openWorkspaceRouteInSidebar(page: Page, workspaceId: string): Promise<void> {
-  await workspaceRow(page, workspaceId).click();
-  await expect(page).toHaveURL(new RegExp(`/workspace/${workspaceId}`));
-}
-
 async function chooseReadAction(page: Page, workspaceId: string, label: string): Promise<void> {
   await openWorkspaceSidebarKebab(page, workspaceId);
   const item = page.getByRole("menuitem", { name: label, exact: true });
@@ -383,8 +372,27 @@ async function markAsRead(page: Page, workspaceId: string): Promise<void> {
 }
 
 async function openWorkspaceOnCompact(page: Page, workspaceId: string): Promise<void> {
-  await openWorkspaceRouteInSidebar(page, workspaceId);
+  await openWorkspaceFromSidebar(page, workspaceId);
   await openMobileAgentSidebar(page);
+}
+
+async function verifyLeaveMarkedUnread(
+  page: Page,
+  { subject, other }: FinishedWorkspaces,
+  openWorkspaceFn: (page: Page, workspaceId: string) => Promise<unknown>,
+): Promise<void> {
+  await test.step("leaving preserves manual unread until Mark as read or reopening", async () => {
+    await markAsUnread(page, subject.workspaceId);
+    await openWorkspaceFn(page, other.workspaceId);
+    await markAsRead(page, subject.workspaceId);
+    await openWorkspaceFn(page, subject.workspaceId);
+
+    await markAsUnread(page, subject.workspaceId);
+    await openWorkspaceFn(page, other.workspaceId);
+    await expectStatus(page, subject.workspaceId, "attention");
+    await openWorkspaceFn(page, subject.workspaceId);
+    await expectStatus(page, subject.workspaceId, "done");
+  });
 }
 
 async function reopenWorkspaceAfterBackgroundTurn(
@@ -1038,7 +1046,7 @@ async function runDesktopMarkUnreadJourney(
   const gate = await installDaemonWebSocketGate(page);
   await openAgentRoute(page, subject);
   await expect(page.getByText("Finish this turn.", { exact: true })).toBeVisible();
-  await openWorkspaceRouteInSidebar(page, other.workspaceId);
+  await openWorkspaceFromSidebar(page, other.workspaceId);
 
   await test.step("background mark unread toggles menu label and clears on open", async () => {
     await expectStatus(page, subject.workspaceId, "done");
@@ -1047,29 +1055,19 @@ async function runDesktopMarkUnreadJourney(
     await expect(page.getByRole("menuitem", { name: "Mark as read", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 
-    await openWorkspaceRouteInSidebar(page, subject.workspaceId);
+    await openWorkspaceFromSidebar(page, subject.workspaceId);
     await expectStatus(page, subject.workspaceId, "done");
   });
 
-  await test.step("leaving preserves manual unread until Mark as read or reopening", async () => {
-    await markAsUnread(page, subject.workspaceId);
-    await openWorkspaceRouteInSidebar(page, other.workspaceId);
-    await markAsRead(page, subject.workspaceId);
-
-    await markAsUnread(page, subject.workspaceId);
-    await openWorkspaceRouteInSidebar(page, other.workspaceId);
-    await expectStatus(page, subject.workspaceId, "attention");
-    await openWorkspaceRouteInSidebar(page, subject.workspaceId);
-    await expectStatus(page, subject.workspaceId, "done");
-  });
+  await verifyLeaveMarkedUnread(page, { subject, other }, openWorkspaceFromSidebar);
 
   await test.step("ordinary completion stays unread on departure and clears on return", async () => {
     await subject.client.sendAgentMessage(subject.agentId, "Finish another turn.");
     await subject.client.waitForFinish(subject.agentId, 20_000);
     await expectStatus(page, subject.workspaceId, "attention");
-    await openWorkspaceRouteInSidebar(page, other.workspaceId);
+    await openWorkspaceFromSidebar(page, other.workspaceId);
     await expectStatus(page, subject.workspaceId, "attention");
-    await openWorkspaceRouteInSidebar(page, subject.workspaceId);
+    await openWorkspaceFromSidebar(page, subject.workspaceId);
     await expectStatus(page, subject.workspaceId, "done");
   });
 
@@ -1101,7 +1099,7 @@ async function runDesktopMarkUnreadJourney(
     await expect(
       page.getByTestId(`workspace-tab-agent_${subject.agentId}`).first(),
     ).toHaveAttribute("aria-selected", "true");
-    await openWorkspaceRouteInSidebar(page, other.workspaceId);
+    await openWorkspaceFromSidebar(page, other.workspaceId);
     await subject.client.createAgent({
       provider: "mock",
       cwd: subject.cwd,
@@ -1111,7 +1109,7 @@ async function runDesktopMarkUnreadJourney(
       model: "e2e-fast-stream",
     });
     await markAsUnread(page, subject.workspaceId);
-    await openWorkspaceRouteInSidebar(page, subject.workspaceId);
+    await openWorkspaceFromSidebar(page, subject.workspaceId);
     await expect(
       page.getByTestId(`workspace-tab-agent_${subject.agentId}`).first(),
     ).toHaveAttribute("aria-selected", "true");
@@ -1120,7 +1118,7 @@ async function runDesktopMarkUnreadJourney(
 
   await test.step("workspace read actions follow the selected language", async () => {
     await markAsRead(page, subject.workspaceId);
-    await openWorkspaceRouteInSidebar(page, other.workspaceId);
+    await openWorkspaceFromSidebar(page, other.workspaceId);
     await switchToFrench(page);
     await chooseReadAction(page, subject.workspaceId, "Marquer comme non lu");
     await expectStatus(page, subject.workspaceId, "attention");
@@ -1138,17 +1136,7 @@ async function runCompactMarkUnreadJourney(
   await expect(page.getByText("Finish this turn.", { exact: true })).toBeVisible();
   await openMobileAgentSidebar(page);
 
-  await test.step("leaving preserves manual unread until Mark as read or reopening", async () => {
-    await markAsUnread(page, subject.workspaceId);
-    await openWorkspaceOnCompact(page, other.workspaceId);
-    await markAsRead(page, subject.workspaceId);
-
-    await markAsUnread(page, subject.workspaceId);
-    await openWorkspaceOnCompact(page, other.workspaceId);
-    await expectStatus(page, subject.workspaceId, "attention");
-    await openWorkspaceOnCompact(page, subject.workspaceId);
-    await expectStatus(page, subject.workspaceId, "done");
-  });
+  await verifyLeaveMarkedUnread(page, { subject, other }, openWorkspaceOnCompact);
 
   await test.step("interacting with the visible chat clears manual unread", async () => {
     await markAsUnread(page, subject.workspaceId);

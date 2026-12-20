@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
+import { escapeRegex } from "./regex";
 
 export function workspaceRowTestId(workspaceId: string, serverId = getServerId()): string {
   return `sidebar-workspace-row-${serverId}:${workspaceId}`;
@@ -211,6 +212,14 @@ export async function selectWorkspaceInSidebar(page: Page, workspaceId: string):
   const row = page.getByTestId(workspaceRowTestId(workspaceId));
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
+}
+
+export async function openWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<Locator> {
+  await selectWorkspaceInSidebar(page, workspaceId);
+  await expect(page).toHaveURL(new RegExp(`/workspace/${escapeRegex(workspaceId)}(?:[/?]|$)`), {
+    timeout: 30_000,
+  });
+  return page.getByTestId(workspaceRowTestId(workspaceId));
 }
 
 /**

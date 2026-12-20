@@ -132,7 +132,7 @@ export async function holdArchivedListAnswers(
       route.release();
     },
     releaseAndWait: async () => {
-      await route.waitForHeldRequest();
+      await route.waitForHeldRequest({ requireRequestId: true });
       holding = false;
       const requestIds = route.release();
       for (const requestId of requestIds) {
