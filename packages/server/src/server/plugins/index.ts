@@ -30,6 +30,7 @@ import {
   type PluginRpcCaller,
   type PluginWorktreeManagerRuntime,
 } from "./runtime.js";
+export type { PluginRpcCaller };
 import type { PluginRuntimeSubscription } from "./runtime-subscription.js";
 import { BuiltinPluginLoader, type BuiltinPlugin } from "./builtin/index.js";
 import type {
@@ -211,9 +212,10 @@ export class PluginService {
     this.runtime.emit?.(name, event, context);
   };
 
-  readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
+  readonly openSession: PluginSessionsRuntime["openSession"] = async (request, caller) => {
     await this.waitForRequiredPluginsReady();
-    if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
+    if (this.runtime.sessionAttachments)
+      return this.runtime.sessionAttachments.open(request, caller);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
 
@@ -252,18 +254,18 @@ export class PluginService {
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
 
-  readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
-    await this.runtime.wait?.(name, payload);
+  readonly wait: PluginLifecycle["wait"] = async (name, payload, context) => {
+    await this.runtime.wait?.(name, payload, context);
   };
 
   async drainEvents(): Promise<void> {
     await this.runtime.drainEvents?.();
   }
 
-  readonly before: PluginLifecycle["before"] = async (name, request) => {
+  readonly before: PluginLifecycle["before"] = async (name, request, context) => {
     await this.waitForRequiredPluginsReady();
     if (this.runtime.before) {
-      return this.runtime.before(name, request);
+      return this.runtime.before(name, request, context);
     }
     return request;
   };

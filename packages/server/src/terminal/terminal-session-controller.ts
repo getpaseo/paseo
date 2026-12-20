@@ -1,4 +1,4 @@
-import type pino from "pino";
+import type { DaemonCaller } from "../server/authorization/index.js";
 import type {
   OwnedSubscription,
   SessionDelivery,
@@ -84,7 +84,10 @@ type SnapshotSendResult =
   | { shouldContinue: false }
   | { shouldContinue: true; replay: TerminalReplayMetadata | null };
 
+import type pino from "pino";
+
 export interface TerminalSessionControllerOptions {
+  getCaller?: () => DaemonCaller | undefined;
   terminalManager: TerminalManager | null;
   emit: (msg: SessionOutboundMessage) => void;
   hasBinaryChannel: () => boolean;
@@ -607,7 +610,9 @@ export class TerminalSessionController {
         throw new Error(`Workspace ${workspaceId} is not active or does not exist`);
       }
 
+      const caller = this.options.getCaller?.();
       const session = await this.terminalManager.createTerminal({
+        ...(caller ? { origin: { source: "client" as const, caller } } : {}),
         cwd: msg.cwd,
         workspaceId,
         name: msg.name,

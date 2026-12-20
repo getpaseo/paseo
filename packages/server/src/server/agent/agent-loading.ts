@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import {
   buildConfigOverrides,
   buildSessionConfig,
@@ -32,6 +33,7 @@ export interface EnsureAgentLoadedDeps {
   agentStorage: AgentStorage;
   validProviders?: Iterable<AgentProvider>;
   purpose?: "history" | "interactive";
+  caller?: DaemonCaller;
   logger: Logger;
 }
 
@@ -181,6 +183,7 @@ export async function ensureAgentLoaded(
           ...extractTimestamps(record),
           attention: extractAttention(record),
           approveProjectResources: !record.archivedAt,
+          ...(deps.caller ? { caller: deps.caller } : {}),
         },
         deps.purpose ? { purpose: deps.purpose } : undefined,
       );
@@ -190,7 +193,11 @@ export async function ensureAgentLoaded(
       // bringing one back, so it stamps activity and carries no stored attention. Records
       // without a handle never got far enough to accumulate either. The manager rereads the
       // record inside the agent's lane, so a write that lands after this read is not lost.
-      snapshot = await deps.agentManager.createAgentFromRecord(agentId, deps.purpose);
+      snapshot = await deps.agentManager.createAgentFromRecord(
+        agentId,
+        deps.purpose,
+        deps.caller ? { caller: deps.caller } : undefined,
+      );
       deps.logger.info({ agentId, provider: record.provider }, "Agent created from stored config");
     }
 

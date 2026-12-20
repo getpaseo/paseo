@@ -159,13 +159,13 @@ import type {
   PluginCallOrigin,
 } from "@getpaseo/plugin/server";
 import {
-  EMPTY_PLUGIN_ORIGIN,
   mapAccessChangeToAuditHook,
   resolvePluginActorAccount,
-  SYSTEM_PLUGIN_ACCOUNT,
   toPluginAccount,
 } from "./plugins/access-audit.js";
-import type { PluginRpcCaller, PluginScopedSessionIdentity } from "./plugins/runtime.js";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./authorization/index.js";
+import type { PluginScopedSessionIdentity } from "./plugins/runtime.js";
+import type { PluginRpcCaller } from "./plugins/index.js";
 import type { PluginNotificationDelivery } from "./plugins/notifications.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -1125,6 +1125,7 @@ export class VoiceAssistantWebSocketServer {
             ...(request.authorsByMessageId.size > 0
               ? { authorsByMessageId: request.authorsByMessageId }
               : {}),
+            caller: request.caller,
           },
           onAccepted,
         ),
@@ -1140,6 +1141,13 @@ export class VoiceAssistantWebSocketServer {
         ),
       onStop: (notify) => agentManager.onStop(notify),
       onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
+      resolveSenderAccount: (sender) => {
+        const resolved = this.accessService?.resolveAccount(
+          sender.accountId,
+          sender.permissionCeiling,
+        );
+        return resolved ? toPluginAccount(resolved) : null;
+      },
       dispatch: async (batch) => {
         const send = {
           agentManager,
@@ -1153,6 +1161,7 @@ export class VoiceAssistantWebSocketServer {
           ...(batch.authorsByMessageId.size > 0
             ? { authorsByMessageId: batch.authorsByMessageId }
             : {}),
+          caller: batch.caller,
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,

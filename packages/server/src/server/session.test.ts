@@ -729,12 +729,16 @@ test("losing daemon.manage releases the session's plugin subscriptions", async (
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
 });
 
-test("losing daemon.manage during a plugin RPC withholds its JSON and binary results", async () => {
+test("losing daemon.manage during a plugin RPC returns access_denied and emits access.denied.after", async () => {
   const messages: SessionOutboundMessage[] = [];
   const binaryMessages: Uint8Array[] = [];
+  const emittedAudit: Array<{ name: string; event: unknown }> = [];
   const outputs = new Map<string, (output: unknown) => void>();
   const pluginRuntime = {
     subscribe: () => () => {},
+    emit: (name: string, event: unknown) => {
+      emittedAudit.push({ name, event });
+    },
     invokePluginRpc: (_pluginId: string, method: string) =>
       new Promise((resolve) =>
         outputs.set(method, (output) =>
@@ -766,6 +770,40 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
 
   expect(messages.filter((message) => message.type === "plugin.rpc.invoke.response")).toEqual([]);
   expect(binaryMessages).toEqual([]);
+  expect(messages.filter((message) => message.type === "rpc_error")).toEqual([
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({
+        requestId: "capture.json",
+        requestType: "plugin.rpc.invoke.request",
+        code: "access_denied",
+      }),
+    }),
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({
+        requestId: "capture.bytes",
+        requestType: "plugin.rpc.invoke.request",
+        code: "access_denied",
+      }),
+    }),
+  ]);
+  expect(emittedAudit).toEqual([
+    expect.objectContaining({
+      name: "access.denied.after",
+      event: expect.objectContaining({
+        operation: "plugin.rpc:example.capture.json",
+        requirement: { kind: "any_permission", permissions: ["daemon.manage"] },
+      }),
+    }),
+    expect.objectContaining({
+      name: "access.denied.after",
+      event: expect.objectContaining({
+        operation: "plugin.rpc:example.capture.bytes",
+        requirement: { kind: "any_permission", permissions: ["daemon.manage"] },
+      }),
+    }),
+  ]);
 });
 
 test("leaves out the client bundles a catalog request already holds", async () => {
