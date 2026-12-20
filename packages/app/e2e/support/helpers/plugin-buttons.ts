@@ -4,12 +4,11 @@ import path from "node:path";
 import type { Locator, TestInfo } from "@playwright/test";
 import { test, expect, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
-import { parseWsJsonFrame } from "./ws-frames";
 import { scrollAgentChatToBottom, waitForScrollableChat } from "./agent-bottom-anchor";
 import { expectTurnCopyButton } from "./agent-stream";
 import { submitMessage } from "./composer";
 import { buildAgentRoute } from "./mock-agent";
-import { openCommandCenter } from "./command-center";
+import { runCommand } from "./command-center";
 import {
   closeCompactWorkspaceMenu,
   compactWorkspaceMenu,
@@ -19,7 +18,7 @@ import {
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { pluginRequirements } from "./plugin-fixture";
+import { pluginRequirements, trackReleasedSubscriptions } from "./plugin-fixture";
 
 const PLUGIN_ID = "button-showcase";
 const WIDE = { width: 1440, height: 900 };
@@ -191,17 +190,10 @@ async function choose(page: Page, title: string) {
   await page.getByRole("menuitem", { name: title, exact: true }).click();
 }
 
-async function command(page: Page, title: string) {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
-}
-
 /** The command center opens from the sidebar, which compact layouts keep closed. */
 async function commandFromCompact(page: Page, title: string) {
   await page.setViewportSize(WIDE);
-  await command(page, title);
+  await runCommand(page, title);
   await page.setViewportSize(COMPACT);
 }
 
@@ -347,19 +339,7 @@ export async function withButtonShowcase(
     verifyObservationLifetime(): Promise<void>;
   }) => Promise<void>,
 ) {
-  const released = new Set<string>();
-  page.on("websocket", (socket) =>
-    socket.on("framereceived", ({ payload }) => {
-      const frame = parseWsJsonFrame<{
-        message?: { type?: unknown; payload?: { subscriptionId?: string } };
-      }>(payload);
-      if (
-        frame?.message?.type === "subscription.release.response" &&
-        typeof frame.message.payload?.subscriptionId === "string"
-      )
-        released.add(frame.message.payload.subscriptionId);
-    }),
-  );
+  const released = trackReleasedSubscriptions(page);
   const workspace = await seedWorkspace({ repoPrefix: "plugin-buttons-" });
   const agent = await workspace.client.createAgent({
     provider: "mock",
@@ -516,7 +496,7 @@ export async function withButtonShowcase(
             page.getByRole("button", { name: "Deploy application", exact: true }),
           ).toBeDisabled();
           await expectSurfaceVisible(page);
-          await command(page, "Finish deployment");
+          await runCommand(page, "Finish deployment");
           await expect(
             page.getByRole("button", { name: "Deploy application", exact: true }),
           ).toContainText("Deployed");
@@ -525,17 +505,17 @@ export async function withButtonShowcase(
             page.getByRole("button", { name: "Run review", exact: true }),
           ).toBeDisabled();
           await expectSurfaceVisible(page);
-          await command(page, "Finish review");
+          await runCommand(page, "Finish review");
           await expect(page.getByRole("button", { name: "Run review", exact: true })).toContainText(
             "Reviewed",
           );
-          await command(page, "Disable example buttons");
+          await runCommand(page, "Disable example buttons");
           await expect(
             page.getByRole("button", { name: "Run review", exact: true }),
           ).toBeDisabled();
           await expectSurfaceVisible(page);
-          await command(page, "Enable example buttons");
-          await command(page, "Use icon-only header");
+          await runCommand(page, "Enable example buttons");
+          await runCommand(page, "Use icon-only header");
           await expect(
             page.getByRole("button", { name: "Deploy application", exact: true }),
           ).toHaveText("");
@@ -549,11 +529,11 @@ export async function withButtonShowcase(
             "desktop-icon-only-header",
             page.getByRole("toolbar", { name: "Workspace actions", exact: true }),
           );
-          await command(page, "Hide review button");
+          await runCommand(page, "Hide review button");
           await expect(page.getByRole("button", { name: "Run review", exact: true })).toHaveCount(
             0,
           );
-          await command(page, "Show review button");
+          await runCommand(page, "Show review button");
           await expect(page.getByRole("button", { name: "Run review", exact: true })).toContainText(
             "Review ready",
           );

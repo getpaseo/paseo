@@ -1,10 +1,77 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Page } from "@playwright/test";
 import { z } from "zod";
 import appPackage from "../../../package.json";
+import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { parseWsJsonFrame } from "./ws-frames";
 
 export const pluginRequirements = { paseo: `>=${appPackage.version}` };
+
+export interface DirectoryPluginDefinition {
+  id: string;
+  source: string;
+  entryFile?: "index.client.ts" | "index.client.tsx";
+}
+
+export async function withInstalledDirectoryPlugins(
+  plugins: ReadonlyArray<DirectoryPluginDefinition>,
+  run: (controls: { removePlugin(id: string): Promise<void> }) => Promise<void>,
+): Promise<void> {
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const previousConfig = await client.getDaemonConfig();
+  const directories: string[] = [];
+  const installedIds: string[] = [];
+  try {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    for (const plugin of plugins) {
+      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${plugin.id}-`));
+      directories.push(directory);
+      await writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({ id: plugin.id, requirements: pluginRequirements }),
+      );
+      await writeFile(path.join(directory, plugin.entryFile ?? "index.client.tsx"), plugin.source);
+      await client.installDirectoryPlugin(directory);
+      installedIds.push(plugin.id);
+    }
+    await run({
+      removePlugin: async (id) => {
+        await client.removePlugin(id);
+      },
+    });
+  } finally {
+    for (const id of [...installedIds].toReversed()) {
+      await client.removePlugin(id).catch(() => undefined);
+    }
+    await client
+      .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+    await Promise.all(
+      directories.map((directory) => rm(directory, { recursive: true, force: true })),
+    );
+  }
+}
+
+export function trackReleasedSubscriptions(page: Page): Set<string> {
+  const released = new Set<string>();
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => {
+      const frame = parseWsJsonFrame<{
+        message?: { type?: unknown; payload?: { subscriptionId?: string } };
+      }>(payload);
+      if (
+        frame?.message?.type === "subscription.release.response" &&
+        typeof frame.message.payload?.subscriptionId === "string"
+      ) {
+        released.add(frame.message.payload.subscriptionId);
+      }
+    }),
+  );
+  return released;
+}
 
 export async function copyPluginExample(name: string) {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-example-"));

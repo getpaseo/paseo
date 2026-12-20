@@ -1,6 +1,3 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
@@ -8,7 +5,10 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
-import { copyPluginExample, pluginRequirements } from "../support/helpers/plugin-fixture";
+import {
+  copyPluginExample,
+  withInstalledDirectoryPlugins,
+} from "../support/helpers/plugin-fixture";
 import { getServerId } from "../support/helpers/server-id";
 import {
   openClientHostSettings,
@@ -89,46 +89,6 @@ const MANY_THEMES_SOURCE = `export default function contribute(plugin) {
   }
   return () => {};
 }`;
-
-async function withThemePlugins(
-  plugins: ReadonlyArray<{ id: string; source: string }>,
-  run: (controls: { removePlugin(id: string): Promise<void> }) => Promise<void>,
-): Promise<void> {
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previousConfig = await client.getDaemonConfig();
-  const directories: string[] = [];
-  const installedIds: string[] = [];
-  try {
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    for (const plugin of plugins) {
-      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${plugin.id}-`));
-      directories.push(directory);
-      await writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: plugin.id, requirements: pluginRequirements }),
-      );
-      await writeFile(path.join(directory, "index.client.ts"), plugin.source);
-      await client.installDirectoryPlugin(directory);
-      installedIds.push(plugin.id);
-    }
-    await run({
-      removePlugin: async (id) => {
-        await client.removePlugin(id);
-      },
-    });
-  } finally {
-    for (const id of [...installedIds].toReversed()) {
-      await client.removePlugin(id).catch(() => undefined);
-    }
-    await client
-      .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
-    await Promise.all(
-      directories.map((directory) => rm(directory, { recursive: true, force: true })),
-    );
-  }
-}
 
 async function selectTheme(page: Page, name: string, approvePluginId?: string) {
   await page.goto("/settings");
@@ -276,10 +236,10 @@ test("contributed themes apply across light, dark, and long theme lists, survive
   page,
 }) => {
   test.setTimeout(180_000);
-  await withThemePlugins(
+  await withInstalledDirectoryPlugins(
     [
-      { id: THEME_PLUGIN_ID, source: THEME_PLUGIN_SOURCE },
-      { id: MANY_THEMES_PLUGIN_ID, source: MANY_THEMES_SOURCE },
+      { id: THEME_PLUGIN_ID, source: THEME_PLUGIN_SOURCE, entryFile: "index.client.ts" },
+      { id: MANY_THEMES_PLUGIN_ID, source: MANY_THEMES_SOURCE, entryFile: "index.client.ts" },
     ],
     async ({ removePlugin }) => {
       const selected = await seedMockAgentWorkspace({
@@ -378,35 +338,38 @@ test("contributed themes apply across light, dark, and long theme lists, survive
 test("cached plugin theme falls back to System and clears snapshot when its host is removed", async ({
   page,
 }) => {
-  await withThemePlugins([{ id: THEME_PLUGIN_ID, source: THEME_PLUGIN_SOURCE }], async () => {
-    const gate = await installDaemonWebSocketGate(page);
-    await selectTheme(page, "Catppuccin Mocha", THEME_PLUGIN_ID);
-    await expectStoredThemeSnapshot(page, {
-      theme: "plugin",
-      pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
-      snapshotName: "Catppuccin Mocha",
-    });
+  await withInstalledDirectoryPlugins(
+    [{ id: THEME_PLUGIN_ID, source: THEME_PLUGIN_SOURCE, entryFile: "index.client.ts" }],
+    async () => {
+      const gate = await installDaemonWebSocketGate(page);
+      await selectTheme(page, "Catppuccin Mocha", THEME_PLUGIN_ID);
+      await expectStoredThemeSnapshot(page, {
+        theme: "plugin",
+        pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+        snapshotName: "Catppuccin Mocha",
+      });
 
-    const systemRadio = page.getByRole("radio", { name: "System", exact: true });
+      const systemRadio = page.getByRole("radio", { name: "System", exact: true });
 
-    await gate.drop();
-    await page.reload();
-    await gate.waitForBlockedConnection();
-    await expect(systemRadio).toBeVisible();
-    await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
-    await expectStoredThemeSnapshot(page, {
-      theme: "plugin",
-      pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
-      snapshotName: "Catppuccin Mocha",
-    });
+      await gate.drop();
+      await page.reload();
+      await gate.waitForBlockedConnection();
+      await expect(systemRadio).toBeVisible();
+      await expect(page.getByRole("radio", { checked: true })).toHaveCount(0);
+      await expectStoredThemeSnapshot(page, {
+        theme: "plugin",
+        pluginThemeId: `${THEME_PLUGIN_ID}/theme/mocha`,
+        snapshotName: "Catppuccin Mocha",
+      });
 
-    await openClientHostSettings(page, getServerId());
-    await removeCurrentHostFromSettings(page);
-    await openSettingsSection(page, "appearance");
+      await openClientHostSettings(page, getServerId());
+      await removeCurrentHostFromSettings(page);
+      await openSettingsSection(page, "appearance");
 
-    await expect(systemRadio).toBeChecked({ timeout: 30_000 });
-    await expectStoredThemeSnapshotCleared(page);
-  });
+      await expect(systemRadio).toBeChecked({ timeout: 30_000 });
+      await expectStoredThemeSnapshotCleared(page);
+    },
+  );
 });
 
 test("plugin modal bodies support padding, scroll ownership, horizontal tabs, and clipboard on wide and compact layouts", async ({
