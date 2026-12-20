@@ -1,30 +1,33 @@
-import { z } from "zod";
-
 import type { ToolCallDetail } from "../../agent-sdk-types.js";
 import { nonEmptyString, truncateDiffText } from "../tool-call-mapper-utils.js";
 import {
-  ToolEditInputSchema,
-  ToolEditOutputSchema,
-  ToolGrepOutputSchema,
-  ToolGlobOutputSchema,
-  ToolReadInputSchema,
-  ToolReadOutputSchema,
-  ToolSearchInputSchema,
-  ToolShellInputSchema,
-  ToolShellOutputSchema,
-  ToolWriteInputSchema,
-  ToolWriteOutputSchema,
+  type ParsedToolEditInput,
+  type ParsedToolEditOutput,
+  type ParsedToolGrepOutput,
+  parseToolEditInput,
+  parseToolEditOutput,
+  parseToolGlobOutput,
+  parseToolGrepOutput,
+  parseToolReadInput,
+  parseToolReadOutput,
+  parseToolSearchInput,
+  parseToolShellInput,
+  parseToolShellOutput,
+  parseToolWriteInput,
+  parseToolWriteOutput,
   toEditToolDetail,
   toReadToolDetail,
   toSearchToolDetail,
   toShellToolDetail,
   toWriteToolDetail,
-  toolDetailBranchByToolName,
-  parseKnownToolDetail,
 } from "../tool-call-detail-primitives.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
 }
 
 function normalizeSubAgentText(value: unknown): string | undefined {
@@ -134,25 +137,25 @@ function applyPatchToUnifiedDiff(patchText: string): string {
   return normalized.length > 0 ? normalized : patchText;
 }
 
-const OpencodeApplyPatchTextInputSchema = z
-  .object({ patchText: z.string() })
-  .passthrough()
-  .transform((value) => {
-    const filePath = extractApplyPatchPrimaryFilePath(value.patchText);
-    return {
-      filePath: filePath ?? "",
-      oldString: undefined,
-      newString: undefined,
-      unifiedDiff: truncateDiffText(applyPatchToUnifiedDiff(value.patchText)),
-    };
-  });
+function parseOpencodeApplyPatchTextInput(value: unknown): ParsedToolEditInput | undefined {
+  if (!isRecord(value) || typeof value.patchText !== "string") {
+    return undefined;
+  }
+  const filePath = extractApplyPatchPrimaryFilePath(value.patchText);
+  return {
+    filePath: filePath ?? "",
+    oldString: undefined,
+    newString: undefined,
+    unifiedDiff: truncateDiffText(applyPatchToUnifiedDiff(value.patchText)),
+  };
+}
 
-const OpencodeGrepOutputSchema = z
-  .union([
-    ToolGrepOutputSchema,
-    z.string().transform((output) => ({ numFiles: 0, filenames: [], content: output })),
-  ])
-  .nullable();
+function parseOpencodeGrepOutput(value: unknown): ParsedToolGrepOutput | undefined {
+  if (typeof value === "string") {
+    return { numFiles: 0, filenames: [], content: value };
+  }
+  return parseToolGrepOutput(value);
+}
 
 function extractOpenCodeTaskSessionId(value: unknown): string | undefined {
   const text = readOutputText(value);
@@ -206,7 +209,11 @@ function deriveOpencodeTaskDetail(
   };
 }
 
-function toOpencodeEditInput(value: { filePath: string; oldString?: string; newString?: string }) {
+function toOpencodeEditInput(value: {
+  filePath: string;
+  oldString?: string;
+  newString?: string;
+}): ParsedToolEditInput {
   return {
     filePath: value.filePath,
     oldString: nonEmptyString(value.oldString),
@@ -215,144 +222,256 @@ function toOpencodeEditInput(value: { filePath: string; oldString?: string; newS
   };
 }
 
-const OpencodeEditInputSchema = z.union([
-  z
-    .object({
-      filePath: z.string(),
-      oldString: z.string().optional(),
-      newString: z.string().optional(),
-    })
-    .passthrough()
-    .transform(toOpencodeEditInput),
+function parseOpencodeEditInput(value: unknown): ParsedToolEditInput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (
+    typeof value.filePath === "string" &&
+    isOptionalString(value.oldString) &&
+    isOptionalString(value.newString)
+  ) {
+    return toOpencodeEditInput({
+      filePath: value.filePath,
+      oldString: value.oldString,
+      newString: value.newString,
+    });
+  }
   // OpenCode v2's edit tool names the file `path`.
-  z
-    .object({ path: z.string(), oldString: z.string(), newString: z.string() })
-    .passthrough()
-    .transform((value) => toOpencodeEditInput({ ...value, filePath: value.path })),
-  ToolEditInputSchema,
-]);
+  if (
+    typeof value.path === "string" &&
+    typeof value.oldString === "string" &&
+    typeof value.newString === "string"
+  ) {
+    return toOpencodeEditInput({
+      filePath: value.path,
+      oldString: value.oldString,
+      newString: value.newString,
+    });
+  }
+  return parseToolEditInput(value);
+}
 
-const OpencodeEditOutputSchema = z.union([z.string().transform(() => null), ToolEditOutputSchema]);
+function parseOpencodeEditOutput(value: unknown): ParsedToolEditOutput | null | undefined {
+  if (typeof value === "string") {
+    return null;
+  }
+  return parseToolEditOutput(value);
+}
 
-const OpencodeKnownToolDetailSchema = z.union([
-  toolDetailBranchByToolName(
-    "shell",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    toShellToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "bash",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    toShellToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "exec_command",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    toShellToolDetail,
-  ),
-  toolDetailBranchByToolName("read", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByToolName("read_file", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByToolName(
-    "write",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    toWriteToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "write_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    toWriteToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "create_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    toWriteToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "edit",
-    OpencodeEditInputSchema,
-    OpencodeEditOutputSchema,
-    toEditToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "apply_patch",
-    OpencodeEditInputSchema,
-    OpencodeEditOutputSchema,
-    toEditToolDetail,
-  ),
-  toolDetailBranchByToolName(
-    "apply_patch",
-    OpencodeApplyPatchTextInputSchema,
-    z.unknown(),
-    (input) => toEditToolDetail(input, null),
-  ),
-  // OpenCode v2 reports apply_patch as `patch`.
-  toolDetailBranchByToolName("patch", OpencodeApplyPatchTextInputSchema, z.unknown(), (input) =>
-    toEditToolDetail(input, null),
-  ),
-  toolDetailBranchByToolName(
-    "apply_diff",
-    OpencodeEditInputSchema,
-    OpencodeEditOutputSchema,
-    toEditToolDetail,
-  ),
-  toolDetailBranchByToolName("search", ToolSearchInputSchema, z.unknown(), (input) =>
-    toSearchToolDetail({ input, toolName: "search" }),
-  ),
-  toolDetailBranchByToolName(
-    "grep",
-    ToolSearchInputSchema,
-    OpencodeGrepOutputSchema,
-    (input, output) => toSearchToolDetail({ input, output, toolName: "grep" }),
-  ),
-  toolDetailBranchByToolName("glob", ToolSearchInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolGlobOutputSchema.safeParse(output);
-    return toSearchToolDetail({
-      input,
-      output: parsedOutput.success ? parsedOutput.data : null,
+function deriveOpencodeShellDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolShellInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolShellOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toShellToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "shell", command: "" } : undefined;
+}
+
+function deriveOpencodeReadDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolReadInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput =
+      output === null || output === undefined ? null : (parseToolReadOutput(output) ?? null);
+    const detail = toReadToolDetail(parsedInput, parsedOutput);
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null || output === undefined ? { type: "read", filePath: "" } : undefined;
+}
+
+function deriveOpencodeWriteDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolWriteInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolWriteOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toWriteToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "write", filePath: "" } : undefined;
+}
+
+function deriveOpencodeEditDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseOpencodeEditInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseOpencodeEditOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toEditToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "edit", filePath: "" } : undefined;
+}
+
+function deriveOpencodeApplyPatchDetail(
+  input: unknown,
+  output: unknown,
+): ToolCallDetail | undefined {
+  const editInput = input === null ? null : parseOpencodeEditInput(input);
+  if (editInput !== undefined) {
+    const editOutput = output === null ? null : parseOpencodeEditOutput(output);
+    if (editOutput !== undefined) {
+      const detail = toEditToolDetail(editInput, editOutput);
+      if (detail) {
+        return detail;
+      }
+      return output === null || output === undefined ? { type: "edit", filePath: "" } : undefined;
+    }
+  }
+  const patchInput = input === null ? null : parseOpencodeApplyPatchTextInput(input);
+  if (patchInput !== undefined) {
+    const detail = toEditToolDetail(patchInput, null);
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null || output === undefined ? { type: "edit", filePath: "" } : undefined;
+}
+
+function deriveOpencodePatchDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseOpencodeApplyPatchTextInput(input);
+  if (parsedInput !== undefined) {
+    const detail = toEditToolDetail(parsedInput, null);
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null || output === undefined ? { type: "edit", filePath: "" } : undefined;
+}
+
+function deriveOpencodeSearchDetail(
+  input: unknown,
+  output: unknown,
+  toolName: "search" | "web_search",
+): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const detail = toSearchToolDetail({ input: parsedInput, toolName });
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null || output === undefined
+    ? { type: "search", query: "", toolName }
+    : undefined;
+}
+
+function deriveOpencodeGrepDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseOpencodeGrepOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toSearchToolDetail({
+        input: parsedInput,
+        output: parsedOutput,
+        toolName: "grep",
+      });
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "search", query: "", toolName: "grep" } : undefined;
+}
+
+function deriveOpencodeGlobDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput =
+      output === null || output === undefined ? null : (parseToolGlobOutput(output) ?? null);
+    const detail = toSearchToolDetail({
+      input: parsedInput,
+      output: parsedOutput,
       toolName: "glob",
     });
-  }),
-  toolDetailBranchByToolName("web_search", ToolSearchInputSchema, z.unknown(), (input) =>
-    toSearchToolDetail({ input, toolName: "web_search" }),
-  ),
-  toolDetailBranchByToolName(
-    "skill",
-    z.object({ name: z.string() }).passthrough(),
-    z
-      .union([
-        z
-          .object({ output: z.string() })
-          .passthrough()
-          .transform((value) => value.output),
-        z.string(),
-      ])
-      .nullable(),
-    (input, output) => {
-      const skillName = input?.name.trim();
-      if (!skillName) {
-        return undefined;
-      }
-      return {
-        type: "plain_text" as const,
-        label: skillName,
-        icon: "sparkles" as const,
-        ...(output ? { text: output } : {}),
-      } satisfies ToolCallDetail;
-    },
-  ),
-]);
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null || output === undefined
+    ? { type: "search", query: "", toolName: "glob" }
+    : undefined;
+}
+
+function deriveOpencodeSkillDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  if (!isRecord(input) || typeof input.name !== "string") {
+    return undefined;
+  }
+
+  let outputText: string | null = null;
+  if (output !== null) {
+    if (typeof output === "string") {
+      outputText = output;
+    } else if (isRecord(output) && typeof output.output === "string") {
+      outputText = output.output;
+    } else {
+      return undefined;
+    }
+  }
+
+  const skillName = input.name.trim();
+  if (!skillName) {
+    return undefined;
+  }
+
+  return {
+    type: "plain_text",
+    label: skillName,
+    icon: "sparkles",
+    ...(outputText ? { text: outputText } : {}),
+  };
+}
+
+function deriveKnownOpencodeToolDetail(
+  toolName: string,
+  input: unknown,
+  output: unknown,
+): ToolCallDetail | undefined {
+  switch (toolName) {
+    case "shell":
+    case "bash":
+    case "exec_command":
+      return deriveOpencodeShellDetail(input, output);
+    case "read":
+    case "read_file":
+      return deriveOpencodeReadDetail(input, output);
+    case "write":
+    case "write_file":
+    case "create_file":
+      return deriveOpencodeWriteDetail(input, output);
+    case "edit":
+    case "apply_diff":
+      return deriveOpencodeEditDetail(input, output);
+    case "apply_patch":
+      return deriveOpencodeApplyPatchDetail(input, output);
+    // OpenCode v2 reports apply_patch as `patch`.
+    case "patch":
+      return deriveOpencodePatchDetail(input, output);
+    case "search":
+      return deriveOpencodeSearchDetail(input, output, "search");
+    case "grep":
+      return deriveOpencodeGrepDetail(input, output);
+    case "glob":
+      return deriveOpencodeGlobDetail(input, output);
+    case "web_search":
+      return deriveOpencodeSearchDetail(input, output, "web_search");
+    case "skill":
+      return deriveOpencodeSkillDetail(input, output);
+    default:
+      return undefined;
+  }
+}
 
 export function deriveOpencodeToolDetail(
   toolName: string,
@@ -360,6 +479,12 @@ export function deriveOpencodeToolDetail(
   output: unknown,
   metadata?: Record<string, unknown>,
 ): ToolCallDetail {
+  const normalizedInput = input ?? null;
+  const detail = deriveKnownOpencodeToolDetail(toolName, normalizedInput, output);
+  if (detail) {
+    return detail;
+  }
+
   if (toolName.trim().toLowerCase() === "task") {
     const taskDetail = deriveOpencodeTaskDetail(input, output, metadata);
     if (taskDetail) {
@@ -367,17 +492,9 @@ export function deriveOpencodeToolDetail(
     }
   }
 
-  const detail = parseKnownToolDetail(OpencodeKnownToolDetailSchema, {
-    toolName,
-    input: input ?? null,
-    output,
-  });
-  if (detail) {
-    return detail;
-  }
   return {
     type: "unknown",
-    input: input ?? null,
+    input: normalizedInput,
     output: output ?? null,
   };
 }

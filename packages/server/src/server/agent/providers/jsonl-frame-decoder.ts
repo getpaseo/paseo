@@ -12,6 +12,16 @@ const V2_CHUNK_BYTES = 256 * 1024;
 const V2_BASE64_CHARS = Math.ceil(V2_CHUNK_BYTES / 3) * 4;
 const V2_MAX_CHUNKS = Math.ceil(V2_REASSEMBLED_BYTES / V2_CHUNK_BYTES);
 
+const BASE64_DECODE_TABLE = new Int8Array(128).fill(-1);
+{
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < alphabet.length; i++) {
+    BASE64_DECODE_TABLE[alphabet.charCodeAt(i)] = i;
+  }
+}
+
+const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
 export type JsonlFrameProblem =
   | "line-too-large"
   | "invalid-json"
@@ -79,11 +89,51 @@ function chunkHeader(frame: Record<string, unknown>): ChunkHeader | null {
   return { id: chunkId, index, count, byteLength, data };
 }
 
+export function decodeCanonicalBase64(data: string, maxDecodedBytes?: number): Buffer | null {
+  const len = data.length;
+  if (len === 0) return Buffer.alloc(0);
+  if ((len & 3) !== 0) return null;
+
+  let pad = 0;
+  if (data.charCodeAt(len - 1) === 61 /* '=' */) {
+    pad = data.charCodeAt(len - 2) === 61 /* '=' */ ? 2 : 1;
+  }
+
+  const expectedBytes = (len >>> 2) * 3 - pad;
+  if (maxDecodedBytes !== undefined && expectedBytes > maxDecodedBytes) return null;
+
+  if (pad === 1) {
+    const code = data.charCodeAt(len - 2);
+    if (code > 127) return null;
+    const value = BASE64_DECODE_TABLE[code]!;
+    if (value < 0 || (value & 0x03) !== 0) return null;
+  } else if (pad === 2) {
+    const code = data.charCodeAt(len - 3);
+    if (code > 127) return null;
+    const value = BASE64_DECODE_TABLE[code]!;
+    if (value < 0 || (value & 0x0f) !== 0) return null;
+  }
+
+  // Every non-ASCII code unit (including lone/paired surrogates) encodes to >1 UTF-8 byte per
+  // UTF-16 code unit, so utf8 byteLength === len guarantees pure 7-bit ASCII.
+  if (Buffer.byteLength(data, "utf8") !== len) return null;
+  // Buffer.from(..., "base64") also accepts base64url '-' and '_'; reject them explicitly.
+  if (data.includes("-") || data.includes("_")) return null;
+
+  // For pure ASCII without '-'/'_', Buffer.from(..., "base64") skips invalid chars and stops at
+  // the first '=', so bytes.byteLength === expectedBytes iff all (len - pad) prefix chars are
+  // in [A-Za-z0-9+/].
+  const bytes = Buffer.from(data, "base64");
+  return bytes.byteLength === expectedBytes ? bytes : null;
+}
+
+export function isCanonicalBase64(data: string): boolean {
+  return decodeCanonicalBase64(data) !== null;
+}
+
 function chunkBytes(data: string): Buffer | null {
   if (data.length > V2_BASE64_CHARS) return null;
-  const bytes = Buffer.from(data, "base64");
-  if (bytes.byteLength > V2_CHUNK_BYTES || bytes.toString("base64") !== data) return null;
-  return bytes;
+  return decodeCanonicalBase64(data, V2_CHUNK_BYTES);
 }
 
 export class JsonlFrameDecoder {
@@ -175,12 +225,12 @@ export class JsonlFrameDecoder {
       this.receiver.problem("chunk-length-mismatch");
       return;
     }
-    this.finishAssembly(assembly.parts);
+    this.finishAssembly(assembly.parts, assembly.byteLength);
   }
 
-  private finishAssembly(parts: Buffer[]): void {
+  private finishAssembly(parts: Buffer[], byteLength: number): void {
     try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts));
+      const text = fatalUtf8Decoder.decode(Buffer.concat(parts, byteLength));
       const frame = objectFrame(JSON.parse(text));
       if (frame) this.receiver.frame(frame);
       else this.receiver.problem("invalid-chunk-payload");

@@ -52,36 +52,184 @@ export function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-const CODEX_SHELL_ENVELOPE_HEADER_LINES = new Set([
+const CODEX_SHELL_ENVELOPE_HEADER_PREFIXES = [
   "chunk id:",
   "wall time:",
   "process exited with code",
   "original token count:",
-]);
+] as const;
 
-function isCodexShellEnvelopeHeaderLine(line: string): boolean {
-  const normalized = line.trim().toLowerCase();
-  for (const prefix of CODEX_SHELL_ENVELOPE_HEADER_LINES) {
-    if (normalized.startsWith(prefix)) {
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    (code >= 0xa0 &&
+      (code === 0xa0 ||
+        code === 0x1680 ||
+        (code >= 0x2000 && code <= 0x200a) ||
+        code === 0x2028 ||
+        code === 0x2029 ||
+        code === 0x202f ||
+        code === 0x205f ||
+        code === 0x3000 ||
+        code === 0xfeff))
+  );
+}
+
+function skipLeadingWhitespace(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    if (code > 32 && code < 0xa0) {
+      break;
+    }
+    if (!isWhitespaceCode(code)) {
+      break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function isAllWhitespace(text: string, start: number, end: number): boolean {
+  return skipLeadingWhitespace(text, start, end) === end;
+}
+
+function startsWithAsciiLower(
+  text: string,
+  start: number,
+  end: number,
+  lowerPrefix: string,
+): boolean {
+  const len = lowerPrefix.length;
+  if (end - start < len) {
+    return false;
+  }
+  for (let i = 0; i < len; i += 1) {
+    let code = text.charCodeAt(start + i);
+    if (code >= 65 && code <= 90) {
+      code += 32;
+    }
+    if (code !== lowerPrefix.charCodeAt(i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isCodexShellEnvelopeHeaderRange(text: string, start: number, end: number): boolean {
+  const trimmedStart = skipLeadingWhitespace(text, start, end);
+  for (let i = 0; i < CODEX_SHELL_ENVELOPE_HEADER_PREFIXES.length; i += 1) {
+    const prefix = CODEX_SHELL_ENVELOPE_HEADER_PREFIXES[i];
+    if (prefix && startsWithAsciiLower(text, trimmedStart, end, prefix)) {
       return true;
     }
   }
   return false;
 }
 
-function looksLikeCodexShellEnvelope(lines: string[]): boolean {
-  if (lines.length === 0) {
-    return false;
+function lineEndBeforeCr(text: string, pos: number, nl: number, len: number): number {
+  if (nl === -1) {
+    return len;
   }
-  const first = lines[0]?.trim().toLowerCase() ?? "";
-  if (!first.startsWith("chunk id:")) {
-    return false;
+  return nl > pos && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+}
+
+function normalizeCrlf(value: string): string {
+  return value.includes("\r\n") ? value.replace(/\r\n/g, "\n") : value;
+}
+
+interface CodexHeaderScan {
+  valid: boolean;
+  firstBodyStart: number;
+  nextPos: number;
+  reachedEnd: boolean;
+}
+
+function scanCodexHeaderWindow(text: string, startPos: number, len: number): CodexHeaderScan {
+  let hasWallTime = false;
+  let hasExitCode = false;
+  let firstBodyStart = -1;
+  let pos = startPos;
+  let lineIndex = 1;
+  let reachedEnd = false;
+
+  while (lineIndex < 8) {
+    const nl = text.indexOf("\n", pos);
+    const lineEnd = lineEndBeforeCr(text, pos, nl, len);
+    const trimmed = skipLeadingWhitespace(text, pos, lineEnd);
+
+    const isWallTime = startsWithAsciiLower(text, trimmed, lineEnd, "wall time:");
+    const isExitCode =
+      !isWallTime && startsWithAsciiLower(text, trimmed, lineEnd, "process exited with code");
+
+    if (isWallTime) {
+      hasWallTime = true;
+    } else if (isExitCode) {
+      hasExitCode = true;
+    }
+
+    if (
+      firstBodyStart === -1 &&
+      !isWallTime &&
+      !isExitCode &&
+      !isCodexShellEnvelopeHeaderRange(text, trimmed, lineEnd)
+    ) {
+      firstBodyStart = pos;
+    }
+
+    lineIndex += 1;
+    if (nl === -1) {
+      reachedEnd = true;
+      break;
+    }
+    pos = nl + 1;
   }
 
-  const headerWindow = lines.slice(0, 8).map((line) => line.trim().toLowerCase());
-  const hasWallTime = headerWindow.some((line) => line.startsWith("wall time:"));
-  const hasExitCode = headerWindow.some((line) => line.startsWith("process exited with code"));
-  return hasWallTime && hasExitCode;
+  return {
+    valid: hasWallTime && hasExitCode,
+    firstBodyStart,
+    nextPos: pos,
+    reachedEnd,
+  };
+}
+
+// Returns body start offset after an "Output:" marker line, -1 if no marker is
+// found, or -2 if a marker line is found with no non-empty content after it.
+function findCodexOutputMarkerBodyStart(text: string, searchStart: number, len: number): number {
+  let searchFrom = searchStart;
+  while (searchFrom < len) {
+    const markerIdx = text.indexOf("Output:", searchFrom);
+    if (markerIdx === -1) {
+      return -1;
+    }
+    const lineStart = text.lastIndexOf("\n", markerIdx - 1) + 1;
+    if (isAllWhitespace(text, lineStart, markerIdx)) {
+      const afterMarker = markerIdx + 7;
+      const nl = text.indexOf("\n", afterMarker);
+      const lineEnd = nl === -1 ? len : nl;
+      if (isAllWhitespace(text, afterMarker, lineEnd)) {
+        return nl === -1 || nl + 1 >= len ? -2 : nl + 1;
+      }
+    }
+    searchFrom = markerIdx + 7;
+  }
+  return -1;
+}
+
+function findFirstCodexBodyStart(text: string, startPos: number, len: number): number {
+  let pos = startPos;
+  while (true) {
+    const nl = text.indexOf("\n", pos);
+    const lineEnd = lineEndBeforeCr(text, pos, nl, len);
+    if (!isCodexShellEnvelopeHeaderRange(text, pos, lineEnd)) {
+      return pos;
+    }
+    if (nl === -1) {
+      return -1;
+    }
+    pos = nl + 1;
+  }
 }
 
 export function extractCodexShellOutput(value: string | undefined): string | undefined {
@@ -90,30 +238,40 @@ export function extractCodexShellOutput(value: string | undefined): string | und
     return undefined;
   }
 
-  const normalized = text.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  if (!looksLikeCodexShellEnvelope(lines)) {
+  const len = text.length;
+  const nl0 = text.indexOf("\n");
+  if (nl0 === -1) {
     return text;
   }
 
-  const outputLineIndex = lines.findIndex((line) => line.trim() === "Output:");
-  if (outputLineIndex >= 0) {
-    return nonEmptyString(lines.slice(outputLineIndex + 1).join("\n"));
+  const line0End = lineEndBeforeCr(text, 0, nl0, len);
+  const line0Trimmed = skipLeadingWhitespace(text, 0, line0End);
+  if (!startsWithAsciiLower(text, line0Trimmed, line0End, "chunk id:")) {
+    return text;
   }
 
-  let firstBodyLineIndex = -1;
-  for (let index = 1; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    if (!isCodexShellEnvelopeHeaderLine(line)) {
-      firstBodyLineIndex = index;
-      break;
-    }
+  const headerScan = scanCodexHeaderWindow(text, nl0 + 1, len);
+  if (!headerScan.valid) {
+    return text;
   }
 
-  if (firstBodyLineIndex === -1) {
+  const markerBodyStart = findCodexOutputMarkerBodyStart(text, nl0 + 1, len);
+  if (markerBodyStart === -2) {
     return undefined;
   }
-  return nonEmptyString(lines.slice(firstBodyLineIndex).join("\n"));
+  if (markerBodyStart >= 0) {
+    return normalizeCrlf(text.slice(markerBodyStart));
+  }
+
+  const bodyStart =
+    headerScan.firstBodyStart !== -1 || headerScan.reachedEnd
+      ? headerScan.firstBodyStart
+      : findFirstCodexBodyStart(text, headerScan.nextPos, len);
+
+  if (bodyStart === -1 || bodyStart >= len) {
+    return undefined;
+  }
+  return normalizeCrlf(text.slice(bodyStart));
 }
 
 export function extractCodexTerminalSessionId(value: string | undefined): string | undefined {
@@ -156,6 +314,37 @@ export interface StrippedReadContent {
   startLine?: number;
 }
 
+function scanDigitsUntilTab(text: string, digitStart: number, lineEnd: number): number {
+  let i = digitStart;
+  while (i < lineEnd) {
+    const code = text.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return i > digitStart && code === 9 ? i : -1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function parseAsciiDigits(text: string, start: number, end: number): number {
+  if (end - start > 15) {
+    return Number.parseInt(text.slice(start, end), 10);
+  }
+  let value = 0;
+  for (let i = start; i < end; i += 1) {
+    value = value * 10 + (text.charCodeAt(i) - 48);
+  }
+  return value;
+}
+
+function initStrippedLines(leadingEmptyLines: number): string[] {
+  const lines: string[] = [];
+  for (let i = 0; i < leadingEmptyLines; i += 1) {
+    lines.push("");
+  }
+  return lines;
+}
+
 // Claude's Read tool returns `cat -n`-style content: each line prefixed with a
 // right-aligned line number and a tab (`␣␣␣1\timport ...`). Other providers
 // return raw source. We strip the gutter here so `read.content` is uniformly
@@ -163,8 +352,6 @@ export interface StrippedReadContent {
 // so the client can rebuild the gutter itself. Guarded tightly (first line must
 // match, near-total match ratio, strictly sequential numbering) so real source
 // is never mistaken for a gutter.
-const READ_GUTTER_LINE = /^\s*(\d+)\t(.*)$/;
-
 export function stripReadLineNumberGutter(
   content: string | undefined,
 ): StrippedReadContent | undefined {
@@ -173,48 +360,68 @@ export function stripReadLineNumberGutter(
     return undefined;
   }
 
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const stripped: string[] = [];
+  const len = text.length;
+  let pos = 0;
+  let leadingEmptyLines = 0;
+  let stripped: string[] | undefined;
   let nonEmpty = 0;
   let matched = 0;
   let startLine: number | undefined;
-  let prevNumber: number | undefined;
-  let sequential = true;
-  let firstNonEmptyMatched = false;
-  let sawNonEmpty = false;
+  let prevNumber = 0;
+  let nextCr = -2;
 
-  for (const line of lines) {
-    if (line.length === 0) {
-      stripped.push(line);
-      continue;
-    }
-    nonEmpty += 1;
-    const match = line.match(READ_GUTTER_LINE);
-    if (!match) {
-      if (!sawNonEmpty) {
-        return undefined;
+  while (true) {
+    const nl = text.indexOf("\n", pos);
+    const lineEnd = lineEndBeforeCr(text, pos, nl, len);
+
+    if (lineEnd === pos) {
+      if (stripped) {
+        stripped.push("");
+      } else {
+        leadingEmptyLines += 1;
       }
-      stripped.push(line);
-      sawNonEmpty = true;
-      continue;
+    } else {
+      nonEmpty += 1;
+      const digitStart = skipLeadingWhitespace(text, pos, lineEnd);
+      const tabIndex = scanDigitsUntilTab(text, digitStart, lineEnd);
+      let matchedLine = tabIndex !== -1;
+
+      if (matchedLine) {
+        const contentStart = tabIndex + 1;
+        if (nextCr === -2 || (nextCr !== -1 && nextCr < contentStart)) {
+          nextCr = text.indexOf("\r", contentStart);
+        }
+        if (nextCr !== -1 && nextCr < lineEnd) {
+          matchedLine = false;
+        }
+      }
+
+      if (!matchedLine) {
+        if (!stripped) {
+          return undefined;
+        }
+        stripped.push(text.slice(pos, lineEnd));
+      } else {
+        const lineNumber = parseAsciiDigits(text, digitStart, tabIndex);
+        if (!stripped) {
+          startLine = lineNumber;
+          stripped = initStrippedLines(leadingEmptyLines);
+        } else if (lineNumber !== prevNumber + 1) {
+          return undefined;
+        }
+        prevNumber = lineNumber;
+        matched += 1;
+        stripped.push(text.slice(tabIndex + 1, lineEnd));
+      }
     }
-    if (!sawNonEmpty) {
-      firstNonEmptyMatched = true;
+
+    if (nl === -1) {
+      break;
     }
-    sawNonEmpty = true;
-    matched += 1;
-    const lineNumber = Number.parseInt(match[1], 10);
-    if (startLine === undefined) {
-      startLine = lineNumber;
-    }
-    if (prevNumber !== undefined && lineNumber !== prevNumber + 1) {
-      sequential = false;
-    }
-    prevNumber = lineNumber;
-    stripped.push(match[2]);
+    pos = nl + 1;
   }
 
-  if (!firstNonEmptyMatched || !sequential || nonEmpty === 0) {
+  if (!stripped || nonEmpty === 0) {
     return undefined;
   }
   // Sequential numbering from the first line is already a strong signal; the

@@ -1,242 +1,324 @@
-import { z } from "zod";
-
 import type { ToolCallDetail } from "../../agent-sdk-types.js";
 import {
-  ToolEditInputSchema,
-  ToolEditOutputSchema,
-  ToolReadInputSchema,
-  ToolReadOutputSchema,
-  ToolSearchInputSchema,
-  ToolGrepOutputSchema,
-  ToolGlobOutputSchema,
-  ToolShellInputSchema,
-  ToolShellOutputSchema,
-  ToolWebFetchInputSchema,
-  ToolWebFetchOutputSchema,
-  ToolWebSearchOutputSchema,
-  ToolWriteInputSchema,
-  ToolWriteOutputSchema,
+  type ParsedToolGrepOutput,
+  parseToolEditInput,
+  parseToolEditOutput,
+  parseToolGlobOutput,
+  parseToolGrepOutput,
+  parseToolReadInput,
+  parseToolReadOutput,
+  parseToolSearchInput,
+  parseToolShellInput,
+  parseToolShellOutput,
+  parseToolWebFetchInput,
+  parseToolWebFetchOutput,
+  parseToolWebSearchOutput,
+  parseToolWriteInput,
+  parseToolWriteOutput,
   toEditToolDetail,
   toFetchToolDetail,
   toReadToolDetail,
   toSearchToolDetail,
   toShellToolDetail,
   toWriteToolDetail,
-  toolDetailBranchByName,
-  parseKnownToolDetail,
 } from "../tool-call-detail-primitives.js";
 
-const ClaudeGrepOutputSchema = z
-  .union([
-    ToolGrepOutputSchema,
-    z
-      .object({ output: z.string() })
-      .passthrough()
-      .transform(({ output }) => ({ numFiles: 0, filenames: [], content: output })),
-  ])
-  .nullable();
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const ClaudeToolEnvelopeSchema = z
-  .object({
-    name: z.string().min(1),
-    input: z.unknown().nullable(),
-    output: z.unknown().nullable(),
-  })
-  .passthrough();
+function parseClaudeGrepOutput(value: unknown): ParsedToolGrepOutput | undefined {
+  const parsed = parseToolGrepOutput(value);
+  if (parsed !== undefined) {
+    return parsed;
+  }
+  if (isRecord(value) && typeof value.output === "string") {
+    return { numFiles: 0, filenames: [], content: value.output };
+  }
+  return undefined;
+}
 
-const ClaudeSpeakToolDetailSchema = z
-  .object({
-    name: z.literal("speak"),
-    input: z
-      .union([
-        z.string().transform((text) => ({ text })),
-        z.object({ text: z.string() }).passthrough(),
-      ])
-      .nullable(),
-    output: z.unknown().nullable(),
-  })
-  .transform(({ input }) => {
-    const text = input?.text?.trim() ?? "";
-    if (!text) {
+function parseClaudeSkillDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  let skillName: string | undefined;
+  if (input !== null) {
+    if (!isRecord(input) || typeof input.skill !== "string") {
       return undefined;
     }
-    return {
-      type: "unknown",
-      input: text,
-      output: null,
-    } satisfies ToolCallDetail;
-  });
+    skillName = input.skill;
+  }
 
-const ClaudeToolDetailPass2Schema = z.discriminatedUnion("name", [
-  toolDetailBranchByName("Bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
-  toolDetailBranchByName("bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
-  toolDetailBranchByName("shell", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
-  toolDetailBranchByName(
-    "exec_command",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    toShellToolDetail,
-  ),
-  toolDetailBranchByName("Read", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("read", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("read_file", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("view_file", ToolReadInputSchema, z.unknown(), (input, output) => {
-    const parsedOutput = ToolReadOutputSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null);
-  }),
-  toolDetailBranchByName("Write", ToolWriteInputSchema, ToolWriteOutputSchema, toWriteToolDetail),
-  toolDetailBranchByName("write", ToolWriteInputSchema, ToolWriteOutputSchema, toWriteToolDetail),
-  toolDetailBranchByName(
-    "write_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    toWriteToolDetail,
-  ),
-  toolDetailBranchByName(
-    "create_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    toWriteToolDetail,
-  ),
-  toolDetailBranchByName("Edit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName("MultiEdit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName("multi_edit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName("edit", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName(
-    "apply_patch",
-    ToolEditInputSchema,
-    ToolEditOutputSchema,
-    toEditToolDetail,
-  ),
-  toolDetailBranchByName("apply_diff", ToolEditInputSchema, ToolEditOutputSchema, toEditToolDetail),
-  toolDetailBranchByName(
-    "str_replace_editor",
-    ToolEditInputSchema,
-    ToolEditOutputSchema,
-    toEditToolDetail,
-  ),
-  toolDetailBranchByName(
-    "WebSearch",
-    ToolSearchInputSchema,
-    ToolWebSearchOutputSchema.nullable(),
-    (input, output) => toSearchToolDetail({ input, output, toolName: "web_search" }),
-  ),
-  toolDetailBranchByName(
-    "web_search",
-    ToolSearchInputSchema,
-    ToolWebSearchOutputSchema.nullable(),
-    (input, output) => toSearchToolDetail({ input, output, toolName: "web_search" }),
-  ),
-  toolDetailBranchByName("search", ToolSearchInputSchema, z.unknown(), (input) =>
-    toSearchToolDetail({ input, toolName: "search" }),
-  ),
-  toolDetailBranchByName("Grep", ToolSearchInputSchema, ClaudeGrepOutputSchema, (input, output) =>
-    toSearchToolDetail({ input, output, toolName: "grep" }),
-  ),
-  toolDetailBranchByName("grep", ToolSearchInputSchema, ClaudeGrepOutputSchema, (input, output) =>
-    toSearchToolDetail({ input, output, toolName: "grep" }),
-  ),
-  toolDetailBranchByName(
-    "Glob",
-    ToolSearchInputSchema,
-    ToolGlobOutputSchema.nullable(),
-    (input, output) => toSearchToolDetail({ input, output, toolName: "glob" }),
-  ),
-  toolDetailBranchByName(
-    "glob",
-    ToolSearchInputSchema,
-    ToolGlobOutputSchema.nullable(),
-    (input, output) => toSearchToolDetail({ input, output, toolName: "glob" }),
-  ),
-  toolDetailBranchByName(
-    "WebFetch",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "web_fetch",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "WebFetchTool",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "web_fetch_tool",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "webfetch",
-    ToolWebFetchInputSchema,
-    ToolWebFetchOutputSchema,
-    toFetchToolDetail,
-  ),
-  toolDetailBranchByName(
-    "Skill",
-    z.object({ skill: z.string() }).passthrough(),
-    z
-      .union([
-        z
-          .object({ output: z.string() })
-          .passthrough()
-          .transform((value) => value.output),
-        z.string(),
-      ])
-      .nullable(),
-    (input, output) => {
-      const skillName = input?.skill;
-      if (!skillName) {
-        return undefined;
-      }
-      return {
-        type: "plain_text" as const,
-        label: skillName,
-        icon: "sparkles" as const,
-        ...(output ? { text: output } : {}),
-      } satisfies ToolCallDetail;
-    },
-  ),
-  ClaudeSpeakToolDetailSchema,
-]);
+  let outputText: string | null = null;
+  if (output !== null) {
+    if (typeof output === "string") {
+      outputText = output;
+    } else if (isRecord(output) && typeof output.output === "string") {
+      outputText = output.output;
+    } else {
+      return undefined;
+    }
+  }
 
-const ClaudeQuestionResultSchema = z.object({
-  questions: z.array(z.object({ question: z.string().min(1) })),
-  answers: z.record(z.string(), z.string()),
-});
+  if (!skillName) {
+    return undefined;
+  }
+
+  return {
+    type: "plain_text",
+    label: skillName,
+    icon: "sparkles",
+    ...(outputText ? { text: outputText } : {}),
+  };
+}
+
+function parseClaudeSpeakDetail(input: unknown): ToolCallDetail | undefined {
+  if (input === null) {
+    return undefined;
+  }
+
+  let rawText: string | undefined;
+  if (typeof input === "string") {
+    rawText = input;
+  } else if (isRecord(input) && typeof input.text === "string") {
+    rawText = input.text;
+  } else {
+    return undefined;
+  }
+
+  const text = rawText.trim();
+  if (!text) {
+    return undefined;
+  }
+
+  return {
+    type: "unknown",
+    input: text,
+    output: null,
+  };
+}
 
 function deriveClaudeQuestionDetail(result: unknown): ToolCallDetail | undefined {
-  const parsed = ClaudeQuestionResultSchema.safeParse(result);
-  if (!parsed.success) return undefined;
+  if (!isRecord(result) || !Array.isArray(result.questions) || !isRecord(result.answers)) {
+    return undefined;
+  }
 
-  const { questions, answers } = parsed.data;
-  const answered = questions.flatMap(({ question }) => {
+  const questions: string[] = [];
+  for (let i = 0; i < result.questions.length; i += 1) {
+    const item = result.questions[i];
+    if (!isRecord(item) || typeof item.question !== "string" || item.question.length === 0) {
+      return undefined;
+    }
+    questions.push(item.question);
+  }
+
+  const answers = result.answers;
+  for (const key in answers) {
+    if (Object.prototype.hasOwnProperty.call(answers, key) && typeof answers[key] !== "string") {
+      return undefined;
+    }
+  }
+
+  const answered: Array<{ question: string; answer: string }> = [];
+  for (let i = 0; i < questions.length; i += 1) {
+    const question = questions[i]!;
+    if (!Object.prototype.hasOwnProperty.call(answers, question)) {
+      continue;
+    }
     const answer = answers[question];
-    return typeof answer === "string" && answer.trim() ? [{ question, answer }] : [];
-  });
+    if (typeof answer === "string" && answer.trim()) {
+      answered.push({ question, answer });
+    }
+  }
+
   const first = answered[0];
-  if (!first) return undefined;
+  if (!first) {
+    return undefined;
+  }
 
   return {
     type: "plain_text",
     label: first.question,
     text: answered.map(({ question, answer }) => `${question}\n${answer}`).join("\n\n"),
   };
+}
+
+type ClaudeToolDetailHandler = (input: unknown, output: unknown) => ToolCallDetail | undefined;
+
+function deriveShellToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolShellInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolShellOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toShellToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "shell", command: "" } : undefined;
+}
+
+function deriveReadToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolReadInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : (parseToolReadOutput(output) ?? null);
+    const detail = toReadToolDetail(parsedInput, parsedOutput);
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null ? { type: "read", filePath: "" } : undefined;
+}
+
+function deriveWriteToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolWriteInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolWriteOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toWriteToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "write", filePath: "" } : undefined;
+}
+
+function deriveEditToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolEditInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolEditOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toEditToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "edit", filePath: "" } : undefined;
+}
+
+function deriveWebSearchToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolWebSearchOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toSearchToolDetail({
+        input: parsedInput,
+        output: parsedOutput,
+        toolName: "web_search",
+      });
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "search", query: "", toolName: "web_search" } : undefined;
+}
+
+function deriveSearchToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const detail = toSearchToolDetail({ input: parsedInput, toolName: "search" });
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null ? { type: "search", query: "", toolName: "search" } : undefined;
+}
+
+function deriveGrepToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseClaudeGrepOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toSearchToolDetail({
+        input: parsedInput,
+        output: parsedOutput,
+        toolName: "grep",
+      });
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "search", query: "", toolName: "grep" } : undefined;
+}
+
+function deriveGlobToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolGlobOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toSearchToolDetail({
+        input: parsedInput,
+        output: parsedOutput,
+        toolName: "glob",
+      });
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "search", query: "", toolName: "glob" } : undefined;
+}
+
+function deriveFetchToolDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolWebFetchInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolWebFetchOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toFetchToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "fetch", url: "" } : undefined;
+}
+
+const CLAUDE_TOOL_DETAIL_HANDLERS = new Map<string, ClaudeToolDetailHandler>([
+  ["Bash", deriveShellToolDetail],
+  ["bash", deriveShellToolDetail],
+  ["shell", deriveShellToolDetail],
+  ["exec_command", deriveShellToolDetail],
+  ["Read", deriveReadToolDetail],
+  ["read", deriveReadToolDetail],
+  ["read_file", deriveReadToolDetail],
+  ["view_file", deriveReadToolDetail],
+  ["Write", deriveWriteToolDetail],
+  ["write", deriveWriteToolDetail],
+  ["write_file", deriveWriteToolDetail],
+  ["create_file", deriveWriteToolDetail],
+  ["Edit", deriveEditToolDetail],
+  ["MultiEdit", deriveEditToolDetail],
+  ["multi_edit", deriveEditToolDetail],
+  ["edit", deriveEditToolDetail],
+  ["apply_patch", deriveEditToolDetail],
+  ["apply_diff", deriveEditToolDetail],
+  ["str_replace_editor", deriveEditToolDetail],
+  ["WebSearch", deriveWebSearchToolDetail],
+  ["web_search", deriveWebSearchToolDetail],
+  ["search", deriveSearchToolDetail],
+  ["Grep", deriveGrepToolDetail],
+  ["grep", deriveGrepToolDetail],
+  ["Glob", deriveGlobToolDetail],
+  ["glob", deriveGlobToolDetail],
+  ["WebFetch", deriveFetchToolDetail],
+  ["web_fetch", deriveFetchToolDetail],
+  ["WebFetchTool", deriveFetchToolDetail],
+  ["web_fetch_tool", deriveFetchToolDetail],
+  ["webfetch", deriveFetchToolDetail],
+  ["Skill", parseClaudeSkillDetail],
+  ["speak", (input) => parseClaudeSpeakDetail(input)],
+]);
+
+function deriveKnownClaudeToolDetail(
+  name: string,
+  input: unknown,
+  output: unknown,
+): ToolCallDetail | undefined {
+  const handler = CLAUDE_TOOL_DETAIL_HANDLERS.get(name);
+  return handler ? handler(input, output) : undefined;
 }
 
 export function deriveClaudeToolDetail({
@@ -257,30 +339,28 @@ export function deriveClaudeToolDetail({
 
   const structuredWebSearch =
     name === "WebSearch" || name === "web_search"
-      ? ToolWebSearchOutputSchema.safeParse(toolUseResult)
+      ? parseToolWebSearchOutput(toolUseResult)
       : undefined;
 
-  const pass1 = ClaudeToolEnvelopeSchema.safeParse({
-    name,
-    input: input ?? null,
-    output: structuredWebSearch?.success ? structuredWebSearch.data : (output ?? null),
-  });
-  if (!pass1.success) {
+  const normalizedInput = input ?? null;
+  const normalizedOutput = structuredWebSearch ?? output ?? null;
+
+  if (typeof name !== "string" || name.length === 0) {
     return {
       type: "unknown",
-      input: input ?? null,
-      output: output ?? null,
+      input: normalizedInput,
+      output: normalizedOutput,
     };
   }
 
-  const detail = parseKnownToolDetail(ClaudeToolDetailPass2Schema, pass1.data);
+  const detail = deriveKnownClaudeToolDetail(name, normalizedInput, normalizedOutput);
   if (detail) {
     return detail;
   }
 
   return {
     type: "unknown",
-    input: pass1.data.input,
-    output: pass1.data.output,
+    input: normalizedInput,
+    output: normalizedOutput,
   };
 }

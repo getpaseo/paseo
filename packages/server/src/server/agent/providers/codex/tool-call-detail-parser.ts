@@ -1,69 +1,32 @@
 import { z } from "zod";
-
 import type { ToolCallDetail } from "../../agent-sdk-types.js";
 import { stripCwdPrefix } from "@getpaseo/protocol/path-utils";
 import {
-  ToolEditInputSchema,
-  ToolEditOutputSchema,
-  ToolReadInputSchema,
-  ToolReadOutputWithPathSchema,
-  ToolSearchInputSchema,
-  ToolShellInputSchema,
-  ToolShellOutputSchema,
-  ToolWriteInputSchema,
-  ToolWriteOutputSchema,
-  type ParsedToolSearchInput,
   isWebUrl,
+  type ParsedToolSearchInput,
+  parseToolEditInput,
+  parseToolEditOutput,
+  parseToolReadInput,
+  parseToolReadOutputWithPath,
+  parseToolSearchInput,
+  parseToolShellInput,
+  parseToolShellOutput,
+  parseToolWriteInput,
+  parseToolWriteOutput,
   toEditToolDetail,
   toReadToolDetail,
   toSearchToolDetail,
   toShellToolDetail,
   toWriteToolDetail,
-  toolDetailBranchByNameWithCwd,
-  parseKnownToolDetail,
 } from "../tool-call-detail-primitives.js";
 
 export interface CodexToolDetailContext {
   cwd?: string | null;
 }
 
-const CodexToolEnvelopeSchema = z
-  .object({
-    name: z.string().min(1),
-    input: z.unknown().nullable(),
-    output: z.unknown().nullable(),
-    cwd: z.string().nullable().optional(),
-  })
-  .passthrough();
-
-const CodexSpeakToolDetailSchema = z
-  .object({
-    name: z.literal("speak"),
-    input: z
-      .union([
-        z.string().transform((text) => ({ text })),
-        z.object({ text: z.string() }).passthrough(),
-      ])
-      .nullable(),
-    output: z.unknown().nullable(),
-    cwd: z.string().nullable().optional(),
-  })
-  .transform(({ input }) => {
-    const text = input?.text?.trim() ?? "";
-    if (!text) {
-      return undefined;
-    }
-    return {
-      type: "unknown",
-      input: text,
-      output: null,
-    } satisfies ToolCallDetail;
-  });
-
-const CodexLooseEditOutputSchema = z.unknown().transform((value) => {
-  const parsed = ToolEditOutputSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-});
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export function normalizeCodexFilePath(
   filePath: string,
@@ -79,114 +42,152 @@ export function normalizeCodexFilePath(
   return filePath;
 }
 
-function normalizePathForCwd(cwd: string | null): (filePath: string) => string | undefined {
-  return (filePath) => normalizeCodexFilePath(filePath, cwd);
+function pathOptionsForCwd(
+  cwd: string | null,
+): { normalizePath: (filePath: string) => string | undefined } | undefined {
+  if (cwd === null || cwd.length === 0) {
+    return undefined;
+  }
+  return { normalizePath: (filePath) => normalizeCodexFilePath(filePath, cwd) };
 }
 
-const CodexToolDetailPass2Schema = z.union([
-  toolDetailBranchByNameWithCwd(
-    "Bash",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    (input, output) => toShellToolDetail(input, output),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "shell",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    (input, output) => toShellToolDetail(input, output),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "bash",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    (input, output) => toShellToolDetail(input, output),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "exec",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    (input, output) => toShellToolDetail(input, output),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "exec_command",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    (input, output) => toShellToolDetail(input, output),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "command",
-    ToolShellInputSchema,
-    ToolShellOutputSchema,
-    (input, output) => toShellToolDetail(input, output),
-  ),
-  toolDetailBranchByNameWithCwd("read", ToolReadInputSchema, z.unknown(), (input, output, cwd) => {
-    const parsedOutput = ToolReadOutputWithPathSchema.safeParse(output);
-    return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null, {
-      normalizePath: normalizePathForCwd(cwd),
-    });
-  }),
-  toolDetailBranchByNameWithCwd(
-    "read_file",
-    ToolReadInputSchema,
-    z.unknown(),
-    (input, output, cwd) => {
-      const parsedOutput = ToolReadOutputWithPathSchema.safeParse(output);
-      return toReadToolDetail(input, parsedOutput.success ? parsedOutput.data : null, {
-        normalizePath: normalizePathForCwd(cwd),
-      });
-    },
-  ),
-  toolDetailBranchByNameWithCwd(
-    "write",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    (input, output, cwd) =>
-      toWriteToolDetail(input, output, { normalizePath: normalizePathForCwd(cwd) }),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "write_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    (input, output, cwd) =>
-      toWriteToolDetail(input, output, { normalizePath: normalizePathForCwd(cwd) }),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "create_file",
-    ToolWriteInputSchema,
-    ToolWriteOutputSchema,
-    (input, output, cwd) =>
-      toWriteToolDetail(input, output, { normalizePath: normalizePathForCwd(cwd) }),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "edit",
-    ToolEditInputSchema,
-    CodexLooseEditOutputSchema,
-    (input, output, cwd) =>
-      toEditToolDetail(input, output, { normalizePath: normalizePathForCwd(cwd) }),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "apply_patch",
-    ToolEditInputSchema,
-    CodexLooseEditOutputSchema,
-    (input, output, cwd) =>
-      toEditToolDetail(input, output, { normalizePath: normalizePathForCwd(cwd) }),
-  ),
-  toolDetailBranchByNameWithCwd(
-    "apply_diff",
-    ToolEditInputSchema,
-    CodexLooseEditOutputSchema,
-    (input, output, cwd) =>
-      toEditToolDetail(input, output, { normalizePath: normalizePathForCwd(cwd) }),
-  ),
-  toolDetailBranchByNameWithCwd("search", ToolSearchInputSchema, z.unknown(), (input) =>
-    toSearchToolDetail({ input, toolName: "search" }),
-  ),
-  toolDetailBranchByNameWithCwd("web_search", ToolSearchInputSchema, z.unknown(), (input, output) =>
-    toCodexWebSearchDetail({ input, output }),
-  ),
-  CodexSpeakToolDetailSchema,
-]);
+function deriveCodexShellDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolShellInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolShellOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toShellToolDetail(parsedInput, parsedOutput);
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "shell", command: "" } : undefined;
+}
+
+function deriveCodexReadDetail(
+  input: unknown,
+  output: unknown,
+  cwd: string | null,
+): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolReadInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : (parseToolReadOutputWithPath(output) ?? null);
+    const detail = toReadToolDetail(parsedInput, parsedOutput, pathOptionsForCwd(cwd));
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null ? { type: "read", filePath: "" } : undefined;
+}
+
+function deriveCodexWriteDetail(
+  input: unknown,
+  output: unknown,
+  cwd: string | null,
+): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolWriteInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : parseToolWriteOutput(output);
+    if (parsedOutput !== undefined) {
+      const detail = toWriteToolDetail(parsedInput, parsedOutput, pathOptionsForCwd(cwd));
+      if (detail) {
+        return detail;
+      }
+    }
+  }
+  return output === null ? { type: "write", filePath: "" } : undefined;
+}
+
+function deriveCodexEditDetail(
+  input: unknown,
+  output: unknown,
+  cwd: string | null,
+): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolEditInput(input);
+  if (parsedInput !== undefined) {
+    const parsedOutput = output === null ? null : (parseToolEditOutput(output) ?? null);
+    const detail = toEditToolDetail(parsedInput, parsedOutput, pathOptionsForCwd(cwd));
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null ? { type: "edit", filePath: "" } : undefined;
+}
+
+function deriveCodexSearchDetail(
+  input: unknown,
+  output: unknown,
+  toolName: "search" | "web_search",
+): ToolCallDetail | undefined {
+  const parsedInput = input === null ? null : parseToolSearchInput(input);
+  if (parsedInput !== undefined) {
+    const detail =
+      toolName === "web_search"
+        ? toCodexWebSearchDetail({ input: parsedInput, output })
+        : toSearchToolDetail({ input: parsedInput, toolName });
+    if (detail) {
+      return detail;
+    }
+  }
+  return output === null ? { type: "search", query: "", toolName } : undefined;
+}
+
+function deriveCodexSpeakDetail(input: unknown): ToolCallDetail | undefined {
+  let rawText: string | undefined;
+  if (typeof input === "string") {
+    rawText = input;
+  } else if (isRecord(input) && typeof input.text === "string") {
+    rawText = input.text;
+  } else {
+    return undefined;
+  }
+  const text = rawText.trim();
+  if (!text) {
+    return undefined;
+  }
+  return {
+    type: "unknown",
+    input: text,
+    output: null,
+  };
+}
+
+function deriveKnownCodexToolDetail(
+  name: string,
+  input: unknown,
+  output: unknown,
+  cwd: string | null,
+): ToolCallDetail | undefined {
+  switch (name) {
+    case "Bash":
+    case "shell":
+    case "bash":
+    case "exec":
+    case "exec_command":
+    case "command":
+      return deriveCodexShellDetail(input, output);
+    case "read":
+    case "read_file":
+      return deriveCodexReadDetail(input, output, cwd);
+    case "write":
+    case "write_file":
+    case "create_file":
+      return deriveCodexWriteDetail(input, output, cwd);
+    case "edit":
+    case "apply_patch":
+    case "apply_diff":
+      return deriveCodexEditDetail(input, output, cwd);
+    case "search":
+      return deriveCodexSearchDetail(input, output, "search");
+    case "web_search":
+      return deriveCodexSearchDetail(input, output, "web_search");
+    case "speak":
+      return deriveCodexSpeakDetail(input);
+    default:
+      return undefined;
+  }
+}
 
 // Codex passes web search hits through as opaque JSON so new result types can
 // ship without a Codex release; keep the ones that link to a web page.
@@ -227,28 +228,35 @@ export function deriveCodexToolDetail(params: {
   output: unknown;
   cwd?: string | null;
 }): ToolCallDetail {
-  const pass1 = CodexToolEnvelopeSchema.safeParse({
-    name: params.name,
-    input: params.input ?? null,
-    output: params.output ?? null,
-    cwd: params.cwd ?? null,
-  });
-  if (!pass1.success) {
+  const normalizedInput = params.input ?? null;
+  const normalizedOutput = params.output ?? null;
+  const normalizedCwd = params.cwd ?? null;
+
+  if (
+    typeof params.name !== "string" ||
+    params.name.length === 0 ||
+    (normalizedCwd !== null && typeof normalizedCwd !== "string")
+  ) {
     return {
       type: "unknown",
-      input: params.input ?? null,
-      output: params.output ?? null,
+      input: normalizedInput,
+      output: normalizedOutput,
     };
   }
 
-  const detail = parseKnownToolDetail(CodexToolDetailPass2Schema, pass1.data);
+  const detail = deriveKnownCodexToolDetail(
+    params.name,
+    normalizedInput,
+    normalizedOutput,
+    normalizedCwd,
+  );
   if (detail) {
     return detail;
   }
 
   return {
     type: "unknown",
-    input: pass1.data.input,
-    output: pass1.data.output,
+    input: normalizedInput,
+    output: normalizedOutput,
   };
 }
