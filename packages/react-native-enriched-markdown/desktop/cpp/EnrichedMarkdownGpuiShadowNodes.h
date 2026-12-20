@@ -29,8 +29,10 @@ public:
   Size measureContent(
       const LayoutContext& /*layoutContext*/,
       const LayoutConstraints& layoutConstraints) const override {
-    return rngpui::markdown::measureMarkdown(
-        this->getConcreteSharedProps(), IsContainer, layoutConstraints);
+    // Not getConcreteSharedProps(): it returns a reference to the temporary its own
+    // static_pointer_cast creates, so the bridge would read a dead stack slot.
+    const auto props = std::static_pointer_cast<const PropsT>(this->getProps());
+    return rngpui::markdown::measureMarkdown(props, IsContainer, layoutConstraints);
   }
 
 protected:
