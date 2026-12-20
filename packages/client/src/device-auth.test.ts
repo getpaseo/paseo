@@ -194,6 +194,7 @@ function createFakeDeviceAuthTransport(options: {
 }
 
 function createAccessControlFakeTransport() {
+  let sendSessionFrame: ((frame: Record<string, unknown>) => void) | null = null;
   const handlers: Record<
     string,
     (msg: Record<string, unknown>, send: (frame: Record<string, unknown>) => void) => void
@@ -250,24 +251,6 @@ function createAccessControlFakeTransport() {
           },
         },
       });
-      if (msg.observe) {
-        setTimeout(() => {
-          send({
-            type: "session",
-            message: {
-              type: "access.accounts.changed",
-              payload: {
-                subscriptionId: "sub_acc_1",
-                accounts: [
-                  { id: "owner", service: false, label: "Owner", avatarRevision: null },
-                  { id: "acc_1", service: false, label: "Alice", avatarRevision: null },
-                ],
-                invitations: [],
-              },
-            },
-          });
-        }, 10);
-      }
     },
     "access.account.upsert_external.request": (msg, send) =>
       send({
@@ -434,11 +417,35 @@ function createAccessControlFakeTransport() {
       }),
   };
 
-  return createFakeDeviceAuthTransport({
+  const base = createFakeDeviceAuthTransport({
     onSession(msg, send) {
+      sendSessionFrame = send;
       handlers[String(msg.type)]?.(msg, send);
     },
   });
+
+  return {
+    ...base,
+    emitAccountsChanged: () => {
+      if (!sendSessionFrame) {
+        throw new Error("No active session sender to emit access.accounts.changed");
+      }
+      sendSessionFrame({
+        type: "session",
+        message: {
+          type: "access.accounts.changed",
+          payload: {
+            subscriptionId: "sub_acc_1",
+            accounts: [
+              { id: "owner", service: false, label: "Owner", avatarRevision: null },
+              { id: "acc_1", service: false, label: "Alice", avatarRevision: null },
+            ],
+            invitations: [],
+          },
+        },
+      });
+    },
+  };
 }
 
 describe("DaemonClient device authentication and access SDK", () => {
@@ -647,6 +654,8 @@ describe("DaemonClient device authentication and access SDK", () => {
       seenAccountCounts.push(snap.accounts.length);
     });
     await sub.ready;
+    await expect.poll(() => seenAccountCounts).toEqual([1]);
+    fake.emitAccountsChanged();
     await expect.poll(() => seenAccountCounts).toEqual([1, 2]);
     await sub.release();
 
@@ -908,6 +917,8 @@ describe("DaemonClient device authentication and access SDK", () => {
     const unobserve = paseo.access.accounts.observe((snap) => {
       observedCounts.push(snap.accounts.length);
     });
+    await expect.poll(() => observedCounts, { timeout: 10_000 }).toEqual([1]);
+    fake.emitAccountsChanged();
     await expect.poll(() => observedCounts, { timeout: 10_000 }).toEqual([1, 2]);
     unobserve();
     const sentSessionMessages = () =>
