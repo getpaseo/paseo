@@ -966,8 +966,31 @@ test.describe("Workspace tabs on a phone", () => {
         await expect(page.getByText("Rename agent", { exact: true })).toBeHidden();
       });
 
+      await test.step("closing the only agent shows an Undo toast and Reopen closed tab brings it back", async () => {
+        await expectOneSheetOpen(page);
+        await page
+          .getByRole("button", { name: `Open menu for ${renamed}` })
+          .first()
+          .click();
+        await tapSettledRow(page.getByRole("menuitem", { name: "Close", exact: true }));
+
+        await expect(page.getByText("Agent archived", { exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveText("Undo");
+        await expectAgentArchivedState(session.client, session.agentId, true);
+
+        // Wait for the row actions sheet to finish unmounting before tapping the switcher backdrop.
+        await expectOneSheetOpen(page);
+        await tapSheetBackdrop(page);
+        await expectNoSheetOpen(page);
+        await openCompactWorkspaceMenu(page);
+        await expect(page.getByRole("menuitem", { name: /^Archived agents/ })).toBeVisible();
+        await tapSettledRow(page.getByTestId("workspace-header-reopen-closed-tab"));
+        await expectAgentArchivedState(session.client, session.agentId, false);
+        await expectTabCount(page, 1);
+      });
+
       await test.step("the switcher footer creates terminal and draft tabs, then returns to the chat", async () => {
-        // The switcher sheet stays open after rename; create the terminal tab from it.
+        await openTabSwitcher(page);
         await page.getByRole("button", { name: "New terminal", exact: true }).click();
         await expectNoSheetOpen(page);
         await expectTabCount(page, 2);
@@ -988,31 +1011,6 @@ test.describe("Workspace tabs on a phone", () => {
         await expect(page.getByText(renamed, { exact: true })).toBeVisible();
         await page.keyboard.press("Escape");
         await expectNoSheetOpen(page);
-      });
-
-      await test.step("closing the agent shows an Undo toast without a shortcut hint", async () => {
-        await openTabSwitcher(page);
-        await page
-          .getByRole("button", { name: `Open menu for ${renamed}` })
-          .first()
-          .click();
-        await tapSettledRow(page.getByRole("menuitem", { name: "Close", exact: true }));
-
-        await expect(page.getByText("Agent archived", { exact: true })).toBeVisible();
-        await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveText("Undo");
-        await expectAgentArchivedState(session.client, session.agentId, true);
-      });
-
-      await test.step("Reopen closed tab in the ... sheet brings the agent back", async () => {
-        // Wait for the row actions sheet to finish unmounting before tapping the switcher backdrop.
-        await expectOneSheetOpen(page);
-        await tapSheetBackdrop(page);
-        await expectNoSheetOpen(page);
-        await openCompactWorkspaceMenu(page);
-        await expect(page.getByRole("menuitem", { name: /^Archived agents/ })).toBeVisible();
-        await tapSettledRow(page.getByTestId("workspace-header-reopen-closed-tab"));
-        await expectAgentArchivedState(session.client, session.agentId, false);
-        await expectTabCount(page, 3);
       });
     } finally {
       await session.cleanup();

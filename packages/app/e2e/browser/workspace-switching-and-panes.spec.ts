@@ -2,7 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { createIdleAgent } from "../support/helpers/archive-tab";
+import { createIdleAgent, openWorkspaceWithAgents } from "../support/helpers/archive-tab";
 import { openCommandCenter } from "../support/helpers/command-center";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { expectComposerVisible } from "../support/helpers/composer";
@@ -163,6 +163,16 @@ async function expectPanesKeepTabRails(page: Page): Promise<void> {
     await expect(pane.getByTestId("workspace-tabs-row")).toBeVisible();
   }
   await expect(visible(page, "workspace-tab-switcher-trigger")).toHaveCount(0);
+}
+
+async function expectTabStripScrollable(pane: Locator, scrollable: boolean): Promise<void> {
+  await expect
+    .poll(() =>
+      pane
+        .getByTestId("workspace-tabs-scroll")
+        .evaluate((element) => element.scrollWidth > element.clientWidth),
+    )
+    .toBe(scrollable);
 }
 
 // Pane mounting
@@ -456,30 +466,22 @@ test.describe("Workspace panes", () => {
       await test.step("wide panes share a header and keep their tab rails", async () => {
         await expectOneSharedWorkspaceHeader(page);
         await expectPanesKeepTabRails(page);
-        await expect(
-          left.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
-        ).toHaveCount(1);
+        await expectTabStripScrollable(left, false);
+        await expectTabStripScrollable(right, false);
       });
 
       await test.step("a narrow pane keeps its rail beside a wide pane", async () => {
         await splitDividers(page).dragTo(left, { targetPosition: { x: 200, y: 300 } });
-        // Narrowing pins the + button out of the scroll track, proving the divider moved.
-        await expect(
-          left.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
-        ).toHaveCount(0);
+        await expectTabStripScrollable(left, true);
+        await expectTabStripScrollable(right, false);
         await expect(left.getByTestId("workspace-new-tab-button")).toBeVisible();
-        await expect(
-          right.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
-        ).toHaveCount(1);
         await expectPanesKeepTabRails(page);
         await expectOneSharedWorkspaceHeader(page);
       });
 
       await test.step("a narrow viewport keeps the shared header and both rails", async () => {
         await splitDividers(page).dragTo(right, { targetPosition: { x: 400, y: 300 } });
-        await expect(
-          left.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
-        ).toHaveCount(1);
+        await expectTabStripScrollable(left, false);
         await page.setViewportSize({ width: 760, height: 900 });
         await expectPanesKeepTabRails(page);
         await expectOneSharedWorkspaceHeader(page);
@@ -523,12 +525,7 @@ test.describe("Workspace panes", () => {
         workspaceId: workspace.workspaceId,
         title: `pane-remount-${Date.now()}`,
       });
-      await page.goto(buildHostAgentDetailRoute(getServerId(), agent.id, agent.workspaceId));
-      await page.waitForURL(
-        (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
-        { timeout: 60_000 },
-      );
-      await waitForWorkspaceTabsVisible(page);
+      await openWorkspaceWithAgents(page, [agent]);
       await expectComposerVisible(page);
       const composer = visibleComposer(page);
       const originalComposer = await captureRenderedNode(composer);
