@@ -55,7 +55,7 @@ Summarize findings and delegate edits instead of modifying files directly.
 
 在项目目录外运行 `opencode debug agent coordinator`，确认模式为 `primary`，编辑和原生子 Agent 工具均已禁用，且 `bash` 对所有命令都要求审批。请检查命令参数，即使是 `git diff` 也能通过 `--output` 写入文件。
 
-然后[创建 Agent 配置](/docs/agent-profiles#use-a-custom-mode)，并保持 **Auto Accept** 关闭。
+按照 [Agent 配置指南](/docs/agent-profiles#use-a-custom-mode)操作，确保直接启动和委派时都需要审批 shell 命令。
 
 ## 另请参阅 {#see-also}
 

@@ -57,7 +57,7 @@ Summarize findings and delegate edits instead of modifying files directly.
 
 Run `opencode debug agent coordinator` outside your project. Check that the mode is `primary`, edits and native subagents are disabled, and `bash` asks for approval for every command. Review the arguments before approving. Even `git diff` can write a file with `--output`.
 
-Then [create a profile](/docs/agent-profiles#use-a-custom-mode) with **Auto Accept** off.
+Follow the [profile instructions](/docs/agent-profiles#use-a-custom-mode) to keep shell approval enabled for both direct launches and delegation.
 
 ## See also
 
