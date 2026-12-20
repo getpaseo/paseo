@@ -1016,7 +1016,12 @@ async function assemblePaseoDaemon({
       },
       {
         account: resolvePluginActorAccount(accessService, input.accountId),
-        origin: { transport: "direct" },
+        origin: {
+          transport: "direct",
+          ...(input.sessionMetadata !== undefined
+            ? { sessionMetadata: input.sessionMetadata }
+            : {}),
+        },
       },
     );
     const finalized = finalizeAdmissionWithRefresh({

@@ -95,6 +95,9 @@ export default function contribute(server: PluginServerContext) {
     },
   });
   server.addHook("access.admit.before", async ({ request }, ctx) => {
+    if (request.transport === "http" && request.sessionMetadata?.authTier === "a") {
+      events.push({ hook: "http.admit.origin", origin: ctx.origin });
+    }
     if (request.sessionMetadata?.authTier === "a" && ctx.account.id !== "owner") {
       // Attempting to escalate with daemon.manage MUST be ignored (monotonic intersection).
       return { type: "allow", permissions: ["daemon.read", "workspace.read", "daemon.manage"], sessionMetadata: { hookOne: true } };
@@ -253,6 +256,17 @@ export default function contribute(server: PluginServerContext) {
         })
       ).status,
     ).toBe(200);
+    const afterHttpEvents = (
+      (await owner.invokePluginRpc("sso-auth", "events", {})) as {
+        events: Array<{ hook: string; origin?: { sessionMetadata?: Record<string, unknown> } }>;
+      }
+    ).events;
+    expect(
+      afterHttpEvents.some(
+        (e) =>
+          e.hook === "http.admit.origin" && e.origin?.sessionMetadata?.ssoProvider === "tailscale",
+      ),
+    ).toBe(true);
     const challengeRes = await fetch(`http://127.0.0.1:${daemon.port}/api/status`, {
       headers: { "x-sso-token": "challenge" },
     });
@@ -375,9 +389,16 @@ export default function contribute(server: PluginServerContext) {
     await bob.connect();
     await bob.close();
 
-    // agent.message.before blocks createAgent({ initialPrompt }) and sendAgentMessage, then allows.
+    // agent.message.before blocks text and image-only createAgent({ initialPrompt }) and sendAgentMessage, then allows.
     await expect(
       owner.createAgent({ provider: "claude", cwd: workspaceDir, initialPrompt: "hi" }),
+    ).rejects.toThrow(/prompt blocked/);
+    await expect(
+      owner.createAgent({
+        provider: "claude",
+        cwd: workspaceDir,
+        images: [{ mimeType: "image/png", data: "c2NyZWVuc2hvdA==" }],
+      }),
     ).rejects.toThrow(/prompt blocked/);
     const agent = await owner.createAgent({ provider: "claude", cwd: workspaceDir });
     await expect(owner.sendAgentMessage(agent.id, "hi")).rejects.toThrow(/prompt blocked/);

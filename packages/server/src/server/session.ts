@@ -6164,7 +6164,7 @@ export class Session {
       }
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
-      const effectiveAgentId = agentId ?? (trimmedPrompt ? uuidv4() : undefined);
+      const effectiveAgentId = agentId ?? (hasInitialCreationPrompt(msg) ? uuidv4() : undefined);
       await this.enforceInitialPromptPolicy(msg, effectiveAgentId, trimmedPrompt, requestedCwd);
       // Reject attachments before provisioning a workspace or worktree.
       const resolvedPrompt =
@@ -11388,7 +11388,7 @@ export class Session {
     trimmedPrompt: string | undefined,
     requestedCwd: string,
   ): Promise<void> {
-    if (!trimmedPrompt) return;
+    if (!hasInitialCreationPrompt(msg)) return;
     await this.enforceAgentMessagePolicy({
       agentId: agentId ?? "",
       agent: {
@@ -11398,7 +11398,7 @@ export class Session {
         cwd: requestedCwd,
         title: msg.config.title ?? null,
       },
-      text: trimmedPrompt,
+      text: trimmedPrompt ?? "",
       source: msg.callerAgentId ? "agent" : "user",
       caller: this.currentCaller(msg.callerAgentId),
     });
