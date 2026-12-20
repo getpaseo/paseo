@@ -579,9 +579,18 @@ mod tests {
     /// float back the way `folly::toJson` wrote it (this font size returns one
     /// digit off), so nothing may identify a snapshot by re-serializing props.
     fn bridge_json(content_hash: u64) -> String {
-        format!(
-            r#"{{"style":{{"paragraph":{{"lineHeight":21.0,"fontSize":15.399999618530273}}}},"selectable":true,"contentHash":{content_hash},"ast":{{"type":"Document","children":[{{"type":"Paragraph","children":[{{"type":"Text","content":"{}"}}]}}]}}}}"#,
+        bridge_json_with_paragraphs(content_hash, 1)
+    }
+
+    /// A message `paragraphs` paragraphs tall, so its height says which message it is.
+    fn bridge_json_with_paragraphs(content_hash: u64, paragraphs: usize) -> String {
+        let paragraph = format!(
+            r#"{{"type":"Paragraph","children":[{{"type":"Text","content":"{}"}}]}}"#,
             "word ".repeat(40)
+        );
+        let children = vec![paragraph; paragraphs].join(",");
+        format!(
+            r#"{{"style":{{"paragraph":{{"lineHeight":21.0,"fontSize":15.399999618530273}}}},"selectable":true,"contentHash":{content_hash},"ast":{{"type":"Document","children":[{children}]}}}}"#
         )
     }
 
@@ -634,22 +643,44 @@ mod tests {
     #[test]
     fn a_drag_across_widths_keeps_every_mounted_message_laid_out() {
         let renderer = renderer();
-        let messages: Vec<(u64, String)> =
-            (0..40).map(|i| (1000 + i, bridge_json(1000 + i))).collect();
-        for width in [500.0, 499.0, 498.0, 497.0] {
-            for (key, json) in &messages {
-                measure(*key, json, width);
-            }
+        // Each message is one paragraph taller than the last, so a layout returned for the wrong
+        // message has the wrong height.
+        let messages: Vec<(u64, String)> = (0..40)
+            .map(|i| {
+                (
+                    1000 + i,
+                    bridge_json_with_paragraphs(1000 + i, i as usize + 1),
+                )
+            })
+            .collect();
+        let widths = [500.0, 499.0, 498.0, 497.0];
+        let mut heights = Vec::new();
+        for width in widths {
+            let row: Vec<f32> = messages
+                .iter()
+                .map(|(key, json)| measure(*key, json, width).1)
+                .collect();
+            assert!(
+                row.windows(2).all(|pair| pair[0] < pair[1]),
+                "every message is a different height at {width}: {row:?}"
+            );
+            heights.push(row);
         }
         LAYOUT_PASSES.set(0);
 
-        // Dragging back over widths already seen lays nothing out again.
+        // Dragging back over widths already seen lays nothing out again, and every message gets
+        // its own layout.
         for width in [498.0, 499.0, 500.0] {
+            let seen = widths.iter().position(|w| *w == width).expect("seen width");
             for (index, (key, json)) in messages.iter().enumerate() {
                 let (_, height) = measure(*key, json, width);
                 let node = mounted(index as i32, json, width);
                 let doc = renderer.layout_for_node(&node).expect("layout");
-                assert_eq!(doc.height, height);
+                assert_eq!(height, heights[seen][index], "measure of message {index}");
+                assert_eq!(
+                    doc.height, heights[seen][index],
+                    "layout of message {index}"
+                );
             }
         }
         assert_eq!(LAYOUT_PASSES.get(), 0);
