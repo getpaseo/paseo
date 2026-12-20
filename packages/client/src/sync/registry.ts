@@ -267,8 +267,9 @@ export class SyncedStoreRegistry {
     args: unknown,
     options: SyncStoreOptions & { reducer?: AnyReducer },
   ): SyncStore<TState> {
+    const rawKey = (resource.key as (args: unknown) => string)(args);
     const partition: Partition = {
-      key: JSON.stringify([resource.prefix, (resource.key as (args: unknown) => string)(args)]),
+      key: `${resource.prefix.length}:${resource.prefix}:${rawKey}`,
       resource,
       args,
       reducer: options.reducer ?? this.collectionReducer(resource),

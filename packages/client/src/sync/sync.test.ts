@@ -578,7 +578,9 @@ describe("optimistic overlays", () => {
     expect(first.snapshot().pending).toEqual(new Set(["b"]));
 
     // Persistence only keeps authoritative server state, never optimistic overlays.
-    const persisted = await persistence.load(JSON.stringify([TestDirectory.prefix, "foreground"]));
+    const persisted = await persistence.load(
+      `${TestDirectory.prefix.length}:${TestDirectory.prefix}:foreground`,
+    );
     expect(
       (persisted?.state as { items: DirectoryAgent[] } | undefined)?.items.map((item) => item.id),
     ).toEqual(["a"]);
