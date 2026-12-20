@@ -4,15 +4,14 @@ import {
   addModelVisibleStructuredContent,
   serializePaseoToolOutputSchema,
 } from "./paseo-tool-serialization.js";
+import { BUILTIN_TOOL_METADATA } from "./tool-metadata.js";
 import type { PaseoToolDefinition } from "./types.js";
 
 function createTool(outputSchema?: PaseoToolDefinition["outputSchema"]): PaseoToolDefinition {
   return {
     name: "sample_tool",
     description: "Sample tool",
-    group: "agents",
-    scope: "agent",
-    permission: "agents:read",
+    ...BUILTIN_TOOL_METADATA.list_profiles,
     outputSchema,
     handler: async () => ({ content: [] }),
   };

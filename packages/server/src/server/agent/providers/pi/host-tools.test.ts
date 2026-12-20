@@ -13,6 +13,7 @@ import { AgentStorage } from "../../agent-storage.js";
 import type { ToolHosts } from "../../host-operations/index.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
+import { BUILTIN_TOOL_METADATA } from "../../tools/tool-metadata.js";
 import {
   PaseoToolInputError,
   type PaseoToolCatalog,
@@ -49,9 +50,7 @@ function createTool(
 ): PaseoToolDefinition {
   return {
     description: `Description for ${overrides.name}`,
-    group: "agents",
-    scope: "agent",
-    permission: "agents:read",
+    ...BUILTIN_TOOL_METADATA.list_profiles,
     handler: async () => ({ content: [{ type: "text", text: "ok" }] }),
     ...overrides,
   };

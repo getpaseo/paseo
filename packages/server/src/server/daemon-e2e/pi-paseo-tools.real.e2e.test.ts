@@ -287,7 +287,7 @@ test("Scenario C: Pi with codemode active calls Paseo tools as structured object
       '  isObject: typeof res === "object" && res !== null,',
       "  isProfilesArray: Array.isArray(res?.profiles),",
       "  profileNames: (res?.profiles ?? []).map((p) => p.name),",
-      '  failedCaught: typeof failedError === "string" && failedError.length > 0,',
+      "  failedError,",
       "});",
       "Reply DONE afterward.",
     ].join("\n"),
@@ -330,12 +330,18 @@ test("Scenario C: Pi with codemode active calls Paseo tools as structured object
     .map((line) => line.trim())
     .find((line) => line.startsWith(codemodeResultPrefix));
   expect(resultLine, combinedCodemodeOutput).toBeDefined();
-  expect(JSON.parse(resultLine!.slice(codemodeResultPrefix.length))).toEqual({
+  const parsedResult = JSON.parse(resultLine!.slice(codemodeResultPrefix.length)) as {
+    isObject: boolean;
+    isProfilesArray: boolean;
+    profileNames: string[];
+    failedError: string | null;
+  };
+  expect(parsedResult).toMatchObject({
     isObject: true,
     isProfilesArray: true,
     profileNames: ["Codemode Reviewer"],
-    failedCaught: true,
   });
+  expect(parsedResult.failedError).toContain("Agent missing-agent-id not found");
 }, 240_000);
 
 test("Scenario D: Pi with --no-extensions falls back to activating Paseo tools directly and calls list_agents", async () => {
