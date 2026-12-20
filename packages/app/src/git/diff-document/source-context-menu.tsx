@@ -30,6 +30,7 @@ interface DiffSourceContextMenuProps {
   onCopy: () => void;
   onCopyLine: () => void;
   onSelectAll: () => void;
+  onClose?: () => void;
   children: ReactNode;
 }
 
@@ -40,11 +41,18 @@ export function DiffSourceContextMenu({
   onCopy,
   onCopyLine,
   onSelectAll,
+  onClose,
   children,
 }: DiffSourceContextMenuProps) {
   const { t } = useTranslation();
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) onClose?.();
+    },
+    [onClose],
+  );
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={handleOpenChange}>
       <ContextMenuTrigger contextOnly style={TRIGGER_STYLE}>
         {children}
       </ContextMenuTrigger>

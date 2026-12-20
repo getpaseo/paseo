@@ -22,7 +22,7 @@ import { FILE_HEADER_HEIGHT } from "./model";
 import type { FileRowWindow } from "./row-window";
 import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
-import type { MeasurableRow } from "./row-window-model";
+import type { MeasurableRow, RowSize } from "./row-window-model";
 import { useRowWindow } from "./use-row-window";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
@@ -130,6 +130,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       onCopy={sourceMenu.copy}
       onCopyLine={sourceMenu.copyLine}
       onSelectAll={sourceMenu.selectAll}
+      onClose={sourceMenu.forgetPressedLine}
     >
       <View style={styles.fill} onPointerDownCapture={sourceMenu.onPressDocument}>
         <ScrollView
@@ -150,7 +151,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
               <FileSection
                 key={body.file.path}
                 body={body}
-                fileWindow={fileWindow}
+                {...fileWindow}
                 surface={props}
                 code={code}
                 allSelected={sourceMenu.allSelected}
@@ -200,6 +201,8 @@ function useSourceMenu(bodies: FileBodySource[]) {
     if (pressedLine !== null) writeSourceText(pressedLine);
   }, [pressedLine, writeSourceText]);
   const selectAll = useCallback(() => setSelectedSource(bodies), [bodies]);
+  // A menu opened without a press, as by Ctrl+click on macOS, must not act on an earlier line.
+  const forgetPressedLine = useCallback(() => setPressedLine(null), []);
   return {
     allSelected,
     canCopy: (allSelected && hasSource) || pressedLine !== null,
@@ -207,6 +210,7 @@ function useSourceMenu(bodies: FileBodySource[]) {
     copy,
     copyLine,
     selectAll,
+    forgetPressedLine,
     onPressDocument,
     onPressLine: setPressedLine,
   };
@@ -303,12 +307,12 @@ function Spacer({ height }: { height: number }) {
 interface RowCallbacks {
   onPressLine: (content: string) => void;
   /** Set when rows wrap, where only the mounted row knows its height. */
-  onRowLayout: ((line: object, height: number) => void) | undefined;
+  onRowLayout: ((line: object, size: RowSize) => void) | undefined;
 }
 
-interface FileSectionProps extends RowCallbacks {
+// The window arrives as separate numbers, so a file whose mounted rows did not move is not rendered.
+interface FileSectionProps extends RowCallbacks, FileRowWindow {
   body: FileBodySource;
-  fileWindow: FileRowWindow;
   surface: DiffSurfaceProps;
   code: CodeStyle;
   allSelected: boolean;
@@ -316,11 +320,12 @@ interface FileSectionProps extends RowCallbacks {
   onHorizontalScroll: (path: string, offset: number) => void;
 }
 
-function FileSection({ body, fileWindow, surface, ...rest }: FileSectionProps) {
+const FileSection = memo(function FileSection({ body, surface, ...rest }: FileSectionProps) {
+  const { fileIndex } = rest;
   const { file, isCollapsed } = body;
   const section = useMemo(
-    () => ({ file, fileIndex: fileWindow.fileIndex, path: file.path, isCollapsed }),
-    [file, fileWindow.fileIndex, isCollapsed],
+    () => ({ file, fileIndex, path: file.path, isCollapsed }),
+    [file, fileIndex, isCollapsed],
   );
   return (
     <View>
@@ -334,7 +339,6 @@ function FileSection({ body, fileWindow, surface, ...rest }: FileSectionProps) {
       {isCollapsed ? null : (
         <FileBody
           body={body}
-          fileWindow={fileWindow}
           wrapLines={surface.displayPreferences.wrapLines}
           palette={surface.palette}
           {...rest}
@@ -342,16 +346,20 @@ function FileSection({ body, fileWindow, surface, ...rest }: FileSectionProps) {
       )}
     </View>
   );
-}
+});
 
 interface FileBodyProps extends Omit<FileSectionProps, "surface"> {
   wrapLines: boolean;
   palette: DiffPalette;
 }
 
-function FileBody({
+const FileBody = memo(function FileBody({
   body,
-  fileWindow,
+  fileIndex,
+  rowStart,
+  rowEnd,
+  before,
+  after,
   wrapLines,
   palette,
   code,
@@ -390,8 +398,8 @@ function FileBody({
   const cell = { palette, code, gutterWidth, wrapLines };
   const lines = (
     <>
-      <Spacer height={fileWindow.before} />
-      {body.lines.slice(fileWindow.rowStart, fileWindow.rowEnd).map((entry) => (
+      <Spacer height={before} />
+      {body.lines.slice(rowStart, rowEnd).map((entry) => (
         <LineRow
           key={entry.key}
           entry={entry}
@@ -401,13 +409,13 @@ function FileBody({
           {...cell}
         />
       ))}
-      <Spacer height={fileWindow.after} />
+      <Spacer height={after} />
     </>
   );
   if (wrapLines) return <View style={bodyStyle}>{lines}</View>;
   return (
     <UnwrappedFileScroll
-      fileIndex={fileWindow.fileIndex}
+      fileIndex={fileIndex}
       path={file.path}
       bodyStyle={bodyStyle}
       initialOffset={initialHorizontalOffset}
@@ -421,7 +429,7 @@ function FileBody({
       ))}
     </UnwrappedFileScroll>
   );
-}
+});
 
 function UnwrappedFileScroll({
   fileIndex,
@@ -499,7 +507,7 @@ const LineRow = memo(function LineRow({
     [line.content, onPressLine],
   );
   const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onRowLayout?.(line, event.nativeEvent.layout.height),
+    (event: LayoutChangeEvent) => onRowLayout?.(line, event.nativeEvent.layout),
     [line, onRowLayout],
   );
   return (
@@ -515,7 +523,14 @@ const LineRow = memo(function LineRow({
   );
 });
 
-function LineCellContent({ entry, palette, code, gutterWidth, wrapLines }: CellProps) {
+// Memoized for the width-sizer lines, which have no row of their own to hold them still.
+const LineCellContent = memo(function LineCellContent({
+  entry,
+  palette,
+  code,
+  gutterWidth,
+  wrapLines,
+}: CellProps) {
   const { line, lineNumber } = entry;
   const isHeader = line.type === "header";
   const textStyle = useMemo<TextStyle>(
@@ -559,7 +574,7 @@ function LineCellContent({ entry, palette, code, gutterWidth, wrapLines }: CellP
       </Text>
     </View>
   );
-}
+});
 
 function ColoredText({
   color,

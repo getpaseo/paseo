@@ -15,6 +15,23 @@ export interface WindowedFile {
 
 type Frame = Pick<RowWindowGeometry, "headerHeight" | "bodyBorderHeight">;
 
+export interface RowSize {
+  width: number;
+  height: number;
+}
+
+interface Measurements {
+  width: number;
+  heights: WeakMap<object, number>;
+}
+
+// Wrapping follows the width in steps, so a resize drag does not redo it for every pixel.
+const WIDTH_STEP = 16;
+
+export function steppedWidth(width: number): number {
+  return Math.floor(width / WIDTH_STEP) * WIDTH_STEP;
+}
+
 interface OnScreen {
   files: readonly WindowedFile[];
   geometry: RowWindowGeometry;
@@ -28,8 +45,9 @@ export class RowWindowModel {
   private offset: number;
   private pending: Pick<DiffScrollState, "verticalOffset" | "verticalPosition"> | null;
   private onScreen: OnScreen | null = null;
-  // Measured heights belong to one way of laying lines out, such as one font size.
-  private readonly measured = new WeakMap<object, WeakMap<object, number>>();
+  // Wrapped heights hold for one font size at one row width. The width comes with each row's own
+  // report, so it does not matter whether the viewport's new width arrives before or after.
+  private readonly measured = new WeakMap<object, Measurements>();
   private readonly estimates = new WeakMap<readonly WindowedFile[], Map<object, number>>();
 
   constructor(saved?: DiffScrollState) {
@@ -40,9 +58,16 @@ export class RowWindowModel {
         : null;
   }
 
-  /** Only reads, so a render that is thrown away changes nothing. */
-  geometry(layout: object, files: readonly WindowedFile[], frame: Frame): RowWindowGeometry {
-    const heights = this.measured.get(layout);
+  /**
+   * `typography` is null when rows do not wrap, and their estimates are exact. Only reads, so a
+   * render that is thrown away changes nothing.
+   */
+  geometry(
+    typography: object | null,
+    files: readonly WindowedFile[],
+    frame: Frame,
+  ): RowWindowGeometry {
+    const heights = typography && this.measured.get(typography)?.heights;
     return {
       ...frame,
       files: files.map((file) =>
@@ -51,16 +76,18 @@ export class RowWindowModel {
     };
   }
 
-  /** Records a mounted row's height. True when the geometry is now out of date. */
-  measure(layout: object, key: object, height: number): boolean {
-    let heights = this.measured.get(layout);
-    if (!heights) {
-      heights = new WeakMap();
-      this.measured.set(layout, heights);
-    }
-    const known = heights.get(key) ?? this.estimateOf(key);
-    heights.set(key, height);
-    return known === undefined || Math.abs(known - height) >= 0.5;
+  /** Records a mounted row's size. True when the geometry is now out of date. */
+  measure(typography: object, key: object, size: RowSize): boolean {
+    const width = steppedWidth(size.width);
+    const previous = this.measured.get(typography);
+    const current: Measurements =
+      previous?.width === width ? previous : { width, heights: new WeakMap() };
+    this.measured.set(typography, current);
+    const known = current.heights.get(key) ?? this.estimateOf(key);
+    current.heights.set(key, size.height);
+    // A new width drops every height measured at the old one.
+    const dropped = previous !== undefined && previous !== current;
+    return dropped || known === undefined || Math.abs(known - size.height) >= 0.5;
   }
 
   /** Takes the geometry now on screen. Returns where to scroll to keep the top line still. */

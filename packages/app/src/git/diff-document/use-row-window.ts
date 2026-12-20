@@ -7,12 +7,20 @@ import {
   type ScrollView,
 } from "react-native";
 import { resolveRowWindow } from "./row-window";
-import { RowWindowModel, type WindowedFile } from "./row-window-model";
+import { RowWindowModel, steppedWidth, type RowSize, type WindowedFile } from "./row-window-model";
 import type { DiffScrollState } from "./types";
 
 const FALLBACK_VIEWPORT_HEIGHT = 800;
-// Wrap estimates follow the width in steps, so a resize drag does not recompute them per pixel.
-const WRAP_WIDTH_STEP = 16;
+
+// The mounted rows change once per half viewport of scrolling, not on every scroll event.
+function windowStep(viewportHeight: number): number {
+  return Math.max(1, Math.round(viewportHeight / 2));
+}
+
+function stepStart(offset: number, viewportHeight: number): number {
+  const step = windowStep(viewportHeight);
+  return Math.floor(offset / step) * step;
+}
 
 /** Keeps the mounted part of a diff following its scroll view. */
 export function useRowWindow(input: {
@@ -21,7 +29,7 @@ export function useRowWindow(input: {
   wraps: boolean;
   headerHeight: number;
   bodyBorderHeight: number;
-  /** Measured heights are dropped when this or `wraps` changes. */
+  /** Measured heights are dropped when this or the row width changes. */
   typography: object;
   scrollStateRef?: { current: DiffScrollState };
 }) {
@@ -33,29 +41,31 @@ export function useRowWindow(input: {
   const files = useMemo(() => filesAtWidth(wrapWidth), [filesAtWidth, wrapWidth]);
   const windowHeight = useWindowDimensions().height;
   const [viewportHeight, setViewportHeight] = useState(windowHeight || FALLBACK_VIEWPORT_HEIGHT);
-  // The mounted rows change once per half viewport of scrolling, not on every scroll event.
-  const step = Math.max(1, Math.round(viewportHeight / 2));
   const scrollRef = useRef<ScrollView>(null);
-  const [scrolledTo, setScrolledTo] = useState(scrollStateRef?.current.verticalOffset ?? 0);
-  const windowOffset = Math.floor(scrolledTo / step) * step;
+  // The exact offset stays out of state, so scrolling within a window step renders nothing.
+  const offsetRef = useRef(scrollStateRef?.current.verticalOffset ?? 0);
+  const [windowOffset, setWindowOffset] = useState(() =>
+    stepStart(offsetRef.current, viewportHeight),
+  );
 
-  const layout = useMemo(() => ({ typography, wraps }), [typography, wraps]);
   const [measureRevision, setMeasureRevision] = useState(0);
   const geometry = useMemo(() => {
     void measureRevision;
-    return model.geometry(layout, files, { headerHeight, bodyBorderHeight });
-  }, [bodyBorderHeight, files, headerHeight, layout, measureRevision, model]);
+    const frame = { headerHeight, bodyBorderHeight };
+    return model.geometry(wraps ? typography : null, files, frame);
+  }, [bodyBorderHeight, files, headerHeight, measureRevision, model, typography, wraps]);
 
   const recordScroll = useCallback(
     (offset: number) => {
+      offsetRef.current = offset;
       const position = model.scrolled(offset);
       if (scrollStateRef) {
         scrollStateRef.current.verticalOffset = offset;
         scrollStateRef.current.verticalPosition = position;
       }
-      setScrolledTo(offset);
+      setWindowOffset(stepStart(offset, viewportHeight));
     },
-    [model, scrollStateRef],
+    [model, scrollStateRef, viewportHeight],
   );
   const moveTo = useCallback(
     (offset: number) => {
@@ -70,10 +80,10 @@ export function useRowWindow(input: {
   }, [files, geometry, model, moveTo]);
 
   const onRowLayout = useCallback(
-    (key: object, height: number) => {
-      if (model.measure(layout, key, height)) setMeasureRevision((revision) => revision + 1);
+    (key: object, size: RowSize) => {
+      if (model.measure(typography, key, size)) setMeasureRevision((revision) => revision + 1);
     },
-    [layout, model],
+    [model, typography],
   );
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -84,8 +94,11 @@ export function useRowWindow(input: {
   // The width is kept while rows do not wrap, so turning wrapping on can estimate from it.
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
-    if (height > 0) setViewportHeight(height);
-    if (width > 0) setViewportWidth(Math.floor(width / WRAP_WIDTH_STEP) * WRAP_WIDTH_STEP);
+    if (height > 0) {
+      setViewportHeight(height);
+      setWindowOffset(stepStart(offsetRef.current, height));
+    }
+    if (width > 0) setViewportWidth(steppedWidth(width));
   }, []);
   const onContentSizeChange = useCallback(
     (_width: number, height: number) => {
@@ -99,10 +112,10 @@ export function useRowWindow(input: {
     () =>
       resolveRowWindow(geometry, {
         offset: windowOffset,
-        length: viewportHeight + step,
+        length: viewportHeight + windowStep(viewportHeight),
         overscan: viewportHeight,
       }),
-    [geometry, step, viewportHeight, windowOffset],
+    [geometry, viewportHeight, windowOffset],
   );
   return { rowWindow, scrollRef, onScroll, onLayout, onContentSizeChange, onRowLayout };
 }

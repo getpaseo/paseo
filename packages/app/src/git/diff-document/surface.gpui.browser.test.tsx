@@ -79,6 +79,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+let commits = 0;
+function countCommit() {
+  commits += 1;
+}
+
 function render(overrides: Partial<Parameters<typeof surfaceProps>[0]> = {}) {
   const props = surfaceProps({ files: LARGE_DIFF, ...overrides });
   root?.render(
@@ -87,7 +92,9 @@ function render(overrides: Partial<Parameters<typeof surfaceProps>[0]> = {}) {
         <QueryClientProvider client={queryClient}>
           <ToastApiProvider api={SILENT_TOASTS}>
             <PortalProvider>
-              <DiffSurface {...props} />
+              <React.Profiler id="diff" onRender={countCommit}>
+                <DiffSurface {...props} />
+              </React.Profiler>
             </PortalProvider>
           </ToastApiProvider>
         </QueryClientProvider>
@@ -151,6 +158,15 @@ async function scrollTo(top: number) {
   await layoutSettled();
 }
 
+function setContainerWidth(width: number) {
+  if (container) container.style.width = `${width}px`;
+}
+
+async function setViewportWidth(width: number) {
+  setContainerWidth(width);
+  await layoutSettled();
+}
+
 async function rightClick(element: HTMLElement) {
   await userEvent.click(element, { button: "right" });
   await expect
@@ -187,6 +203,52 @@ describe.each([
     await expect.poll(() => lineElement(LAST_LINE)).toBeDefined();
     expect(lineElement(FIRST_LINE)).toBeUndefined();
     expect(mountedLines().length).toBeLessThan(MAX_MOUNTED_LINES);
+  });
+});
+
+describe.each([
+  { name: "unwrapped", wrapLines: false },
+  { name: "wrapped", wrapLines: true },
+])("GPUI DiffSurface renders while scrolling ($name)", ({ wrapLines }) => {
+  it("does not render while the scroll stays within one window step", async () => {
+    const scrollStateRef = { current: { verticalOffset: 0, horizontalOffsets: {} } };
+    render({ wrapLines, scrollStateRef });
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+    // The window moves every half viewport: 1200 to 1499 is one step.
+    await scrollTo(1210);
+    commits = 0;
+
+    for (const top of [1230, 1300, 1450, 1499, 1201]) {
+      byTestId("git-diff-scroll").scrollTop = top;
+      await expect.poll(() => scrollStateRef.current.verticalOffset).toBe(top);
+    }
+    await layoutSettled();
+    expect(commits).toBe(0);
+
+    await scrollTo(1800);
+    expect(commits).toBeGreaterThan(0);
+  });
+});
+
+describe("GPUI DiffSurface wrapped width changes", () => {
+  const files = [addedFile(0, wrappingLines())];
+
+  it("drops the heights measured at another width", async () => {
+    setContainerWidth(1000);
+    render({ files, wrapLines: true });
+    await layoutSettled();
+    const openedWide = byTestId("git-diff-scroll").scrollHeight;
+    root?.render(null);
+
+    setContainerWidth(500);
+    render({ files, wrapLines: true });
+    await layoutSettled();
+    for (let top = 1000; top <= 6000; top += 1000) await scrollTo(top);
+    await scrollTo(0);
+    await setViewportWidth(1000);
+
+    // Heights from the narrow width would make the document taller than one opened wide.
+    expect(byTestId("git-diff-scroll").scrollHeight).toBeLessThanOrEqual(openedWide);
   });
 });
 
@@ -338,6 +400,25 @@ describe("GPUI DiffSurface source context menu", () => {
 
     const expected = [HUNK_HEADER, FIRST_LINE, LAST_LINE].join("\n");
     await expect.poll(() => Clipboard.getStringAsync()).toBe(expected);
+  });
+
+  it("forgets the pressed line when the menu closes", async () => {
+    render({ files: [addedFile(0, [FIRST_LINE, LAST_LINE])] });
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+    await rightClick(lineElement(FIRST_LINE)!);
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .poll(() => document.querySelector('[data-testid="diff-source-context-menu"]'))
+      .toBe(null);
+
+    // macOS Ctrl+click opens the menu without reporting a press.
+    lineElement(LAST_LINE)!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }),
+    );
+    await expect.poll(() => byTestId("diff-source-copy-line")).toBeDefined();
+
+    expect(byTestId("diff-source-copy-line").getAttribute("aria-disabled")).toBe("true");
+    expect(byTestId("diff-source-copy-selection").getAttribute("aria-disabled")).toBe("true");
   });
 
   it("disables Copy Line when the press is not on a line", async () => {
