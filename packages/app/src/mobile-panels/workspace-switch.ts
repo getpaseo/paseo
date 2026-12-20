@@ -109,14 +109,14 @@ export function createWorkspaceSwitch(deps: {
     release();
   }
 
-  function clearActive(options?: { syncPresentation?: boolean }): void {
+  function clearActive(options?: { replacing?: boolean }): void {
     if (!active) return;
     const previous = active;
     active = null;
     releaseLease(previous);
-    if (options?.syncPresentation !== false) {
-      applyPresentation(IDLE_PRESENTATION);
-    }
+    // A replacement presents and notifies once the next attempt is in place.
+    if (options?.replacing) return;
+    applyPresentation(IDLE_PRESENTATION);
     emit();
   }
 
@@ -205,7 +205,7 @@ export function createWorkspaceSwitch(deps: {
     select,
     begin(next: ActiveWorkspaceSelection, close: () => number): number {
       // Drop prior attempt without flashing the mask/indicator off before re-presenting.
-      clearActive({ syncPresentation: false });
+      clearActive({ replacing: true });
       const id = ++nextId;
       applyPresentation(COVER_PRESENTATION);
       try {
@@ -226,6 +226,7 @@ export function createWorkspaceSwitch(deps: {
       } catch (error) {
         active = null;
         applyPresentation(IDLE_PRESENTATION);
+        emit();
         throw error;
       }
       return id;

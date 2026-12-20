@@ -955,14 +955,23 @@ describe("mobile workspace switch", () => {
 
   it("starts history now, opens only the last row on matching settlement, and joins layout with usable content", () => {
     const { controller, events, begin } = scenario();
-    const notifications: number[] = [];
-    const unsub = controller.subscribe(() => notifications.push(notifications.length + 1));
+    // What a subscriber reads on each notification: where the switch heads, and a screen's handle.
+    const reads: { heading: string | undefined; hasHandle: boolean }[] = [];
+    const unsub = controller.subscribe(() =>
+      reads.push({
+        heading: controller.getDestination()?.workspaceId,
+        hasHandle: controller.getOpeningDestination("local", "bravo") !== null,
+      }),
+    );
 
     const firstId = begin("alpha", 5);
     const secondId = begin("bravo", 6);
     expect(secondId).toBeGreaterThan(firstId);
-    // Outgoing destinations never re-render during closing.
-    expect(notifications).toEqual([]);
+    // Named from the start, with no handle for a screen to rerender for during closing.
+    expect(reads).toEqual([
+      { heading: "alpha", hasHandle: false },
+      { heading: "bravo", hasHandle: false },
+    ]);
     expect(controller.getOpeningDestination("local", "bravo")).toBeNull();
     expect(controller.isCovering()).toBe(true);
 
@@ -979,7 +988,7 @@ describe("mobile workspace switch", () => {
     controller.settle({ target: "agent", revision: 6 });
     controller.settle({ target: "agent", revision: 6 });
     expect(events.slice(4)).toEqual(["open local:bravo"]);
-    expect(notifications).toHaveLength(1);
+    expect(reads).toHaveLength(3);
     expect(controller.getSnapshot()?.destination).toEqual({
       serverId: "local",
       workspaceId: "bravo",
@@ -1013,7 +1022,7 @@ describe("mobile workspace switch", () => {
     expect(controller.getSnapshot()).toBeNull();
     expect(controller.getPresentation()).toEqual({ mask: false, indicator: false });
     expect(controller.getOpeningDestination("local", "bravo")).toBeNull();
-    expect(notifications).toHaveLength(2);
+    expect(reads).toHaveLength(4);
     unsub();
   });
 
