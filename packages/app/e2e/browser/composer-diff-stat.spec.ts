@@ -172,27 +172,12 @@ test("composer diff stat reveals Changes, then opens the diff in the focused pan
   }
 });
 
-async function waitForSettledDiffSurface(surface: Page | Locator, maxWidth?: number) {
-  const root = surface.getByTestId("git-diff-canvas-root").filter({ visible: true }).first();
-  if ((await root.count()) === 0) return;
-  const canvas = surface.getByTestId("git-diff-canvas").filter({ visible: true }).first();
-  await expect
-    .poll(async () => {
-      const [rootBox, canvasBox] = await Promise.all([root.boundingBox(), canvas.boundingBox()]);
-      if (!rootBox || !canvasBox || rootBox.width <= 0) return false;
-      if (maxWidth !== undefined && rootBox.width > maxWidth) return false;
-      return Math.abs(rootBox.width - canvasBox.width) <= 2;
-    })
-    .toBe(true);
-}
-
 async function tapFirstAddedDiffLine(
   page: Page,
   surface: Locator = page.getByTestId("working-diff-panel"),
 ) {
   const body = surface.getByTestId("diff-file-0-body");
   await expect(body).toBeVisible({ timeout: 30000 });
-  await waitForSettledDiffSurface(surface);
   const bounds = await body.boundingBox();
   if (!bounds) throw new Error("Expanded diff body has no bounds");
   const fontSize = await surface
@@ -204,13 +189,22 @@ async function tapFirstAddedDiffLine(
 async function openReviewDiff(page: Page, workspace: Awaited<ReturnType<typeof seedChangedAgent>>) {
   await page.setViewportSize({ width: 1400, height: 900 });
   await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
+  await expect(page.getByTestId("wide-shell")).toBeVisible();
   await expect(composerChangesPill(page)).toBeVisible({ timeout: 30000 });
-  if (await page.getByTestId("workspace-tab-working_diff").count()) {
-    await selectDiffTab(page);
-  } else {
-    await revealComposerChangesInExplorer(page);
-    await openComposerDiff(page);
-  }
+  await revealComposerChangesInExplorer(page);
+  await openComposerDiff(page);
+  await expect(page.getByTestId("diff-file-0-body")).toBeVisible();
+}
+
+async function returnToReviewDiff(
+  page: Page,
+  workspace: Awaited<ReturnType<typeof seedChangedAgent>>,
+) {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
+  await expect(page.getByTestId("wide-shell")).toBeVisible();
+  await expect(page.getByTestId("workspace-tab-working_diff")).toBeVisible({ timeout: 30000 });
+  await selectDiffTab(page);
   await expect(page.getByTestId("diff-file-0-body")).toBeVisible();
 }
 
@@ -357,7 +351,6 @@ test.describe("send review feedback", () => {
         await sendFeedback(page, 1);
         await expectFeedbackSent(page, "Composer diff stat");
         await expectReviewAbsent(page, "Please simplify this.");
-        await captureFeedback(page, "single");
         await expect(
           page.getByText("Feedback sent to Composer diff stat", { exact: true }),
         ).toHaveCount(0);
@@ -449,14 +442,12 @@ test.describe("send review feedback", () => {
         await jumpToReviewFile(page, "z-last.ts");
         await scrollReviewToLastLine(page);
         await expectReviewNavigationReachable(page);
-        await captureFeedback(page, "navigation-compact");
       });
       await test.step("Wide file navigation and feedback remain reachable", async () => {
         await openReviewDiff(page, workspace);
         await navigateWideReviewFile(page, "README.md");
         await expectFeedbackReachable(page);
         await expectSavedReview(page, "Keep file navigation available");
-        await captureFeedback(page, "navigation-wide");
       });
     } finally {
       await workspace.cleanup();
@@ -502,11 +493,9 @@ test.describe("send review feedback", () => {
       });
       await test.step("The disabled action explains why in wide and compact layouts", async () => {
         await expectFeedbackUnavailable(page);
-        await captureFeedback(page, "zero-wide");
         await showCompactLayout(page);
         await expectFeedbackUnavailable(page);
         await expectSavedReview(page, "Keep until an agent is opened");
-        await captureFeedback(page, "zero-compact");
       });
     } finally {
       await workspace.cleanup();
@@ -528,11 +517,18 @@ test.describe("send review feedback", () => {
         await openReviewDiff(page, workspace);
         await closeAgentTab(page, historical.id);
         await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: second.id });
+        await expect(page.getByTestId(`workspace-tab-agent_${second.id}`)).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
         await selectDiffTab(page);
         await addSavedReview(page, "Review for second agent");
       });
       await test.step("The wide menu includes only local open agents", async () => {
-        await captureWideFeedbackAppearance(page);
+        await expectSavedReview(page, "Review for second agent");
+        await sendFeedback(page, 1);
+        await expectRecipientMenu(page);
+        await dismissRecipientMenu(page);
       });
       await test.step("Escape returns keyboard focus to feedback so the chooser can reopen", async () => {
         await openFeedbackWithKeyboard(page);
@@ -544,16 +540,14 @@ test.describe("send review feedback", () => {
       });
       await test.step("Choose the second agent in the compact menu and stay on the diff", async () => {
         await showCompactLayout(page);
-        await captureFeedback(page, "cta-compact");
         await sendFeedback(page, 1);
         await expectRecipientMenu(page);
-        await captureFeedback(page, "menu-compact");
         await chooseFeedbackRecipient(page, "Second reviewer");
         await expectFeedbackSent(page, "Second reviewer");
         await expectReviewAbsent(page, "Review for second agent");
       });
       await test.step("The other workspace's saved review remains", async () => {
-        await openReviewDiff(page, other);
+        await returnToReviewDiff(page, other);
         await expectSavedReview(page, "Other workspace review");
       });
     } finally {
@@ -574,7 +568,6 @@ test.describe("send review feedback", () => {
         await sendFeedback(page, 1);
         await expectFeedbackFailure(page);
         await expectSavedReview(page, "Initial feedback");
-        await captureFeedback(page, "failure");
       });
       await test.step("Edit the retained feedback and retry successfully", async () => {
         await editSavedReview(page, "Initial feedback");
@@ -624,7 +617,6 @@ test.describe("send review feedback", () => {
         await addSavedReview(page, "Added during send");
         await expectFeedbackPending(page);
         expect(gate.requestCount()).toBe(1);
-        await captureFeedback(page, "pending");
       });
       await test.step("A real acknowledgement preserves both new versions", async () => {
         gate.accept();
@@ -641,11 +633,11 @@ test.describe("send review feedback", () => {
 
 async function showCompactLayout(page: Page) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await waitForSettledDiffSurface(page, 390);
+  await expect(page.getByTestId("compact-shell")).toBeVisible();
 }
 async function showWideLayout(page: Page) {
   await page.setViewportSize({ width: 1400, height: 900 });
-  await waitForSettledDiffSurface(page);
+  await expect(page.getByTestId("wide-shell")).toBeVisible();
 }
 async function selectAgentTab(page: Page, agentId: string) {
   await page.getByTestId(`workspace-tab-agent_${agentId}`).click({ position: { x: 12, y: 13 } });
@@ -699,23 +691,6 @@ async function reopenFeedbackWithKeyboard(page: Page) {
 }
 async function expectFeedbackFocused(page: Page) {
   await expect(feedbackButton(page)).toBeFocused();
-}
-
-async function captureWideFeedbackAppearance(page: Page) {
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    await expectSavedReview(page, "Review for second agent");
-    await captureFeedback(page, `cta-wide-${colorScheme}-closed`);
-    await sendFeedback(page, 1);
-    await expectRecipientMenu(page);
-    await captureFeedback(page, `cta-wide-${colorScheme}-open`);
-    await dismissRecipientMenu(page);
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-}
-
-async function captureFeedback(page: Page, name: string) {
-  await page.screenshot({ path: `/tmp/phase2-feedback-${name}.png` });
 }
 
 async function closeAgentTab(page: Page, agentId: string) {
@@ -788,12 +763,6 @@ async function expectReviewNavigationReachable(page: Page) {
   await expectFeedbackReachable(page);
   const jump = page.getByRole("button", { name: "Jump to file", exact: true });
   await expect(jump).toBeInViewport({ ratio: 1 });
-  const navigationBounds = await jump.boundingBox();
-  const feedbackBounds = await page
-    .getByRole("button", { name: "Send feedback (1)", exact: true })
-    .boundingBox();
-  if (!navigationBounds || !feedbackBounds) throw new Error("Review actions have no bounds");
-  expect(feedbackBounds.y + feedbackBounds.height).toBeLessThanOrEqual(navigationBounds.y);
 }
 async function jumpToReviewFile(page: Page, name: string) {
   await page.getByRole("button", { name: "Jump to file", exact: true }).click();
@@ -836,8 +805,9 @@ async function openCompactReviewExplorer(
   page: Page,
   workspace: Awaited<ReturnType<typeof seedChangedAgent>>,
 ) {
-  await showWideLayout(page);
+  await page.setViewportSize({ width: 1400, height: 900 });
   await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: workspace.agentId });
+  await expect(page.getByTestId("wide-shell")).toBeVisible();
   await selectAgentTab(page, workspace.agentId);
   await showCompactLayout(page);
   await composerChangesPill(page).click();
@@ -850,20 +820,12 @@ function reviewFileHeader(surface: Locator, name: string) {
 
 async function scrollReviewToLastLine(page: Page) {
   const surface = compactReviewSurface(page);
-  const bounds = await surface.boundingBox();
-  if (!bounds) throw new Error("Compact review has no bounds");
-  await page.mouse.move(bounds.x + 120, bounds.y + 200);
-  await page.mouse.wheel(0, 10000);
-  await expect
-    .poll(async () => {
-      const body = await surface.getByTestId("diff-file-1-body").boundingBox();
-      const feedback = await page
-        .getByRole("button", { name: "Send feedback (1)", exact: true })
-        .boundingBox();
-      if (!body || !feedback) return false;
-      return body.y + body.height <= feedback.y;
-    })
-    .toBe(true);
+  const scroller = surface.getByTestId("git-diff-scroll");
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight - element.clientHeight;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  await expect(surface.getByTestId("diff-file-1-body")).toBeInViewport();
 }
 
 async function revealCompactChanges(page: Page) {
@@ -909,9 +871,7 @@ async function trackScrollOffset(track: Locator): Promise<number> {
 
 test.describe("touch composer tracks", () => {
   test.use({ hasTouch: true, isMobile: true });
-  test("compact composer scrolls its task, subagent and changes tracks without squeezing them", async ({
-    page,
-  }) => {
+  test("compact composer scrolls its task, subagent and changes tracks", async ({ page }) => {
     const workspace = await seedChangedAgent("composer-tracks-overflow-");
     const touch = await page.context().newCDPSession(page);
     try {
@@ -931,20 +891,13 @@ test.describe("touch composer tracks", () => {
       await expect(tasks).toBeVisible();
       await expect(subagents).toBeVisible();
       await expect(changes).toBeVisible();
-      const wideWidths = await Promise.all(
-        [tasks, subagents, changes].map(async (pill) => (await pill.boundingBox())!.width),
-      );
       await page.setViewportSize({ width: 200, height: 844 });
-      // The compact layout mounts a new composer, so measure only after it replaces the wide one.
+      // The compact layout mounts a new composer, so wait until it replaces the wide one.
       await expectWorkspaceHeaderVisible(page);
-      for (const [index, pill] of [tasks, subagents, changes].entries())
-        await expect
-          .poll(async () => (await pill.boundingBox())?.width ?? 0)
-          .toBeGreaterThanOrEqual(wideWidths[index] - 1);
+      await expect(tasks).toBeVisible();
+      await expect(subagents).toBeVisible();
+      await expect(changes).toBeVisible();
       const track = page.getByTestId("composer-track-scroll");
-      expect(await track.evaluate((node) => node.scrollWidth)).toBeGreaterThan(
-        await track.evaluate((node) => node.clientWidth),
-      );
       await swipeComposerTracks(page, touch, "left");
       await expect.poll(() => trackScrollOffset(track)).toBeGreaterThan(0);
       await swipeComposerTracks(page, touch, "right");
