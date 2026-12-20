@@ -12,7 +12,12 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
 import type { WorkspaceHeaderFields } from "./header-fields";
-import { useHeaderMenuActions, useHeaderProjectRow, useHeaderScripts } from "./use-header-bindings";
+import {
+  useHeaderMenuActions,
+  useHeaderProjectRow,
+  useHeaderScripts,
+  useNamedWorkspace,
+} from "./use-header-bindings";
 
 export interface WorkspaceCompactHeaderProps {
   /** `"full"` draws only the window actions, for layouts showing the full header. */
@@ -69,7 +74,8 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     [isFocused, isCompact],
   );
 
-  const subtitle = useHeaderProjectRow(fields);
+  const named = useNamedWorkspace(fields);
+  const subtitle = useHeaderProjectRow(named.serverId, named.fields);
   const hostNotice = useMemo(() => <HostRefusalHeaderButton serverId={serverId} />, [serverId]);
   const tabSwitcher = useMemo(
     () =>
@@ -132,8 +138,8 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   return (
     <CompactWorkspaceHeader
       headerVariant={headerVariant}
-      isLoading={fields.isLoading}
-      title={fields.title}
+      isLoading={named.fields.isLoading}
+      title={named.fields.title}
       subtitle={subtitle}
       inDesktopTitlebar={inDesktopTitlebar}
       hostNotice={hostNotice}

@@ -186,6 +186,19 @@ definition, no longer eligible to begin.
   Hidden chat content is suspended on web only, through `retained-chat-content.web.tsx`, where DOM
   nodes carry no Fabric ownership; the native file keeps the chat live.
 
+## Switching workspaces
+
+On a compact native layout, picking a workspace in the drawer closes the drawer, then navigates. The
+workspace header stays on screen throughout. Only what is under it is covered
+(`WorkspaceSwitchBodyMask`, which the workspace screen places), while the deck blocks touches and
+hides the whole outgoing tree from screen readers.
+
+- The header names the destination from the moment the switch begins. A title that waits for
+  navigation can paint hundreds of milliseconds late, behind the mount of the next chat.
+- Native keeps one workspace mounted and rebinds its screen to the next one
+  (`screens/workspace/workspace-deck-slots.ts`), so anything the screen holds per workspace must be
+  keyed by workspace.
+
 ## Tests
 
 `packages/app/src/mobile-panels/model.test.ts` exercises command, drag, cancellation, interruption,

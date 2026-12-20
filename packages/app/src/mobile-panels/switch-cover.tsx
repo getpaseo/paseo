@@ -39,7 +39,7 @@ import {
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
-import type { WorkspaceRef } from "@/workspace/ref";
+import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { SettledPanelContext } from "./settled-panel";
 import { subscribeMobilePanelSelection } from "./selection";
 import {
@@ -274,10 +274,29 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
   }, []);
 }
 
+function useSwitchSubscription(controller: WorkspaceSwitchController | null) {
+  return useCallback(
+    (listener: () => void) => (controller ? controller.subscribe(listener) : noopUnsubscribe),
+    [controller],
+  );
+}
+
+/**
+ * The workspace a switch is taking the screen to, from the moment it begins until it ends. Chrome
+ * that stays on screen through the switch names it before the route and the panes get there.
+ */
+export function useIncomingWorkspace(): WorkspaceRef | null {
+  const controller = useContext(SwitchContext)?.controller ?? null;
+  const subscribe = useSwitchSubscription(controller);
+  const getSnapshot = useCallback(() => controller?.getDestination() ?? null, [controller]);
+  const destination = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return destination ? parseWorkspaceRef(destination) : null;
+}
+
 /**
  * Reads the active opening attempt for the matching focused workspace destination only.
  * Returns null for outgoing workspaces and while closing, so beginning a switch never rerenders
- * the outgoing workspace or navigator during the drawer slide.
+ * the outgoing panes or navigator during the drawer slide.
  */
 export function useWorkspaceSwitchDestination(
   serverId: string,
@@ -286,10 +305,7 @@ export function useWorkspaceSwitchDestination(
 ): SwitchDestination | null {
   const runtime = useContext(SwitchContext);
   const controller = runtime?.controller ?? null;
-  const subscribe = useCallback(
-    (listener: () => void) => (controller ? controller.subscribe(listener) : noopUnsubscribe),
-    [controller],
-  );
+  const subscribe = useSwitchSubscription(controller);
   const getSnapshot = useCallback(
     () =>
       controller && isRouteFocused ? controller.getOpeningDestination(serverId, workspaceId) : null,
@@ -399,24 +415,6 @@ function SwitchDeck({
     null,
     undefined,
   );
-  const maskStyle = useAnimatedStyle(
-    () => ({
-      opacity: maskVisible.value ? 1 : 0,
-      pointerEvents: maskVisible.value ? ("auto" as const) : ("none" as const),
-    }),
-    [maskVisible],
-  );
-  const maskProps = useAnimatedProps(
-    () => ({
-      accessibilityViewIsModal: maskVisible.value,
-      accessibilityElementsHidden: !maskVisible.value,
-      importantForAccessibility: maskVisible.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
-    null,
-    undefined,
-  );
   const indicatorStyle = useAnimatedStyle(
     () => ({
       opacity: indicatorVisible.value ? 1 : 0,
@@ -443,14 +441,6 @@ function SwitchDeck({
         {children}
       </Animated.View>
       <Animated.View
-        testID="workspace-switch-mask"
-        animatedProps={maskProps}
-        style={[rnStyles.overlay, maskStyle]}
-        collapsable={false}
-      >
-        <View style={styles.maskSurface} />
-      </Animated.View>
-      <Animated.View
         testID="workspace-switch-indicator-host"
         pointerEvents="none"
         animatedProps={indicatorProps}
@@ -460,6 +450,46 @@ function SwitchDeck({
         <LoadingState testID="workspace-switch-indicator" />
       </Animated.View>
     </View>
+  );
+}
+
+/**
+ * Hides a workspace's body while a switch is in flight. The workspace screen places it under its
+ * header, so the header stays on screen. The deck blocks touches for the same span.
+ */
+export function WorkspaceSwitchBodyMask() {
+  const runtime = useContext(SwitchContext);
+  return runtime ? <BodyMask maskVisible={runtime.maskVisible} /> : null;
+}
+
+function BodyMask({ maskVisible }: { maskVisible: SharedValue<boolean> }) {
+  const maskStyle = useAnimatedStyle(
+    () => ({
+      opacity: maskVisible.value ? 1 : 0,
+      pointerEvents: maskVisible.value ? ("auto" as const) : ("none" as const),
+    }),
+    [maskVisible],
+  );
+  const maskProps = useAnimatedProps(
+    () => ({
+      accessibilityViewIsModal: maskVisible.value,
+      accessibilityElementsHidden: !maskVisible.value,
+      importantForAccessibility: maskVisible.value
+        ? ("auto" as const)
+        : ("no-hide-descendants" as const),
+    }),
+    null,
+    undefined,
+  );
+  return (
+    <Animated.View
+      testID="workspace-switch-mask"
+      animatedProps={maskProps}
+      style={[rnStyles.overlay, maskStyle]}
+      collapsable={false}
+    >
+      <View style={styles.maskSurface} />
+    </Animated.View>
   );
 }
 

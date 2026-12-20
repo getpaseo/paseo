@@ -22,6 +22,7 @@ import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/se
 import {
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
+  WorkspaceSwitchBodyMask,
   WorkspaceSwitchDeck,
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
@@ -295,6 +296,7 @@ function RetainedDeckView({
           </WorkspaceScreenModelProvider>
         </WorkspaceProvider>
       ))}
+      <WorkspaceSwitchBodyMask />
     </WorkspaceSwitchDeck>
   );
 }

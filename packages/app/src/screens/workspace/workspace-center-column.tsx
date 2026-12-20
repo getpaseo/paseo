@@ -3,6 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { WorkspacePaneSurface } from "@/components/workspace-pane-surface";
 import { StreamTopOverlayProvider } from "@/agent-stream/top-overlay";
 import { FloatingHeaderLayout } from "@/components/floating-header";
+import { WorkspaceSwitchBodyMask } from "@/mobile-panels/switch-cover";
 import { WindowChromeRegion, type WindowChromeCorners } from "@/utils/desktop-window";
 
 export interface WorkspaceCenterColumnProps {
@@ -45,7 +46,10 @@ export function WorkspaceCenterColumn({
           {(topOverlayInset) => (
             <StreamTopOverlayProvider value={topOverlayInset}>
               <View style={styles.centerContent}>
-                <View style={styles.content}>{children}</View>
+                <View style={styles.content}>
+                  {children}
+                  <WorkspaceSwitchBodyMask />
+                </View>
               </View>
             </StreamTopOverlayProvider>
           )}

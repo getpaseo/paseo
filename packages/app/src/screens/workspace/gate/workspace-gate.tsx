@@ -6,6 +6,7 @@ import { isWeb } from "@/constants/platform";
 import {
   SwitchDestinationProvider,
   useSwitchDestinationReport,
+  WorkspaceSwitchBodyMask,
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
@@ -117,20 +118,30 @@ export function WorkspaceGate({
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
                   <MenuHeader />
-                  <View style={styles.gateContent}>
+                  <GateContent>
                     {renderWorkspaceRouteGate({
                       serverId,
                       state: cover,
                       isRouteFocused: isFocused,
                       actions: gate.actions,
                     })}
-                  </View>
+                  </GateContent>
                 </View>
               </View>
             </View>
           </SwitchDestinationProvider>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/** What the gate shows under its header, which is the part a switch covers. */
+function GateContent({ children }: { children: ReactNode }) {
+  return (
+    <View style={styles.gateContent}>
+      {children}
+      <WorkspaceSwitchBodyMask />
     </View>
   );
 }

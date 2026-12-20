@@ -8,9 +8,16 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
+import {
+  useWorkspaceSwitchControllerForTest,
+  WorkspaceSwitchProvider,
+} from "@/mobile-panels/switch-cover";
+import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import { usePanelStore } from "@/stores/panel-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
 import { WindowLayoutActionsHost, type WindowLayout } from "@/window-layout";
 import { WindowLayoutContext } from "@/window-layout/context";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -58,6 +65,26 @@ function windowWithBar(size: typeof PHONE): WindowLayout {
 const PHONE_WINDOW = windowWithBar(PHONE);
 const WIDE_WINDOW = windowWithBar(WIDE);
 
+function nextWorkspaceDescriptor(): WorkspaceDescriptor {
+  return {
+    id: NEXT_WORKSPACE.workspaceId,
+    name: "Next workspace",
+    projectId: "project-next",
+    projectDisplayName: "Next project",
+    projectRootPath: "/repo/next",
+    workspaceDirectory: "/repo/next",
+    projectKind: "git",
+    workspaceKind: "worktree",
+    createdAt: null,
+    lastUserMessageAt: null,
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+  };
+}
+
 function draftTarget() {
   return { kind: "draft" as const, draftId: "draft-1" };
 }
@@ -73,6 +100,13 @@ const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
 const initialPanel = usePanelStore.getState();
+const SWITCH_OVERRIDES = { prepare: () => noop, exists: () => true, navigate: noop };
+let switchController: WorkspaceSwitchController | null = null;
+
+function CaptureSwitchController() {
+  switchController = useWorkspaceSwitchControllerForTest();
+  return null;
+}
 
 // Panel presentation only hides window actions on a phone-sized window.
 beforeEach(() => page.viewport(PHONE.width, PHONE.height));
@@ -98,8 +132,11 @@ function App({
         <ToastProvider>
           <PortalProvider>
             <WindowLayoutContext.Provider value={layout}>
-              <WindowLayoutActionsHost />
-              <Workspace workspace={workspace}>{children}</Workspace>
+              <WorkspaceSwitchProvider bindNavigation={false} overrides={SWITCH_OVERRIDES}>
+                <CaptureSwitchController />
+                <WindowLayoutActionsHost />
+                <Workspace workspace={workspace}>{children}</Workspace>
+              </WorkspaceSwitchProvider>
             </WindowLayoutContext.Provider>
           </PortalProvider>
         </ToastProvider>
@@ -210,4 +247,34 @@ it("closes its menu when rebound to another workspace", async () => {
 
   await renderHeader({ paneTabs: PANE_TABS, workspace: NEXT_WORKSPACE });
   await expect.element(menu).toHaveAttribute("aria-expanded", "false");
+});
+
+it("names the workspace a switch is heading to before the screen gets there", async () => {
+  useSessionStore.getState().initializeSession(NEXT_WORKSPACE.serverId, null as never, 1);
+  seedSessionWorkspaces(
+    NEXT_WORKSPACE.serverId,
+    new Map([[NEXT_WORKSPACE.workspaceId, nextWorkspaceDescriptor()]]),
+  );
+  const title = page.getByTestId("workspace-header-title");
+  await showPanel("showMobileAgent");
+  await renderHeader();
+  await expect.element(title).toHaveTextContent("Fix login");
+
+  // The route and this screen's workspace have not changed yet: the drawer is still closing.
+  await act(async () => {
+    switchController!.begin(NEXT_WORKSPACE, () => 1);
+  });
+  await expect.element(title).toHaveTextContent("Next workspace");
+  await expect.element(page.getByText("Next project")).toBeVisible();
+
+  await act(async () => switchController!.cancel());
+  await expect.element(title).toHaveTextContent("Fix login");
+
+  // Once the screen is rebound, the header says what that screen reads for itself.
+  await act(async () => {
+    switchController!.begin(NEXT_WORKSPACE, () => 2);
+  });
+  await renderHeader({ workspace: NEXT_WORKSPACE });
+  await expect.element(title).toHaveTextContent("Fix login");
+  await act(async () => switchController!.cancel());
 });

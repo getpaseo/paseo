@@ -45,6 +45,8 @@ export interface WorkspaceSwitchController {
   getSnapshot(): WorkspaceSwitchSnapshot | null;
   getPresentation(): SwitchPresentation;
   isCovering(): boolean;
+  /** Where the active switch is heading, from the moment it begins. */
+  getDestination(): ActiveWorkspaceSelection | null;
   getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null;
   subscribe(listener: () => void): () => void;
   cancel(): void;
@@ -115,11 +117,7 @@ export function createWorkspaceSwitch(deps: {
     if (options?.syncPresentation !== false) {
       applyPresentation(IDLE_PRESENTATION);
     }
-    // Only notify destination subscribers when an opening attempt ends. Beginning or cancelling
-    // during "closing" never exposes a destination handle, so outgoing screens skip rerendering.
-    if (previous.stage === "opening") {
-      emit();
-    }
+    emit();
   }
 
   function finishIfReady(attempt: ActiveSwitch): void {
@@ -183,6 +181,7 @@ export function createWorkspaceSwitch(deps: {
     },
     getPresentation: () => presentation,
     isCovering: () => active !== null && !active.laidOut,
+    getDestination: () => active?.destination ?? null,
     getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null {
       if (
         !active ||
@@ -222,6 +221,8 @@ export function createWorkspaceSwitch(deps: {
           release,
           handle: null,
         };
+        // Subscribers select what they read: a screen waiting for its handle does not rerender.
+        emit();
       } catch (error) {
         active = null;
         applyPresentation(IDLE_PRESENTATION);

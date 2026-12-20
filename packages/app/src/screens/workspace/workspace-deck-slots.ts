@@ -13,16 +13,18 @@ export interface WorkspaceDeckSlots {
   deckSlotKey: (workspace: WorkspaceRef) => string;
 }
 
-const PER_WORKSPACE_SLOTS: WorkspaceDeckSlots = {
-  maxMountedWorkspaces: workspaceDeckRetentionLimit,
-  deckSlotKey: (workspace) => workspace.key,
-};
-
 /** One slot, so its key may not depend on the workspace and it can hold only one. */
 const SINGLE_REBOUND_SLOT: WorkspaceDeckSlots = {
   maxMountedWorkspaces: 1,
   deckSlotKey: () => "workspace-deck-slot",
 };
+
+export function workspaceDeckSlotsFor(retentionLimit: number): WorkspaceDeckSlots {
+  // A platform that keeps one workspace mounted rebinds its screen, so the header stays on screen.
+  // Removing this line goes back to a new screen for each workspace.
+  if (retentionLimit === 1) return SINGLE_REBOUND_SLOT;
+  return { maxMountedWorkspaces: retentionLimit, deckSlotKey: (workspace) => workspace.key };
+}
 
 type DeckSlotsE2ETestGlobals = typeof globalThis & {
   __PASEO_E2E_SINGLE_WORKSPACE_DECK_SLOT?: unknown;
@@ -30,5 +32,7 @@ type DeckSlotsE2ETestGlobals = typeof globalThis & {
 
 export function resolveWorkspaceDeckSlots(): WorkspaceDeckSlots {
   const singleSlot = (globalThis as DeckSlotsE2ETestGlobals).__PASEO_E2E_SINGLE_WORKSPACE_DECK_SLOT;
-  return singleSlot === true ? SINGLE_REBOUND_SLOT : PER_WORKSPACE_SLOTS;
+  return singleSlot === true
+    ? SINGLE_REBOUND_SLOT
+    : workspaceDeckSlotsFor(workspaceDeckRetentionLimit);
 }

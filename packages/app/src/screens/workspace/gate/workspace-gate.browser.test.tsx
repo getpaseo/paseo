@@ -4,7 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import type { SwitchDestination } from "@/mobile-panels/switch-cover";
+import {
+  useWorkspaceSwitchControllerForTest,
+  WorkspaceSwitchProvider,
+  type SwitchDestination,
+} from "@/mobile-panels/switch-cover";
+import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
 import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
@@ -20,6 +25,20 @@ const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
 const noop = () => {};
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
+
+const SWITCH_OVERRIDES = { prepare: () => noop, exists: () => true, navigate: noop };
+let switchController: WorkspaceSwitchController | null = null;
+
+function CaptureSwitchController() {
+  switchController = useWorkspaceSwitchControllerForTest();
+  return null;
+}
+
+function beginSwitchAway() {
+  act(() => {
+    switchController!.begin({ serverId: "srv-gate", workspaceId: "ws-next" }, () => 1);
+  });
+}
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -63,11 +82,14 @@ function render(
     root?.render(
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
-          <WorkspaceProvider workspace={workspace}>
-            <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
-              <Content />
-            </WorkspaceGate>
-          </WorkspaceProvider>
+          <WorkspaceSwitchProvider bindNavigation={false} overrides={SWITCH_OVERRIDES}>
+            <CaptureSwitchController />
+            <WorkspaceProvider workspace={workspace}>
+              <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
+                <Content />
+              </WorkspaceGate>
+            </WorkspaceProvider>
+          </WorkspaceSwitchProvider>
         </CoreRegistriesProvider>
       </QueryClientProvider>,
     ),
@@ -134,6 +156,17 @@ describe("WorkspaceGate", () => {
     render(gateState(LOADING));
     expect(query("workspace-loading")).not.toBeNull();
     expect(query("workspace-content")).toBeNull();
+  });
+
+  it("covers only what is under the gate's header while a switch is in flight", async () => {
+    render(gateState(LOADING));
+    beginSwitchAway();
+    const mask = query("workspace-switch-mask")!;
+    await expect.poll(() => getComputedStyle(mask).opacity).toBe("1");
+
+    const header = query("composer-dock-header")!.getBoundingClientRect();
+    expect(header.height).toBeGreaterThan(0);
+    expect(mask.getBoundingClientRect().top).toBeGreaterThanOrEqual(header.bottom);
   });
 
   it("answers a switch for a rebound workspace with that workspace's own layout", async () => {

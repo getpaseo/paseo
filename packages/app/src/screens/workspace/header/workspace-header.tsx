@@ -53,7 +53,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
     onOpenSetupTab,
   });
   const scripts = useHeaderScripts(liveTerminalIds);
-  const subtitle = useHeaderProjectRow(fields);
+  const subtitle = useHeaderProjectRow(serverId, fields);
   const menu = useMemo(
     () =>
       actionsInBar ? null : (

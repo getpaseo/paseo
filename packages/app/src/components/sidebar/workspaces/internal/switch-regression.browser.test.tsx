@@ -64,6 +64,7 @@ import {
   useSwitchDestinationReport,
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
+  WorkspaceSwitchBodyMask,
   WorkspaceSwitchDeck,
   WorkspaceSwitchProvider,
   type FirstContent,
@@ -77,6 +78,7 @@ import {
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
+import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -223,6 +225,11 @@ function SidebarListHarness() {
 }
 
 const GESTURE_ROOT_STYLE = { flex: 1, height: "100%" as const };
+const DESTINATION_HEADER = (
+  <View testID="destination-header">
+    <Text>Real Destination Header</Text>
+  </View>
+);
 const COMPACT_BOX = { width: 390, height: 700 };
 const WIDE_BOX = { width: 320, height: 700 };
 
@@ -689,21 +696,27 @@ describe("persistent centered spinner host continuity", () => {
       const hideSpinner = dest !== null;
       return (
         <SwitchDestinationProvider value={dest}>
-          <View testID="destination-header">
-            <Text>Real Destination Header</Text>
-          </View>
-          {stage === "workspace" ? <WorkspaceLoading waitingFor="workspace" /> : null}
-          {stage === "agent" ? (
-            <LoadingState testID="agent-loading" hideSpinner={hideSpinner} />
-          ) : null}
-          {stage === "sync" ? (
-            <LoadingState testID="agent-history-overlay" hideSpinner={hideSpinner} />
-          ) : null}
-          {stage === "placement" ? (
-            <LoadingState testID="agent-initial-fill" hideSpinner={hideSpinner} />
-          ) : null}
-          {stage === "chat" ? <Text testID="placed-chat">Placed Chat</Text> : null}
-          {stage === "post-switch" ? <WorkspaceLoading waitingFor="workspace" /> : null}
+          <WorkspaceCenterColumn
+            corners="both"
+            header={DESTINATION_HEADER}
+            floating={false}
+            shouldPaintPaneSurface
+          >
+            <View testID="destination-body" style={GESTURE_ROOT_STYLE}>
+              {stage === "workspace" ? <WorkspaceLoading waitingFor="workspace" /> : null}
+              {stage === "agent" ? (
+                <LoadingState testID="agent-loading" hideSpinner={hideSpinner} />
+              ) : null}
+              {stage === "sync" ? (
+                <LoadingState testID="agent-history-overlay" hideSpinner={hideSpinner} />
+              ) : null}
+              {stage === "placement" ? (
+                <LoadingState testID="agent-initial-fill" hideSpinner={hideSpinner} />
+              ) : null}
+              {stage === "chat" ? <Text testID="placed-chat">Placed Chat</Text> : null}
+              {stage === "post-switch" ? <WorkspaceLoading waitingFor="workspace" /> : null}
+            </View>
+          </WorkspaceCenterColumn>
         </SwitchDestinationProvider>
       );
     }
@@ -733,7 +746,9 @@ describe("persistent centered spinner host continuity", () => {
           <I18nextProvider i18n={i18n}>
             <SettledPanelContext.Provider value={settledStore}>
               <WorkspaceSwitchProvider bindNavigation={false} overrides={switchOverrides}>
-                <Harness />
+                <PortalProvider>
+                  <Harness />
+                </PortalProvider>
               </WorkspaceSwitchProvider>
             </SettledPanelContext.Provider>
           </I18nextProvider>
@@ -745,6 +760,8 @@ describe("persistent centered spinner host continuity", () => {
       container.querySelector<HTMLElement>('[data-testid="workspace-switch-mask"]')!;
     const indicatorHost = () =>
       container.querySelector<HTMLElement>('[data-testid="workspace-switch-indicator-host"]')!;
+    const boundsOf = (testId: string) =>
+      container.querySelector(`[data-testid="${testId}"]`)!.getBoundingClientRect();
     const progressbars = () =>
       Array.from(container.querySelectorAll<HTMLElement>('[role="progressbar"]'));
 
@@ -760,6 +777,15 @@ describe("persistent centered spinner host continuity", () => {
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
     expect(progressbars()).toEqual([persistentSpinner]);
+
+    // The mask covers the body and stops at the header's bottom edge.
+    const header = boundsOf("destination-header");
+    const body = boundsOf("destination-body");
+    const mask = boundsOf("workspace-switch-mask");
+    expect(header.height).toBeGreaterThan(0);
+    expect(mask.top).toBeGreaterThanOrEqual(header.bottom);
+    expect(mask.top).toBeLessThanOrEqual(body.top);
+    expect(mask.bottom).toBeGreaterThanOrEqual(body.bottom);
 
     // 2. Settle -> destination mounts WorkspaceLoading (workspace-loading testID present, NO second spinner!).
     act(() => triggerSettle());
@@ -850,6 +876,7 @@ describe("persistent centered spinner host continuity", () => {
               isPaneFocused
             />
           ) : null}
+          <WorkspaceSwitchBodyMask />
         </SwitchDestinationProvider>
       );
     }

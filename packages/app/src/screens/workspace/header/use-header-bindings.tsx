@@ -1,5 +1,6 @@
 // What the full and compact headers both bind from the enclosing workspace.
 import { useMemo, useSyncExternalStore } from "react";
+import { useIncomingWorkspace } from "@/mobile-panels/switch-cover";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useWorkspaceScriptActions } from "@/screens/workspace/scripts";
 import type { WorkspaceHeaderWorkspaceActions } from "@/screens/workspace/workspace-header-menu";
@@ -10,7 +11,7 @@ import {
 } from "@/screens/workspace/workspace-selectors";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
-import type { WorkspaceHeaderFields } from "./header-fields";
+import { deriveWorkspaceHeaderFields, type WorkspaceHeaderFields } from "./header-fields";
 
 /** The workspace actions both header menus list. */
 export function useHeaderMenuActions({
@@ -51,9 +52,35 @@ export function useHeaderMenuActions({
   );
 }
 
+/**
+ * Which workspace a header names, and what it says about it: its own, or the one a switch is taking
+ * the screen to. The switch names it before the route changes, so the title does not wait for the
+ * next workspace's panes. The header's actions stay with its own workspace.
+ */
+export function useNamedWorkspace(fields: WorkspaceHeaderFields) {
+  const workspace = useWorkspaceRef();
+  const destination = useIncomingWorkspace();
+  const incoming = destination === workspace ? null : destination;
+  const descriptor = useWorkspace(incoming?.serverId ?? null, incoming?.workspaceId ?? null);
+  const incomingFields = useMemo(
+    () =>
+      deriveWorkspaceHeaderFields({
+        workspace: descriptor,
+        // Titles come from the descriptor. Its checkout is read once the screen gets there.
+        checkoutStatus: { isLoading: true, isError: false, data: undefined },
+      }),
+    [descriptor],
+  );
+  return incoming
+    ? { serverId: incoming.serverId, fields: incomingFields }
+    : { serverId: workspace.serverId, fields };
+}
+
 /** The project row under both headers' titles. */
-export function useHeaderProjectRow({ subtitle, isSubtitleDistinct }: WorkspaceHeaderFields) {
-  const { serverId } = useWorkspaceRef();
+export function useHeaderProjectRow(
+  serverId: string,
+  { subtitle, isSubtitleDistinct }: WorkspaceHeaderFields,
+) {
   return useMemo(
     () => (
       <WorkspaceHeaderProjectRow
