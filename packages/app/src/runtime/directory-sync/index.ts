@@ -100,6 +100,30 @@ function resolveAgentNextPage(pageInfo: AgentPageInfo): {
   };
 }
 
+// A workspace cached while its agents were working still claims that work after a relaunch.
+// Such a row is only as fresh as the cursor stored beside it, so a row that went stale would
+// keep its running or waiting ring: the daemon has nothing new to send. Ask for the workspace
+// directory itself once, instead of catching up from that cursor, and let the reply settle it.
+const UNSETTLED_WORKSPACE_STATUSES: ReadonlySet<WorkspaceDescriptor["status"]> = new Set([
+  "running",
+  "waiting",
+]);
+
+function hasUnsettledCachedWorkspace(
+  workspaces: ReadonlyMap<string, WorkspaceDescriptor>,
+): boolean {
+  for (const workspace of workspaces.values()) {
+    if (UNSETTLED_WORKSPACE_STATUSES.has(workspace.status)) return true;
+  }
+  return false;
+}
+
+function withoutWorkspaceCursor(checkpoint: DirectoryCheckpoint): DirectoryCheckpoint {
+  const next = { ...checkpoint };
+  delete next.workspaces;
+  return next;
+}
+
 interface AgentSnapshot {
   entries: FetchAgentsEntry[];
   subscriptionId: string | null;
@@ -596,7 +620,12 @@ export class DirectorySync {
       if (hasWorkspaceSnapshot) {
         this.workspaces.commitCached(cached);
       }
-      if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
+      if (this.revision === revision) {
+        const checkpoint = cached.checkpoint ?? {};
+        this.cursors = hasUnsettledCachedWorkspace(cached.workspaces)
+          ? withoutWorkspaceCursor(checkpoint)
+          : checkpoint;
+      }
       this.cacheAccepted = true;
     })().finally(() => useSessionStore.getState().markCachedDirectoryRestored(this.serverId));
     return this.cacheLoad;
