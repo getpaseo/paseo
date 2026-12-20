@@ -1073,18 +1073,23 @@ describe("bundled Paseo skill", () => {
       );
       const section = skill.split("Materialize the selected profile into the call:")[1]!;
       const bullets = section.split(/\r?\n\r?\n/)[1]!;
-      const fieldNames = (text: string) =>
-        new Set([...text.matchAll(/`([a-zA-Z]+)`/g)].map((match) => match[1]!));
       const { tools } = await client.listTools();
       const tool = tools.find((entry) => entry.name === "list_profiles")!;
-      // The description's mapping clause runs from "parameter):" to the end of that sentence.
-      const mapClause = tool.description!.split("parameter): ")[1]!.split(". ")[0]!;
-      const advertised = [...fieldNames(mapClause)];
-      expect([...fieldNames(bullets)].sort()).toEqual(advertised.sort());
-      // Profile fields that create_agent only accepts under settings must not be sent top-level.
-      expect(mapClause).toContain("`modeId` to `settings.modeId`");
-      expect(mapClause).toContain("`thinkingOptionId` to `settings.thinkingOptionId`");
-      expect(mapClause).toContain("combined as `provider/model` go to `provider`");
+      const mappings = [
+        ["provider", "model", "provider/model", "provider"],
+        ["modeId", "settings.modeId"],
+        ["thinkingOptionId", "settings.thinkingOptionId"],
+        ["systemPrompt", "settings.systemPrompt"],
+        ["options", "settings.features"],
+      ];
+      for (const text of [bullets, tool.description!]) {
+        const fields = [...text.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+        for (const mapping of mappings) {
+          const start = fields.indexOf(mapping[0]!);
+          const actual = fields.slice(start, start + mapping.length);
+          expect(actual.map((field) => field.replace(/^create_agent\./, ""))).toEqual(mapping);
+        }
+      }
       // Every `settings.X` destination must be a setting create_agent accepts.
       const createAgent = tools.find((entry) => entry.name === "create_agent")!;
       const settingsSchema = (
@@ -1095,9 +1100,6 @@ describe("bundled Paseo skill", () => {
       ).settings;
       const accepted = Object.keys(settingsSchema?.properties ?? {});
       const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
-      const mappings = bullets.split(/\r?\n/);
-      expect(mappings).toContain("- copy `systemPrompt` to `settings.systemPrompt`");
-      expect(mappings).toContain("- copy `options` to `settings.features`");
       for (const destination of destinations) expect(accepted).toContain(destination);
     } finally {
       await client.close();
