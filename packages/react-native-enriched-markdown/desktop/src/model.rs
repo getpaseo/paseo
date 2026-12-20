@@ -17,6 +17,9 @@ pub struct MarkdownSnapshot {
     pub allow_trailing_margin: bool,
     #[serde(default = "default_true")]
     pub selectable: bool,
+    /// ARGB of the selection highlight; `0` leaves the choice to the renderer.
+    #[serde(default)]
+    pub selection_color: u32,
     #[serde(default)]
     pub enable_image_press: bool,
     #[serde(default)]
