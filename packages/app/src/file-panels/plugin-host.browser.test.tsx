@@ -3,16 +3,10 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginFilePanelProps } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
-import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import React from "react";
 import { Text, View } from "react-native";
-import {
-  SafeAreaInsetsContext,
-  useSafeAreaInsets,
-  type EdgeInsets,
-} from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SheetBottomInset } from "@/components/adaptive-modal-sheet";
+import { useSafeAreaInsets, type EdgeInsets } from "react-native-safe-area-context";
+import { beforeEach, describe, it, vi } from "vitest";
 import {
   createPaneFocusContextValue,
   PaneFocusProvider,
@@ -20,6 +14,11 @@ import {
 } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { InstalledPlugin } from "@/plugins/types";
+import {
+  expectClearsBottomInset,
+  expectConsumesBottomInsetOnce,
+  expectPreservesZeroBottomInset,
+} from "@/test/safe-area-inset";
 import { workspaceRef } from "@/workspace/ref";
 import type { PluginFilePanel } from "./panels";
 import { PluginFilePanelHost } from "./plugin-host";
@@ -30,12 +29,10 @@ beforeEach(() => vi.stubGlobal("React", React));
 
 const SERVER_ID = "file-panel-safe-area-server";
 const WORKSPACE_ID = "file-panel-safe-area-workspace";
-const FRAME_HEIGHT = 600;
 const FILL_STYLE = { flex: 1, minHeight: 0 };
 const BAR_STYLE = { padding: 12 };
 const INSETS_48: EdgeInsets = { top: 24, right: 0, bottom: 48, left: 0 };
 const INSETS_34: EdgeInsets = { top: 47, right: 0, bottom: 34, left: 0 };
-const INSETS_0: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const FILE_PARAMS = { path: "/repo/notes.md" };
 const FILE_THEME = {} as PluginFilePanelProps["theme"];
 const FILE_HOST = { id: SERVER_ID, label: "local" };
@@ -65,16 +62,6 @@ const PANE = testPane({
   tabId: "file-tab-1",
   target: { kind: "file", path: "/repo/notes.md" },
   state: null,
-});
-
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
-
-afterEach(() => {
-  act(() => root?.unmount());
-  container?.remove();
-  root = null;
-  container = null;
 });
 
 function createPluginFilePanel(
@@ -132,7 +119,7 @@ function createPluginFilePanel(
   };
 }
 
-function mountFilePanel(insets: EdgeInsets, options?: { insideSheet?: boolean }) {
+function createFilePanelProbe() {
   const panel = createPluginFilePanel(function ProbeFilePanel() {
     const descendantInsets = useSafeAreaInsets();
     return (
@@ -149,72 +136,30 @@ function mountFilePanel(insets: EdgeInsets, options?: { insideSheet?: boolean })
     );
   });
 
-  container = document.createElement("div");
-  container.style.width = "390px";
-  container.style.height = `${FRAME_HEIGHT}px`;
-  container.style.display = "flex";
-  container.style.flexDirection = "column";
-  document.body.appendChild(container);
-  root = createRoot(container);
-
-  const hostNode = (
-    <CoreRegistriesProvider>
-      <PaneProvider {...PANE}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-        >
-          <PluginFilePanelHost
-            panel={panel}
-            file={fakeFile}
-            params={FILE_PARAMS}
-            revision={1}
-            workspaceId={WORKSPACE_ID}
-            theme={FILE_THEME}
-            host={FILE_HOST}
-            layout={FILE_LAYOUT}
-          />
-        </PaneFocusProvider>
-      </PaneProvider>
-    </CoreRegistriesProvider>
-  );
-  const tree = options?.insideSheet ? (
-    <SheetBottomInset style={FILL_STYLE} testID="sheet-body">
-      {hostNode}
-    </SheetBottomInset>
-  ) : (
-    hostNode
-  );
-  act(() =>
-    root?.render(
-      <SafeAreaInsetsContext.Provider value={insets}>{tree}</SafeAreaInsetsContext.Provider>,
+  return {
+    renderSubject: () => (
+      <CoreRegistriesProvider>
+        <PaneProvider {...PANE}>
+          <PaneFocusProvider
+            value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+          >
+            <PluginFilePanelHost
+              panel={panel}
+              file={fakeFile}
+              params={FILE_PARAMS}
+              revision={1}
+              workspaceId={WORKSPACE_ID}
+              theme={FILE_THEME}
+              host={FILE_HOST}
+              layout={FILE_LAYOUT}
+            />
+          </PaneFocusProvider>
+        </PaneProvider>
+      </CoreRegistriesProvider>
     ),
-  );
-  return container;
-}
-
-function queryEl(host: HTMLElement, testID: string): HTMLElement {
-  const el = host.querySelector(`[data-testid="${testID}"]`);
-  if (!(el instanceof HTMLElement)) throw new Error(`Missing element ${testID}`);
-  return el;
-}
-
-function measureFilePanelSafeArea(
-  insets: EdgeInsets,
-  options?: { insideSheet?: boolean },
-): { clearance: number; descendantInsets: string } {
-  const host = mountFilePanel(insets, options);
-  try {
-    const clearance =
-      host.getBoundingClientRect().bottom -
-      queryEl(host, "file-panel-bottom-bar").getBoundingClientRect().bottom;
-    const descendantInsets = queryEl(host, "file-panel-descendant-insets").textContent ?? "";
-    return { clearance, descendantInsets };
-  } finally {
-    act(() => root?.unmount());
-    container?.remove();
-    root = null;
-    container = null;
-  }
+    barTestID: "file-panel-bottom-bar",
+    descendantTestID: "file-panel-descendant-insets",
+  };
 }
 
 describe("PluginFilePanelHost bottom safe-area inset (browser)", () => {
@@ -224,25 +169,26 @@ describe("PluginFilePanelHost bottom safe-area inset (browser)", () => {
   ])(
     "clears bottom=$label relative to zero inset and zeroes descendant bottom inset",
     ({ insets }) => {
-      const baseline = measureFilePanelSafeArea(INSETS_0);
-      const padded = measureFilePanelSafeArea(insets);
-
-      expect(padded.clearance).toBeGreaterThan(baseline.clearance);
-      expect(padded.descendantInsets).toBe(`${insets.top}|0`);
+      expectClearsBottomInset({
+        ...createFilePanelProbe(),
+        insets,
+        expectedDescendantInsets: `${insets.top}|0`,
+      });
     },
   );
 
   it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
-    const single = measureFilePanelSafeArea(INSETS_48);
-    const nested = measureFilePanelSafeArea(INSETS_48, { insideSheet: true });
-
-    expect(nested.clearance).toBeCloseTo(single.clearance, 1);
-    expect(nested.descendantInsets).toBe("24|0");
+    expectConsumesBottomInsetOnce({
+      ...createFilePanelProbe(),
+      insets: INSETS_48,
+      expectedDescendantInsets: "24|0",
+    });
   });
 
   it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
-    const baseline = measureFilePanelSafeArea(INSETS_0);
-
-    expect(baseline.descendantInsets).toBe("0|0");
+    expectPreservesZeroBottomInset({
+      ...createFilePanelProbe(),
+      expectedDescendantInsets: "0|0",
+    });
   });
 });

@@ -127,12 +127,7 @@ describe("ToastViewport", () => {
     expect(getComputedStyle(slotBefore).pointerEvents).toBe("none");
     expect(slotBefore.getAttribute("aria-hidden")).toBe("true");
 
-    await vi.waitFor(
-      () => {
-        expect(sidebar.querySelector('[data-testid="workspace-archived-toast"]')).toBeNull();
-      },
-      { timeout: TOAST_FADE_MS + 1500 },
-    );
+    await waitForToastRemoval(sidebar, "workspace-archived-toast");
   });
 
   it("unmounts a dismissed transient toast while keeping a persistent toast mounted", async () => {
@@ -163,12 +158,7 @@ describe("ToastViewport", () => {
 
     act(() => dismiss());
 
-    await vi.waitFor(
-      () => {
-        expect(sidebar.querySelector('[data-testid="workspace-archived-toast"]')).toBeNull();
-      },
-      { timeout: TOAST_FADE_MS + 1500 },
-    );
+    await waitForToastRemoval(sidebar, "workspace-archived-toast");
     expect(sidebar.querySelector('[data-testid="workspace-selection-toast"]')).toBe(
       persistentBefore,
     );
@@ -257,12 +247,7 @@ describe("ToastViewport", () => {
     expect(getComputedStyle(fadingSlot).pointerEvents).toBe("none");
     expect(fadingSlot.getAttribute("aria-hidden")).toBe("true");
 
-    await vi.waitFor(
-      () => {
-        expect(document.querySelector('[data-testid="app-shell-toast"]')).toBeNull();
-      },
-      { timeout: TOAST_FADE_MS + 1500 },
-    );
+    await waitForToastRemoval(document, "app-shell-toast");
   });
 
   it("clears desktop workspace chrome top/left/right insets when registered and resets on unmount", async () => {
@@ -451,4 +436,13 @@ async function waitForFullOpacity(element: HTMLElement): Promise<void> {
   await expect
     .poll(() => readOpacity(element), { timeout: TOAST_FADE_MS + 1000, interval: 10 })
     .toBeGreaterThanOrEqual(0.99);
+}
+
+async function waitForToastRemoval(rootNode: ParentNode, testID: string): Promise<void> {
+  await vi.waitFor(
+    () => {
+      expect(rootNode.querySelector(`[data-testid="${testID}"]`)).toBeNull();
+    },
+    { timeout: TOAST_FADE_MS + 1500 },
+  );
 }

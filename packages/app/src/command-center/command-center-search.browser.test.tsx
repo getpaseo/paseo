@@ -455,10 +455,10 @@ describe("CommandCenter jank-free search", () => {
     await waitFor(() => expect(view.queryByTestId("command-center-searching-footer")).toBeNull());
 
     // Results stay in placed order: active row first, warm head match next, deep host match last.
-    expect(workspaceRowOrder(view.getByTestId("command-center-panel"))).toEqual([
-      `${SERVER_ID}:active-1`,
-      `${SERVER_ID}:warm-1`,
-      `${SERVER_ID}:deep-205`,
+    expectRowOrder(view.getByTestId("command-center-panel"), [
+      rowTestId(SERVER_ID, "active-1"),
+      rowTestId(SERVER_ID, "warm-1"),
+      rowTestId(SERVER_ID, "deep-205"),
     ]);
 
     // Desktop activeId stayed locked on row 0 ("active-1"), so Enter navigates to "active-1".
@@ -1080,11 +1080,19 @@ function rowTestId(serverId: string, workspaceId: string) {
   return `command-center-workspace-${serverId}:${workspaceId}`;
 }
 
-function workspaceRowOrder(panel: HTMLElement): string[] {
-  const prefix = "command-center-workspace-";
-  return Array.from(panel.querySelectorAll<HTMLElement>(`[data-testid^="${prefix}"]`))
-    .map((el) => el.getAttribute("data-testid")!.slice(prefix.length))
-    .filter((id) => id.includes(":"));
+function expectRowOrder(panel: HTMLElement, expectedTestIds: readonly string[]) {
+  const elements = expectedTestIds.map((testId) => {
+    const element = panel.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    expect(element, `missing row ${testId}`).not.toBeNull();
+    return element!;
+  });
+  for (let index = 1; index < elements.length; index += 1) {
+    const position = elements[index - 1]!.compareDocumentPosition(elements[index]!);
+    expect(
+      (position & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      `${expectedTestIds[index]} should follow ${expectedTestIds[index - 1]}`,
+    ).toBe(true);
+  }
 }
 
 describe.each([
@@ -1143,24 +1151,24 @@ describe.each([
   }
 
   it.each([
-    { order: "the first host, then the second" },
-    { order: "the second host, then the first" },
-  ])("shows results from both hosts regardless of answer order: $order", async ({ order }) => {
+    { label: "first host then second", sequence: ["first", "second"] as const },
+    { label: "second host then first", sequence: ["second", "first"] as const },
+  ])("shows results from both hosts in reply order: $label", async ({ sequence }) => {
     const view = await openAndType("billing");
     await waitForAsk(second, "billing");
-    const answers = [
-      {
+    const byHost = {
+      first: {
         requests: first,
         id: rowTestId(SERVER_ID, "newer"),
         payload: archivedPayload("newer", "Billing newer", "2026-12-03T10:00:00.000Z"),
       },
-      {
+      second: {
         requests: second,
         id: rowTestId(SECOND_SERVER_ID, "older"),
         payload: archivedPayload("older", "Billing older", "2026-12-01T10:00:00.000Z"),
       },
-    ];
-    if (order.startsWith("the second")) answers.reverse();
+    };
+    const answers = sequence.map((host) => byHost[host]);
 
     for (const answer of answers) {
       await resolveArchiveRequest(answer.requests, "billing", {
@@ -1169,8 +1177,10 @@ describe.each([
       });
       await view.findByTestId(answer.id);
     }
-    expect(view.getByTestId(rowTestId(SERVER_ID, "newer"))).toBeTruthy();
-    expect(view.getByTestId(rowTestId(SECOND_SERVER_ID, "older"))).toBeTruthy();
+    expectRowOrder(
+      view.getByTestId("command-center-panel"),
+      answers.map((answer) => answer.id),
+    );
   });
 
   it("keeps answered host results visible when another host fails", async () => {
@@ -1207,10 +1217,10 @@ describe.each([
       hasMore: false,
     });
     await view.findByTestId(rowTestId(SERVER_ID, "newer"));
-    expect(workspaceRowOrder(view.getByTestId("command-center-panel"))).toEqual([
-      `${SERVER_ID}:active-1`,
-      `${SERVER_ID}:kept`,
-      `${SERVER_ID}:newer`,
+    expectRowOrder(view.getByTestId("command-center-panel"), [
+      rowTestId(SERVER_ID, "active-1"),
+      rowTestId(SERVER_ID, "kept"),
+      rowTestId(SERVER_ID, "newer"),
     ]);
 
     await userEvent.keyboard("{ArrowDown}");
@@ -1239,7 +1249,10 @@ describe.each([
     });
     await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
     await view.findByTestId(rowTestId(SECOND_SERVER_ID, "arrived"));
-    expect(view.getByTestId(rowTestId(SERVER_ID, "placed"))).toBeTruthy();
+    expectRowOrder(view.getByTestId("command-center-panel"), [
+      rowTestId(SERVER_ID, "placed"),
+      rowTestId(SECOND_SERVER_ID, "arrived"),
+    ]);
   });
 
   it("on Archived inside a workspace, typing sends the query to agent history and shows late agent replies alongside workspaces", async () => {
@@ -1271,11 +1284,17 @@ describe.each([
     });
     await resolveArchiveRequest(second, "audit", { workspaces: [], hasMore: false });
     await frames(3);
+    // Workspaces answering earlier are held behind archived agents until agent history settles.
+    expect(view.queryByTestId(rowTestId(SERVER_ID, "audit-ws"))).toBeNull();
+
     await answerAgentHistory(agentRequests, "audit", [
       archivedAgentEntry("audit-agent", "Audit invoices"),
     ]);
     await view.findByTestId("command-center-archived-agent-audit-agent");
-    expect(view.getByTestId(rowTestId(SERVER_ID, "audit-ws"))).toBeTruthy();
+    expectRowOrder(view.getByTestId("command-center-panel"), [
+      "command-center-archived-agent-audit-agent",
+      rowTestId(SERVER_ID, "audit-ws"),
+    ]);
   });
 });
 
