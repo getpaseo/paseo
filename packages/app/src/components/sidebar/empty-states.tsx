@@ -1,3 +1,8 @@
+import {
+  sidebarMetrics,
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_ITEM_HIT_SLOP,
+} from "@/components/sidebar/sidebar-metrics";
 import { type ComponentType, useCallback } from "react";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import FunnelX from "lucide-react-native/icons/funnel-x";
@@ -5,21 +10,11 @@ import Import from "lucide-react-native/icons/import";
 import { useTranslation } from "react-i18next";
 import { type PressableStateCallbackType, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  sidebarScale,
-  scaleSidebarLayout,
-  scaleSidebarMetric,
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_ITEM_GAP,
-  SIDEBAR_ITEM_HIT_SLOP,
-  SIDEBAR_ROW_META_LINE,
-  SIDEBAR_ROW_PADDING,
-  SIDEBAR_ROW_TITLE_LINE,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { density, densityIconBox } from "@/styles/density";
+import { densityIconBox } from "@/styles/density";
 
 function rowStyle({
   hovered = false,
@@ -134,53 +129,56 @@ export function SidebarProjectEmptyState({
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  list: {
-    minWidth: 0,
-  },
-  // Matches a sidebar workspace row's geometry, rails, radius, and hover/press fills.
-  row: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: theme.spacing[2],
-    minHeight: scaleSidebarLayout(density.rowHeight, sidebarScale(theme.fontSize.base)),
-    marginBottom: scaleSidebarMetric(SIDEBAR_ITEM_GAP, sidebarScale(theme.fontSize.base)),
-    paddingVertical: scaleSidebarMetric(SIDEBAR_ROW_PADDING, sidebarScale(theme.fontSize.base)),
-    paddingLeft: theme.spacing[2],
-    paddingRight: SIDEBAR_CONTENT_END_INSET,
-    borderRadius: theme.borderRadius.lg,
-    userSelect: "none",
-  },
-  rowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  rowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  iconSlot: {
-    width: densityIconBox("md"),
-    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
-    flexShrink: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  copy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  title: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
-    opacity: 0.76,
-  },
-  titleLit: {
-    opacity: 1,
-  },
-  description: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
-  },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    list: {
+      minWidth: 0,
+    },
+    // Matches a sidebar workspace row's geometry, rails, radius, and hover/press fills.
+    row: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: theme.spacing[2],
+      minHeight: metrics.rowHeight,
+      marginBottom: metrics.itemGap,
+      paddingVertical: metrics.rowPadding,
+      paddingLeft: theme.spacing[2],
+      paddingRight: SIDEBAR_CONTENT_END_INSET,
+      borderRadius: theme.borderRadius.lg,
+      userSelect: "none",
+    },
+    rowHovered: {
+      backgroundColor: theme.colors.surfaceSidebarHover,
+    },
+    rowPressed: {
+      backgroundColor: theme.colors.surfaceSidebarSelected,
+    },
+    iconSlot: {
+      width: densityIconBox("md"),
+      height: metrics.titleLine,
+      flexShrink: 0,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    copy: {
+      flex: 1,
+      minWidth: 0,
+    },
+    title: {
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.base,
+      fontWeight: theme.fontWeight.normal,
+      lineHeight: metrics.titleLine,
+      opacity: 0.76,
+    },
+    titleLit: {
+      opacity: 1,
+    },
+    description: {
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+    },
+  };
+});

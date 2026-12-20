@@ -1,14 +1,11 @@
+import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import { ActivityIndicator, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { projectIconInitial, ProjectIconView } from "@/components/project-icon-view";
-import {
-  scaleSidebarMetric,
-  sidebarScale,
-  SIDEBAR_ROW_TITLE_LINE,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -139,7 +136,7 @@ export function ProjectStatusIndicator({
           : "project-icon-only")
       }
     >
-      <View style={styles.projectIconBox}>
+      <View style={styles.projectIconBox} testID="sidebar-project-icon-box">
         <View style={archived && archivedRowRecedes(backdrop) && archivedMarkStyles.receded}>
           <ProjectIcon
             iconDataUri={iconDataUri}
@@ -248,6 +245,7 @@ function getStatusDotColorStyle(bucket: ProjectStatusBadgeDotBucket): ViewStyle 
 }
 
 const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
   // Dot statuses sit *inside* the shell rather than replacing it, so they carry the same ring
   // the alert does. The geometry is shared here and baked into each colored variant so the
   // style prop stays a single stable object; the colors come from the one bucket-to-color map
@@ -264,10 +262,10 @@ const styles = StyleSheet.create((theme) => {
     // The slot is as tall as the title's line box, not as tall as the icon, and centers the
     // icon inside it. Rows lay their leading visual out with alignItems:flex-start, so a slot
     // only as tall as the icon puts it above the title and the kebab — which is why the
-    // workspace status indicator is as tall as `SIDEBAR_ROW_TITLE_LINE`.
+    // workspace status indicator is as tall as the title line.
     projectLeadingVisualSlot: {
       width: densityIconBox("md"),
-      height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
+      height: metrics.titleLine,
       flexShrink: 0,
       alignItems: "center",
       justifyContent: "center",

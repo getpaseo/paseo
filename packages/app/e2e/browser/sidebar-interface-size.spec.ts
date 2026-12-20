@@ -1,4 +1,4 @@
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
@@ -28,33 +28,21 @@ async function expectCentred(title: Locator, other: Locator) {
   }).toPass({ timeout: 15_000 });
 }
 
-async function withMenuRows(
-  page: Page,
-  run: (rows: { active: Locator; activeKey: string }) => Promise<void>,
-) {
-  const repo = await seedRepo("Menu alignment");
-  try {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await gotoAppShell(page);
-    await selectSidebarGrouping(page, "none");
-    const activeKey = `${getServerId()}:${repo.workspaceId}`;
-    await run({
-      active: page.getByTestId(`sidebar-workspace-row-${activeKey}`),
-      activeKey,
-    });
-  } finally {
-    await repo.cleanup();
-  }
+function workspaceRow(page: Page, workspaceId: string) {
+  const key = `${getServerId()}:${workspaceId}`;
+  const row = page.getByTestId(`sidebar-workspace-row-${key}`);
+  const title = row.getByTestId(`sidebar-workspace-title-${key}`);
+  return { key, row, title };
+}
+
+function mergeSettings(values: Record<string, unknown>) {
+  const key = "@paseo:app-settings";
+  const current = JSON.parse(localStorage.getItem(key) ?? "{}");
+  localStorage.setItem(key, JSON.stringify({ ...current, ...values }));
 }
 
 async function setInterfaceSize(page: Page, size: number) {
-  await page.evaluate((value) => {
-    const settings = JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}");
-    localStorage.setItem(
-      "@paseo:app-settings",
-      JSON.stringify({ ...settings, uiBaseFontSize: value }),
-    );
-  }, size);
+  await page.evaluate(mergeSettings, { uiBaseFontSize: size });
   await page.reload();
 }
 
@@ -65,11 +53,10 @@ test("keeps workspace titles unclipped as interface size grows", async ({ page }
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
     await selectSidebarGrouping(page, "project");
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repo.workspaceId}`);
+    const { row, title } = workspaceRow(page, repo.workspaceId);
     for (const size of [14, 17, 21]) {
       await setInterfaceSize(page, size);
       await expect(row).toBeVisible({ timeout: 30_000 });
-      const title = row.locator('[data-testid^="sidebar-workspace-title-"]');
       await expect(title).toBeVisible();
       const bounds = await title.evaluate((element) => {
         const line = element.getBoundingClientRect();
@@ -80,6 +67,9 @@ test("keeps workspace titles unclipped as interface size grows", async ({ page }
       });
       expect(bounds.top).toBeGreaterThanOrEqual(0);
       expect(bounds.bottom).toBeGreaterThanOrEqual(0);
+      const group = page.getByTestId(/^sidebar-project-row-/).first();
+      const gap = await row.evaluate((element) => getComputedStyle(element).marginBottom);
+      await expect(group).toHaveCSS("margin-bottom", gap);
     }
   } finally {
     await repo.cleanup();
@@ -94,13 +84,8 @@ test("centres project avatars on active workspace titles", async ({ page }) => {
     await selectSidebarGrouping(page, "none");
     for (const size of [17, 21]) {
       await setInterfaceSize(page, size);
-      const key = `${getServerId()}:${repo.workspaceId}`;
-      const row = page.getByTestId(`sidebar-workspace-row-${key}`);
-      const title = row.getByTestId(`sidebar-workspace-title-${key}`);
-      const avatar = row
-        .getByTestId(`sidebar-row-project-icon-${key}`)
-        .locator(":scope > div")
-        .first();
+      const { row, title } = workspaceRow(page, repo.workspaceId);
+      const avatar = row.getByTestId("sidebar-project-icon-box");
       await expect(avatar).toBeVisible({ timeout: 30_000 });
       await expectCentred(title, avatar);
     }
@@ -113,10 +98,9 @@ test("centres diff statistics on the workspace title", async ({ page }) => {
   const repo = await seedWorkspace({
     repoPrefix: "sidebar-diff-alignment-",
     title: "Diff alignment",
-    repo: { withRemote: true },
+    repo: { withRemote: true, files: [{ path: ".gitignore", content: "/remote.git/\n" }] },
   });
   try {
-    await rm(path.join(repo.repoPath, "remote.git"), { recursive: true });
     await writeFile(path.join(repo.repoPath, "README.md"), "Changed line\n".repeat(12));
     await repo.client.checkoutRefresh(repo.repoPath);
     await expect
@@ -133,11 +117,10 @@ test("centres diff statistics on the workspace title", async ({ page }) => {
     await page.mouse.move(0, 0);
     for (const size of [17, 21]) {
       await setInterfaceSize(page, size);
-      const key = `${getServerId()}:${repo.workspaceId}`;
-      const row = page.getByTestId(`sidebar-workspace-row-${key}`);
+      const { row, title } = workspaceRow(page, repo.workspaceId);
       const stat = row.getByTestId("sidebar-workspace-diff-stat");
       await expect(stat).toBeVisible({ timeout: 30_000 });
-      await expectCentred(row.getByTestId(`sidebar-workspace-title-${key}`), stat);
+      await expectCentred(title, stat);
     }
   } finally {
     await repo.cleanup();
@@ -157,9 +140,7 @@ test("centres waiting and heartbeat counts on the workspace title", async ({ pag
     await gotoAppShell(page);
     for (const size of [17, 21]) {
       await setInterfaceSize(page, size);
-      const key = `${getServerId()}:${subject.workspaceId}`;
-      const row = page.getByTestId(`sidebar-workspace-row-${key}`);
-      const title = row.getByTestId(`sidebar-workspace-title-${key}`);
+      const { row, title, key } = workspaceRow(page, subject.workspaceId);
       for (const name of ["waiting", "heartbeat"]) {
         const badge = row.getByTestId(`sidebar-workspace-${name}-count-${key}`);
         await expect(badge).toBeVisible({ timeout: 30_000 });
@@ -181,24 +162,13 @@ test("keeps the title and trailing time centred at enlarged sizes", async ({ pag
     });
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
-    await page.evaluate(() => {
-      const settings = JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}");
-      localStorage.setItem(
-        "@paseo:app-settings",
-        JSON.stringify({ ...settings, sidebarWorkspaceTrailing: "timestamp" }),
-      );
-    });
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repo.workspaceId}`);
+    await page.evaluate(mergeSettings, { sidebarWorkspaceTrailing: "timestamp" });
+    const { row, title } = workspaceRow(page, repo.workspaceId);
     for (const size of [17, 21]) {
       await setInterfaceSize(page, size);
-      const title = row.getByTestId(`sidebar-workspace-title-${getServerId()}:${repo.workspaceId}`);
       const timestamp = row.getByTestId("sidebar-workspace-timestamp");
       await expect(timestamp).toBeVisible({ timeout: 30_000 });
       await expectCentred(title, timestamp);
-      await row.hover();
-      const kebab = row.getByLabel("Workspace actions", { exact: true });
-      await expect(kebab).toBeVisible();
-      await expectCentred(title, kebab);
     }
   } finally {
     await repo.cleanup();
@@ -208,17 +178,14 @@ test("keeps the title and trailing time centred at enlarged sizes", async ({ pag
 test("keeps workspace metadata inside the enlarged row", async ({ page }) => {
   const repo = await seedRepo("Metadata example");
   try {
-    await page.addInitScript(() => {
-      localStorage.setItem(
-        "@paseo:app-settings",
-        JSON.stringify({ uiBaseFontSize: 21, sidebarRowItems: { branch: true } }),
-      );
+    await page.addInitScript(mergeSettings, {
+      uiBaseFontSize: 21,
+      sidebarRowItems: { branch: true },
     });
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
     await selectSidebarGrouping(page, "project");
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repo.workspaceId}`);
-    const title = row.getByTestId(`sidebar-workspace-title-${getServerId()}:${repo.workspaceId}`);
+    const { row, title } = workspaceRow(page, repo.workspaceId);
     const branch = row.getByTestId("sidebar-workspace-branch");
     await expect(branch).toBeVisible({ timeout: 30_000 });
     await expect(async () => {
@@ -240,14 +207,10 @@ test("keeps workspace metadata inside the enlarged row", async ({ page }) => {
 test("resizes the docked sidebar with large interface text", async ({ page }) => {
   const repo = await seedRepo("Resize example");
   try {
-    await page.addInitScript(() => {
-      localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiBaseFontSize: 21 }));
-    });
+    await page.addInitScript(mergeSettings, { uiBaseFontSize: 21 });
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
-    await expect(
-      page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repo.workspaceId}`),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(workspaceRow(page, repo.workspaceId).row).toBeVisible({ timeout: 30_000 });
     await resizeSidebarTo(page, 10);
     await expect
       .poll(async () => (await page.getByTestId("sidebar-footer").boundingBox())?.width, {
@@ -286,15 +249,22 @@ for (const hasTouch of [true, false]) {
   test.describe(hasTouch ? "touch-sized sidebar" : "pointer-sized sidebar", () => {
     test.use({ hasTouch });
     test("centres row menu triggers on the workspace title", async ({ page }) => {
-      await withMenuRows(page, async ({ active, activeKey }) => {
+      const repo = await seedRepo("Menu alignment");
+      try {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoAppShell(page);
+        await selectSidebarGrouping(page, "none");
+        const { row, title, key } = workspaceRow(page, repo.workspaceId);
         for (const size of [14, 17, 21]) {
           await setInterfaceSize(page, size);
-          if (!hasTouch) await active.hover();
-          const trigger = active.getByTestId(`sidebar-workspace-kebab-${activeKey}`);
+          if (!hasTouch) await row.hover();
+          const trigger = row.getByTestId(`sidebar-workspace-kebab-${key}`);
           await expect(trigger).toBeVisible({ timeout: 30000 });
-          await expectCentred(active.getByTestId(`sidebar-workspace-title-${activeKey}`), trigger);
+          await expectCentred(title, trigger);
         }
-      });
+      } finally {
+        await repo.cleanup();
+      }
     });
   });
 }

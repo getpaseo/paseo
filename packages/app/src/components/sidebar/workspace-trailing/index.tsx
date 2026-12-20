@@ -1,10 +1,7 @@
+import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  scaleSidebarMetric,
-  sidebarScale,
-  SIDEBAR_ROW_TITLE_LINE,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { DiffStat } from "@/components/diff-stat";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -94,18 +91,21 @@ export function WorkspaceTimestamp({
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  // A step below the project title it shares the row with. The timestamp is the one thing here
-  // you never came looking for, so it sits at the bottom of the muted ramp rather than tying
-  // with the label naming the group.
-  timestamp: {
-    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
-    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.normal,
-    flexShrink: 0,
-  },
-  hovered: { color: theme.colors.foregroundSidebarHover },
-  selected: { color: theme.colors.foregroundSidebarSelected },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    // A step below the project title it shares the row with. The timestamp is the one thing here
+    // you never came looking for, so it sits at the bottom of the muted ramp rather than tying
+    // with the label naming the group.
+    timestamp: {
+      height: metrics.titleLine,
+      lineHeight: metrics.titleLine,
+      color: theme.colors.foregroundExtraMuted,
+      fontSize: theme.fontSize.sm,
+      fontWeight: theme.fontWeight.normal,
+      flexShrink: 0,
+    },
+    hovered: { color: theme.colors.foregroundSidebarHover },
+    selected: { color: theme.colors.foregroundSidebarSelected },
+  };
+});

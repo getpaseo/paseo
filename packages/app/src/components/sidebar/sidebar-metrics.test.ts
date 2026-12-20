@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { iconSizeFor, type ControlSizing } from "@/components/ui/control-geometry";
 
-import { initialUiBaseFontSize, resolvePresentationCapabilities } from "@/constants/presentation";
+import { initialUiBaseFontSize } from "@/constants/presentation";
 import {
-  scaleSidebarMetric,
-  scaleSidebarLayout,
-  SIDEBAR_SECTION_HEADER_HEIGHT,
-  scaledRuledSectionHeaderHeight,
+  sidebarMetrics,
   sidebarScale,
   leadingLineGap,
   sectionBodyLead,
@@ -122,25 +119,20 @@ describe("sidebar rows scale with the interface size", () => {
     expect(sidebarScale(21)).toBe(21 / initialUiBaseFontSize);
   });
   it.each([
-    { isNative: false, baseline: 14, title: 30, group: 45, lead: 5.5 },
-    { isNative: true, baseline: 15, title: 28, group: 42, lead: 5 },
-  ])("scales geometry from $baseline", ({ isNative, baseline, title, group, lead }) => {
-    const { initialUiBaseFontSize: base } = resolvePresentationCapabilities({
-      isNative,
-      isWeb: !isNative,
-    });
-    expect(base).toBe(baseline);
+    { baseline: 14, title: 30, group: 45, lead: 5.5 },
+    { baseline: 15, title: 28, group: 42, lead: 5 },
+  ])("scales geometry from $baseline", ({ baseline: base, title, group, lead }) => {
     expect(sidebarScale(10, base)).toBe(1);
     expect(sidebarScale(base, base)).toBe(1);
-    const scale = sidebarScale(21, base);
-    expect(scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, scale)).toBe(title);
+    const { scale, titleLine, itemGap } = sidebarMetrics(21, base);
+    expect(itemGap).toBe(3);
+    expect(titleLine).toBe(title);
     expect(sidebarItemHeight("groupHeader", "pointer", scale)).toBe(group);
     expect(at(sectionBodyLead("groupHeader", scale), "pointer")).toBe(lead);
   });
 });
 
 it("adds a rule without shrinking the scaled desktop header", () => {
-  const scale = sidebarScale(16, 14);
-  const plain = at(scaleSidebarLayout(SIDEBAR_SECTION_HEADER_HEIGHT, scale), "pointer");
-  expect(at(scaledRuledSectionHeaderHeight(scale), "pointer")).toBe(plain + 1);
+  const { sectionHeight, ruledHeight } = sidebarMetrics(16, 14);
+  expect(at(ruledHeight, "pointer")).toBe(at(sectionHeight, "pointer") + 1);
 });

@@ -1,3 +1,14 @@
+import {
+  type SidebarItemKind,
+  sidebarMetrics,
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_GAP,
+  sidebarScale,
+  SIDEBAR_SECTION_RULE,
+  sectionBodyLead,
+  sectionHeaderHitSlop,
+  sectionBodyTail,
+} from "@/components/sidebar/sidebar-metrics";
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,24 +21,7 @@ import {
 } from "@/components/sidebar/sidebar-group-header";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_TRAILING_CONTROL_GAP,
-  SIDEBAR_FOLDED_SECTION_TAIL,
-  SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
-  SIDEBAR_SECTION_TITLE_PADDING_TOP,
-  sidebarScale,
-  scaleSidebarMetric,
-  scaleSidebarLayout,
-  scaledRuledSectionHeaderHeight,
-  SIDEBAR_SECTION_HEADER_HEIGHT,
-  SIDEBAR_SECTION_RULE,
-  SIDEBAR_TEXT_LINE,
-  sectionBodyLead,
-  sectionHeaderHitSlop,
-  sectionBodyTail,
-  type SidebarItemKind,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { densityIconBox } from "@/styles/density";
 
@@ -160,20 +154,15 @@ export function SidebarSectionHeader({
 }
 
 const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
   const header = {
-    height: scaleSidebarLayout(SIDEBAR_SECTION_HEADER_HEIGHT, sidebarScale(theme.fontSize.base)),
+    height: metrics.sectionHeight,
     marginHorizontal: -LIST_INSET,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingTop: scaleSidebarLayout(
-      SIDEBAR_SECTION_TITLE_PADDING_TOP,
-      sidebarScale(theme.fontSize.base),
-    ),
-    paddingBottom: scaleSidebarLayout(
-      SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
-      sidebarScale(theme.fontSize.base),
-    ),
+    paddingTop: metrics.sectionTop,
+    paddingBottom: metrics.sectionBottom,
     paddingLeft: EDGE_INSET,
     // Ends where the rows' content ends, so the actions and chevron share their trailing rail.
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
@@ -182,27 +171,24 @@ const styles = StyleSheet.create((theme) => {
   const title = {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    lineHeight: scaleSidebarMetric(SIDEBAR_TEXT_LINE, sidebarScale(theme.fontSize.base)),
+    lineHeight: metrics.textLine,
   } as const;
   return {
     header,
     ruledHeader: {
       ...header,
-      height: scaledRuledSectionHeaderHeight(sidebarScale(theme.fontSize.base)),
+      height: metrics.ruledHeight,
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
     },
     ruledHeaderQuiet: {
       ...header,
-      height: scaledRuledSectionHeaderHeight(sidebarScale(theme.fontSize.base)),
+      height: metrics.ruledHeight,
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: "transparent",
     },
     foldedTail: {
-      marginBottom: scaleSidebarLayout(
-        SIDEBAR_FOLDED_SECTION_TAIL,
-        sidebarScale(theme.fontSize.base),
-      ),
+      marginBottom: metrics.foldedTail,
     },
     rule: {
       borderTopWidth: SIDEBAR_SECTION_RULE,

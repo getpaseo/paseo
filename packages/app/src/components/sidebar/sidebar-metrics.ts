@@ -8,7 +8,7 @@ import {
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import { initialUiBaseFontSize } from "@/constants/presentation";
-import { ROW_HEIGHTS, TIGHT_ROW_HEIGHTS } from "@/styles/density";
+import { density, ROW_HEIGHTS, TIGHT_ROW_HEIGHTS } from "@/styles/density";
 import { SPACING } from "@/styles/theme";
 
 /**
@@ -38,11 +38,11 @@ export function sidebarScale(
   return Math.max(1, baseFontSize / defaultFontSize);
 }
 
-export function scaleSidebarMetric(value: number, scale: number): number {
+function scaleSidebarMetric(value: number, scale: number): number {
   return Math.round(value * scale);
 }
 
-export function scaleSidebarLayout(value: LayoutValue, scale: number): LayoutValue {
+function scaleSidebarLayout(value: LayoutValue, scale: number): LayoutValue {
   return mapLayout(value, (height) => scaleSidebarMetric(height, scale));
 }
 
@@ -68,9 +68,6 @@ const TITLE_PADDINGS = {
 } as const;
 /** The rule on top of a ruled section's bar. Set touch to 1 to draw the rules there too. */
 const SECTION_RULES: SizingValue = { touch: 0, pointer: 1 };
-/** A docked section's top edge, such as Archived's over the list. */
-const DOCK_EDGE = 1;
-
 /** The glyph that starts every kind of item: a row's avatar, a plugin icon, a project tile. */
 const LEADING_GLYPH = iconSizeFor("md");
 /** A workspace row's padding, above its title line and below its last line. */
@@ -115,7 +112,7 @@ const SECTION_HEADER_HEIGHTS = perSizing(
   (sizing) => TITLE_PADDINGS[sizing].above + SIDEBAR_TEXT_LINE + TITLE_PADDINGS[sizing].below,
 );
 
-export const SIDEBAR_SECTION_HEADER_HEIGHT = bySizing(SECTION_HEADER_HEIGHTS);
+const SIDEBAR_SECTION_HEADER_HEIGHT = bySizing(SECTION_HEADER_HEIGHTS);
 export const SIDEBAR_SECTION_TITLE_PADDING_TOP = bySizing(
   perSizing((sizing) => TITLE_PADDINGS[sizing].above),
 );
@@ -128,13 +125,37 @@ export const SIDEBAR_FOLDED_SECTION_TAIL = bySizing({
   touch: SECTION_TO_TITLE.touch - TITLE_PADDINGS.touch.below - TITLE_PADDINGS.touch.above,
   pointer: 0,
 });
-export const SIDEBAR_GROUP_HEADER_HEIGHT = bySizing(ITEM_HEIGHTS.groupHeader);
+const SIDEBAR_GROUP_HEADER_HEIGHT = bySizing(ITEM_HEIGHTS.groupHeader);
 export const SIDEBAR_ONE_LINE_ROW_HEIGHT = bySizing(ITEM_HEIGHTS.headerRow);
-export const SIDEBAR_GROUP_LINK_HEIGHT = bySizing(ITEM_HEIGHTS.link);
+const SIDEBAR_GROUP_LINK_HEIGHT = bySizing(ITEM_HEIGHTS.link);
 /** The space under every row, link and group header. */
 export const SIDEBAR_ITEM_GAP = SPACING[0.5];
 /** Each item's press area reaches across its half of the gaps beside it. */
 export const SIDEBAR_ITEM_HIT_SLOP = { top: SIDEBAR_ITEM_GAP / 2, bottom: SIDEBAR_ITEM_GAP / 2 };
+
+export function sidebarMetrics(baseFontSize: number, defaultFontSize = initialUiBaseFontSize) {
+  const scale = sidebarScale(baseFontSize, defaultFontSize);
+  return {
+    scale,
+    titleLine: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, scale),
+    metaLine: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, scale),
+    rowPadding: scaleSidebarMetric(SIDEBAR_ROW_PADDING, scale),
+    itemGap: scaleSidebarMetric(SIDEBAR_ITEM_GAP, scale),
+    textLine: scaleSidebarMetric(SIDEBAR_TEXT_LINE, scale),
+    groupFontSize: scaleSidebarMetric(13, scale),
+    compactPadding: scaleSidebarMetric(SPACING[1], scale),
+    groupPadding: scaleSidebarMetric(SPACING[3.5], scale),
+    rowHeight: scaleSidebarLayout(density.rowHeight, scale),
+    groupHeight: scaleSidebarLayout(SIDEBAR_GROUP_HEADER_HEIGHT, scale),
+    linkHeight: scaleSidebarLayout(SIDEBAR_GROUP_LINK_HEIGHT, scale),
+    compactHeight: scaleSidebarLayout(SIDEBAR_ONE_LINE_ROW_HEIGHT, scale),
+    sectionHeight: scaleSidebarLayout(SIDEBAR_SECTION_HEADER_HEIGHT, scale),
+    sectionTop: scaleSidebarLayout(SIDEBAR_SECTION_TITLE_PADDING_TOP, scale),
+    sectionBottom: scaleSidebarLayout(SIDEBAR_SECTION_TITLE_PADDING_BOTTOM, scale),
+    foldedTail: scaleSidebarLayout(SIDEBAR_FOLDED_SECTION_TAIL, scale),
+    ruledHeight: scaledRuledSectionHeaderHeight(scale),
+  };
+}
 
 /** Touch-sized, a bar's press area reaches a touch target's height around the drawn bar. */
 export function sectionHeaderHitSlop(sizing: ControlSizing): {
@@ -217,24 +238,8 @@ export function sectionBodyTail(last: SidebarItemKind, scale = 1): LayoutValue {
   return bySizing(perSizing((sizing) => tail(last, sizing, scale)));
 }
 
-/** How tall a docked section is with these items above its bar, in order. */
-export function sidebarSectionHeight(
-  items: readonly SidebarItemKind[],
-  sizing: ControlSizing,
-): number {
-  const bar = DOCK_EDGE + SECTION_HEADER_HEIGHTS[sizing];
-  const first = items[0];
-  const last = items[items.length - 1];
-  if (first === undefined || last === undefined) return bar;
-  const stacked = items.reduce(
-    (sum, item) => sum + sidebarItemHeight(item, sizing) + SIDEBAR_ITEM_GAP,
-    0,
-  );
-  return bar + lead(first, sizing, 1) + stacked + tail(last, sizing, 1);
-}
-
 /** A ruled bar: the scaled header, plus the unscaled rule (0 touch-sized, 1 pointer-sized). */
-export function scaledRuledSectionHeaderHeight(scale = 1): LayoutValue {
+function scaledRuledSectionHeaderHeight(scale = 1): LayoutValue {
   return bySizing(
     perSizing(
       (sizing) => scaleSidebarMetric(SECTION_HEADER_HEIGHTS[sizing], scale) + SECTION_RULES[sizing],
