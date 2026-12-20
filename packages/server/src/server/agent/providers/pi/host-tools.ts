@@ -243,7 +243,13 @@ export class PiPaseoToolBridge {
       const modelVisible = addModelVisibleStructuredContent(result);
       const bodyPayload =
         tool.inlineImageOutput && modelVisible.isError !== true
-          ? tool.inlineImageOutput.projectResult(modelVisible)
+          ? {
+              ...modelVisible,
+              structuredContent: tool.inlineImageOutput.projectStructuredContent({
+                content: modelVisible.content,
+                structuredContent: modelVisible.structuredContent,
+              }),
+            }
           : modelVisible;
       sendJson({ response, status: 200, body: bodyPayload });
     } finally {

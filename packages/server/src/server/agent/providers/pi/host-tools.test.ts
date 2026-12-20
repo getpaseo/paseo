@@ -770,12 +770,9 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
             label: z.string(),
             image: inlineImageSchema,
           }),
-          projectResult: (result) => ({
-            ...result,
-            structuredContent: {
-              ...(result.structuredContent as Record<string, unknown>),
-              image: { type: "image", data: sampleBase64, mimeType: "image/png" },
-            },
+          projectStructuredContent: ({ structuredContent }) => ({
+            ...(structuredContent as Record<string, unknown>),
+            image: { type: "image", data: sampleBase64, mimeType: "image/png" },
           }),
         },
         handler: async () => ({
@@ -788,9 +785,9 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
         outputSchema: { ok: z.boolean() },
         inlineImageOutput: {
           outputSchema: z.object({ ok: z.boolean(), image: inlineImageSchema.optional() }),
-          projectResult: (result) => {
+          projectStructuredContent: ({ structuredContent }) => {
             projectCalledForError = true;
-            return result;
+            return structuredContent;
           },
         },
         handler: async () => ({

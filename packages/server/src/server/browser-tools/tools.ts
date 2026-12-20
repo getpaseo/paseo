@@ -146,40 +146,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function findInlineImageBlock(
-  content: PaseoToolResult["content"],
-): { type: "image"; data: string; mimeType: string } | null {
+  content: ReadonlyArray<PaseoToolResult["content"][number]>,
+): z.output<typeof BrowserScreenshotImageBlockSchema> | null {
   for (const block of content) {
-    if (
-      block.type === "image" &&
-      typeof block.data === "string" &&
-      block.data.length > 0 &&
-      typeof block.mimeType === "string" &&
-      block.mimeType.length > 0
-    ) {
-      return {
-        type: "image",
-        data: block.data,
-        mimeType: block.mimeType,
-      };
+    const parsed = BrowserScreenshotImageBlockSchema.safeParse(block);
+    if (parsed.success) {
+      return parsed.data;
     }
   }
   return null;
 }
 
-function projectBrowserScreenshotInlineImage(result: PaseoToolResult): PaseoToolResult {
-  if (!isRecord(result.structuredContent) || result.structuredContent.ok !== true) {
-    return result;
+function projectBrowserScreenshotStructuredContent(input: {
+  readonly content: ReadonlyArray<PaseoToolResult["content"][number]>;
+  readonly structuredContent: unknown;
+}): unknown {
+  if (!isRecord(input.structuredContent) || input.structuredContent.ok !== true) {
+    return input.structuredContent;
   }
-  const image = findInlineImageBlock(result.content);
+  const image = findInlineImageBlock(input.content);
   if (!image) {
-    return result;
+    return input.structuredContent;
   }
   return {
-    ...result,
-    structuredContent: {
-      ...result.structuredContent,
-      image,
-    },
+    ...input.structuredContent,
+    image,
   };
 }
 
@@ -484,7 +475,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       outputSchema: createBrowserToolOutputSchema("screenshot", {
         image: BrowserScreenshotImageBlockSchema,
       }),
-      projectResult: projectBrowserScreenshotInlineImage,
+      projectStructuredContent: projectBrowserScreenshotStructuredContent,
     },
     prepare: ({ browserId, fullPage }) => ({
       args: {

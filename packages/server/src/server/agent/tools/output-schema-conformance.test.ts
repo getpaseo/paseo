@@ -775,7 +775,7 @@ const WORKSPACE_BROWSER_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
 
 function assertOutputSchemaConforms(
   name: string,
-  tool: PaseoToolDefinition,
+  tool: Pick<PaseoToolDefinition, "outputSchema">,
   payload: unknown,
 ): void {
   expect(tool.outputSchema, `${name} missing outputSchema`).toBeDefined();
@@ -981,37 +981,36 @@ describe("Paseo built-in tool output schema conformance", () => {
     expect(okTool.inlineImageOutput).toBeDefined();
 
     const okRaw = await okCatalog.executeTool("browser_screenshot", TOOL_INPUTS.browser_screenshot);
+    const okRawSnapshot = structuredClone(okRaw);
     expect(okRaw.structuredContent).not.toHaveProperty("image");
-    const okProjected = okTool.inlineImageOutput!.projectResult(okRaw);
-    expect(okProjected.content).toBe(okRaw.content);
-    expect(okProjected.structuredContent).toMatchObject({
+
+    const okProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: okRaw.content,
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(okRaw).toEqual(okRawSnapshot);
+    expect(okProjected).toMatchObject({
       ok: true,
       result: { command: "screenshot", browserId: BROWSER_ID, mimeType: "image/png" },
       image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
     });
-    expect(
-      JSON.stringify((okProjected.structuredContent as { result: unknown }).result),
-    ).not.toContain("dataBase64");
+    expect(JSON.stringify((okProjected as { result: unknown }).result)).not.toContain("dataBase64");
 
-    const inlineSchemaTool: PaseoToolDefinition = {
-      ...okTool,
-      outputSchema: okTool.inlineImageOutput!.outputSchema,
-    };
     assertOutputSchemaConforms(
       "browser_screenshot.inlineImageOutput(ok)",
-      inlineSchemaTool,
-      okProjected.structuredContent,
+      okTool.inlineImageOutput!,
+      okProjected,
     );
 
     const inlineValidate = conformanceAjv.getValidator(
-      serializePaseoToolOutputSchema(inlineSchemaTool) as Parameters<
+      serializePaseoToolOutputSchema(okTool.inlineImageOutput!) as Parameters<
         AjvJsonSchemaValidator["getValidator"]
       >[0],
     );
     const leakedResultBase64 = {
-      ...(okProjected.structuredContent as Record<string, unknown>),
+      ...(okProjected as Record<string, unknown>),
       result: {
-        ...(okProjected.structuredContent as { result: Record<string, unknown> }).result,
+        ...(okProjected as { result: Record<string, unknown> }).result,
         dataBase64: "iVBORw0KGgo=",
       },
     };
@@ -1022,12 +1021,19 @@ describe("Paseo built-in tool output schema conformance", () => {
     ).toBe(false);
     expect(inlineValidate(leakedResultBase64).valid).toBe(false);
 
-    const noImageResult = okTool.inlineImageOutput!.projectResult({
+    const noImageProjected = okTool.inlineImageOutput!.projectStructuredContent({
       content: [{ type: "text", text: "metadata only" }],
       structuredContent: okRaw.structuredContent,
     });
-    expect(noImageResult.structuredContent).toEqual(okRaw.structuredContent);
-    expect(noImageResult.structuredContent).not.toHaveProperty("image");
+    expect(noImageProjected).toEqual(okRawSnapshot.structuredContent);
+    expect(noImageProjected).not.toHaveProperty("image");
+
+    const nonPngProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/jpeg" }],
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(nonPngProjected).toEqual(okRawSnapshot.structuredContent);
+    expect(nonPngProjected).not.toHaveProperty("image");
 
     const errorCatalog = createPaseoToolCatalog(
       createConformanceDeps({
@@ -1046,16 +1052,21 @@ describe("Paseo built-in tool output schema conformance", () => {
       "browser_screenshot",
       TOOL_INPUTS.browser_screenshot,
     );
-    const errorProjected = errorTool.inlineImageOutput!.projectResult(errorRaw);
-    expect(errorProjected).toBe(errorRaw);
+    const errorRawSnapshot = structuredClone(errorRaw);
+    const errorProjected = errorTool.inlineImageOutput!.projectStructuredContent({
+      content: errorRaw.content,
+      structuredContent: errorRaw.structuredContent,
+    });
+    expect(errorRaw).toEqual(errorRawSnapshot);
+    expect(errorProjected).toEqual(errorRawSnapshot.structuredContent);
     assertOutputSchemaConforms(
       "browser_screenshot.inlineImageOutput(error)",
-      { ...errorTool, outputSchema: errorTool.inlineImageOutput!.outputSchema },
-      errorProjected.structuredContent,
+      errorTool.inlineImageOutput!,
+      errorProjected,
     );
 
     const errorWithImage = {
-      ...(errorProjected.structuredContent as Record<string, unknown>),
+      ...(errorProjected as Record<string, unknown>),
       image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
     };
     expect(inlineValidate(errorWithImage).valid).toBe(false);
