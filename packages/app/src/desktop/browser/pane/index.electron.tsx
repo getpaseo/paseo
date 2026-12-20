@@ -60,7 +60,11 @@ import {
 import type { AttachmentMetadata, BrowserElementAttachment } from "@/attachments/types";
 import { persistAttachmentFromDataUrl } from "@/attachments/service";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
-import { defaultHostAppearance, resolveHostIcon } from "@/hosts/appearance";
+import {
+  defaultHostAppearance,
+  resolveHostIcon,
+  selectDetectedMachineIcon,
+} from "@/hosts/appearance";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import { useElementBounds } from "@/lib/use-element-bounds";
@@ -517,8 +521,8 @@ function BrowserRoutingButton({
     () => hosts.find((entry) => entry.serverId === serverId) ?? null,
     [hosts, serverId],
   );
-  const detectedMachineKind = useSessionStore(
-    (store) => store.sessions[serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((store) =>
+    selectDetectedMachineIcon(store.sessions[serverId]?.serverInfo),
   );
   const hostIcon = useMemo(
     () =>

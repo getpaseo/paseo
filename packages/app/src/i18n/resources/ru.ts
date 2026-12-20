@@ -3676,7 +3676,16 @@ export const ru: TranslationResources = {
           accessibilityLabel: "Значок, {{value}}",
           auto: "Авто",
           autoDetected: "Авто ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "Общие",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "Сервер",
             laptop: "Ноутбук",
             desktop: "Компьютер",

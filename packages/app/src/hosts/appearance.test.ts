@@ -5,6 +5,7 @@ import {
   normalizeStoredHostAppearance,
   resolveHostBadgeDisplay,
   resolveHostIcon,
+  selectDetectedMachineIcon,
   selectHostBadges,
 } from "@/hosts/appearance";
 
@@ -88,6 +89,51 @@ describe("resolveHostIcon", () => {
         detectedMachineKind: "container",
       }),
     ).toBe("container");
+  });
+
+  it("prefers detected Mac model kinds over coarse machineKind while falling back when unknown", () => {
+    expect(
+      resolveHostIcon({
+        appearance: defaultHostAppearance(),
+        detectedMachineKind: "laptop",
+        detectedMachineModelKind: "macbook",
+      }),
+    ).toBe("macbook");
+    expect(
+      resolveHostIcon({
+        appearance: defaultHostAppearance(),
+        detectedMachineKind: "workstation",
+        detectedMachineModelKind: "mac-studio",
+      }),
+    ).toBe("mac-studio");
+    expect(
+      resolveHostIcon({
+        appearance: defaultHostAppearance(),
+        detectedMachineKind: "workstation",
+        detectedMachineModelKind: "future-mac-model",
+      }),
+    ).toBe("workstation");
+    expect(
+      resolveHostIcon({
+        appearance: { color: "none", icon: "mac-pro", badgeDisplay: null },
+        detectedMachineKind: "laptop",
+        detectedMachineModelKind: "macbook",
+      }),
+    ).toBe("mac-pro");
+  });
+
+  it("selects machineModelKind before machineKind and falls back if machineModelKind is unknown", () => {
+    expect(
+      selectDetectedMachineIcon({ machineKind: "workstation", machineModelKind: "mac-studio" }),
+    ).toBe("mac-studio");
+    expect(
+      selectDetectedMachineIcon({
+        machineKind: "workstation",
+        machineModelKind: "future-mac-model",
+      }),
+    ).toBe("workstation");
+    expect(selectDetectedMachineIcon({ machineKind: "laptop" })).toBe("laptop");
+    expect(selectDetectedMachineIcon(null)).toBeNull();
   });
 
   it("falls back to server when the detected machine kind is absent or unknown", () => {

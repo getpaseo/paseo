@@ -23,7 +23,7 @@ import type { EnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import { resolveHostIcon } from "@/hosts/appearance";
+import { resolveHostIcon, selectDetectedMachineIcon } from "@/hosts/appearance";
 import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
@@ -71,7 +71,7 @@ function ClientHostListRow({
   const { t } = useTranslation();
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const serverInfo = useSessionStore((state) => state.sessions[host.serverId]?.serverInfo);
-  const detectedMachineKind = serverInfo?.machineKind ?? null;
+  const detectedMachineKind = selectDetectedMachineIcon(serverInfo);
   const resolvedIcon = resolveHostIcon({ appearance: host.appearance, detectedMachineKind });
 
   const handleOpen = useCallback(() => {
@@ -571,8 +571,8 @@ export function ClientHostDetailPage({
   const hosts = useHosts();
   const host = hosts.find((entry) => entry.serverId === serverId) ?? null;
   const isLocalDaemon = useIsLocalDaemon(serverId);
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((state) =>
+    selectDetectedMachineIcon(state.sessions[serverId]?.serverInfo),
   );
 
   const parent = useMemo(

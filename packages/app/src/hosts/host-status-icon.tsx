@@ -1,7 +1,11 @@
 import { useMemo, type ReactElement } from "react";
 import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { defaultHostAppearance, resolveHostIcon } from "@/hosts/appearance";
+import {
+  defaultHostAppearance,
+  resolveHostIcon,
+  selectDetectedMachineIcon,
+} from "@/hosts/appearance";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import {
   useHostRuntimeConnectionStatus,
@@ -47,8 +51,8 @@ export function HostStatusIcon({
 }: HostStatusIconProps): ReactElement {
   const hosts = useHosts();
   const status = useHostRuntimeConnectionStatus(serverId);
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((state) =>
+    selectDetectedMachineIcon(state.sessions[serverId]?.serverInfo),
   );
   const appearance = useMemo(
     () =>
