@@ -2,11 +2,14 @@ import { useMemo, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import type { SheetHeader } from "@/components/adaptive-modal-sheet";
+import { SheetHeaderSubtitle, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 
 export function useBotSheetHeader(title: string, subtitle?: string): SheetHeader {
-  return useMemo(() => ({ title, ...(subtitle ? { subtitle } : {}) }), [subtitle, title]);
+  return useMemo(
+    () => ({ title, ...(subtitle ? { subtitle: <SheetHeaderSubtitle text={subtitle} /> } : {}) }),
+    [subtitle, title],
+  );
 }
 
 export function BotModalFooter({
