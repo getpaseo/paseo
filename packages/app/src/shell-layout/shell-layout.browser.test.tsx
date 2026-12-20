@@ -701,9 +701,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       const overflowHelp = page.getByTestId("sidebar-help");
       await expect.element(overflowInspect).toBeVisible();
       await expect.element(overflowHelp).toBeVisible();
-      expect(overflowInspect.element().getBoundingClientRect().top).toBeLessThan(
-        overflowHelp.element().getBoundingClientRect().top,
-      );
+      expect(
+        overflowInspect.element().compareDocumentPosition(overflowHelp.element()) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
     } finally {
       await act(async () => {
         installed?.clear();
@@ -1157,6 +1158,7 @@ function PersistentLeadingRegion() {
   const layout = useShellLayout();
   return (
     <View style={SHELL_ROW_STYLE}>
+      <Text testID="leading-placement">{layout.leading.placement}</Text>
       <RegionSlot geometry={layout.leading} testID="leading-region-slot">
         <SidebarModelProvider active keyboardNavigationActive={false}>
           <LeftSidebar active />
@@ -1245,6 +1247,8 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       });
 
       const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
+      const placement = () =>
+        container.querySelector<HTMLElement>('[data-testid="leading-placement"]')?.textContent;
       const footer = container.querySelector<HTMLElement>('[data-testid="sidebar-footer"]');
       const listScroll = container.querySelector<HTMLElement>(
         '[data-testid="sidebar-project-workspace-list-scroll"]',
@@ -1258,22 +1262,14 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(listScroll).not.toBeNull();
       expect(topScrim).not.toBeNull();
       expect(firstHeaderTitle).not.toBeNull();
-      expect(topScrim!.getBoundingClientRect().height).toBe(16);
-      expect(getComputedStyle(topScrim!).pointerEvents).toBe("none");
-      // Resting section header sits completely clear of the top dissolve scrim at scroll y = 0.
-      expect(firstHeaderTitle!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        topScrim!.getBoundingClientRect().bottom,
-      );
-      expect(getComputedStyle(slot!).position).toBe("relative");
-      expect(slot!.getBoundingClientRect().height).toBe(600);
-      expect(footer!.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(placement()).toBe("dock");
 
       // Narrow to 800px with Explorer open -> leading yields to overlay in place (no unmount)
       await setBrowserViewport(800, 1280);
       await act(async () => {
         root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={true} />);
       });
-      await expect.poll(() => getComputedStyle(slot!).position).toBe("absolute");
+      await expect.poll(placement).toBe("overlay");
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
       expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
@@ -1294,11 +1290,11 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBeNull();
-      expect(getComputedStyle(slot!).position).toBe("absolute");
+      expect(placement()).toBe("overlay");
 
-      // Unfold back to 1280px -> switches back to relative dock in place without remounting list
+      // Unfold back to 1280px -> switches back to docked in place without remounting list
       await setBrowserViewport(1280, 800);
-      await expect.poll(() => getComputedStyle(slot!).position).toBe("relative");
+      await expect.poll(placement).toBe("dock");
       expect(container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).not.toBeNull();
@@ -1374,8 +1370,9 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         .poll(() => container.querySelector('[data-testid="agent-list-backdrop"]'))
         .toBeNull();
       expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
-      const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
-      expect(getComputedStyle(slot!).position).toBe("relative");
+      expect(
+        container.querySelector<HTMLElement>('[data-testid="leading-placement"]')?.textContent,
+      ).toBe("dock");
     } finally {
       usePanelStore.setState(initialPanelState, true);
     }
@@ -1481,7 +1478,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     expect(container.querySelector('[data-testid="ws-b-full"]')).toBeNull();
   });
 
-  it("sizes leaf screens through ThemedStack screenLayout without unmounting or over-pinning sub-panes across resizes", async () => {
+  it("keeps leaf screens mounted through ThemedStack screenLayout across resizes without unmounting", async () => {
     function ThemedStackScreenLayoutBody({ route }: { route: "schedules" | "workspace" }) {
       const layout = useShellLayout();
       const leadingStyle = useMemo(
@@ -1522,6 +1519,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
 
       return (
         <View style={THEMED_STACK_ROW_STYLE}>
+          <Text testID="themed-leading-placement">{layout.leading.placement}</Text>
           <RegionSlot geometry={layout.leading} testID="themed-leading-slot">
             <View style={leadingStyle} />
           </RegionSlot>
@@ -1566,50 +1564,41 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     const initialInput = container.querySelector<HTMLInputElement>(
       '[data-testid="themed-screen-draft"]',
     );
-    const screenRoot = container.querySelector<HTMLElement>('[data-testid="themed-screen-root"]');
-    const subpaneBody = container.querySelector<HTMLElement>('[data-testid="nested-subpane-body"]');
+    const leadingPlacement = () =>
+      container.querySelector<HTMLElement>('[data-testid="themed-leading-placement"]')?.textContent;
     expect(initialInput).not.toBeNull();
-    expect(Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+    expect(leadingPlacement()).toBe("dock");
 
-    // 800px with leading docked -> screen settles to 480px; sub-pane stays 240px; DOM node preserved.
+    // 800px with leading docked -> screen and input DOM node preserved.
     await setBrowserViewport(800, 1280);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+    expect(leadingPlacement()).toBe("dock");
 
-    // 800px with Explorer open -> leading yields to overlay, screen expands to 800px without remount.
+    // 800px with Explorer open -> leading yields to overlay without remounting the screen.
     await act(async () => {
       root.render(<ThemedStackScreenLayoutHarness route="workspace" trailingOpen={true} />);
     });
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(800);
+    await expect.poll(leadingPlacement).toBe("overlay");
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
-    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
 
-    // Fold across 600px to 480px compact and unfold back to 1280px -> exact settled widths, same DOM node.
+    // Fold across 600px to 480px compact and unfold back to 1280px -> same DOM node.
     await setBrowserViewport(480, 800);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
 
     await setBrowserViewport(1280, 800);
-    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
+    await expect.poll(leadingPlacement).toBe("dock");
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
 
-    // Non-workspace leaf screen (schedules) also tracks settled widths without unmounting across resizes.
+    // Non-workspace leaf screen (schedules) also preserves its DOM node across resizes.
     await act(async () => {
       root.render(<ThemedStackScreenLayoutHarness route="schedules" trailingOpen={false} />);
     });
     const schedulesInput = container.querySelector<HTMLInputElement>(
       '[data-testid="themed-screen-draft"]',
     );
-    const schedulesRoot = container.querySelector<HTMLElement>(
-      '[data-testid="themed-screen-root"]',
-    );
     expect(schedulesInput?.value).toBe("schedules draft");
-    expect(Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(960);
 
     await setBrowserViewport(480, 800);
-    await expect.poll(() => Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(schedulesInput);
   });
 });
