@@ -8,7 +8,7 @@ import {
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import { initialUiBaseFontSize } from "@/constants/presentation";
-import { density, ROW_HEIGHTS, TIGHT_ROW_HEIGHTS } from "@/styles/density";
+import { density, TIGHT_ROW_HEIGHTS } from "@/styles/density";
 import { SPACING } from "@/styles/theme";
 
 /**
@@ -31,7 +31,7 @@ import { SPACING } from "@/styles/theme";
  * interface size (`initialUiBaseFontSize`), so the sidebar matches the unscaled layout at every
  * platform's default.
  */
-export function sidebarScale(
+function sidebarScale(
   baseFontSize: number,
   defaultFontSize: number = initialUiBaseFontSize,
 ): number {
@@ -60,7 +60,7 @@ const SECTION_TO_TITLE: SizingValue = { touch: SPACING[8], pointer: 29 };
  * A section title's line. A link's label is counted at this line too; it sets no line height of
  * its own and is centred in the link, so the font's line only moves it within its box.
  */
-export const SIDEBAR_TEXT_LINE = 16;
+const SIDEBAR_TEXT_LINE = 16;
 /** Above and below a section title's line, inside its bar. Touch-sized the bar leans on its body. */
 const TITLE_PADDINGS = {
   touch: { above: SPACING[4], below: SPACING[1] },
@@ -71,18 +71,11 @@ const SECTION_RULES: SizingValue = { touch: 0, pointer: 1 };
 /** The glyph that starts every kind of item: a row's avatar, a plugin icon, a project tile. */
 const LEADING_GLYPH = iconSizeFor("md");
 /** A workspace row's padding, above its title line and below its last line. */
-export const SIDEBAR_ROW_PADDING = SPACING[2];
+const SIDEBAR_ROW_PADDING = SPACING[2];
 /** A workspace row's title line, which centres its avatar. */
-export const SIDEBAR_ROW_TITLE_LINE = 20;
+const SIDEBAR_ROW_TITLE_LINE = 20;
 /** A workspace row's meta line, under its title. */
-export const SIDEBAR_ROW_META_LINE = 16;
-/**
- * The meta line the table counts in a workspace row. A row draws it whenever it has items to show,
- * at either sizing, and a row's real height is measured where it matters (the archived dock).
- * Touch-sized the table spaces the two-line row a phone shows; pointer-sized it spaces the one-line
- * row the desktop's spacing was drawn for.
- */
-const ROW_META_LINES: SizingValue = { touch: SIDEBAR_ROW_META_LINE, pointer: 0 };
+const SIDEBAR_ROW_META_LINE = 16;
 /**
  * A one-line sidebar row, such as a plugin item. Touch-sized it is a workspace row without its
  * meta line; pointer-sized it is a tight row.
@@ -96,64 +89,89 @@ function perSizing(value: (sizing: ControlSizing) => number): SizingValue {
   return { touch: value("touch"), pointer: value("pointer") };
 }
 
-const ITEM_HEIGHTS: Record<SidebarItemKind, SizingValue> = {
-  row: perSizing((sizing) =>
-    Math.max(
-      ROW_HEIGHTS[sizing],
-      2 * SIDEBAR_ROW_PADDING + SIDEBAR_ROW_TITLE_LINE + ROW_META_LINES[sizing],
-    ),
-  ),
-  headerRow: ONE_LINE_ROW_HEIGHTS,
-  groupHeader: { touch: TOUCH_TARGET, pointer: 30 },
-  link: { touch: 36, pointer: 24 },
-};
-
 const SECTION_HEADER_HEIGHTS = perSizing(
   (sizing) => TITLE_PADDINGS[sizing].above + SIDEBAR_TEXT_LINE + TITLE_PADDINGS[sizing].below,
 );
 
-const SIDEBAR_SECTION_HEADER_HEIGHT = bySizing(SECTION_HEADER_HEIGHTS);
-export const SIDEBAR_SECTION_TITLE_PADDING_TOP = bySizing(
-  perSizing((sizing) => TITLE_PADDINGS[sizing].above),
-);
-export const SIDEBAR_SECTION_TITLE_PADDING_BOTTOM = bySizing(
-  perSizing((sizing) => TITLE_PADDINGS[sizing].below),
-);
 export const SIDEBAR_SECTION_RULE = bySizing(SECTION_RULES);
 /** Under a folded bar: touch-sized its title ends the section as an open section's content does. */
-export const SIDEBAR_FOLDED_SECTION_TAIL = bySizing({
+const SIDEBAR_FOLDED_SECTION_TAIL = bySizing({
   touch: SECTION_TO_TITLE.touch - TITLE_PADDINGS.touch.below - TITLE_PADDINGS.touch.above,
   pointer: 0,
 });
-const SIDEBAR_GROUP_HEADER_HEIGHT = bySizing(ITEM_HEIGHTS.groupHeader);
-export const SIDEBAR_ONE_LINE_ROW_HEIGHT = bySizing(ITEM_HEIGHTS.headerRow);
-const SIDEBAR_GROUP_LINK_HEIGHT = bySizing(ITEM_HEIGHTS.link);
+export const SIDEBAR_ONE_LINE_ROW_HEIGHT = bySizing(ONE_LINE_ROW_HEIGHTS);
 /** The space under every row, link and group header. */
-export const SIDEBAR_ITEM_GAP = SPACING[0.5];
+const SIDEBAR_ITEM_GAP = SPACING[0.5];
 /** Each item's press area reaches across its half of the gaps beside it. */
 export const SIDEBAR_ITEM_HIT_SLOP = { top: SIDEBAR_ITEM_GAP / 2, bottom: SIDEBAR_ITEM_GAP / 2 };
 
 export function sidebarMetrics(baseFontSize: number, defaultFontSize = initialUiBaseFontSize) {
   const scale = sidebarScale(baseFontSize, defaultFontSize);
+  const px = (value: number) => scaleSidebarMetric(value, scale);
+  const scaled = (values: SizingValue) => perSizing((sizing) => px(values[sizing]));
+  const titleLine = px(SIDEBAR_ROW_TITLE_LINE);
+  const rowPadding = px(SIDEBAR_ROW_PADDING);
+  const itemGap = px(SIDEBAR_ITEM_GAP);
+  const textLine = px(SIDEBAR_TEXT_LINE);
+  const heights = {
+    headerRow: scaled(ONE_LINE_ROW_HEIGHTS),
+    groupHeader: scaled({ touch: TOUCH_TARGET, pointer: 30 }),
+    link: scaled({ touch: 36, pointer: 24 }),
+  };
+  const above = perSizing((sizing) => px(TITLE_PADDINGS[sizing].above));
+  const below = perSizing((sizing) => px(TITLE_PADDINGS[sizing].below));
+  const bar = scaled(SECTION_HEADER_HEIGHTS);
+
+  function inset(kind: SidebarItemKind, sizing: ControlSizing, edge: "first" | "last") {
+    const glyph = LEADING_GLYPH[sizing];
+    if (kind === "row") {
+      // Touch rows end on the metadata line. Pointer rows end on the avatar.
+      if (edge === "last" && sizing === "touch") return rowPadding;
+      return rowPadding + (titleLine - glyph) / 2;
+    }
+    const content = kind === "link" ? textLine : glyph;
+    return (heights[kind][sizing] - content) / 2;
+  }
+  function lead(kind: SidebarItemKind) {
+    return bySizing(
+      perSizing(
+        (sizing) => px(TITLE_TO_CONTENT[sizing]) - below[sizing] - inset(kind, sizing, "first"),
+      ),
+    );
+  }
+  function tail(kind: SidebarItemKind) {
+    return bySizing(
+      perSizing(
+        (sizing) =>
+          px(SECTION_TO_TITLE[sizing]) -
+          inset(kind, sizing, "last") -
+          itemGap -
+          SECTION_RULES[sizing] -
+          above[sizing],
+      ),
+    );
+  }
   return {
     scale,
-    titleLine: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, scale),
-    metaLine: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, scale),
-    rowPadding: scaleSidebarMetric(SIDEBAR_ROW_PADDING, scale),
-    itemGap: scaleSidebarMetric(SIDEBAR_ITEM_GAP, scale),
-    textLine: scaleSidebarMetric(SIDEBAR_TEXT_LINE, scale),
-    groupFontSize: scaleSidebarMetric(13, scale),
-    compactPadding: scaleSidebarMetric(SPACING[1], scale),
-    groupPadding: scaleSidebarMetric(SPACING[3.5], scale),
+    titleLine,
+    rowPadding,
+    itemGap,
+    textLine,
+    lead,
+    tail,
+    metaLine: px(SIDEBAR_ROW_META_LINE),
+    groupFontSize: px(13),
+    compactPadding: px(SPACING[1]),
+    groupPadding: px(SPACING[3.5]),
     rowHeight: scaleSidebarLayout(density.rowHeight, scale),
-    groupHeight: scaleSidebarLayout(SIDEBAR_GROUP_HEADER_HEIGHT, scale),
-    linkHeight: scaleSidebarLayout(SIDEBAR_GROUP_LINK_HEIGHT, scale),
-    compactHeight: scaleSidebarLayout(SIDEBAR_ONE_LINE_ROW_HEIGHT, scale),
-    sectionHeight: scaleSidebarLayout(SIDEBAR_SECTION_HEADER_HEIGHT, scale),
-    sectionTop: scaleSidebarLayout(SIDEBAR_SECTION_TITLE_PADDING_TOP, scale),
-    sectionBottom: scaleSidebarLayout(SIDEBAR_SECTION_TITLE_PADDING_BOTTOM, scale),
+    groupHeight: bySizing(heights.groupHeader),
+    linkHeight: bySizing(heights.link),
+    compactHeight: bySizing(heights.headerRow),
+    sectionHeight: bySizing(bar),
+    sectionTop: bySizing(above),
+    sectionBottom: bySizing(below),
     foldedTail: scaleSidebarLayout(SIDEBAR_FOLDED_SECTION_TAIL, scale),
-    ruledHeight: scaledRuledSectionHeaderHeight(scale),
+    ruledHeight: bySizing(perSizing((sizing) => bar[sizing] + SECTION_RULES[sizing])),
   };
 }
 
@@ -164,52 +182,6 @@ export function sectionHeaderHitSlop(sizing: ControlSizing): {
 } {
   const reach = sizing === "touch" ? (TOUCH_TARGET - SECTION_HEADER_HEIGHTS.touch) / 2 : 0;
   return { top: reach, bottom: reach };
-}
-
-/**
- * How far down an item's first glyph starts (`glyphTop`) and how far up its last glyph or text
- * line ends (`contentEnd`) at `scale`. Glyphs keep their size and stay centered in taller slots.
- */
-function placed(kind: SidebarItemKind, sizing: ControlSizing, scale: number) {
-  const glyph = LEADING_GLYPH[sizing];
-  if (kind === "row") {
-    const pad = scaleSidebarMetric(SIDEBAR_ROW_PADDING, scale);
-    const title = scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, scale);
-    const meta = scaleSidebarMetric(ROW_META_LINES[sizing], scale);
-    const avatarInset = (title - glyph) / 2;
-    return {
-      glyphTop: pad + avatarInset,
-      contentEnd: pad + (meta > 0 ? 0 : avatarInset),
-    };
-  }
-  const height = sidebarItemHeight(kind, sizing, scale);
-  const content = kind === "link" ? scaleSidebarMetric(SIDEBAR_TEXT_LINE, scale) : glyph;
-  const inset = (height - content) / 2;
-  return { glyphTop: inset, contentEnd: inset };
-}
-
-function lead(first: SidebarItemKind, sizing: ControlSizing, scale: number): number {
-  return (
-    scaleSidebarMetric(TITLE_TO_CONTENT[sizing], scale) -
-    scaleSidebarMetric(TITLE_PADDINGS[sizing].below, scale) -
-    placed(first, sizing, scale).glyphTop
-  );
-}
-
-/** From the last item's gap to the next bar's top, its rule included. The rule stays 1px. */
-function tail(last: SidebarItemKind, sizing: ControlSizing, scale: number): number {
-  return (
-    scaleSidebarMetric(SECTION_TO_TITLE[sizing], scale) -
-    placed(last, sizing, scale).contentEnd -
-    scaleSidebarMetric(SIDEBAR_ITEM_GAP, scale) -
-    SECTION_RULES[sizing] -
-    scaleSidebarMetric(TITLE_PADDINGS[sizing].above, scale)
-  );
-}
-
-/** How tall the table counts an item of this kind, for code that adds the list up. */
-export function sidebarItemHeight(kind: SidebarItemKind, sizing: ControlSizing, scale = 1): number {
-  return scaleSidebarMetric(ITEM_HEIGHTS[kind][sizing], scale);
 }
 
 /**
@@ -224,25 +196,6 @@ export function leadingLineGap(height: number, glyph: SizingValue): LayoutValue 
         (height - glyph[sizing]) / 2 -
         SECTION_RULES[sizing] -
         TITLE_PADDINGS[sizing].above,
-    ),
-  );
-}
-
-/** Top padding of a section body that starts with this item. */
-export function sectionBodyLead(first: SidebarItemKind, scale = 1): LayoutValue {
-  return bySizing(perSizing((sizing) => lead(first, sizing, scale)));
-}
-
-/** Bottom padding of a section body that ends with this item. */
-export function sectionBodyTail(last: SidebarItemKind, scale = 1): LayoutValue {
-  return bySizing(perSizing((sizing) => tail(last, sizing, scale)));
-}
-
-/** A ruled bar: the scaled header, plus the unscaled rule (0 touch-sized, 1 pointer-sized). */
-function scaledRuledSectionHeaderHeight(scale = 1): LayoutValue {
-  return bySizing(
-    perSizing(
-      (sizing) => scaleSidebarMetric(SECTION_HEADER_HEIGHTS[sizing], scale) + SECTION_RULES[sizing],
     ),
   );
 }

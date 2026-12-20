@@ -3,11 +3,8 @@ import {
   sidebarMetrics,
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_TRAILING_CONTROL_GAP,
-  sidebarScale,
   SIDEBAR_SECTION_RULE,
-  sectionBodyLead,
   sectionHeaderHitSlop,
-  sectionBodyTail,
 } from "@/components/sidebar/sidebar-metrics";
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Text, View } from "react-native";
@@ -268,23 +265,23 @@ export function SidebarSectionBody({
 }
 
 const bodyStyles = StyleSheet.create((theme) => {
-  const scale = sidebarScale(theme.fontSize.base);
+  const { lead, tail } = sidebarMetrics(theme.fontSize.base);
   return {
-    "lead-row": { paddingTop: sectionBodyLead("row", scale) },
-    "lead-headerRow": { paddingTop: sectionBodyLead("headerRow", scale) },
-    "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader", scale) },
-    "lead-link": { paddingTop: sectionBodyLead("link", scale) },
-    "tail-row": { paddingBottom: sectionBodyTail("row", scale) },
-    "tail-headerRow": { paddingBottom: sectionBodyTail("headerRow", scale) },
-    "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader", scale) },
-    "tail-link": { paddingBottom: sectionBodyTail("link", scale) },
-    "tail-row-above": { paddingTop: sectionBodyTail("row", scale) },
-    "tail-headerRow-above": { paddingTop: sectionBodyTail("headerRow", scale) },
-    "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader", scale) },
-    "tail-link-above": { paddingTop: sectionBodyTail("link", scale) },
-    "lead-row-above": { paddingBottom: sectionBodyLead("row", scale) },
-    "lead-headerRow-above": { paddingBottom: sectionBodyLead("headerRow", scale) },
-    "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader", scale) },
-    "lead-link-above": { paddingBottom: sectionBodyLead("link", scale) },
+    "lead-row": { paddingTop: lead("row") },
+    "lead-headerRow": { paddingTop: lead("headerRow") },
+    "lead-groupHeader": { paddingTop: lead("groupHeader") },
+    "lead-link": { paddingTop: lead("link") },
+    "tail-row": { paddingBottom: tail("row") },
+    "tail-headerRow": { paddingBottom: tail("headerRow") },
+    "tail-groupHeader": { paddingBottom: tail("groupHeader") },
+    "tail-link": { paddingBottom: tail("link") },
+    "tail-row-above": { paddingTop: tail("row") },
+    "tail-headerRow-above": { paddingTop: tail("headerRow") },
+    "tail-groupHeader-above": { paddingTop: tail("groupHeader") },
+    "tail-link-above": { paddingTop: tail("link") },
+    "lead-row-above": { paddingBottom: lead("row") },
+    "lead-headerRow-above": { paddingBottom: lead("headerRow") },
+    "lead-groupHeader-above": { paddingBottom: lead("groupHeader") },
+    "lead-link-above": { paddingBottom: lead("link") },
   };
 });

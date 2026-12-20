@@ -14,6 +14,7 @@ import {
   closeSidebarDisplayPreferences,
   openSidebarDisplayPage,
   selectSidebarGrouping,
+  workspaceRowTestId,
 } from "../support/helpers/sidebar";
 
 async function expectCentred(title: Locator, other: Locator) {
@@ -30,7 +31,7 @@ async function expectCentred(title: Locator, other: Locator) {
 
 function workspaceRow(page: Page, workspaceId: string) {
   const key = `${getServerId()}:${workspaceId}`;
-  const row = page.getByTestId(`sidebar-workspace-row-${key}`);
+  const row = page.getByTestId(workspaceRowTestId(workspaceId));
   const title = row.getByTestId(`sidebar-workspace-title-${key}`);
   return { key, row, title };
 }

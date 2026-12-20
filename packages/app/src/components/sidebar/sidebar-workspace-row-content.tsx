@@ -561,14 +561,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => {
       alignItems: "flex-end",
       justifyContent: metrics.scale === 1 ? "flex-start" : "center",
     },
-    trailingActionSlotReserved: {
-      position: "relative",
-      minWidth: 18,
-      minHeight: metrics.titleLine,
-      flexShrink: 0,
-      alignItems: "flex-end",
-      justifyContent: metrics.scale === 1 ? "flex-start" : "center",
-    },
+    trailingActionSlotReserved: { minWidth: 18 },
     trailingActionOverlay: {
       position: "absolute",
       top: 0,
@@ -680,11 +673,10 @@ export function SidebarWorkspaceTrailingActionSlot({
 }) {
   return (
     <View
-      style={
-        reserveWidth
-          ? sidebarWorkspaceRowStyles.trailingActionSlotReserved
-          : sidebarWorkspaceRowStyles.trailingActionSlot
-      }
+      style={[
+        sidebarWorkspaceRowStyles.trailingActionSlot,
+        reserveWidth && sidebarWorkspaceRowStyles.trailingActionSlotReserved,
+      ]}
     >
       {children}
     </View>
