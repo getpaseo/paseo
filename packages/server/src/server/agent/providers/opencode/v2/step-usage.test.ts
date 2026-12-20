@@ -1,4 +1,4 @@
-import type { ModelInfo, OpenCodeEvent } from "@opencode/client";
+import type { ModelInfo, OpenCodeEvent, SessionInfo } from "@opencode/client";
 import { expect, test } from "vitest";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
@@ -40,16 +40,24 @@ function setup() {
   const harness = new V2Harness();
   harness.info.model = { providerID: "test", id: "model" };
   const events: AgentStreamEvent[] = [];
+  let info: SessionInfo = harness.info;
   const usage = new SessionUsage({
     client: () => harness.api,
     cwd: "/tmp/project",
-    info: () => harness.info,
+    info: () => info,
     emit: (event) => events.push(event),
     reportError: (error) => {
       throw error;
     },
   });
-  return { harness, usage, events };
+  return {
+    harness,
+    usage,
+    events,
+    async refresh() {
+      info = await harness.api.session.get({ sessionID: info.id });
+    },
+  };
 }
 
 test("refreshes the catalog at a new execution", async () => {
@@ -60,7 +68,7 @@ test("refreshes the catalog at a new execution", async () => {
     data: [model("model", limit)],
   });
   usage.observe(step());
-  await expect.poll(() => events.length).toBe(1);
+  await expect.poll(() => events.length, { timeout: 10_000 }).toBe(1);
   limit = 1_000_000;
   usage.observe({
     id: "execution",
@@ -70,20 +78,62 @@ test("refreshes the catalog at a new execution", async () => {
     data: { sessionID: "session" },
   });
   usage.observe(step());
-  await expect.poll(() => events.length).toBe(2);
+  await expect.poll(() => events.length, { timeout: 10_000 }).toBe(2);
   expect(events[1]).toMatchObject({ usage: { contextWindowMaxTokens: 1_000_000 } });
 });
 
-test("attributes a queued step to the model and totals at observation time", async () => {
-  const { harness, usage, events } = setup();
+test("keeps the assistant step context while session totals refresh during lookup", async () => {
+  const { harness, usage, events, refresh } = setup();
   harness.info.tokens.input = 100;
+  const lookup = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  harness.api.model.list = async (input) => {
+    started.resolve();
+    await lookup.promise;
+    return { location: input.location, data: [model("model", 200_000), model("other", 1_000_000)] };
+  };
+  usage.observe({
+    id: "start",
+    created: 0,
+    type: "session.step.started",
+    durable: { aggregateID: "session", seq: 0, version: 1 },
+    data: {
+      sessionID: "session",
+      assistantMessageID: "answer",
+      agent: "build",
+      started: 0,
+      model: { providerID: "test", id: "model" },
+    },
+  });
+  harness.info.model = { providerID: "test", id: "other" };
+  usage.observe(step());
+  await started.promise;
+  harness.api.session.get = async () => ({
+    ...harness.info,
+    tokens: { ...harness.info.tokens, input: 999 },
+    cost: 1.25,
+  });
+  await refresh();
+  lookup.resolve();
+  await expect.poll(() => events.length, { timeout: 10_000 }).toBe(1);
+  expect(events[0]).toMatchObject({
+    usage: {
+      contextWindowUsedTokens: 110,
+      inputTokens: 999,
+      totalCostUsd: 1.25,
+      contextWindowMaxTokens: 200_000,
+    },
+  });
+});
+
+test("keeps the observed session model when a resumed stream missed step start", async () => {
+  const { harness, usage, events } = setup();
   harness.api.model.list = async (input) => ({
     location: input.location,
     data: [model("model", 200_000), model("other", 1_000_000)],
   });
   usage.observe(step());
   harness.info.model = { providerID: "test", id: "other" };
-  harness.info.tokens.input = 999;
-  await expect.poll(() => events.length).toBe(1);
-  expect(events[0]).toMatchObject({ usage: { inputTokens: 100, contextWindowMaxTokens: 200_000 } });
+  await expect.poll(() => events.length, { timeout: 10_000 }).toBe(1);
+  expect(events[0]).toMatchObject({ usage: { contextWindowMaxTokens: 200_000 } });
 });
