@@ -6,6 +6,7 @@ import type { Logger } from "pino";
 import {
   addModelVisibleStructuredContent,
   serializePaseoToolInputParameters,
+  serializePaseoToolOutputSchema,
 } from "../../tools/paseo-tool-serialization.js";
 import { PaseoToolInputError, type PaseoToolCatalog } from "../../tools/types.js";
 
@@ -22,6 +23,7 @@ export interface PiSerializedPaseoTool {
   label: string;
   description: string;
   parameters: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   exposure: "direct" | "deferred";
 }
 
@@ -59,6 +61,9 @@ export function serializePiPaseoTools(catalog: PaseoToolCatalog): PiSerializedPa
     label: tool.title ?? tool.name,
     description: tool.description,
     parameters: normalizePiToolParameters(serializePaseoToolInputParameters(tool)),
+    // Empty JSON Schema `{}` renders as `Promise<unknown>` in Pi codemode so schema-less plugin
+    // tools resolve to `structuredContent` when present and fall back to text when absent.
+    outputSchema: serializePaseoToolOutputSchema(tool) ?? {},
     exposure: DIRECT_PASEO_TOOL_NAMES.has(tool.name) ? "direct" : "deferred",
   }));
 }
@@ -320,6 +325,25 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
     return payload;
   }
 
+  function withPiImageStructuredContent(structuredContent, content) {
+    if (
+      !structuredContent ||
+      typeof structuredContent !== "object" ||
+      Array.isArray(structuredContent) ||
+      structuredContent.image !== undefined
+    ) {
+      return structuredContent;
+    }
+    const imagePart = content.find((part) => part && part.type === "image");
+    if (!imagePart) {
+      return structuredContent;
+    }
+    return {
+      ...structuredContent,
+      image: imagePart,
+    };
+  }
+
   if (typeof pi.registerTool === "function") {
     for (const tool of paseoToolsConfig.tools) {
       if (tool.exposure === "direct") {
@@ -332,6 +356,7 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
         label: tool.label,
         description: tool.description,
         parameters: tool.parameters,
+        ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
         exposure: tool.exposure,
         ...(tool.exposure === "deferred" ? { namespace: paseoToolsConfig.namespace } : {}),
         async execute(_toolCallId, params, signal) {
@@ -359,16 +384,24 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
           }
           const payload = parsePaseoBridgeSuccessPayload(rawPayload, tool.name);
           const isError = payload.isError === true;
+          const content = normalizePaseoToolContent(
+            payload.content,
+            payload.structuredContent,
+            tool.name,
+            isError,
+          );
           return {
-            content: normalizePaseoToolContent(
-              payload.content,
-              payload.structuredContent,
-              tool.name,
-              isError,
-            ),
+            content,
             details: { server: "paseo", tool: tool.name },
-            ...(payload.structuredContent !== undefined
-              ? { structuredContent: payload.structuredContent }
+            // Pi codemode's toScriptValue() checks tool.outputSchema && structuredContent !== undefined
+            // before isError, so omit structuredContent on error results so failed calls reject cleanly.
+            ...(!isError && payload.structuredContent !== undefined
+              ? {
+                  structuredContent: withPiImageStructuredContent(
+                    payload.structuredContent,
+                    content,
+                  ),
+                }
               : {}),
             ...(isError ? { isError: true } : {}),
           };

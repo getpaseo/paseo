@@ -87,6 +87,7 @@ interface FakePiRegisteredTool {
   label: string;
   description: string;
   parameters: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   exposure?: string;
   namespace?: { name: string; description?: string };
   execute: (
@@ -193,12 +194,16 @@ describe("serializePiPaseoTools", () => {
         title: "List Agents",
         description: "List running agents",
         inputSchema: { includeArchived: z.boolean().optional() },
+        outputSchema: {
+          agents: z.array(z.object({ id: z.string() })),
+        },
       }),
       createTool({
         name: "speak",
         description: "Speak aloud to the user",
         group: "voice",
         inputSchema: { text: z.string() },
+        outputSchema: { ok: z.boolean() },
       }),
       createTool({
         name: "ping",
@@ -219,6 +224,13 @@ describe("serializePiPaseoTools", () => {
           includeArchived: { type: "boolean" },
         },
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          agents: { type: "array" },
+        },
+        required: ["agents"],
+      },
     });
     expect(serialized[1]).toMatchObject({
       name: "speak",
@@ -231,6 +243,13 @@ describe("serializePiPaseoTools", () => {
         },
         required: ["text"],
       },
+      outputSchema: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+        },
+        required: ["ok"],
+      },
     });
     expect(serialized[2]).toMatchObject({
       name: "ping",
@@ -239,6 +258,7 @@ describe("serializePiPaseoTools", () => {
         type: "object",
         properties: {},
       },
+      outputSchema: {},
     });
   });
 });
@@ -470,6 +490,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
       name: "list_agents",
       exposure: "deferred",
       namespace: PI_PASEO_TOOL_NAMESPACE,
+      outputSchema: {},
     });
 
     await ext.emit("session_start");
@@ -630,5 +651,89 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     await expect(ext.registeredTools[0]!.execute("call-3", {})).rejects.toThrow(
       /Malformed response from Paseo tool bridge/,
     );
+  });
+
+  test("omits structuredContent when bridge returns isError: true and preserves image blocks on success", async () => {
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([
+        createTool({
+          name: "archive_workspace",
+          outputSchema: {
+            workspaceId: z.string(),
+            archivedAgentIds: z.array(z.string()),
+          },
+          handler: async () => ({
+            isError: true,
+            content: [{ type: "text", text: "Archive blocked: dirty worktree" }],
+            structuredContent: {
+              workspaceId: "ws-1",
+              blocked: true,
+              error: "Archive blocked: dirty worktree",
+            },
+          }),
+        }),
+        createTool({
+          name: "browser_screenshot",
+          outputSchema: {
+            ok: z.boolean(),
+            result: z.unknown().optional(),
+            image: z
+              .object({
+                type: z.literal("image"),
+                data: z.string(),
+                mimeType: z.string(),
+              })
+              .optional(),
+          },
+          handler: async () => ({
+            content: [
+              { type: "text", text: "Captured browser screenshot (800x600)." },
+              { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+            ],
+            structuredContent: {
+              ok: true,
+              result: { command: "screenshot", width: 800, height: 600 },
+            },
+          }),
+        }),
+      ]),
+      logger: createTestLogger(),
+    });
+    bridges.push(bridge!);
+
+    const ext = await loadExtensionBridge(bridge!.extensionConfig);
+    const archiveTool = ext.registeredTools.find((tool) => tool.name === "archive_workspace")!;
+    const screenshotTool = ext.registeredTools.find((tool) => tool.name === "browser_screenshot")!;
+
+    expect(archiveTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: { workspaceId: { type: "string" } },
+    });
+    expect(screenshotTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+    });
+
+    const archiveResult = await archiveTool.execute("call-err", {});
+    expect(archiveResult).toEqual({
+      content: [{ type: "text", text: "Archive blocked: dirty worktree" }],
+      details: { server: "paseo", tool: "archive_workspace" },
+      isError: true,
+    });
+    expect(archiveResult).not.toHaveProperty("structuredContent");
+
+    const screenshotResult = await screenshotTool.execute("call-shot", {});
+    expect(screenshotResult).toEqual({
+      content: [
+        { type: "text", text: "Captured browser screenshot (800x600)." },
+        { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      ],
+      details: { server: "paseo", tool: "browser_screenshot" },
+      structuredContent: {
+        ok: true,
+        result: { command: "screenshot", width: 800, height: 600 },
+        image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      },
+    });
   });
 });

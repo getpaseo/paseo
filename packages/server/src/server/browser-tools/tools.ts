@@ -64,7 +64,76 @@ const BrowserWaitInputSchema = z
     message: "browser_wait requires exactly one of text or url",
   });
 
+const BrowserHostTargetOutputSchema = z.object({
+  browserHostId: z.string(),
+  label: z.string(),
+  canOpenTabs: z.boolean(),
+});
+
+const BrowserListHostsOutputSchema = {
+  browserHosts: z.array(BrowserHostTargetOutputSchema),
+};
+
+const BrowserToolOutputSchema = {
+  ok: z.boolean(),
+  result: z.unknown().optional(),
+  error: z
+    .object({
+      code: z.string(),
+      message: z.string(),
+      retryable: z.boolean(),
+      browserHosts: z.array(BrowserHostTargetOutputSchema).optional(),
+    })
+    .optional(),
+  dialogs: z
+    .array(
+      z.object({
+        type: z.enum(["alert", "confirm", "prompt", "beforeunload"]),
+        message: z.string(),
+        defaultValue: z.string().optional(),
+        action: z.enum(["accepted", "dismissed"]),
+        promptText: z.string().optional(),
+        timestamp: z.number(),
+      }),
+    )
+    .optional(),
+  context: z
+    .object({
+      agentId: z.string().optional(),
+      cwd: z.string().optional(),
+      workspaceId: z.string().optional(),
+      browserId: z.string().optional(),
+    })
+    .optional(),
+};
+
+const BrowserScreenshotOutputSchema = {
+  ...BrowserToolOutputSchema,
+  image: z
+    .object({
+      type: z.literal("image"),
+      data: z.string(),
+      mimeType: z.string(),
+    })
+    .optional(),
+};
+
 export function registerBrowserTools(options: RegisterBrowserToolsOptions): void {
+  const registerWorkspaceTool: RegisterBrowserToolsOptions["registerTool"] = (
+    name,
+    config,
+    handler,
+  ) => {
+    options.registerTool(
+      name,
+      {
+        ...config,
+        outputSchema: config.outputSchema ?? BrowserToolOutputSchema,
+      },
+      handler,
+    );
+  };
+
   options.registerTool(
     "browser_list_hosts",
     {
@@ -72,6 +141,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "List connected Paseo browser hosts, including hosts with no tabs. Use a browserHostId from this list to choose where browser_new_tab opens.",
       inputSchema: {},
+      outputSchema: BrowserListHostsOutputSchema,
     },
     async () => {
       const browserHosts = options.broker.listBrowserHosts();
@@ -83,7 +153,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     },
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_list_tabs",
     {
       title: "List browser tabs",
@@ -100,7 +170,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_new_tab",
     {
       title: "Create browser tab",
@@ -128,7 +198,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_snapshot",
     {
       title: "Snapshot browser page",
@@ -150,7 +220,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_click",
     {
       title: "Click browser element",
@@ -180,7 +250,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_fill",
     {
       title: "Fill browser element",
@@ -206,7 +276,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_wait",
     {
       title: "Wait for browser condition",
@@ -230,7 +300,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_type",
     {
       title: "Type into browser",
@@ -256,7 +326,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_keypress",
     {
       title: "Press browser key",
@@ -282,7 +352,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_navigate",
     {
       title: "Navigate browser",
@@ -326,7 +396,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         "Reload a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
   ] as const) {
-    options.registerTool(
+    registerWorkspaceTool(
       toolConfig.name,
       {
         title: toolConfig.title,
@@ -346,7 +416,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     );
   }
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_screenshot",
     {
       title: "Capture browser screenshot",
@@ -356,6 +426,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
         fullPage: z.boolean().default(false),
       },
+      outputSchema: BrowserScreenshotOutputSchema,
     },
     async ({ browserId, fullPage }) =>
       executeWorkspaceBrowserTool(options, {
@@ -370,7 +441,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_upload",
     {
       title: "Upload files in browser",
@@ -405,7 +476,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         "Hover an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
     },
   ] as const) {
-    options.registerTool(
+    registerWorkspaceTool(
       toolConfig.name,
       {
         title: toolConfig.title,
@@ -426,7 +497,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     );
   }
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_select",
     {
       title: "Select browser option",
@@ -452,7 +523,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_drag",
     {
       title: "Drag browser element",
@@ -478,7 +549,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_logs",
     {
       title: "Read browser logs",
@@ -502,7 +573,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_evaluate",
     {
       title: "Evaluate browser JavaScript",
@@ -528,7 +599,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_scroll",
     {
       title: "Scroll browser",
@@ -556,7 +627,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_resize",
     {
       title: "Resize browser viewport",
@@ -582,7 +653,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       }),
   );
 
-  options.registerTool(
+  registerWorkspaceTool(
     "browser_close_tab",
     {
       title: "Close browser tab",

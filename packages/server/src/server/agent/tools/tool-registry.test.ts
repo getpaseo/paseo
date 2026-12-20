@@ -9,6 +9,7 @@ import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
+import { serializePaseoToolOutputSchema } from "./paseo-tool-serialization.js";
 
 function createMinimalDeps(
   overrides: Partial<PaseoToolHostDependencies> = {},
@@ -276,5 +277,42 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     for (const tool of readOnlyTopLevel.tools.values()) {
       expect(["daemon.read", "workspace.read"]).toContain(tool.permission);
     }
+  });
+
+  test("every built-in tool (including list_hosts and all browser_* tools) declares a serializable outputSchema", () => {
+    const catalog = createPaseoToolCatalog(
+      createMinimalDeps({
+        callerAgentId: "agent-1",
+        enableVoiceTools: true,
+        browserToolsEnabled: true,
+        toolsConfig: {
+          enabled: true,
+          groups: {
+            orchestration: true,
+            schedules: true,
+            changeRequests: true,
+            browser: true,
+          },
+        },
+      }),
+    );
+
+    const builtins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
+    expect(builtins.length).toBeGreaterThanOrEqual(71);
+
+    const missingOutputSchema = builtins
+      .filter((tool) => tool.outputSchema === undefined)
+      .map((tool) => tool.name);
+    expect(missingOutputSchema).toEqual([]);
+
+    for (const tool of builtins) {
+      const serialized = serializePaseoToolOutputSchema(tool);
+      expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
+    }
+
+    const pluginTool = catalog.getTool("demo_plugin_tool");
+    expect(pluginTool).toBeDefined();
+    expect(pluginTool?.outputSchema).toBeUndefined();
+    expect(serializePaseoToolOutputSchema(pluginTool!)).toBeUndefined();
   });
 });
