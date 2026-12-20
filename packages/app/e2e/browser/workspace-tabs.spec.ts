@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test } from "../support/fixtures";
+import { awaitAssistantMessage } from "../support/helpers/agent-stream";
 import { delayCreatedAgentInitialTailResponse } from "../support/helpers/agent-timeline-gate";
 import {
   closeWorkspaceAgentTab,
@@ -60,20 +61,8 @@ import { IDLE_ARCHIVE_DISPATCH_DELAY_MS } from "../../src/runtime/agent-archive-
 
 const REOPEN_WEB_SHORTCUT = "Alt+Shift+T";
 const CLOSE_WEB_SHORTCUT = "Alt+Shift+w";
-const TOOLTIP_TITLE_MAX_LENGTH = 80;
 
 // Titles and IDs
-
-function singleLine(title: string): string {
-  return title.replace(/\s+/g, " ").trim();
-}
-
-function tooltipTitle(title: string): string {
-  const line = singleLine(title);
-  return line.length <= TOOLTIP_TITLE_MAX_LENGTH
-    ? line
-    : `${line.slice(0, TOOLTIP_TITLE_MAX_LENGTH - 1).trimEnd()}…`;
-}
 
 async function expectAgentTitle(
   client: SeedDaemonClient,
@@ -150,12 +139,12 @@ async function expectAgentArchivedState(
 
 async function expectAgentTabTooltip(
   page: Page,
-  agent: { id: string; title: string },
+  agent: { id: string; tabName: string; tooltipTitle: string },
 ): Promise<void> {
-  await page.getByRole("button", { name: singleLine(agent.title), exact: true }).hover();
+  await page.getByRole("button", { name: agent.tabName, exact: true }).hover();
   const tooltip = page.getByTestId(`workspace-tab-tooltip-agent_${agent.id}`);
   await expect(tooltip).toBeVisible();
-  await expect(tooltip.getByText(tooltipTitle(agent.title), { exact: true })).toBeVisible();
+  await expect(tooltip.getByText(agent.tooltipTitle, { exact: true })).toBeVisible();
   await expect(tooltip.getByText(agent.id.slice(0, 7), { exact: true })).toBeVisible();
   await expect(tooltip.getByText("·", { exact: true })).toBeVisible();
   await expect(tooltip.getByText(/^(just now|\d+[mhd] ago|[A-Z][a-z]{2} \d{1,2})$/)).toBeVisible();
@@ -274,14 +263,18 @@ function numberedTitles(prefix: string, count: number): string[] {
   return Array.from({ length: count }, (_, index) => `${prefix} ${index + 1}`);
 }
 
-async function readLauncherRowIds(panel: Locator): Promise<Array<string | null>> {
-  const rows = panel
+async function readLauncherNames(panel: Locator): Promise<string[]> {
+  const buttons = panel
     .getByTestId("workspace-new-tab-launchers")
-    .locator('[data-new-tab-launcher-row="true"]');
-  await expect(rows.nth(2)).toBeVisible();
-  return rows.evaluateAll((elements) =>
-    elements.map((element) => element.getAttribute("data-testid")),
-  );
+    .getByRole("button")
+    .filter({ visible: true });
+  await expect(buttons.first()).toBeVisible();
+  const count = await buttons.count();
+  const names: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    names.push((await buttons.nth(index).getAttribute("aria-label")) ?? "");
+  }
+  return names;
 }
 
 // Compact tab switcher
@@ -327,7 +320,13 @@ test.describe("Workspace tabs", () => {
       await expectWorkspaceTabVisible(page, agent.id);
 
       await test.step("hovering an agent tab summarizes its title, ID, and last activity", async () => {
-        await expectAgentTabTooltip(page, { id: summarized.id, title: multilineTitle });
+        await expectAgentTabTooltip(page, {
+          id: summarized.id,
+          tabName:
+            "Short first line followed by a much longer continuation that should be joined before the complete title is truncated to a useful tooltip length",
+          tooltipTitle:
+            "Short first line followed by a much longer continuation that should be joined b…",
+        });
       });
 
       await test.step("right-click rename persists the agent title and relabels its tab", async () => {
@@ -453,14 +452,38 @@ test.describe("Workspace tabs", () => {
       const historyOverlay = page.getByTestId("agent-history-overlay");
       await expect(historyOverlay).toHaveCount(0);
 
-      // Watch for the overlay across the handoff; it could appear and clear again.
-      const overlayAppeared = historyOverlay.waitFor({ state: "attached", timeout: 2_000 }).then(
-        () => true,
-        () => false,
-      );
+      // Watch DOM mutations across the handoff so even a single-frame overlay flash fails.
+      await page.evaluate(() => {
+        const host = window as typeof window & {
+          __historyOverlayObserved?: boolean;
+          __historyOverlayObserver?: MutationObserver;
+        };
+        const recordOverlay = () => {
+          if (document.querySelector('[data-testid="agent-history-overlay"]')) {
+            host.__historyOverlayObserved = true;
+          }
+        };
+        host.__historyOverlayObserved = false;
+        host.__historyOverlayObserver = new MutationObserver(recordOverlay);
+        host.__historyOverlayObserver.observe(document.body, { childList: true, subtree: true });
+        recordOverlay();
+      });
       timelineGate.release();
       await timelineGate.waitForForwardedResponse();
-      expect(await overlayAppeared).toBe(false);
+      await awaitAssistantMessage(page);
+      await expect(page.getByText(prompt, { exact: true }).first()).toBeVisible();
+      const overlayObserved = await page.evaluate(() => {
+        const host = window as typeof window & {
+          __historyOverlayObserved?: boolean;
+          __historyOverlayObserver?: MutationObserver;
+        };
+        host.__historyOverlayObserver?.disconnect();
+        const observed = Boolean(host.__historyOverlayObserved);
+        delete host.__historyOverlayObserver;
+        delete host.__historyOverlayObserved;
+        return observed;
+      });
+      expect(overlayObserved).toBe(false);
     } finally {
       timelineGate.release();
       await workspace.cleanup();
@@ -486,9 +509,9 @@ test.describe("Workspace tabs", () => {
       await expect(terminals).toHaveCount(2, { timeout: 30_000 });
       await expect(second).toHaveAttribute("aria-selected", "true");
 
-      await page.keyboard.press("Alt+Shift+BracketLeft");
+      await switchWorkspaceTab(page, "previous");
       await expect(terminals.nth(0)).toHaveAttribute("aria-selected", "true");
-      await page.keyboard.press("Alt+Shift+BracketRight");
+      await switchWorkspaceTab(page, "next");
       await expect(second).toHaveAttribute("aria-selected", "true");
     });
 
@@ -637,8 +660,7 @@ test.describe("Workspace tab recovery", () => {
       });
 
       await test.step("Close other tabs shows one toast with the agent count and Undo restores the batch", async () => {
-        const menu = await openPlusMenu(page);
-        await menu.getByTestId("workspace-new-tab-menu-agent").filter({ visible: true }).click();
+        await createAgentTabFromMenu(page);
         const keptDraft = page
           .getByTestId("workspace-pane-main")
           .locator('[data-testid^="workspace-tab-draft_"]')
@@ -690,7 +712,7 @@ test.describe("Workspace tab recovery", () => {
         .locator('[data-new-tab-launcher-row="true"]');
       const showAll = panel.getByTestId("workspace-new-tab-archived-show-all");
       await expect(panel.getByText("Archived agents", { exact: true })).toHaveCount(0);
-      const launchers = await readLauncherRowIds(panel);
+      const launchers = await readLauncherNames(panel);
 
       await test.step("2 archived agents render 2 rows without Show all", async () => {
         await seedArchivedAgents(workspace.client, {
@@ -700,7 +722,7 @@ test.describe("Workspace tab recovery", () => {
         await page.reload();
         await expect(archivedRows).toHaveCount(2, { timeout: 30_000 });
         await expect(showAll).toHaveCount(0);
-        expect(await readLauncherRowIds(panel)).toEqual(launchers);
+        expect(await readLauncherNames(panel)).toEqual(launchers);
       });
 
       await test.step("25 archived agents cap at 3 rows with a working Show all", async () => {
@@ -710,8 +732,9 @@ test.describe("Workspace tab recovery", () => {
         });
         await page.reload();
         await expect(archivedRows).toHaveCount(3, { timeout: 30_000 });
+        await expect(archivedRows.nth(2)).toBeInViewport({ ratio: 1 });
         await expect(showAll).toBeVisible();
-        expect(await readLauncherRowIds(panel)).toEqual(launchers);
+        expect(await readLauncherNames(panel)).toEqual(launchers);
 
         await showAll.click();
         const commandCenter = page.getByTestId("command-center-panel");
@@ -803,9 +826,11 @@ test.describe("Workspace tab recovery", () => {
         await expect(composer).toBeVisible();
         await expect(archivedCallout).toHaveCount(0);
         await expect(unarchivingCallout).toHaveCount(0);
+        expect(gate.getClientRequestCount("agent.unarchive.request")).toBe(unarchivesBefore);
 
         gate.releaseHeldClientRequest();
         await expectRequestCount(gate, "agent.unarchive.request", unarchivesBefore + 1);
+        await gate.waitForServerMessage("agent.unarchive.response", unarchivesBefore + 1);
         expect(gate.getClientRequestCount("archive_agent_request") - archivesBefore).toBe(1);
         expect(gate.getClientRequestCount("refresh_agent_request")).toBe(0);
         await expectAgentArchivedState(workspace.client, target.id, false);

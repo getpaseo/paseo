@@ -10,16 +10,14 @@ import {
   clickNewChat,
   clickNewTerminal,
   gotoWorkspace,
+  openNewTabMenuWithShortcut,
   terminalSurfaceLocator,
 } from "../support/helpers/launcher";
 import { renameModalInput } from "../support/helpers/rename";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { clickSettingsBackToWorkspace, openCompactSettings } from "../support/helpers/settings";
-import {
-  revealSidebarProjectWorkspaces,
-  selectWorkspaceInSidebar,
-} from "../support/helpers/sidebar";
+import { revealSidebarProjectWorkspaces } from "../support/helpers/sidebar";
 import { expectTerminalSurfaceVisible } from "../support/helpers/terminal-perf";
 import {
   clickFirstTerminalTab,
@@ -450,6 +448,7 @@ test.describe("Workspace panes", () => {
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForWorkspaceTabsVisible(page);
       await clickNewChat(page);
+      await openNewTabMenuWithShortcut(page);
       await expect(visible(page, "workspace-header-title")).toHaveCount(1);
       await splitPane(page, "Split pane right");
       const [left, right] = [panes(page).nth(0), panes(page).nth(1)];
@@ -457,16 +456,30 @@ test.describe("Workspace panes", () => {
       await test.step("wide panes share a header and keep their tab rails", async () => {
         await expectOneSharedWorkspaceHeader(page);
         await expectPanesKeepTabRails(page);
+        await expect(
+          left.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
+        ).toHaveCount(1);
       });
 
       await test.step("a narrow pane keeps its rail beside a wide pane", async () => {
         await splitDividers(page).dragTo(left, { targetPosition: { x: 200, y: 300 } });
+        // Narrowing pins the + button out of the scroll track, proving the divider moved.
+        await expect(
+          left.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
+        ).toHaveCount(0);
+        await expect(left.getByTestId("workspace-new-tab-button")).toBeVisible();
+        await expect(
+          right.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
+        ).toHaveCount(1);
         await expectPanesKeepTabRails(page);
         await expectOneSharedWorkspaceHeader(page);
       });
 
       await test.step("a narrow viewport keeps the shared header and both rails", async () => {
         await splitDividers(page).dragTo(right, { targetPosition: { x: 400, y: 300 } });
+        await expect(
+          left.getByTestId("workspace-tabs-scroll").getByTestId("workspace-new-tab-button"),
+        ).toHaveCount(1);
         await page.setViewportSize({ width: 760, height: 900 });
         await expectPanesKeepTabRails(page);
         await expectOneSharedWorkspaceHeader(page);
@@ -614,19 +627,17 @@ test.describe("Workspace panes", () => {
 
     await page.clock.install();
     await gotoAppShell(page);
-    await selectWorkspaceInSidebar(page, first.workspaceId);
+    await selectWorkspace(page, first.workspaceId);
     await clickNewChat(page);
     const composer = await captureRenderedNode(
       page.getByTestId("message-input-root").filter({ visible: true }),
     );
 
-    await selectWorkspaceInSidebar(page, second.workspaceId);
-    await expect(page).toHaveURL(buildHostWorkspaceRoute(getServerId(), second.workspaceId));
+    await selectWorkspace(page, second.workspaceId);
     await page.clock.fastForward(9 * oneMinute);
     await expectNodeConnected(composer);
 
-    await selectWorkspaceInSidebar(page, third.workspaceId);
-    await expect(page).toHaveURL(buildHostWorkspaceRoute(getServerId(), third.workspaceId));
+    await selectWorkspace(page, third.workspaceId);
     await page.clock.fastForward(2 * oneMinute);
     await expect.poll(() => isRenderedNodeConnected(composer)).toBe(false);
   });
