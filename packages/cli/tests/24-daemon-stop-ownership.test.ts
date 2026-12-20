@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { getAvailablePort } from "./helpers/network.ts";
-import { isProcessRunning, waitUntil } from "./helpers/process.ts";
+import { isProcessRunning, terminateChild, waitUntil } from "./helpers/process.ts";
 
 const daemonEnv = {
   PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
@@ -148,7 +148,6 @@ await withHome("a dead owner's reachable worker is left running", async (home) =
       stdio: "ignore",
     },
   );
-  const exited = new Promise((resolve) => worker.once("exit", resolve));
   try {
     await waitUntil(
       async () => {
@@ -175,10 +174,7 @@ await withHome("a dead owner's reachable worker is left running", async (home) =
     assert(isProcessRunning(worker.pid), "stop must not contact the stale endpoint");
     assert.strictEqual(existsSync(join(home, "paseo.pid")), false, "stale pid file is removed");
   } finally {
-    worker.kill("SIGTERM");
-    const forceKill = setTimeout(() => worker.kill("SIGKILL"), 5_000);
-    await exited;
-    clearTimeout(forceKill);
+    await terminateChild(worker);
   }
 });
 

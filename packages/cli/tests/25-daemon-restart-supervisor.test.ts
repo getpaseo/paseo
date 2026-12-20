@@ -29,6 +29,7 @@ const daemonReadyTimeoutMs = 120_000;
 console.log("=== Daemon Restart and Supervisor Loss (supervisor regressions) ===\n");
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-restart-supervisor-"));
+// Fixed, unlike the helper's default: the client reconnects to this address after the restart.
 const host = `127.0.0.1:${await getAvailablePort()}`;
 
 let supervisorProcess: ReturnType<typeof startDevSupervisor> | undefined;

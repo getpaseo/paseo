@@ -1,16 +1,15 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, test } from "vitest";
 import http from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
 import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
+import { runLocalPaseo } from "../../../tests/helpers/local-cli.js";
 import { connectToDaemon } from "../../utils/client.js";
 import {
   persistDaemonPasswordHash,
@@ -220,29 +219,11 @@ describe("daemon set-password command", () => {
   test("reports that a terminal is required when stdin is piped", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-piped-"));
     homes.push(home);
-    const cli = fileURLToPath(new URL("../../../dist/index.js", import.meta.url));
-    const child = spawn(
-      process.execPath,
-      [cli, "daemon", "set-password", "--home", home, "--json"],
-      {
-        env: {
-          ...Object.fromEntries(
-            Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-          ),
-          HOME: home,
-          USERPROFILE: home,
-        },
-        stdio: "pipe",
-      },
-    );
-    let stderr = "";
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    const exit = new Promise((resolve) => child.once("close", resolve));
-    child.stdin.end("x\nx\n");
+    const run = runLocalPaseo(["daemon", "set-password", "--home", home, "--json"]).quiet();
+    run.stdin.end("x\nx\n");
+    const { exitCode, stderr } = await run;
 
-    expect(await exit, stderr).toBe(1);
+    expect(exitCode, stderr).toBe(1);
     const { error } = JSON.parse(stderr);
     expect(error.code).toBe("PASSWORD_TTY_REQUIRED");
     expect(error.message).toMatch(/needs a terminal/);

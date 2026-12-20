@@ -10,17 +10,13 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
-import { getAvailablePort } from "./helpers/network.ts";
 import { isProcessRunning, waitUntil } from "./helpers/process.ts";
 import { startDevSupervisor } from "./helpers/supervisor.ts";
 
 console.log("=== Daemon Stop (supervisor regression) ===\n");
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-stop-supervisor-"));
-const supervisor = startDevSupervisor({
-  paseoHome,
-  listen: `127.0.0.1:${await getAvailablePort()}`,
-});
+const supervisor = startDevSupervisor({ paseoHome });
 
 async function readDaemonStatus(): Promise<{ localDaemon?: string; pid?: number | null }> {
   const result = await runLocalPaseo(["daemon", "status", "--home", paseoHome, "--json"]);

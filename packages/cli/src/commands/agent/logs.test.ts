@@ -16,8 +16,8 @@ import {
   runFollowMode,
 } from "./logs.js";
 
-// Below Vitest's 5 s test timeout, so a stall reports the unmet expectation.
-const FOLLOW_WAIT = { timeout: 4_000 };
+// Two in a row still fit inside Vitest's 5 s test timeout, so a stall reports the unmet expectation.
+const FOLLOW_WAIT = { timeout: 2_000 };
 
 function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
   return {
