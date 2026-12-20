@@ -101,6 +101,25 @@ describe("deriveFaviconStatus", () => {
     ).toBe("attention");
   });
 
+  it("ignores agents on hosts the sidebar host filter hides", () => {
+    const state = {
+      sessions: {
+        srv_visible: {
+          agents: new Map([["a", agent({ id: "a", requiresAttention: true })]]),
+          workspaces: new Map<string, Pick<WorkspaceDescriptor, "background">>(),
+        },
+        srv_hidden: {
+          agents: new Map([["b", agent({ id: "b", status: "running" })]]),
+          workspaces: new Map<string, Pick<WorkspaceDescriptor, "background">>(),
+        },
+      },
+    };
+    expect(deriveFaviconStatus(state, { hostFilters: ["srv_visible"] })).toBe("attention");
+    expect(deriveFaviconStatus(state, { hostFilters: ["srv_hidden"] })).toBe("running");
+    expect(deriveFaviconStatus(state, { hostFilters: [] })).toBe("running");
+    expect(createFaviconStatusSelector({ hostFilters: ["srv_visible"] })(state)).toBe("attention");
+  });
+
   it("counts agents in background workspaces while Show background puts them in the sidebar", () => {
     const state = stateWithWorkspaces(
       [{ id: "ws-hidden", background: true }],

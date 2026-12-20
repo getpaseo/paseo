@@ -20,16 +20,21 @@ interface FaviconAgentSource {
 export interface FaviconStatusOptions {
   /** Count agents in background workspaces too, as the sidebar shows them while Show background is on. */
   showBackground?: boolean;
+  /** Hosts the sidebar is pinned to; empty or omitted counts every host. */
+  hostFilters?: readonly string[];
 }
 
 export function deriveFaviconStatus(
   state: FaviconAgentSource,
   options: FaviconStatusOptions = {},
 ): FaviconStatus {
+  const hostFilters = options.hostFilters ?? [];
+  const filteredToHosts = hostFilters.length > 0;
   let hasAttention = false;
   let hasNeedsInput = false;
-  for (const session of Object.values(state.sessions)) {
+  for (const [serverId, session] of Object.entries(state.sessions)) {
     if (!session) continue;
+    if (filteredToHosts && !hostFilters.includes(serverId)) continue;
     for (const agent of session.agents.values()) {
       if (agent.background || agent.archivedAt) continue;
       if (!options.showBackground && isInBackgroundWorkspace(agent, session)) continue;

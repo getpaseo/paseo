@@ -22,15 +22,21 @@ export function isWorkspaceActionableForDesktopBadge(status: DesktopBadgeWorkspa
 export interface DockBadgeOptions {
   /** Count background workspaces too, as the sidebar shows them while Show background is on. */
   showBackground?: boolean;
+  /** Hosts the sidebar is pinned to; empty or omitted counts every host. */
+  hostFilters?: readonly string[];
 }
 
 export function selectMacDockBadgeCount(
   state: WorkspaceStatusSource,
   options: DockBadgeOptions = {},
 ): number | undefined {
+  const hostFilters = options.hostFilters ?? [];
+  const filteredToHosts = hostFilters.length > 0;
   let actionableCount = 0;
-  for (const session of Object.values(state.sessions)) {
+  for (const [serverId, session] of Object.entries(state.sessions)) {
     if (!session) continue;
+    // A hidden host would leave the badge pointing at nothing in the sidebar.
+    if (filteredToHosts && !hostFilters.includes(serverId)) continue;
     for (const workspace of session.workspaces.values()) {
       // A hidden background workspace would leave the badge pointing at nothing in the sidebar.
       if (workspace.background && !options.showBackground) continue;

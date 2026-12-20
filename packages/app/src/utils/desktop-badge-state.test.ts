@@ -73,6 +73,27 @@ describe("desktop-badge-state", () => {
     expect(selectMacDockBadgeCount(state)).toBe(3);
   });
 
+  it("leaves out hosts the sidebar host filter hides", () => {
+    const state = {
+      sessions: {
+        srv_visible: {
+          workspaces: new Map([["a", workspace("a", "attention")]]),
+        },
+        srv_hidden: {
+          workspaces: new Map([
+            ["b", workspace("b", "attention")],
+            ["c", workspace("c", "failed")],
+          ]),
+        },
+      },
+    };
+    expect(selectMacDockBadgeCount(state, { hostFilters: ["srv_visible"] })).toBe(1);
+    expect(selectMacDockBadgeCount(state, { hostFilters: ["srv_hidden"] })).toBe(2);
+    expect(selectMacDockBadgeCount(state, { hostFilters: [] })).toBe(3);
+    expect(selectMacDockBadgeCount(state, { hostFilters: ["srv_missing"] })).toBeUndefined();
+    expect(createMacDockBadgeCountSelector({ hostFilters: ["srv_visible"] })(state)).toBe(1);
+  });
+
   it("leaves out background workspaces, which the sidebar hides", () => {
     const hidden = { ...workspace("a", "attention"), background: true };
     expect(selectMacDockBadgeCount(stateWith(hidden))).toBeUndefined();

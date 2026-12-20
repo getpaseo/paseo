@@ -86,15 +86,16 @@ export function useFaviconStatus() {
   // The favicon reads the whole fleet, so it has to keep every host's directory loading even
   // though it no longer subscribes to the agent maps.
   useAllDirectoryDemand({ serverIds, enabled: !isNative });
-  // Background workspaces count exactly when the sidebar shows them.
+  // Background workspaces count exactly when the sidebar shows them, and hidden hosts never count.
   const showBackground = useSidebarViewStore((state) => state.showBackground);
+  const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const selectFaviconStatus = useMemo(
-    () => createFaviconStatusSelector({ showBackground }),
-    [showBackground],
+    () => createFaviconStatusSelector({ showBackground, hostFilters }),
+    [showBackground, hostFilters],
   );
   const selectMacDockBadgeCount = useMemo(
-    () => createMacDockBadgeCountSelector({ showBackground }),
-    [showBackground],
+    () => createMacDockBadgeCountSelector({ showBackground, hostFilters }),
+    [showBackground, hostFilters],
   );
   const status = useSessionStore(selectFaviconStatus);
   const dockBadgeCount = useSessionStore(selectMacDockBadgeCount);
