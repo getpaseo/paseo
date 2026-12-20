@@ -1690,7 +1690,9 @@ describe("AccessService", () => {
               "sub-1",
             );
           });
-        expect(insertDuplicateExternal).toThrow();
+        expect(insertDuplicateExternal).toThrow(
+          /UNIQUE constraint failed: accounts\.external_provider, accounts\.external_subject/,
+        );
       } finally {
         v3Db.close();
       }

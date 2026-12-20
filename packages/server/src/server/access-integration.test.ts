@@ -268,11 +268,12 @@ async function expectRevokeDenied(session: RawWsSession, credentialId: string) {
   expect(denied.payload.code).toBe("permission_denied");
 }
 
-/** Connects the owner's browser, proving its device key during the handshake. */
-function connectOwnerDevice(options: {
+/** Connects a browser device, proving its device key during the handshake. */
+function connectBrowserDevice(options: {
   wsUrl: string;
   serverId: string;
   clientId: string;
+  label?: string;
   device: ReturnType<typeof makeDeviceKeyPair>;
 }) {
   return openRawWsSession({
@@ -286,7 +287,11 @@ function connectOwnerDevice(options: {
         [CLIENT_CAPS.deviceAuth]: true,
         [CLIENT_CAPS.evolvableHelloRejection]: true,
       },
-      device: { alg: "ed25519", publicKeyB64: options.device.publicKeyB64, label: "Owner Laptop" },
+      device: {
+        alg: "ed25519",
+        publicKeyB64: options.device.publicKeyB64,
+        label: options.label ?? "Owner Laptop",
+      },
     },
     secretKey: options.device.secretKey,
     expectedServerId: options.serverId,
@@ -389,7 +394,7 @@ describe("daemon accounts & admission integration", () => {
 
     // 1. Connect owner remote device with device_auth in open mode -> verifies challenge/proof,
     // keeps credentials empty before protected mode is enabled.
-    const ownerRemote = await connectOwnerDevice({
+    const ownerRemote = await connectBrowserDevice({
       wsUrl,
       serverId,
       clientId: "cid_owner_laptop",
@@ -509,7 +514,7 @@ describe("daemon accounts & admission integration", () => {
     const serverId = daemon.daemon.getServerId();
     const device = makeDeviceKeyPair();
 
-    const owner = await connectOwnerDevice({
+    const owner = await connectBrowserDevice({
       wsUrl,
       serverId,
       clientId: "cid_relay_owner",
@@ -538,7 +543,7 @@ describe("daemon accounts & admission integration", () => {
     const serverId = daemon.daemon.getServerId();
     const device = makeDeviceKeyPair();
     const connectDevice = (clientId: string) =>
-      connectOwnerDevice({ wsUrl, serverId, clientId, device });
+      connectBrowserDevice({ wsUrl, serverId, clientId, device });
 
     const owner = await connectDevice("cid_password_owner");
     const set = await owner.rpc({
@@ -1674,30 +1679,8 @@ describe("daemon accounts & admission integration", () => {
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const serverId = daemon.daemon.getServerId();
 
-    const reconnectExternalDevice = (device: ReturnType<typeof makeDeviceKeyPair>) =>
-      openRawWsSession({
-        url: wsUrl,
-        hello: {
-          type: "hello",
-          protocolVersion: DAEMON_PROTOCOL_VERSION,
-          clientId: "cid_ext_evict",
-          clientType: "browser",
-          capabilities: {
-            [CLIENT_CAPS.deviceAuth]: true,
-            [CLIENT_CAPS.evolvableHelloRejection]: true,
-          },
-          device: {
-            alg: "ed25519",
-            publicKeyB64: device.publicKeyB64,
-            label: "Invited Device",
-          },
-        },
-        secretKey: device.secretKey,
-        expectedServerId: serverId,
-      });
-
     const ownerDevice = makeDeviceKeyPair();
-    const owner = await connectOwnerDevice({
+    const owner = await connectBrowserDevice({
       wsUrl,
       serverId,
       clientId: "cid_owner_evict",
@@ -1787,7 +1770,13 @@ describe("daemon accounts & admission integration", () => {
     await expectTunnelRejected(wsUrl, tunnelTicket);
 
     // Reconnect ext, disconnect socket to enter 90s reconnect-grace window, then evict by accountId
-    const ext2 = await reconnectExternalDevice(extDevice);
+    const ext2 = await connectBrowserDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_ext_evict",
+      label: "Invited Device",
+      device: extDevice,
+    });
     const clientsList2 = await owner.rpc({ type: "daemon.clients.list.request" });
     const oldSessionId = (clientsList2.payload.sessions as DaemonSessionSummary[]).find(
       (s) => s.accountId === extAccountId,
@@ -1812,7 +1801,13 @@ describe("daemon accounts & admission integration", () => {
     expect(evictGrace.payload.evicted).toBe(1);
 
     // Reconnecting with the same clientId gets a fresh sessionId (grace session was purged)
-    const ext3 = await reconnectExternalDevice(extDevice);
+    const ext3 = await connectBrowserDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_ext_evict",
+      label: "Invited Device",
+      device: extDevice,
+    });
     const clientsList3 = await owner.rpc({ type: "daemon.clients.list.request" });
     const newSessionId = (clientsList3.payload.sessions as DaemonSessionSummary[]).find(
       (s) => s.accountId === extAccountId,

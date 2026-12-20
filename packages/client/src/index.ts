@@ -70,6 +70,7 @@ import type {
   AccessPolicy,
 } from "@getpaseo/protocol/access";
 import {
+  attachAccessAccountsListener,
   DaemonClient,
   type AccessAccountsSnapshot,
   type AccessSessionEvictTarget,
@@ -1152,7 +1153,8 @@ export function createPaseoApi(
       accounts: {
         list: () => daemonClient.listAccessAccounts(),
         observe: (listener) => {
-          const subscription = own(() => daemonClient.observeAccessAccounts(listener));
+          const subscription = own(() => daemonClient.observeAccessAccounts());
+          attachAccessAccountsListener(subscription, listener);
           return () => {
             void subscription
               .release()

@@ -775,6 +775,23 @@ export interface AccessAccountsSnapshot {
   invitations?: AccessInvitationSummary[];
 }
 
+export function attachAccessAccountsListener(
+  subscription: Pick<
+    OwnedSubscription<CorrelatedResponsePayload<"access.accounts.list.response">>,
+    "subscribe"
+  >,
+  listener: (snapshot: AccessAccountsSnapshot) => void,
+): () => void {
+  return subscription.subscribe({
+    snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
+    update: (message) => {
+      if (message.type === "access.accounts.changed") {
+        listener(toAccessAccountsSnapshot(message.payload));
+      }
+    },
+  });
+}
+
 function toAccessAccountsSnapshot(payload: AccessAccountsSnapshot): AccessAccountsSnapshot {
   return {
     accounts: payload.accounts,
@@ -7518,14 +7535,7 @@ export class DaemonClientCore {
       observe: true,
     });
     if (listener) {
-      subscription.subscribe({
-        snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
-        update: (message) => {
-          if (message.type === "access.accounts.changed") {
-            listener(toAccessAccountsSnapshot(message.payload));
-          }
-        },
-      });
+      attachAccessAccountsListener(subscription, listener);
     }
     return subscription;
   }
