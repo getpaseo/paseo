@@ -3961,7 +3961,9 @@ export const ru: TranslationResources = {
         runtimeTitle: "Среда выполнения агентов",
         rename: {
           editLabel: "Изменить название",
-          title: "Переименовать хост",
+          title: "Переименовать хост на этом устройстве",
+          sharedTitle: "Задать общее имя хоста",
+          invalid: "Используйте не более 128 символов без управляющих символов.",
           placeholder: "Мой хост",
           submit: "Переименовать",
         },

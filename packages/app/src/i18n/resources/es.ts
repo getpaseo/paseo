@@ -3906,7 +3906,9 @@ export const es: TranslationResources = {
         runtimeTitle: "Ejecución de agentes",
         rename: {
           editLabel: "Editar etiqueta",
-          title: "Cambiar nombre de host",
+          title: "Cambiar el nombre del host en este dispositivo",
+          sharedTitle: "Establecer el nombre compartido del host",
+          invalid: "Usa hasta 128 caracteres sin caracteres de control.",
           placeholder: "MiHost",
           submit: "Cambiar nombre",
         },

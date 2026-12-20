@@ -42,6 +42,7 @@ export interface ConnectedClientRecord {
 }
 
 export interface BuildConnectedClientsOptions {
+  hostDisplayName?: string;
   includeInternal?: boolean;
   isTailscaleEndpoint?: (localEndpoint: string) => boolean;
 }
@@ -221,10 +222,13 @@ function isInternalSession(record: ConnectedClientRecord): boolean {
 
 function toSessionSummary(
   record: ConnectedClientRecord,
-  isTailscaleEndpoint?: (localEndpoint: string) => boolean,
+  options: BuildConnectedClientsOptions,
 ): DaemonSessionSummary {
-  const transport = resolveTransport(record, isTailscaleEndpoint);
+  const transport = resolveTransport(record, options.isTailscaleEndpoint);
   const metadata = resolveClientMetadata(record);
+  const localDesktop =
+    metadata.appKind === "desktop" && (transport === "local_ipc" || transport === "local");
+  if (localDesktop && options.hostDisplayName) metadata.name = options.hostDisplayName;
   const { remoteIp, ipSource } = resolveObservedIp(record, transport);
   const deviceKey = record.clientId ? `client:${record.principalId}:${record.clientId}` : undefined;
   return {
@@ -281,7 +285,7 @@ export function buildConnectedClientsSnapshot(
       continue;
     }
 
-    sessions.push(toSessionSummary(record, options.isTailscaleEndpoint));
+    sessions.push(toSessionSummary(record, options));
   }
 
   sessions.sort(compareSessions);

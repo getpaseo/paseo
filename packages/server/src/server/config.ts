@@ -629,6 +629,7 @@ function resolveStaticLoadConfigSettings(
     mcpInjectIntoAgents: tools.enabled,
     usageEnabled: resolveUsageEnabled(persisted),
     browserToolsEnabled: tools.groups.browser,
+    hostDisplayName: persisted.daemon?.hostDisplayName,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
     ...resolveProfileLists(persisted),
@@ -660,6 +661,7 @@ export type ResolvedDaemonSettings = Pick<
   | "usageEnabled"
   | "browserToolsEnabled"
   | "git"
+  | "hostDisplayName"
   | "autoArchiveAfterMerge"
   | "enableTerminalAgentHooks"
   | "appendSystemPrompt"

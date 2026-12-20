@@ -11,6 +11,7 @@ import {
 } from "./daemon-permissions.js";
 import {
   HelloClientInfoSchema,
+  HostDisplayNameSchema,
   WSClientTypeSchema,
   DaemonClientsListRequestSchema,
   DaemonClientsListResponseSchema,
@@ -367,6 +368,7 @@ const MutableRelayConfigSchema = z
 
 export const MutableDaemonConfigSchema = z
   .object({
+    hostDisplayName: HostDisplayNameSchema.optional(),
     // COMPAT(relayConfig): added in v0.2.6, remove after 2027-01-31 when old daemons are unsupported.
     relay: MutableRelayConfigSchema.optional(),
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep while older clients read mcp.injectIntoAgents.
@@ -422,6 +424,7 @@ export const MutableDaemonConfigSchema = z
 
 export const MutableDaemonConfigPatchSchema = z
   .object({
+    hostDisplayName: HostDisplayNameSchema.optional(),
     relay: MutableRelayConfigSchema.partial().optional(),
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep while older clients patch mcp.injectIntoAgents.
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
@@ -4679,6 +4682,7 @@ export const ServerInfoStatusPayloadSchema = z
     protocolVersion: z.number().int().optional(),
     serverId: z.string().trim().min(1),
     hostname: ServerInfoHostnameSchema.optional(),
+    hostDisplayName: HostDisplayNameSchema.optional(),
     version: ServerInfoVersionSchema.optional(),
     // Best-effort machine kind detected by the daemon (e.g. "laptop", "mini", "cloud").
     // Loose string so unknown future kinds stay parseable across versions.
@@ -4722,6 +4726,7 @@ export const ServerInfoStatusPayloadSchema = z
         backgroundAgents: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
+        sharedHostName: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
         // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
         usageSetting: z.boolean().optional(),

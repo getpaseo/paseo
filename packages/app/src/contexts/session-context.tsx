@@ -28,14 +28,14 @@ import {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { useHostFeature } from "@/runtime/host-features";
-import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeIsConnected,
+  useHostRuntimeStore,
+} from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import type { AudioPlaybackSource } from "@/audio";
-import {
-  selectAgentTimelineState,
-  toDaemonServerInfo,
-  useSessionStore,
-} from "@/stores/session-store";
+import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { getIsAppVisible } from "@/utils/app-visibility";
 import {
@@ -153,7 +153,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const setAgents = useSessionStore((state) => state.setAgents);
   const flushAgentLastActivity = useSessionStore((state) => state.flushAgentLastActivity);
   const setPendingPermissions = useSessionStore((state) => state.setPendingPermissions);
-  const updateSessionServerInfo = useSessionStore((state) => state.updateSessionServerInfo);
+  const hostRuntime = useHostRuntimeStore();
   const setViewedTimelineSync = useSessionStore((state) => state.setViewedTimelineSync);
 
   // Track focused agent for heartbeat
@@ -444,7 +444,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       if (message.type !== "status") return;
       const serverInfo = parseServerInfoStatusPayload(message.payload);
       if (serverInfo) {
-        updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
+        void hostRuntime.applyServerInfo(serverId, serverInfo);
         return;
       }
     });
@@ -610,7 +610,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     setAgents,
     setPendingPermissions,
     notifyAgentAttention,
-    updateSessionServerInfo,
+    hostRuntime,
     toast,
     voiceRuntime,
     voiceAudioEngine,

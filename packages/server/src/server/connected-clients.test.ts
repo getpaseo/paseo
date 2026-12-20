@@ -23,6 +23,29 @@ function makeRecord(overrides: Partial<ConnectedClientRecord> = {}): ConnectedCl
 }
 
 describe("buildConnectedClientsSnapshot", () => {
+  it("applies the shared name to local desktops only", () => {
+    const desktop = { appKind: "desktop", name: "Other PC" };
+    const { sessions } = buildConnectedClientsSnapshot(
+      [
+        makeRecord({ sessionId: "local", clientInfo: desktop }),
+        makeRecord({ sessionId: "via", clientInfo: desktop, viaSessionId: "gateway" }),
+        makeRecord({
+          sessionId: "relay",
+          clientInfo: desktop,
+          identity: { transport: "relay", peer: "loopback" },
+        }),
+        makeRecord({ sessionId: "web", clientInfo: { appKind: "web", name: "Edge" } }),
+      ],
+      { hostDisplayName: "Work laptop" },
+    );
+    expect(sessions.map((session) => session.name)).toEqual([
+      "Work laptop",
+      "Other PC",
+      "Other PC",
+      "Edge",
+    ]);
+  });
+
   it("sorts current session first, preserves principalId and clientType, and separates transport from clientType", () => {
     const snapshot = buildConnectedClientsSnapshot(
       [

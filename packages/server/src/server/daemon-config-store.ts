@@ -49,6 +49,7 @@ interface SupportedMutableConfigPatch {
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
+  hostDisplayName?: string;
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   idleRuntimeCleanup?: boolean;
@@ -298,6 +299,7 @@ function isEqualValue(a: unknown, b: unknown): boolean {
 }
 
 const RELOADABLE_PATHS = [
+  "daemon.hostDisplayName",
   "daemon.relay.enabled",
   "daemon.relay.requireProtectedSecurity",
   "daemon.mcp.enabled",
@@ -331,6 +333,7 @@ const RELOADABLE_PATHS = [
 ] as const;
 
 const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
+  ["daemon.hostDisplayName", "hostDisplayName"],
   ["daemon.relay.enabled", "relay.enabled"],
   ["daemon.relay.requireProtectedSecurity", "relay.requireProtectedSecurity"],
   ["daemon.mcp.enabled", "mcp.enabled"],
@@ -522,6 +525,9 @@ function pickToolsPatch(
 
 function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
   return {
+    ...(patch.hostDisplayName !== undefined
+      ? { hostDisplayName: patch.hostDisplayName.trim() }
+      : {}),
     ...pickRelayPatch(patch.relay),
     ...pickToolsPatch(patch.tools),
     usage: patch.usage,
@@ -1235,6 +1241,7 @@ function mergeMutableDaemonPatch(
   persistRelayEnabled: boolean,
 ): PersistedConfig["daemon"] {
   const next = { ...persistedDaemon } as NonNullable<PersistedConfig["daemon"]>;
+  if (patch.hostDisplayName !== undefined) next.hostDisplayName = patch.hostDisplayName;
   if (persistRelayEnabled && patch.relay?.enabled !== undefined) {
     next.relay = { ...next.relay, enabled: patch.relay.enabled };
   }

@@ -25,6 +25,7 @@ import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protoco
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
 import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
+import { HostDisplayNameSchema } from "@getpaseo/protocol/daemon-clients";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
@@ -373,6 +374,7 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
+        hostDisplayName: HostDisplayNameSchema.optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),

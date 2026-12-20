@@ -3898,7 +3898,9 @@ export const ar: TranslationResources = {
         runtimeTitle: "بيئة تشغيل الوكلاء",
         rename: {
           editLabel: "تحرير التسمية",
-          title: "إعادة تسمية المضيف",
+          title: "إعادة تسمية المضيف على هذا الجهاز",
+          sharedTitle: "تعيين اسم المضيف المشترك",
+          invalid: "استخدم ما يصل إلى 128 حرفًا من دون أحرف تحكم.",
           placeholder: "بلدي Host",
           submit: "إعادة تسمية",
         },

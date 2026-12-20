@@ -15,6 +15,12 @@ export const HelloClientPlatformSchema = z.enum([
 ]);
 export type HelloClientPlatform = z.infer<typeof HelloClientPlatformSchema>;
 
+export const HostDisplayNameSchema = z
+  .string()
+  .max(128)
+  .regex(/\S/)
+  .regex(/^[^\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]+$/u);
+
 export const HelloClientInfoSchema = z.object({
   name: z.string().max(128).optional(),
   platform: HelloClientPlatformSchema.optional(),

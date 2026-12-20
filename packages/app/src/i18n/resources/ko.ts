@@ -3914,7 +3914,9 @@ export const ko: TranslationResources = {
         runtimeTitle: "에이전트 런타임",
         rename: {
           editLabel: "레이블 편집",
-          title: "호스트 이름 변경",
+          title: "이 기기에서 호스트 이름 변경",
+          sharedTitle: "공유 호스트 이름 설정",
+          invalid: "제어 문자를 제외하고 최대 128자까지 입력하세요.",
           placeholder: "내 호스트",
           submit: "이름 변경",
         },

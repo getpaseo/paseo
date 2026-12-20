@@ -3870,7 +3870,9 @@ export const ja: TranslationResources = {
         runtimeTitle: "エージェントランタイム",
         rename: {
           editLabel: "ラベルを編集",
-          title: "ホストの名前を変更",
+          title: "このデバイスでのホスト名を変更",
+          sharedTitle: "共有ホスト名を設定",
+          invalid: "制御文字を使わず、128文字以内で入力してください。",
           placeholder: "マイホスト",
           submit: "名前を変更",
         },

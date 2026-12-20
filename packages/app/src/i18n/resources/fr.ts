@@ -3981,7 +3981,9 @@ export const fr: TranslationResources = {
         runtimeTitle: "Exécution des agents",
         rename: {
           editLabel: "Modifier le libellé",
-          title: "Renommer l’hôte",
+          title: "Renommer l’hôte sur cet appareil",
+          sharedTitle: "Définir le nom partagé de l’hôte",
+          invalid: "Utilisez au maximum 128 caractères, sans caractères de contrôle.",
           placeholder: "Mon hôte",
           submit: "Renommer",
         },

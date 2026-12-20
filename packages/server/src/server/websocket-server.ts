@@ -1457,19 +1457,24 @@ export class VoiceAssistantWebSocketServer {
       speech?.onReadinessChange((snapshot) => {
         this.publishSpeechReadiness(snapshot);
       }) ?? null;
-    if (!providerSnapshotManager) {
-      return;
-    }
-    const unsubscribeProviderConfig = attachMutableProviderConfigOwner({
-      store: this.daemonConfigStore,
-      providerSnapshotManager,
-      updateProviderRegistry: (state) => this.agentManager.updateProviderRegistry(state),
-    });
+    const unsubscribeProviderConfig = providerSnapshotManager
+      ? attachMutableProviderConfigOwner({
+          store: this.daemonConfigStore,
+          providerSnapshotManager,
+          updateProviderRegistry: (state) => this.agentManager.updateProviderRegistry(state),
+        })
+      : null;
+    let hostDisplayName = this.daemonConfigStore.get().hostDisplayName;
     const unsubscribeChange = this.daemonConfigStore.onChange((config) => {
-      this.broadcastDaemonConfigChanged(config);
+      if (config.hostDisplayName !== hostDisplayName) {
+        hostDisplayName = config.hostDisplayName;
+        this.broadcastServerInfoUpdate();
+        this.connectedClientsNotifier.notify();
+      }
+      if (providerSnapshotManager) this.broadcastDaemonConfigChanged(config);
     });
     this.unsubscribeDaemonConfigChange = () => {
-      unsubscribeProviderConfig();
+      unsubscribeProviderConfig?.();
       unsubscribeChange();
     };
   }
@@ -2578,6 +2583,7 @@ export class VoiceAssistantWebSocketServer {
     }
 
     return buildConnectedClientsSnapshot(records, {
+      hostDisplayName: this.daemonConfigStore.get().hostDisplayName,
       includeInternal: options?.includeInternal === true,
       isTailscaleEndpoint: (localEndpoint) =>
         this.daemonRuntimeConfig?.isTailscaleEndpoint?.(localEndpoint) === true,
@@ -3231,6 +3237,7 @@ export class VoiceAssistantWebSocketServer {
       protocolVersion: WS_PROTOCOL_VERSION,
       serverId: this.serverId,
       hostname: getHostName(),
+      hostDisplayName: this.daemonConfigStore.get().hostDisplayName,
       version: this.daemonVersion,
       ...(machineKind ? { machineKind } : {}),
       sourceId: session.getHostSourceId(),
@@ -3244,6 +3251,7 @@ export class VoiceAssistantWebSocketServer {
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
         connectedHosts: true,
+        sharedHostName: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
         relayProtectedSecurity: true,

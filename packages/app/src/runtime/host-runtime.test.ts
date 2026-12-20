@@ -4246,7 +4246,7 @@ describe("HostRuntimeStore", () => {
   });
 
   it("serializes overlapping host appearance writes", async () => {
-    const host = makeHost({ serverId: "srv_appearance" });
+    const host = makeHost({ serverId: "srv_appearance", label: "DEV-PC" });
     const storage = createMemoryHostRuntimeStorage();
     await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
     await storage.setItem("@paseo:e2e", "1");
@@ -4266,13 +4266,21 @@ describe("HostRuntimeStore", () => {
     };
 
     const color = store.setHostColor("srv_appearance", "teal");
+    await Promise.resolve();
+    const sharedName = store.applyServerInfo(host.serverId, {
+      status: "server_info",
+      serverId: host.serverId,
+      hostname: "DEV-PC",
+      version: null,
+      hostDisplayName: "Work laptop",
+      features: { sharedHostName: true },
+    });
     const icon = store.setHostIcon("srv_appearance", "mini");
     const display = store.setHostBadgeDisplay("srv_appearance", "icon");
-    await Promise.resolve();
     expect(writeCount).toBe(1);
 
     firstWrite.resolve();
-    await Promise.all([color, icon, display]);
+    await Promise.all([color, sharedName, icon, display]);
 
     expect(store.getHosts()[0]?.appearance).toEqual({
       color: "teal",
@@ -4280,6 +4288,7 @@ describe("HostRuntimeStore", () => {
       badgeDisplay: "icon",
     });
     const persistedHosts = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
+    expect(persistedHosts[0]?.label).toBe("Work laptop");
     expect(persistedHosts[0]?.appearance).toEqual({
       color: "teal",
       icon: "mini",
@@ -5232,21 +5241,83 @@ describe("HostRuntimeStore", () => {
     });
   });
 
-  it("renameHost updates label in memory", async () => {
-    const store = new HostRuntimeStore({
-      deps: {
-        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host }) => ({
-          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-          serverId: host.serverId,
-          hostname: host.label ?? null,
-        }),
-        getClientId: async () => "cid_test_runtime",
-      },
+  it("follows shared host names across reconnects and restarts until this device sets an alias", async () => {
+    const host = makeHost({ label: "test", connections: [makeHost().connections[0]!] });
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([host]),
+      "@paseo:e2e": "1",
     });
+    let sharedName = "Work laptop";
+    function createStore() {
+      const client = makeConnectedProbeClient(5);
+      client.getLastServerInfoMessage = () => ({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "test",
+        version: null,
+        hostDisplayName: sharedName,
+        features: { sharedHostName: true },
+      });
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          ...makeDeps({}, []),
+          connectToDaemon: async () => ({
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: "test",
+          }),
+        },
+      });
+      return { store, client };
+    }
+    const { store: first } = createStore();
+    try {
+      await first.boot();
+      await waitForHostOnline(first, host.serverId);
+      await vi.waitFor(() => expect(first.getHosts()[0]?.label).toBe("Work laptop"));
+    } finally {
+      first.syncHosts([]);
+    }
 
-    // upsertDirectConnection goes through setHostsAndSync, which both sets
-    // this.hosts and syncs controllers — matching the real init path.
+    sharedName = "Office";
+    const { store: second, client } = createStore();
+    try {
+      await second.boot();
+      expect(second.getHosts().map((entry) => entry.serverId)).toEqual([host.serverId]);
+      await waitForHostOnline(second, host.serverId);
+      await vi.waitFor(() => expect(second.getHosts()[0]?.label).toBe("Office"));
+      await second.renameHost(host.serverId, "test");
+      sharedName = "Home";
+      client.daemonRestartsAs("0.23.0");
+      await second.applyServerInfo(host.serverId, client.getLastServerInfoMessage()!);
+      expect(second.getHosts()[0]?.label).toBe("test");
+    } finally {
+      second.syncHosts([]);
+    }
+  });
+
+  it("keeps a pre-existing private host label when a shared name arrives", async () => {
+    const store = createPairingStore();
+    await store.upsertDirectConnection({
+      serverId: "srv_test",
+      endpoint: "lan:6767",
+      label: "My PC",
+    });
+    await store.applyServerInfo("srv_test", {
+      status: "server_info",
+      serverId: "srv_test",
+      hostname: "DEV-PC",
+      version: null,
+      hostDisplayName: "Office",
+      features: { sharedHostName: true },
+    });
+    expect(store.getHosts()[0]?.label).toBe("My PC");
+    store.syncHosts([]);
+  });
+
+  it("renameHost updates label in memory", async () => {
+    const store = createPairingStore();
     await store.upsertDirectConnection({
       serverId: "srv_rename",
       endpoint: "lan:6767",
@@ -5254,9 +5325,7 @@ describe("HostRuntimeStore", () => {
     });
     expect(store.getHosts().find((h) => h.serverId === "srv_rename")?.label).toBe("old name");
 
-    // persistHosts may throw in test env (no AsyncStorage/window), but the
-    // in-memory state should still be updated by setHostsAndSync.
-    await store.renameHost("srv_rename", "new name").catch(() => undefined);
+    await store.renameHost("srv_rename", "new name");
 
     const renamed = store.getHosts().find((h) => h.serverId === "srv_rename");
     expect(renamed?.label).toBe("new name");

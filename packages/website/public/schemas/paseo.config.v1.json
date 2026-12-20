@@ -130,6 +130,20 @@
           },
           "additionalProperties": false
         },
+        "hostDisplayName": {
+          "type": "string",
+          "maxLength": 128,
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            {
+              "type": "string",
+              "pattern": "^[^\\p{Cc}\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F\\u061C]+$"
+            }
+          ]
+        },
         "autoArchiveAfterMerge": {
           "type": "boolean"
         },

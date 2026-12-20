@@ -3888,7 +3888,9 @@ export const ptBR: TranslationResources = {
         runtimeTitle: "Execução de agentes",
         rename: {
           editLabel: "Editar rótulo",
-          title: "Renomear host",
+          title: "Renomear host neste dispositivo",
+          sharedTitle: "Definir nome compartilhado do host",
+          invalid: "Use até 128 caracteres, sem caracteres de controle.",
           placeholder: "Meu Host",
           submit: "Renomear",
         },

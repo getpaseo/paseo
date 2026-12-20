@@ -11,6 +11,7 @@ export interface AdaptiveRenameModalProps {
   visible: boolean;
   title: string;
   initialValue: string;
+  allowUnchanged?: boolean;
   placeholder?: string;
   submitLabel?: string;
   onClose: () => void;
@@ -24,6 +25,7 @@ export function AdaptiveRenameModal({
   visible,
   title,
   initialValue,
+  allowUnchanged = false,
   placeholder,
   submitLabel,
   onClose,
@@ -72,10 +74,10 @@ export function AdaptiveRenameModal({
     setError(null);
   }, []);
 
+  const unchanged = !allowUnchanged && draft === initialValue;
   const handleSubmit = useCallback(async () => {
-    if (isPending) return;
+    if (isPending || unchanged) return;
     const value = draft;
-    if (value === initialValue) return;
     const validationError = computeError(value);
     if (validationError) {
       setError(validationError);
@@ -92,7 +94,7 @@ export function AdaptiveRenameModal({
         err instanceof Error && err.message ? err.message : t("common.errors.unableToSave");
       setError(message);
     }
-  }, [isPending, draft, initialValue, computeError, onSubmit, onClose, t]);
+  }, [isPending, unchanged, draft, computeError, onSubmit, onClose, t]);
 
   const handleCancel = useCallback(() => {
     if (isPending) return;
@@ -103,7 +105,7 @@ export function AdaptiveRenameModal({
     void handleSubmit();
   }, [handleSubmit]);
 
-  const submitDisabled = isPending || draft === initialValue || computeError(draft) !== null;
+  const submitDisabled = isPending || unchanged || computeError(draft) !== null;
   const inputTestID = testID ? `${testID}-input` : undefined;
   const errorTestID = testID ? `${testID}-error` : undefined;
   const submitTestID = testID ? `${testID}-submit` : undefined;

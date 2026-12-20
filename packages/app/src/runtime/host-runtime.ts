@@ -13,6 +13,7 @@ import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { OwnedSubscription } from "@getpaseo/client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import {
   createContext,
   createElement,
@@ -2903,8 +2904,16 @@ export class HostRuntimeStore {
     await this.persistHosts();
   }
 
-  async renameHost(serverId: string, label: string): Promise<void> {
-    await this.updateHost(serverId, (host) => ({ ...host, label }));
+  renameHost(
+    serverId: string,
+    label: string,
+    labelSource: HostProfile["labelSource"] = "custom",
+  ): Promise<void> {
+    return this.updateHostAppearance(serverId, (host) =>
+      host.label === label && host.labelSource === labelSource
+        ? host
+        : { ...host, label, labelSource },
+    );
   }
 
   async setHostPassword(serverId: string, password: string): Promise<void> {
@@ -2994,10 +3003,12 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
+    const current = this.hosts.find((host) => host.serverId === serverId);
+    if (!current) return;
+    const updated = apply(current);
+    if (updated === current) return;
     const updatedAt = new Date().toISOString();
-    const next = this.hosts.map((host) =>
-      host.serverId === serverId ? { ...apply(host), updatedAt } : host,
-    );
+    const next = this.hosts.map((host) => (host === current ? { ...updated, updatedAt } : host));
     await this.persistHosts(next);
     this.setHostsAndSync(next);
   }
@@ -3288,9 +3299,21 @@ export class HostRuntimeStore {
     // change its version and features) only reaches the store here. The client clears it while
     // disconnected; keep the last known value until the next handshake.
     const serverInfo = snapshot.client.getLastServerInfoMessage();
-    if (serverInfo) {
-      sessionStore.updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
-    }
+    if (serverInfo) void this.applyServerInfo(serverId, serverInfo);
+  }
+
+  async applyServerInfo(serverId: string, info: ServerInfoStatusPayload): Promise<void> {
+    useSessionStore.getState().updateSessionServerInfo(serverId, toDaemonServerInfo(info));
+    if (!info.features?.sharedHostName || info.serverId !== serverId) return;
+    await this.updateHostAppearance(serverId, (host) => {
+      if (host.labelSource === "custom") return host;
+      // Older profiles stored only the displayed text. Treat anything but a known default as private.
+      if (!host.labelSource && host.label !== info.hostname && host.label !== serverId) return host;
+      if (!info.hostDisplayName && host.labelSource !== "shared") return host;
+      const label = info.hostDisplayName ?? info.hostname ?? serverId;
+      if (host.label === label && host.labelSource === "shared") return host;
+      return { ...host, label, labelSource: "shared" };
+    }).catch((error) => console.error("[HostRuntime] Failed to persist shared host name", error));
   }
 
   private clearHostReplica(serverId: string): void {
@@ -3961,7 +3984,7 @@ export interface HostMutations {
     label?: string;
   }) => Promise<{ profile: HostProfile; serverId: string; hostname: string | null }>;
   beginLinkPairing: () => LinkPairing;
-  renameHost: (serverId: string, label: string) => Promise<void>;
+  renameHost: HostRuntimeStore["renameHost"];
   setHostPassword: (serverId: string, password: string) => Promise<void>;
   submitHostPassword: (serverId: string, password: string) => Promise<HostPasswordSubmissionResult>;
   setHostColor: (serverId: string, color: HostColor) => Promise<void>;
@@ -3979,7 +4002,7 @@ export function useHostMutations(): HostMutations {
       probeAndUpsertDirectConnection: (input) => store.probeAndUpsertDirectConnection(input),
       probeAndUpsertRemoteSshConnection: (input) => store.probeAndUpsertRemoteSshConnection(input),
       beginLinkPairing: () => store.beginLinkPairing(),
-      renameHost: (serverId, label) => store.renameHost(serverId, label),
+      renameHost: (serverId, label, source) => store.renameHost(serverId, label, source),
       setHostPassword: (serverId, password) => store.setHostPassword(serverId, password),
       submitHostPassword: (serverId, password) => store.submitHostPassword(serverId, password),
       setHostColor: (serverId, color) => store.setHostColor(serverId, color),

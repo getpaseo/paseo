@@ -4000,7 +4000,9 @@ export const en = {
         runtimeTitle: "Agent runtime",
         rename: {
           editLabel: "Edit label",
-          title: "Rename host",
+          title: "Rename host on this device",
+          sharedTitle: "Set shared host name",
+          invalid: "Use up to 128 characters without control characters.",
           placeholder: "My Host",
           submit: "Rename",
         },

@@ -1,5 +1,9 @@
-import { expect, test as base } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { createHostClient } from "@getpaseo/client/node";
+import { expect, isolatedHostTest, test as base } from "../support/fixtures";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
+import { expectConnectedClientRow } from "../support/helpers/pair-device";
 import {
   addConnectedHostAndReload,
   chooseHostBadgeDisplay,
@@ -19,7 +23,15 @@ import {
   renameHostFromSettings,
   waitForConnectedHost,
 } from "../support/helpers/hosts";
-import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
+import {
+  clickSettingsBackToWorkspace,
+  goBackInSettings,
+  openClientHostSettings,
+  openCompactSettings,
+  openSettingsHostSection,
+  seedSavedSettingsHosts,
+} from "../support/helpers/settings";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
@@ -30,6 +42,76 @@ import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 const PRIMARY_HOST_LABEL = "Primary Host";
 const SECONDARY_HOST_LABEL = "Secondary Host";
+
+isolatedHostTest(
+  "publishes a local desktop rename to Devices and lets the user retry a failed save",
+  async ({ page, isolatedHost }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    await installLocalDesktopHost(page, isolatedHost.paseoHome);
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openClientHostSettings(page, isolatedHost.serverId);
+    await page.getByTestId("host-page-label-edit-button").click();
+    await expect(page.getByText("Set shared host name", { exact: true })).toBeVisible();
+    const input = page.getByTestId("host-page-rename-modal-input");
+    const submit = page.getByTestId("host-page-rename-modal-submit");
+    await expect(submit).toBeEnabled();
+    await input.fill("Work laptop");
+    const failure = gate.routeClientRequests(
+      (request) => (request.type === "set_daemon_config_request" ? "refuse" : null),
+      "Cannot save host name",
+    );
+    await submit.click();
+    await expect(page.getByTestId("host-page-rename-modal-error")).toContainText(
+      "Cannot save host name",
+    );
+    await expect(input).toHaveValue("Work laptop");
+    failure.remove();
+    await submit.click();
+    await expect(input).toHaveCount(0);
+    await expect(page.getByTestId("client-host-detail-title")).toHaveText("Work laptop");
+    await openSettingsHostSection(page, isolatedHost.serverId, "devices");
+    await expectConnectedClientRow(page, "Work laptop", "Full access");
+  },
+);
+
+isolatedHostTest(
+  "a remote host follows live desktop renames until given a private alias",
+  async ({ page, isolatedHost }) => {
+    const { serverId, port } = isolatedHost;
+    const endpoint = `127.0.0.1:${port}`;
+    const desktop = createHostClient(endpoint, {
+      clientId: "desktop",
+      clientType: "browser",
+      clientInfo: { appKind: "desktop", name: "DEV-PC" },
+    });
+    try {
+      await desktop.connect();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await seedSavedSettingsHosts(page, [{ serverId, endpoint, label: serverId }]);
+      await gotoAppShell(page);
+      await openCompactSettings(page, buildNewWorkspaceRoute({ serverId }));
+      await openClientHostSettings(page, serverId);
+      const title = page.getByTestId("client-host-detail-title");
+      await desktop.patchDaemonConfig({ hostDisplayName: "Work laptop" });
+      await expect(title).toHaveText("Work laptop");
+      await renameHostFromSettings(page, "My alias");
+      expect((await desktop.getDaemonConfig()).config.hostDisplayName).toBe("Work laptop");
+      await goBackInSettings(page);
+      await expect(page.getByTestId(`client-host-row-${serverId}`)).toContainText("My alias");
+      await goBackInSettings(page);
+      await openSettingsHostSection(page, serverId, "devices");
+      await expectConnectedClientRow(page, "Work laptop", "Full access");
+      await desktop.patchDaemonConfig({ hostDisplayName: "Home laptop" });
+      await expectConnectedClientRow(page, "Home laptop", "Full access");
+      await goBackInSettings(page);
+      await openClientHostSettings(page, serverId);
+      await expect(title).toHaveText("My alias");
+    } finally {
+      await desktop.close();
+    }
+  },
+);
 
 interface TwoHostSidebar {
   primaryServerId: string;

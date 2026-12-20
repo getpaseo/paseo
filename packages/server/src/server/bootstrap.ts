@@ -416,6 +416,7 @@ export interface PaseoDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  hostDisplayName?: string;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -593,6 +594,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
   });
 
   const initialConfig: MutableDaemonConfig = {
+    hostDisplayName: config.hostDisplayName,
     relay: createInitialRelayConfig(config),
     tools: {
       enabled: tools.enabled,

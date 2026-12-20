@@ -3847,7 +3847,9 @@ export const zhCN: TranslationResources = {
         runtimeTitle: "智能体运行时",
         rename: {
           editLabel: "编辑标签",
-          title: "重命名主机",
+          title: "在此设备上重命名主机",
+          sharedTitle: "设置共享主机名称",
+          invalid: "请使用不超过 128 个字符，且不含控制字符。",
           placeholder: "我的主机",
           submit: "重命名",
         },

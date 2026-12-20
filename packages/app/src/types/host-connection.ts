@@ -86,6 +86,7 @@ export interface HostProfile {
   serverId: string;
   password?: string;
   label: string;
+  labelSource?: "shared" | "custom";
   appearance: HostAppearance;
   lifecycle: HostLifecycle;
   connections: HostConnection[];
@@ -409,7 +410,8 @@ export function upsertHostConnectionInProfiles(input: {
     identityReplaced,
   });
   const nextLifecycle = prev.lifecycle;
-  const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
+  const isPlaceholderLabel = !prev.labelSource && prev.label === prev.serverId;
+  const nextLabel = isPlaceholderLabel ? derivedLabel : prev.label;
   const keepsPreviousPreference =
     !input.preferConnection &&
     Boolean(prev.preferredConnectionId) &&
@@ -619,6 +621,7 @@ const StoredHostProfileSchema = z.strictObject({
   serverId: z.string().trim().min(1),
   password: z.string().optional(),
   label: z.string().optional(),
+  labelSource: z.enum(["shared", "custom"]).optional(),
   appearance: HostAppearanceSchema.optional(),
   lifecycle: z.strictObject({}).optional(),
   // Read one by one, so a connection kind another build wrote skips only that connection.
@@ -741,6 +744,7 @@ function readStoredHost(entry: unknown): StoredHostRead | null {
       serverId,
       ...(password ? { password } : {}),
       label,
+      ...(record.labelSource ? { labelSource: record.labelSource } : {}),
       appearance: record.appearance ?? defaultHostAppearance(),
       lifecycle: defaultLifecycle(),
       connections,

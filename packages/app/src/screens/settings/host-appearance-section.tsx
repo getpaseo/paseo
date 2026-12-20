@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { HostDisplayNameSchema } from "@getpaseo/protocol/daemon-clients";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
@@ -14,6 +16,8 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { WorkspaceMetaRow } from "@/components/sidebar/workspace-meta-row";
 import { useToast } from "@/contexts/toast-context";
+import { patchDaemonConfig } from "@/data/daemon-config";
+import { canManageDaemon } from "@/devices/can-manage-access";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import {
   HOST_BADGE_DISPLAYS,
@@ -28,7 +32,7 @@ import {
 } from "@/hosts/appearance";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
-import { useHostMutations } from "@/runtime/host-runtime";
+import { useHostMutations, useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { identityColor } from "@/styles/identity-colors";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -38,22 +42,48 @@ const ThemedPencil = withUnistyles(Pencil);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-function HostRenameButton({ host }: { host: HostProfile }) {
+function HostRenameButton({ host, isLocalHost }: { host: HostProfile; isLocalHost: boolean }) {
   const { t } = useTranslation();
   const { renameHost } = useHostMutations();
-  const [isEditing, setIsEditing] = useState(false);
+  const client = useHostRuntimeClient(host.serverId);
+  const queryClient = useQueryClient();
+  const serverInfo = useSessionStore((state) => state.sessions[host.serverId]?.serverInfo);
+  const canShare =
+    isLocalHost &&
+    serverInfo?.features?.sharedHostName === true &&
+    canManageDaemon(serverInfo.permissions);
+  const [editor, setEditor] = useState<{ name: string; shared: boolean } | null>(null);
+  const shared = editor?.shared ?? canShare;
 
   const handleSubmit = useCallback(
     async (value: string) => {
       const nextLabel = value.trim();
-      if (nextLabel === host.label.trim()) return;
-      await renameHost(host.serverId, nextLabel);
+      if (editor?.shared) {
+        if (!canShare || !client?.isConnected)
+          throw new Error(t("workspace.terminal.hostDisconnected"));
+        if (!HostDisplayNameSchema.safeParse(nextLabel).success) {
+          throw new Error(t("settings.host.daemon.rename.invalid"));
+        }
+        await patchDaemonConfig({
+          client,
+          queryClient,
+          serverId: host.serverId,
+          patch: { hostDisplayName: nextLabel },
+        });
+        await renameHost(host.serverId, nextLabel, "shared");
+      } else if (nextLabel !== host.label.trim()) {
+        await renameHost(host.serverId, nextLabel);
+      }
     },
-    [host.label, host.serverId, renameHost],
+    [canShare, client, editor, host.label, host.serverId, queryClient, renameHost, t],
   );
 
-  const openEditor = useCallback(() => setIsEditing(true), []);
-  const closeEditor = useCallback(() => setIsEditing(false), []);
+  // Never turn an open private rename into a shared one when a connection finishes loading.
+  const openEditor = useCallback(
+    () => setEditor({ name: host.label, shared: canShare }),
+    [host.label, canShare],
+  );
+  const closeEditor = useCallback(() => setEditor(null), []);
 
   return (
     <>
@@ -69,9 +99,15 @@ function HostRenameButton({ host }: { host: HostProfile }) {
       </Pressable>
 
       <AdaptiveRenameModal
-        visible={isEditing}
-        title={t("settings.host.daemon.rename.title")}
-        initialValue={host.label}
+        visible={editor !== null}
+        title={
+          shared
+            ? t("settings.host.daemon.rename.sharedTitle")
+            : t("settings.host.daemon.rename.title")
+        }
+        initialValue={editor?.name ?? host.label}
+        allowUnchanged={shared && host.labelSource !== "shared"}
+        maxLength={shared ? 128 : undefined}
         placeholder={t("settings.host.daemon.rename.placeholder")}
         submitLabel={t("settings.host.daemon.rename.submit")}
         onClose={closeEditor}
@@ -403,7 +439,7 @@ export function HostAppearanceSection({ host }: { host: HostProfile }) {
             <Text style={styles.nameText} numberOfLines={1}>
               {host.label}
             </Text>
-            <HostRenameButton host={host} />
+            <HostRenameButton host={host} isLocalHost={isLocalHost} />
           </View>
         </SettingsRow>
         <IconRow

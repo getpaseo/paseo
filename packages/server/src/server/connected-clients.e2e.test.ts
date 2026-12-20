@@ -5,6 +5,7 @@ import {
   type DaemonClientsSnapshot,
 } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
+import { loadConfig } from "./config.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -37,6 +38,59 @@ function findHostLinkSession(snapshot: DaemonClientsSnapshot) {
 }
 
 describe("daemon.clients.list", () => {
+  test("a shared host rename reaches a connected phone and its Devices list without reconnecting", async () => {
+    const host = await startDaemon();
+    const address = `127.0.0.1:${host.port}`;
+    const desktop = createHostClient(address, {
+      clientId: "desktop",
+      clientType: "browser",
+      clientInfo: { appKind: "desktop", name: "DEV-PC", platform: "windows" },
+    });
+    const phone = createHostClient(address, {
+      clientId: "phone",
+      clientType: "mobile",
+      clientInfo: { appKind: "mobile", name: "iPhone", platform: "ios" },
+    });
+    cleanup.push(
+      () => desktop.close(),
+      () => phone.close(),
+    );
+    await desktop.connect();
+    await phone.connect();
+    const hostname = phone.getLastServerInfoMessage()?.hostname;
+    const events = phone.observeEvents(["status.server_info"]);
+    const devices = phone.observeConnectedClients();
+    const snapshots: DaemonClientsSnapshot[] = [];
+    const unsubscribe = devices.subscribe({
+      snapshot: (snapshot) => snapshots.push(snapshot),
+      update: (message) => {
+        if (message.type === "daemon.clients.changed") snapshots.push(message.payload);
+      },
+    });
+    cleanup.push(async () => {
+      unsubscribe();
+      await devices.release();
+      await events.release();
+    });
+    await events.ready;
+    const initial = await devices.ready;
+    expect(initial.sessions.map((session) => session.name)).toEqual(["iPhone", "DEV-PC"]);
+
+    const { config } = await desktop.patchDaemonConfig({ hostDisplayName: "Work laptop" });
+    expect(config.hostDisplayName).toBe("Work laptop");
+    expect(loadConfig(host.paseoHome, { env: {} }).hostDisplayName).toBe("Work laptop");
+    await expect
+      .poll(() => phone.getLastServerInfoMessage(), { timeout: 10_000 })
+      .toMatchObject({
+        hostname,
+        hostDisplayName: "Work laptop",
+        features: { sharedHostName: true },
+      });
+    await expect
+      .poll(() => snapshots.at(-1)?.sessions, { timeout: 10_000 })
+      .toMatchObject([{ name: "iPhone" }, { name: "Work laptop" }]);
+  });
+
   test("lists and observes live sessions with clientInfo, principalId, scopes, and access.manage enforcement", async () => {
     const host = await startDaemon();
 
