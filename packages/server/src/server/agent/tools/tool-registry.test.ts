@@ -312,7 +312,16 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
 
     for (const tool of builtins) {
       const serialized = serializePaseoToolOutputSchema(tool);
-      expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
+      expect(serialized, `${tool.name} outputSchema`).toBeDefined();
+      if (Array.isArray(serialized?.oneOf) || Array.isArray(serialized?.anyOf)) {
+        const variants = (serialized.oneOf ?? serialized.anyOf) as unknown[];
+        expect(variants.length, `${tool.name} union variants`).toBeGreaterThan(0);
+        for (const variant of variants) {
+          expect(variant, `${tool.name} variant`).toMatchObject({ type: "object" });
+        }
+      } else {
+        expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
+      }
     }
 
     const pluginTool = catalog.getTool("demo_plugin_tool");

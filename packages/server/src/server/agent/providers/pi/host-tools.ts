@@ -69,11 +69,12 @@ const PI_IMAGE_BLOCK_JSON_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
 };
 
-function withPiImageOutputSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  const properties =
-    schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
-      ? (schema.properties as Record<string, unknown>)
-      : {};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function withImageProperty(schema: Record<string, unknown>): Record<string, unknown> {
+  const properties = isRecord(schema.properties) ? schema.properties : {};
   return {
     ...schema,
     properties: {
@@ -81,6 +82,54 @@ function withPiImageOutputSchema(schema: Record<string, unknown>): Record<string
       image: PI_IMAGE_BLOCK_JSON_SCHEMA,
     },
   };
+}
+
+function hasOkDiscriminator(variants: readonly unknown[]): boolean {
+  return variants.some(
+    (variant) =>
+      isRecord(variant) &&
+      isRecord(variant.properties) &&
+      isRecord(variant.properties.ok) &&
+      "const" in variant.properties.ok,
+  );
+}
+
+function resolveUnionKey(schema: Record<string, unknown>): "oneOf" | "anyOf" | null {
+  if (Array.isArray(schema.oneOf)) {
+    return "oneOf";
+  }
+  if (Array.isArray(schema.anyOf)) {
+    return "anyOf";
+  }
+  return null;
+}
+
+function withPiImageOutputSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const branchKey = resolveUnionKey(schema);
+  if (branchKey) {
+    const variants = schema[branchKey] as unknown[];
+    const discriminateOk = hasOkDiscriminator(variants);
+    return {
+      ...schema,
+      [branchKey]: variants.map((variant) => {
+        if (!isRecord(variant)) {
+          return variant;
+        }
+        if (
+          discriminateOk &&
+          !(
+            isRecord(variant.properties) &&
+            isRecord(variant.properties.ok) &&
+            variant.properties.ok.const === true
+          )
+        ) {
+          return variant;
+        }
+        return withImageProperty(variant);
+      }),
+    };
+  }
+  return withImageProperty(schema);
 }
 
 export function serializePiPaseoTools(catalog: PaseoToolCatalog): PiSerializedPaseoTool[] {

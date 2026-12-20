@@ -555,7 +555,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     );
   });
 
-  test("omits structuredContent when bridge returns isError: true and preserves image blocks on success", async () => {
+  test("omits structuredContent when bridge returns isError: true and ignores unrelated image tools", async () => {
     const bridge = await startPiPaseoToolBridge({
       catalog: createCatalog([
         createTool({
@@ -575,23 +575,6 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
           }),
         }),
         createTool({
-          name: "browser_screenshot",
-          outputSchema: {
-            ok: z.boolean(),
-            result: z.unknown().optional(),
-          },
-          handler: async () => ({
-            content: [
-              { type: "text", text: "Captured browser screenshot (800x600)." },
-              { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
-            ],
-            structuredContent: {
-              ok: true,
-              result: { command: "screenshot", width: 800, height: 600 },
-            },
-          }),
-        }),
-        createTool({
           name: "other_image_tool",
           outputSchema: { ok: z.boolean() },
           handler: async () => ({
@@ -606,26 +589,11 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
 
     const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
     const archiveTool = ext.registeredTools.find((tool) => tool.name === "archive_workspace")!;
-    const screenshotTool = ext.registeredTools.find((tool) => tool.name === "browser_screenshot")!;
     const otherImageTool = ext.registeredTools.find((tool) => tool.name === "other_image_tool")!;
 
     expect(archiveTool.outputSchema).toMatchObject({
       type: "object",
       properties: { workspaceId: { type: "string" } },
-    });
-    expect(screenshotTool.outputSchema).toMatchObject({
-      type: "object",
-      properties: {
-        ok: { type: "boolean" },
-        image: {
-          type: "object",
-          properties: {
-            type: { const: "image" },
-            data: { type: "string" },
-            mimeType: { type: "string" },
-          },
-        },
-      },
     });
     expect(otherImageTool.outputSchema).not.toMatchObject({
       properties: { image: expect.anything() },
@@ -638,20 +606,6 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
       isError: true,
     });
     expect(archiveResult).not.toHaveProperty("structuredContent");
-
-    const screenshotResult = await screenshotTool.execute("call-shot", {});
-    expect(screenshotResult).toEqual({
-      content: [
-        { type: "text", text: "Captured browser screenshot (800x600)." },
-        { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
-      ],
-      details: { server: "paseo", tool: "browser_screenshot" },
-      structuredContent: {
-        ok: true,
-        result: { command: "screenshot", width: 800, height: 600 },
-        image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
-      },
-    });
 
     const otherImageResult = await otherImageTool.execute("call-other", {});
     expect(otherImageResult.structuredContent).toEqual({ ok: true });
@@ -791,19 +745,60 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
         properties: { browserHosts: { type: "array" } },
       });
       expect(listTabs.outputSchema).toMatchObject({
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-          result: { type: "object", properties: { tabs: { type: "array" } } },
-        },
+        oneOf: [
+          {
+            type: "object",
+            properties: {
+              ok: { type: "boolean", const: true },
+              result: { type: "object", properties: { tabs: { type: "array" } } },
+              context: { type: "object" },
+            },
+            required: ["ok", "result", "context"],
+          },
+          {
+            type: "object",
+            properties: {
+              ok: { type: "boolean", const: false },
+              error: { type: "object" },
+              context: { type: "object" },
+            },
+            required: ["ok", "error", "context"],
+          },
+        ],
       });
       expect(screenshot.outputSchema).toMatchObject({
-        type: "object",
-        properties: {
-          ok: { type: "boolean" },
-          image: { type: "object" },
-        },
+        oneOf: [
+          {
+            type: "object",
+            properties: {
+              ok: { type: "boolean", const: true },
+              context: { type: "object" },
+              image: {
+                type: "object",
+                properties: {
+                  type: { const: "image" },
+                  data: { type: "string" },
+                  mimeType: { type: "string" },
+                },
+              },
+            },
+            required: ["ok", "result", "context"],
+          },
+          {
+            type: "object",
+            properties: {
+              ok: { type: "boolean", const: false },
+              error: { type: "object" },
+              context: { type: "object" },
+            },
+            required: ["ok", "error", "context"],
+          },
+        ],
       });
+      const screenshotBranches = screenshot.outputSchema.oneOf as Array<{
+        properties?: Record<string, unknown>;
+      }>;
+      expect(screenshotBranches[1]?.properties).not.toHaveProperty("image");
 
       const directProfiles = await listProfilesTool.execute("direct-profiles", {});
       expect(directProfiles.isError).not.toBe(true);
@@ -847,14 +842,20 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
         browserId: "11111111-1111-4111-8111-111111111111",
         fullPage: false,
       });
-      expect(piShot.content).toEqual([
-        { type: "text", text: "Captured browser screenshot (800x600)." },
-        { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
-      ]);
+      const imageBlock = piShot.content.find((block) => block.type === "image");
+      expect(imageBlock).toEqual({
+        type: "image",
+        data: "iVBORw0KGgo=",
+        mimeType: "image/png",
+      });
+      expect(piShot.content[0]).toEqual({
+        type: "text",
+        text: "Captured browser screenshot (800x600).",
+      });
       expect(piShot.structuredContent).toMatchObject({
         ok: true,
         result: { command: "screenshot", width: 800, height: 600 },
-        image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+        image: imageBlock,
       });
     } finally {
       unregisterHost();

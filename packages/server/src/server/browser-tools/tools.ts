@@ -109,14 +109,21 @@ const BrowserWorkspaceContextSchema = z.object({
   browserId: z.string().optional(),
 });
 
-function createBrowserToolOutputSchema(resultSchema: z.ZodType): PaseoToolConfig["outputSchema"] {
-  return {
-    ok: z.boolean(),
-    result: resultSchema.optional(),
-    error: BrowserToolsErrorSchema.optional(),
-    dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
-    context: BrowserWorkspaceContextSchema.optional(),
-  };
+function createBrowserToolOutputSchema(resultSchema: z.ZodType): z.ZodType {
+  return z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      result: resultSchema,
+      dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
+      context: BrowserWorkspaceContextSchema,
+    }),
+    z.object({
+      ok: z.literal(false),
+      error: BrowserToolsErrorSchema,
+      dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
+      context: BrowserWorkspaceContextSchema,
+    }),
+  ]);
 }
 
 export function registerBrowserTools(options: RegisterBrowserToolsOptions): void {
