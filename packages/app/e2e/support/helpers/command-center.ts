@@ -23,6 +23,17 @@ export async function openCommandCenterWithShortcut(page: Page): Promise<void> {
 }
 
 /**
+ * Opens the Command Center from the sidebar, filters for `title`, clicks the exact-match button,
+ * and waits for the Command Center panel to close.
+ */
+export async function runCommand(page: Page, title: string): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await panel.getByTestId("command-center-input").fill(title);
+  await panel.getByRole("button", { name: title, exact: true }).click();
+  await expect(panel).not.toBeVisible();
+}
+
+/**
  * Opens the Command Center with its keys, so the screen beneath keeps its focus, and runs the row
  * whose title starts with `title`.
  */

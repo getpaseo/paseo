@@ -22,6 +22,7 @@ import {
   normalizeMenuItem,
   normalizeLegacyBooleanMenuItem,
 } from '../normalizeMenuItem';
+import { hostViewProps } from './hostViewProps';
 import type { NativeSyntheticEvent } from 'react-native';
 import type { MarkdownStyle, Md4cFlags } from '../types/MarkdownStyle';
 import type {
@@ -455,6 +456,7 @@ export const EnrichedMarkdownText = ({
     writingDirection,
     numberOfLines,
     ellipsizeMode,
+    ...hostViewProps,
     ...rest,
   };
 

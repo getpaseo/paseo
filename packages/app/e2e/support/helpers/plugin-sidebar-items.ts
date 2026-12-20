@@ -2,7 +2,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
@@ -308,12 +307,7 @@ export async function expectRowActive(row: Locator, active: boolean): Promise<vo
   else await expect(row).not.toHaveAttribute("aria-selected", "true");
 }
 
-export async function runCommand(page: Page, title: string): Promise<void> {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
-}
+export { runCommand } from "./command-center";
 
 export async function closeScreen(page: Page): Promise<void> {
   await page.getByTestId("plugin-surface-close").click();

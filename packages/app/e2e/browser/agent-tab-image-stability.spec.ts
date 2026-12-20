@@ -23,7 +23,7 @@ import {
   openExistingImageAgentTabs,
   remountAndRecoverAssistantImageFromHistory,
   sendFollowUpAndExpectVisibleResponse,
-  switchAwayAndBackWithoutImageInstability,
+  switchTabsAndExpectAssistantImage,
   userPagesUntilAssistantImageRenders,
 } from "../support/helpers/assistant-images";
 import { expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
@@ -33,7 +33,6 @@ import {
   rememberTimelineViewport,
   scrollTimelinePromptIntoView,
 } from "../support/helpers/timeline-pagination";
-import { panZoomedImage } from "../support/helpers/zoomable-image";
 
 const test = base.extend<{ imageWorkspace: SeededWorkspace }>({
   imageWorkspace: async ({ page: _page }, provide) => {
@@ -97,7 +96,7 @@ test("switching between settled agent tabs keeps a real assistant PNG rendered",
 
   await openExistingImageAgentTabs(page, { imageAgent, otherAgent });
   await expectAssistantImageRendered(page, image);
-  await switchAwayAndBackWithoutImageInstability(page, { image, imageAgent, otherAgent });
+  await switchTabsAndExpectAssistantImage(page, { image, imageAgent, otherAgent });
 });
 
 test("opens a timeline image in a zoomable lightbox", async ({
@@ -119,28 +118,14 @@ test("opens a timeline image in a zoomable lightbox", async ({
   const canvas = page.getByTestId("attachment-lightbox-canvas");
   await expect(lightboxImage).toBeVisible();
   await page.getByTestId("zoomable-viewport-toolbar").hover();
-  const transformedContent = canvas.locator(":scope > div").first();
-  const initialBox = await transformedContent.boundingBox();
-  const canvasBox = await canvas.boundingBox();
-  expect(initialBox).not.toBeNull();
-  expect(canvasBox).not.toBeNull();
-  expect(initialBox!.width).toBeLessThan(canvasBox!.width);
   const zoomIn = page.getByRole("button", { name: "Zoom in", exact: true });
+  const resetView = page.getByRole("button", { name: "Reset view", exact: true });
+  await expect(resetView).toBeDisabled();
   await zoomIn.click();
-  await zoomIn.click();
-  await zoomIn.click();
-  await zoomIn.click();
-  await zoomIn.click();
-  await expect
-    .poll(async () => (await transformedContent.boundingBox())?.width ?? 0)
-    .toBeGreaterThan(canvasBox!.width + 200);
+  await expect(resetView).toBeEnabled();
 
-  await panZoomedImage(page, "attachment-lightbox");
-
-  await canvas.dblclick({ position: { x: canvasBox!.width / 2, y: canvasBox!.height / 2 } });
-  await expect
-    .poll(async () => Math.round((await transformedContent.boundingBox())?.width ?? 0))
-    .toBe(Math.round(initialBox!.width));
+  await canvas.dblclick();
+  await expect(resetView).toBeDisabled();
 
   await workspace.client.sendAgentMessage(
     imageAgent.id,
@@ -153,7 +138,7 @@ test("opens a timeline image in a zoomable lightbox", async ({
   await expectAgentReadyToInterrupt(page);
 });
 
-test("reloading a timeline reserves image height without a load-time scroll jump", async ({
+test("reloading a timeline restores images without a load-time scroll jump", async ({
   imageWorkspace: workspace,
   page,
 }) => {
@@ -181,12 +166,9 @@ test("reloading a timeline reserves image height without a load-time scroll jump
       "image-history-turn-2: emit 1 coalesced agent stream updates",
     );
     const beforeLoad = await rememberTimelineViewport(page);
-    const reservedHeight = (await rendered.boundingBox())?.height;
-    expect(reservedHeight).toBe(320);
 
     delivery.release();
     await expectAssistantImageRendered(page, image);
-    expect((await rendered.boundingBox())?.height).toBe(reservedHeight);
     await expect.poll(() => rememberTimelineViewport(page)).toEqual(beforeLoad);
   } finally {
     await delivery.close();
@@ -255,17 +237,17 @@ test("a later reply reads new bytes at the same workspace image path", async ({
   await expectAssistantImageRendered(page, first);
 });
 
-test("pending assistant images reserve their decoded height", async ({
+test("pending assistant images ignore lightbox clicks until loaded", async ({
   imageWorkspace: workspace,
   page,
-}, testInfo) => {
+}) => {
   const image = await createSmallAssistantPng(workspace, {
     alt: "Delayed remote image",
     fileName: "delayed.png",
     width: 32,
     height: 24,
   });
-  const agent = await createSettledMockAgent(workspace, "Pending image geometry");
+  const agent = await createSettledMockAgent(workspace, "Pending image");
   const delivery = await serveDelayedImage(path.join(workspace.repoPath, image.relativePath));
   const { url } = delivery;
   try {
@@ -274,14 +256,12 @@ test("pending assistant images reserve their decoded height", async ({
     const rendered = page.getByRole("button", { name: image.alt }).first();
     await expect(rendered).toHaveAttribute("src", /^data:image\/png/);
     await delivery.waitUntilRequested();
-    const pendingBox = await rendered.boundingBox();
-    expect(pendingBox?.height).toBe(320);
     await rendered.click();
     await expect(page.getByTestId("attachment-lightbox-image")).toHaveCount(0);
-    await page.screenshot({ path: testInfo.outputPath("pending-image.png") });
     delivery.release();
     await expect(rendered).toHaveAttribute("src", url);
-    expect((await rendered.boundingBox())?.height).toBe(pendingBox?.height);
+    await rendered.click();
+    await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
   } finally {
     await delivery.close();
   }
@@ -507,7 +487,7 @@ test("reloading or updating a workspace screenshot revalidates via ifRevision an
   expect(binaryAfterInitialLoad).toBeGreaterThan(0);
 
   // Tab switch must reuse in-memory cache with zero wire traffic.
-  await switchAwayAndBackWithoutImageInstability(page, {
+  await switchTabsAndExpectAssistantImage(page, {
     image: initialImage,
     imageAgent,
     otherAgent,

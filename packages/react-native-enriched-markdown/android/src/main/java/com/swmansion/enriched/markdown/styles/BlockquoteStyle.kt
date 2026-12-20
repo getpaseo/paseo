@@ -37,7 +37,7 @@ data class BlockquoteStyle(
         result[type] =
           AdmonitionColors(
             parser.parseColor(typeMap, "color"),
-            parser.parseOptionalColor(typeMap, "backgroundColor"),
+            parser.parseOptionalColor(typeMap, "backgroundColor")?.takeIf { it != 0 },
           )
       }
       return result
@@ -58,7 +58,7 @@ data class BlockquoteStyle(
       val borderColor = parser.parseColor(map, "borderColor")
       val borderWidth = parser.toPixelFromDIP(map.getDouble("borderWidth").toFloat())
       val gapWidth = parser.toPixelFromDIP(map.getDouble("gapWidth").toFloat())
-      val backgroundColor = parser.parseOptionalColor(map, "backgroundColor")
+      val backgroundColor = parser.parseOptionalColor(map, "backgroundColor")?.takeIf { it != 0 }
       val borderRadius = parser.toPixelFromDIP(map.getDouble("borderRadius").toFloat())
       val padding = parser.toPixelFromDIP(map.getDouble("padding").toFloat())
       val admonitions = parseAdmonitions(map, parser)

@@ -69,7 +69,6 @@ export type {
   AccessAccountAvatarGetResponse,
   AccessAccountAvatarSetResponse,
   AccessAccountEntry,
-  AccessAccountKind,
   AccessAccountRevokeResponse,
   AccessAccountSummary,
   AccessAccountUpdateResponse,

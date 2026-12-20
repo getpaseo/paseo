@@ -330,7 +330,7 @@ describe("DaemonClient device authentication and access SDK", () => {
                 },
                 currentAccount: {
                   id: "owner",
-                  kind: "owner",
+                  service: false,
                   label: "Owner",
                   avatarRevision: null,
                   permissions: ["access.manage"],
@@ -408,7 +408,7 @@ describe("DaemonClient device authentication and access SDK", () => {
                 payload: {
                   requestId,
                   ...(msg.observe ? { subscriptionId: "sub_acc_1" } : {}),
-                  accounts: [{ id: "owner", kind: "owner", label: "Owner", avatarRevision: null }],
+                  accounts: [{ id: "owner", service: false, label: "Owner", avatarRevision: null }],
                   invitations: [],
                 },
               },
@@ -422,8 +422,8 @@ describe("DaemonClient device authentication and access SDK", () => {
                     payload: {
                       subscriptionId: "sub_acc_1",
                       accounts: [
-                        { id: "owner", kind: "owner", label: "Owner", avatarRevision: null },
-                        { id: "acc_1", kind: "user", label: "Alice", avatarRevision: null },
+                        { id: "owner", service: false, label: "Owner", avatarRevision: null },
+                        { id: "acc_1", service: false, label: "Alice", avatarRevision: null },
                       ],
                       invitations: [],
                     },
@@ -441,7 +441,7 @@ describe("DaemonClient device authentication and access SDK", () => {
                   requestId,
                   account: {
                     id: "acc_1",
-                    kind: "user",
+                    service: false,
                     label: msg.label ?? "Alice",
                     avatarRevision: null,
                   },
@@ -766,7 +766,7 @@ describe("DaemonClient device authentication and access SDK", () => {
             payload: {
               requestId: msg.requestId,
               subscriptionId: "sub_early",
-              accounts: [{ id: "owner", kind: "owner", label: "Owner", avatarRevision: null }],
+              accounts: [{ id: "owner", service: false, label: "Owner", avatarRevision: null }],
               invitations: [],
             },
           },
@@ -778,8 +778,8 @@ describe("DaemonClient device authentication and access SDK", () => {
             payload: {
               subscriptionId: "sub_early",
               accounts: [
-                { id: "owner", kind: "owner", label: "Owner", avatarRevision: null },
-                { id: "acc_1", kind: "user", label: "Alice", avatarRevision: null },
+                { id: "owner", service: false, label: "Owner", avatarRevision: null },
+                { id: "acc_1", service: false, label: "Alice", avatarRevision: null },
               ],
               invitations: [],
             },

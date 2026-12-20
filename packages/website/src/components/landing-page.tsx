@@ -80,16 +80,7 @@ import { useRelease, useVisitorPlatform } from "~/routes/__root";
 import { HeroAtmosphere } from "~/components/hero-atmosphere";
 import { HeroMockup } from "~/components/hero-mockup";
 import { useLocale, useLocalizePath } from "~/i18n";
-import {
-  AntigravityIcon,
-  ClaudeCodeIcon,
-  CodexIcon,
-  CursorIcon,
-  MuseCodeIcon,
-  OmpIcon,
-  OpenCodeIcon,
-  PiIcon,
-} from "~/components/agent-icons";
+import { AGENT_ICONS } from "~/components/agent-icons";
 import { HubLandingFlow } from "~/components/hub-flow";
 import {
   ChapterBand,
@@ -113,12 +104,16 @@ import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorshi
 import type { Contributors } from "~/contributors";
 import "~/styles.css";
 
-interface LandingPageProps {
+export interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
   pluginCount: Promise<number | null>;
   contributors: Promise<Contributors | null>;
   showHubEyebrow?: boolean;
+  /** Rendered under the hero subtitle. */
+  heroNote?: React.ReactNode;
+  /** A chapter of its own, directly after the opening bookend. */
+  details?: React.ReactNode;
 }
 
 export function LandingPage({
@@ -127,6 +122,8 @@ export function LandingPage({
   pluginCount,
   contributors,
   showHubEyebrow = false,
+  heroNote,
+  details,
 }: LandingPageProps) {
   const headlineRef = React.useRef<HTMLHeadingElement>(null);
   const mockupRef = React.useRef<HTMLDivElement>(null);
@@ -147,6 +144,7 @@ export function LandingPage({
                 showHubEyebrow={showHubEyebrow}
                 headlineRef={headlineRef}
               />
+              {heroNote}
               <GetStarted />
             </div>
 
@@ -165,6 +163,12 @@ export function LandingPage({
 
             <PhoneShowcase />
           </ChapterBand>
+
+          {details ? (
+            <ChapterBand spacing="none">
+              <div className="py-16 md:py-20">{details}</div>
+            </ChapterBand>
+          ) : null}
 
           {/* Chapter 1: Community proof */}
           <ChapterBand spacing="compact">
@@ -277,14 +281,15 @@ function HubHeroEyebrow() {
 }
 
 const FEATURED_AGENTS = [
-  { name: "Claude Code", Icon: ClaudeCodeIcon },
-  { name: "Codex", Icon: CodexIcon },
-  { name: "OpenCode", Icon: OpenCodeIcon },
-  { name: "Pi", Icon: PiIcon },
-  { name: "OMP", Icon: OmpIcon },
-  { name: "Cursor", Icon: CursorIcon },
-  { name: "Muse Code", Icon: MuseCodeIcon },
-  { name: "Antigravity", Icon: AntigravityIcon },
+  { name: "Claude Code", Icon: AGENT_ICONS["claude-code"] },
+  { name: "Codex", Icon: AGENT_ICONS.codex },
+  { name: "OpenCode", Icon: AGENT_ICONS.opencode },
+  { name: "Pi", Icon: AGENT_ICONS.pi },
+  { name: "OMP", Icon: AGENT_ICONS.omp },
+  { name: "Cursor", Icon: AGENT_ICONS.cursor },
+  { name: "Muse Code", Icon: AGENT_ICONS["muse-code"] },
+  { name: "Antigravity", Icon: AGENT_ICONS.antigravity },
+  { name: "Mistral Vibe", Icon: AGENT_ICONS["mistral-vibe"] },
 ] as const;
 
 const ADDITIONAL_AGENT_COUNT = AGENT_PAGES.length - FEATURED_AGENTS.length;
@@ -378,11 +383,11 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
 
   return (
     <span
-      className="relative inline-flex items-center justify-center rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground"
+      className="relative inline-flex items-center justify-center rounded-full p-1 sm:p-1.5 text-muted-foreground transition-colors hover:text-foreground"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <Icon className="h-6 w-6" />
+      <Icon className="h-5 w-5 sm:h-6 sm:w-6" />
       <AnimatePresence>
         {hovered && (
           <motion.span
@@ -400,7 +405,7 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
   );
 }
 
-function FeatureSection({
+export function FeatureSection({
   eyebrow,
   title,
   description,
@@ -523,11 +528,11 @@ function MultiProviderSection() {
       title={t("landing.providers.title")}
       description={t("landing.providers.description")}
     >
-      <HairlineGrid columns="2-3">
+      <HairlineGrid columns="2-5">
         {FEATURED_AGENTS.map((agent) => (
           <div
             key={agent.name}
-            className="flex items-center gap-3 bg-background px-5 py-4 transition-colors hover:bg-surface-hover sm:px-6 sm:py-5"
+            className="flex items-center gap-2 bg-background px-3 py-4 transition-colors hover:bg-surface-hover sm:gap-3 sm:px-5 sm:py-5"
           >
             <span className="shrink-0 text-foreground/80">
               <agent.Icon className="h-5 w-5 sm:h-6 sm:w-6" />
@@ -539,7 +544,7 @@ function MultiProviderSection() {
         ))}
         <a
           href={localize("/agents")}
-          className="flex items-center justify-between gap-2 bg-background px-5 py-4 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-accent-text sm:px-6 sm:py-5"
+          className="flex items-center justify-between gap-2 bg-background px-3 py-4 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-accent-text sm:px-5 sm:py-5"
         >
           <span className="text-sm font-medium sm:text-base">
             {t("common.more", { count: ADDITIONAL_AGENT_COUNT })}
@@ -658,7 +663,7 @@ function ProductLead({
 }
 
 /** A hairline grid cell: icon and title on one line, the blurb below, an optional action last. */
-function FeatureCell({
+export function FeatureCell({
   icon: Icon,
   title,
   description,
@@ -1293,7 +1298,7 @@ function GetStarted() {
       <DownloadActions />
       <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-6">
         <span className="text-xs text-muted-foreground">{t("landing.getStarted.supports")}</span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center justify-center gap-0.5 sm:gap-1">
           {FEATURED_AGENTS.map((agent) => (
             <AgentBadge key={agent.name} name={agent.name} Icon={agent.Icon} />
           ))}
