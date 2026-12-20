@@ -119,29 +119,31 @@ fn width_key(width: Option<f32>) -> u64 {
 fn layout_cached(snapshot: &MarkdownSnapshot, max_width: Option<f32>) -> Arc<LaidOutDocument> {
     static LAYOUT_CACHE: OnceLock<Mutex<CacheMap<u64, LaidOutWidths>>> = OnceLock::new();
     let cache = LAYOUT_CACHE.get_or_init(|| Mutex::new(CacheMap::new(CACHED_SNAPSHOTS)));
-    let widths = || {
-        cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&snapshot.content_hash)
-            .unwrap_or_default()
-    };
+    let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
     let key = width_key(max_width);
-    if let Some((_, hit)) = widths().into_iter().find(|(width, _)| *width == key) {
+    let find = |widths: &LaidOutWidths| {
+        let found = widths.iter().find(|(width, _)| *width == key);
+        found.map(|(_, doc)| doc.clone())
+    };
+    if let Some(hit) = lock().get(&snapshot.content_hash).as_ref().and_then(find) {
         return hit;
     }
     #[cfg(test)]
     LAYOUT_PASSES.set(LAYOUT_PASSES.get() + 1);
     let laid_out = Arc::new(layout_document(snapshot, max_width));
-    let mut kept = widths();
-    if kept.len() >= CACHED_WIDTHS {
-        kept.pop_front();
+
+    // One lock from read to write: measure and render run on different threads,
+    // and either may have kept a width while this one was laying out.
+    let mut cache = lock();
+    let mut widths = cache.get(&snapshot.content_hash).unwrap_or_default();
+    if let Some(kept) = find(&widths) {
+        return kept;
     }
-    kept.push_back((key, laid_out.clone()));
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(snapshot.content_hash, kept);
+    if widths.len() >= CACHED_WIDTHS {
+        widths.pop_front();
+    }
+    widths.push_back((key, laid_out.clone()));
+    cache.insert(snapshot.content_hash, widths);
     laid_out
 }
 
@@ -639,8 +641,10 @@ mod tests {
         // Dragging back over widths already seen lays nothing out again.
         for width in [498.0, 499.0, 500.0] {
             for (index, (key, json)) in messages.iter().enumerate() {
-                measure(*key, json, width);
-                renderer.layout_for_node(&mounted(index as i32, json, width));
+                let (_, height) = measure(*key, json, width);
+                let node = mounted(index as i32, json, width);
+                let doc = renderer.layout_for_node(&node).expect("layout");
+                assert_eq!(doc.height, height);
             }
         }
         assert_eq!(LAYOUT_PASSES.get(), 0);

@@ -414,7 +414,7 @@ mod tests {
                 width: 80.0,
                 height: 20.0,
                 url: "https://example.com".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             }],
             ..Default::default()
         };
@@ -423,7 +423,7 @@ mod tests {
             hit_test_target(&doc, 60.0, 20.0),
             Some(PressTarget::Link {
                 url: "https://example.com".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             })
         );
         assert_eq!(hit_test_target(&doc, 10.0, 20.0), None);
@@ -432,30 +432,7 @@ mod tests {
 
     #[test]
     fn hit_test_applies_table_scroll_and_clips_to_visible_bounds() {
-        let doc = LaidOutDocument {
-            width: 300.0,
-            height: 120.0,
-            items: vec![LaidOutItem::Table(LaidOutTable {
-                x: 20.0,
-                y: 10.0,
-                width: 160.0,
-                height: 60.0,
-                content_width: 340.0,
-                border_color: 0xFF00_0000,
-                border_width: 1.0,
-                border_radius: 6.0,
-                cells: Vec::new(),
-                links: vec![InteractiveLinkRect {
-                    x: 220.0,
-                    y: 25.0,
-                    width: 60.0,
-                    height: 18.0,
-                    url: "https://example.com/cell".to_string(),
-                    source_type: "link".to_string(),
-                }],
-            })],
-            ..Default::default()
-        };
+        let doc = table_document("https://example.com/cell");
 
         // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
         assert_eq!(
@@ -476,7 +453,7 @@ mod tests {
             }),
             Some(PressTarget::Link {
                 url: "https://example.com/cell".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             })
         );
 
@@ -498,7 +475,7 @@ mod tests {
             width: 80.0,
             height: 20.0,
             url: url.to_string(),
-            source_type: "link".to_string(),
+            source_type: "markdown".to_string(),
         }
     }
 
@@ -525,7 +502,7 @@ mod tests {
         let on_link = point(px(400.0), px(520.0));
         let expected = ContextMenuAction::Link {
             url: "https://example.com".to_string(),
-            source_type: "link".to_string(),
+            source_type: "markdown".to_string(),
             page_x: 400.0,
             page_y: 520.0,
         };
@@ -551,7 +528,8 @@ mod tests {
         );
     }
 
-    fn table_document() -> LaidOutDocument {
+    /// A table 160 wide whose only link starts off its right edge.
+    fn table_document(url: &str) -> LaidOutDocument {
         LaidOutDocument {
             width: 300.0,
             height: 120.0,
@@ -565,7 +543,7 @@ mod tests {
                 border_width: 1.0,
                 border_radius: 6.0,
                 cells: Vec::new(),
-                links: vec![link(220.0, 25.0, "src/app.ts")],
+                links: vec![link(220.0, 25.0, url)],
             })],
             ..Default::default()
         }
@@ -578,10 +556,14 @@ mod tests {
         scroll.set_offset(point(px(-100.0), px(0.0)));
 
         assert_eq!(
-            state.context_menu_action(4, &table_document(), point(px(490.0), px(530.0))),
+            state.context_menu_action(
+                4,
+                &table_document("src/app.ts"),
+                point(px(490.0), px(530.0))
+            ),
             ContextMenuAction::Link {
                 url: "src/app.ts".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
                 page_x: 490.0,
                 page_y: 530.0,
             }
@@ -594,7 +576,7 @@ mod tests {
         let asks = |doc: &LaidOutDocument| InteractionState::input_spec(Some(doc)).context_menu;
 
         assert!(asks(&linked_document(false)));
-        assert!(asks(&table_document()));
+        assert!(asks(&table_document("src/app.ts")));
         assert!(!asks(&LaidOutDocument {
             links: Vec::new(),
             ..linked_document(false)

@@ -321,11 +321,18 @@ export const EnrichedMarkdownText = ({
   );
 
   const handleLinkContextMenu = useCallback(
-    (e: NativeSyntheticEvent<LinkContextMenuEvent>) => {
+    (
+      e: NativeSyntheticEvent<{
+        url: string;
+        sourceType: string;
+        pageX: number;
+        pageY: number;
+      }>
+    ) => {
       const { url, sourceType, pageX, pageY } = e.nativeEvent;
       onLinkContextMenu?.({
         url,
-        sourceType: sourceType as LinkPressEvent['sourceType'],
+        sourceType: sourceType as LinkContextMenuEvent['sourceType'],
         pageX,
         pageY,
       });

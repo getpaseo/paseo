@@ -2,17 +2,19 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Platform } from "react-native";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
+import { LinkMenu, useLinkMenuLongPress } from "./index";
 import type { LinkMenuLink } from "./internal/types";
 
 // The long-press and right-click handlers exist only where Markdown is a native text view, and
-// the gate is read when the module loads.
-(Platform as { OS: string }).OS = "ios";
-const { LinkMenu, useLinkMenuLongPress } = await import("./index");
+// the gate is read when the platform module loads, so this has to run before every import.
+await vi.hoisted(async () => {
+  const { Platform } = await import("react-native");
+  (Platform as { OS: string }).OS = "ios";
+});
 
 let root: Root;
 let container: HTMLDivElement;

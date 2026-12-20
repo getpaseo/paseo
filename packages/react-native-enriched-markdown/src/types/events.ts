@@ -11,7 +11,7 @@ export interface LinkLongPressEvent {
 export interface LinkContextMenuEvent {
   url: string;
   /** Syntax of the clicked occurrence, as on `LinkPressEvent`. */
-  sourceType?: LinkPressEvent['sourceType'];
+  sourceType: NonNullable<LinkPressEvent['sourceType']>;
   /** The pointer, in window coordinates. */
   pageX: number;
   pageY: number;
