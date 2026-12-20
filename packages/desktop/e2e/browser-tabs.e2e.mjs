@@ -19,6 +19,7 @@ import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
 import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
+import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runCompactComposerRegression } from "./compact-composer.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
 import {
@@ -2049,6 +2050,8 @@ async function main() {
       });
     }
 
+    const adaptiveTheme = await runAdaptiveThemeRegression(artifactDir);
+
     const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
     const typingAgent = {
       workspaceId: workspaceIds.at(-1),
@@ -2119,6 +2122,7 @@ async function main() {
       permissions,
       settingsMemory,
       pluginLinks,
+      adaptiveTheme,
       browserHostRouting: "passed",
       tabDrag,
       profiles,
