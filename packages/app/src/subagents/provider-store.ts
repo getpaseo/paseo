@@ -257,6 +257,25 @@ function applyTimelineDescriptor(
   return { descriptors, pendingArchivedIds, archiveFenceByParent };
 }
 
+function retainListedTimelines(
+  timelines: Map<string, ProviderSubagentTimelineState>,
+  prefix: string,
+  bucket: ReadonlyMap<string, ProviderSubagentDescriptorPayload>,
+  previousBucket?: ReadonlyMap<string, ProviderSubagentDescriptorPayload>,
+): Map<string, ProviderSubagentTimelineState> {
+  const next = new Map(
+    [...timelines].filter(([key]) => !key.startsWith(prefix) || bucket.has(key)),
+  );
+  for (const [key, descriptor] of bucket) {
+    const current = next.get(key);
+    const previous = previousBucket?.get(key);
+    if (current && previous?.status !== descriptor.status) {
+      next.set(key, settleTimeline(current, descriptor));
+    }
+  }
+  return next;
+}
+
 export const useProviderSubagentStore = create<ProviderSubagentState>((set) => ({
   descriptors: new Map(),
   timelines: new Map(),
@@ -375,16 +394,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
         }
       }
       const descriptors = replaceProviderDescriptorBucket(state.descriptors, prefix, bucket);
-      const timelines = new Map(
-        [...state.timelines].filter(([key]) => !key.startsWith(prefix) || bucket.has(key)),
-      );
-      for (const [key, descriptor] of bucket) {
-        const current = timelines.get(key);
-        const previous = previousBucket?.get(key);
-        if (current && previous?.status !== descriptor.status) {
-          timelines.set(key, settleTimeline(current, descriptor));
-        }
-      }
+      const timelines = retainListedTimelines(state.timelines, prefix, bucket, previousBucket);
       return {
         descriptors,
         timelines,
