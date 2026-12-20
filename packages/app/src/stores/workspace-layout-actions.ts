@@ -1263,6 +1263,14 @@ export function findPaneById(root: SplitNode, paneId: string | null | undefined)
   return null;
 }
 
+const NO_PANE_TABS: WorkspaceTab[] = [];
+
+/** One pane's tabs by reference, so they keep their identity until that pane changes. */
+export function findPaneTabs(root: SplitNode, paneId: string): WorkspaceTab[] {
+  const pane = findPaneById(root, paneId) as SplitPaneInternal | null;
+  return pane?.tabs ?? NO_PANE_TABS;
+}
+
 export function findPaneContainingTab(root: SplitNode, tabId: string): SplitPane | null {
   return findTabWithPane(root, tabId)?.pane ?? null;
 }

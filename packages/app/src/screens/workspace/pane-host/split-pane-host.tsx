@@ -15,8 +15,8 @@ import {
 import { useWorkspaceNewTabKeyboardAction, WorkspaceTabs } from "@/screens/workspace/tabs";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
-  collectAllTabs,
   findPaneById,
+  selectPaneTabs,
   useWorkspaceLayoutStore,
   type SplitPane,
 } from "@/stores/workspace-layout-store";
@@ -57,12 +57,12 @@ function useSplitPaneState(paneId: string) {
     const layout = state.layoutByWorkspace[key];
     return layout ? findPaneById(layout.root, paneId) : null;
   });
+  const tabs = useWorkspaceLayoutStore((state) => selectPaneTabs(state, key, paneId));
   return useMemo(() => {
     // A layout with no main pane is drawn as one empty pane that the store does not hold.
     const shownPane: SplitPane = pane ?? { id: paneId, tabIds: [], focusedTabId: null };
-    const tabs = pane ? collectAllTabs({ kind: "pane", pane }) : [];
     return deriveWorkspacePaneState({ pane: shownPane, tabs });
-  }, [pane, paneId]);
+  }, [pane, paneId, tabs]);
 }
 
 export function SplitPaneHost({

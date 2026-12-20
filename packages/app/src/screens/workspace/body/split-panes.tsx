@@ -15,8 +15,8 @@ import {
 import { PaneHost } from "@/screens/workspace/pane-host";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import {
-  collectAllPanes,
   createDefaultLayout,
+  findPaneById,
   resolveMainSplitTree,
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
@@ -110,7 +110,7 @@ export function SplitPanes({
     [compact, focusModeEnabled, layout.focusedPaneId, mainRoot],
   );
   const explorerPane = explorerSidebarPaneId
-    ? collectAllPanes(layout.root).find((pane) => pane.id === explorerSidebarPaneId)
+    ? findPaneById(layout.root, explorerSidebarPaneId)
     : null;
   const mainColumnWindowChromeCorners =
     !compact && !focusModeEnabled && explorerPane && !explorerPane.hidden

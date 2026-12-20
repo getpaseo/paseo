@@ -35,6 +35,7 @@ import {
   createDefaultLayout,
   createWorkspaceLayoutWithExplorerSidebar,
   findPaneById,
+  selectPaneTabs,
   findTabById,
   findTabMatching,
   findPaneContainingTab,
@@ -411,6 +412,33 @@ describe("workspace-layout-store helpers", () => {
       "tab-c",
       "tab-d",
     ]);
+  });
+
+  it("keeps a pane's tabs identical while another pane changes", () => {
+    const left = createPane({ id: "left", tabIds: ["tab-a"] });
+    const layoutWithRightTabs = (tabIds: string[]) => ({
+      layoutByWorkspace: {
+        ws: {
+          root: {
+            kind: "group" as const,
+            group: {
+              id: "group-root",
+              direction: "horizontal" as const,
+              sizes: [0.5, 0.5],
+              children: [left, createPane({ id: "right", tabIds })],
+            },
+          },
+          focusedPaneId: "right",
+        },
+      },
+    });
+
+    const before = selectPaneTabs(layoutWithRightTabs(["tab-b"]), "ws", "left");
+    const after = selectPaneTabs(layoutWithRightTabs(["tab-b", "tab-c"]), "ws", "left");
+
+    expect(before.map((tab) => tab.tabId)).toEqual(["tab-a"]);
+    expect(after).toBe(before);
+    expect(selectPaneTabs(layoutWithRightTabs([]), "ws", "missing")).toEqual([]);
   });
 
   it("derives the focused browser id from the focused pane active tab", () => {

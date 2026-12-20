@@ -100,13 +100,10 @@ export function SinglePaneHost({
   const tabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const { activeTabId } = paneState;
   const paneId = paneState.pane?.id ?? null;
-  const { mountedTabIds, stableTabs } = useMountedPaneTabs({ workspace, tabs, activeTabId });
+  const mountedTabs = useMountedPaneTabs({ workspace, tabs, activeTabId });
 
-  return mountedTabIds.map((tabId) => {
-    const tabDescriptor = stableTabs.get(tabId);
-    if (!tabDescriptor) {
-      return null;
-    }
+  return mountedTabs.map((tabDescriptor) => {
+    const { tabId } = tabDescriptor;
     const isActiveTab = isWorkspaceFocused && tabId === activeTabId;
     return (
       <MobileMountedTabSlot
