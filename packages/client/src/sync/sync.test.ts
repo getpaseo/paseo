@@ -1020,7 +1020,7 @@ describe("pending hold bound", () => {
     await recoverFromFlood(fake, store, ids, 2);
   });
 
-  test("pins the exact byte boundary: exactly-at-budget holds, one byte over fails", async () => {
+  test("pins the exact byte boundary: exactly-at-budget holds, any further frame fails", async () => {
     const { fake, store, ids } = await startPendingStore();
 
     // Frames whose serialized sizes sum to exactly MAX_PENDING_BYTES.
@@ -1032,7 +1032,8 @@ describe("pending hold bound", () => {
     // Total == budget exactly: held, no failure.
     expect(store.getSnapshot().status).toBe("ready");
 
-    // One more byte of payload pushes the total over the budget.
+    // Any further frame exceeds the budget by its whole JSON envelope, not by one
+    // byte; the exact +1-byte case is covered by the following test.
     fake.emitLive(liveItemsFrame("e2", 16, 17, { id: "over", text: "x" }), TestItems.updateType);
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
@@ -1177,10 +1178,14 @@ describe("catch-up races against a deferred host", () => {
     expect(store.getSnapshot().status).toBe("ready");
   });
 
-  test("a second catch-up trigger joins the flight instead of committing an older cursor over a newer one", async () => {
-    const { fake, store, ids } = await startStore();
-    expect(ids()).toEqual(["r1"]);
-
+  /**
+   * Shared setup for the two race tests below: an overlay committed while the gap
+   * read (request 2) is in flight, staying pending until that read returns r5.
+   */
+  async function setupOverlayGap(
+    store: Awaited<ReturnType<typeof startStore>>["store"],
+    fake: Awaited<ReturnType<typeof startStore>>["fake"],
+  ) {
     const localRow = row(900, "local");
     const handle = store.optimistic({
       key: "local",
@@ -1192,11 +1197,18 @@ describe("catch-up races against a deferred host", () => {
     });
     expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
 
-    // The overlay stays pending until the gap read returns r5 and satisfies its predicate.
     fake.emitLive(liveFrame("e1", 3, row(5)));
     const gap = await fake.request(2);
     handle.commit();
     expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
+    return { gap };
+  }
+
+  test("a second catch-up trigger joins the flight instead of committing an older cursor over a newer one", async () => {
+    const { fake, store, ids } = await startStore();
+    expect(ids()).toEqual(["r1"]);
+
+    const { gap } = await setupOverlayGap(store, fake);
 
     // Overlay-only scenario: no loadOlder epoch evidence, so no epoch recheck is
     // pending. The commit trigger joined the running flight (request 2) instead of
@@ -1220,24 +1232,10 @@ describe("catch-up races against a deferred host", () => {
     const { fake, store, ids } = await startStore();
     expect(ids()).toEqual(["r1"]);
 
-    const localRow = row(900, "local");
-    const handle = store.optimistic({
-      key: "local",
-      apply: (state) =>
-        !state || state.rows.some((entry) => entry.id === "local")
-          ? state
-          : { rows: [...state.rows, localRow] },
-      settled: (state) => state.rows.some((entry) => entry.id === "r5"),
-    });
-    expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
-
     // Same shape as the overlay-only test above, plus the epoch evidence: loadOlder
     // observes a replaced epoch (e-other) while its page is in flight, during the
     // same gap read the overlay commit joins.
-    fake.emitLive(liveFrame("e1", 3, row(5)));
-    const gap = await fake.request(2);
-    handle.commit();
-    expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
+    const { gap } = await setupOverlayGap(store, fake);
 
     const older = store.loadOlder();
     const page = await fake.request(3);
