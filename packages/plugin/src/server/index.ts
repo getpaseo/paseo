@@ -25,6 +25,7 @@ export type {
   PluginAgentMessageBeforeRequest,
   PluginAgentPermissionDecision,
   PluginCallOrigin,
+  SessionScope,
 } from "./access.js";
 export type {
   PluginHandlerContext,

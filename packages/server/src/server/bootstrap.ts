@@ -22,11 +22,9 @@ import {
   createWorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import {
   authenticateAndResolve,
-  finalizeAdmissionWithRefresh,
+  runAccessAdmission,
   sanitizeAccessHeaders,
 } from "./plugins/access-policy.js";
 import { resolvePluginActorAccount } from "./plugins/access-audit.js";
@@ -994,52 +992,6 @@ async function assemblePaseoDaemon({
     passwordStore,
     logger: logger.child({ module: "access" }),
   });
-  const admitHttp = async (input: {
-    accountId: string;
-    authMethod: "unprotected" | "header_bearer" | "plugin";
-    permissions: readonly DaemonPermission[];
-    permissionCeiling?: readonly DaemonPermission[];
-    expiresAt?: number;
-    sessionMetadata?: Readonly<Record<string, JsonValue>>;
-  }) => {
-    const combined = await pluginRuntime.checkAccessAdmitBefore(
-      {
-        authMethod: input.authMethod,
-        transport: "http",
-        credentialId: null,
-        resumed: false,
-        permissions: input.permissions,
-        ...(input.expiresAt !== undefined
-          ? { expiresAt: new Date(input.expiresAt).toISOString() }
-          : {}),
-        ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
-      },
-      {
-        account: resolvePluginActorAccount(accessService, input.accountId),
-        origin: {
-          transport: "direct",
-          ...(input.sessionMetadata !== undefined
-            ? { sessionMetadata: input.sessionMetadata }
-            : {}),
-        },
-      },
-    );
-    const finalized = finalizeAdmissionWithRefresh({
-      combined,
-      basePermissionCeiling: input.permissionCeiling,
-      accountId: input.accountId,
-      authMethod: input.authMethod,
-      refresh: (params) => accessService.refreshAdmission(params),
-    });
-    if (finalized.kind === "rejected") {
-      return {
-        allowed: false as const,
-        message: finalized.message ?? finalized.reason,
-        ...(finalized.action ? { action: finalized.action } : {}),
-      };
-    }
-    return { allowed: true as const };
-  };
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),
@@ -1080,28 +1032,50 @@ async function assemblePaseoDaemon({
         ...(auth.admission.permissionCeiling !== undefined
           ? { permissionCeiling: auth.admission.permissionCeiling }
           : {}),
+        ...(auth.admission.scope !== undefined ? { scope: auth.admission.scope } : {}),
         ...(auth.admission.expiresAt !== undefined ? { expiresAt: auth.admission.expiresAt } : {}),
         ...(auth.admission.sessionMetadata !== undefined
           ? { sessionMetadata: auth.admission.sessionMetadata }
           : {}),
       };
     },
-    checkHttpAdmitWithPlugins: ({
+    checkHttpAdmitWithPlugins: async ({
       accountId,
       authMethod,
       permissions,
       permissionCeiling,
+      scope,
       expiresAt,
       sessionMetadata,
-    }) =>
-      admitHttp({
-        accountId,
+    }) => {
+      const finalized = await runAccessAdmission({
         authMethod,
+        transport: "http",
+        originTransport: "direct",
+        resumed: false,
+        accountId,
         permissions: permissions ?? accessService.resolveAccount(accountId)?.permissions ?? [],
-        ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
-        ...(expiresAt !== undefined ? { expiresAt } : {}),
-        ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
-      }),
+        permissionCeiling,
+        scope,
+        expiresAt,
+        sessionMetadata,
+        checkAccessAdmitBefore: (request, context) =>
+          pluginRuntime.checkAccessAdmitBefore(request, context),
+        resolveActorAccount: (id) => resolvePluginActorAccount(accessService, id),
+        refresh: (params) => accessService.refreshAdmission(params),
+      });
+      if (!finalized || finalized.kind === "rejected") {
+        return {
+          allowed: false as const,
+          message: finalized ? (finalized.message ?? finalized.reason) : "Access denied",
+          ...(finalized?.action ? { action: finalized.action } : {}),
+        };
+      }
+      return {
+        allowed: true as const,
+        ...(finalized.scope !== undefined ? { scope: finalized.scope } : {}),
+      };
+    },
   };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
@@ -1145,6 +1119,10 @@ async function assemblePaseoDaemon({
     const entry = downloadTokenStore.consumeToken(token);
     if (!entry) {
       res.status(403).json({ error: "Invalid or expired token" });
+      return;
+    }
+    if (entry.isAllowed && !entry.isAllowed()) {
+      res.status(403).json({ error: "File download is no longer within session scope" });
       return;
     }
 

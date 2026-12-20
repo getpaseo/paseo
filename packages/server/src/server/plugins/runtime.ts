@@ -140,6 +140,7 @@ export interface PluginScopedSessionIdentity {
   authMethod: AccessAuthMethod;
   permissions: readonly DaemonPermission[];
   permissionCeiling?: readonly DaemonPermission[];
+  scope?: import("@getpaseo/protocol/session-scope").SessionScope;
   parentSessionId?: string;
   transport?: AccessTransport;
 }

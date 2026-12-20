@@ -12,13 +12,16 @@ import {
   type HelloRejectedAction,
   type HelloRejectedOpenUrlAction,
 } from "./hello-rejected-action.js";
+import { SessionScopeSchema, type SessionScope } from "./session-scope.js";
 
 export {
   HELLO_REJECTED_ACTION_LABEL_MAX,
   HELLO_REJECTED_ACTION_URL_MAX,
   parseHelloRejectedAction,
+  SessionScopeSchema,
   type HelloRejectedAction,
   type HelloRejectedOpenUrlAction,
+  type SessionScope,
 };
 
 export const AccessModeSchema = z.enum(["open", "protected"]);
@@ -260,6 +263,23 @@ export const AccessSessionEvictResponseSchema = z.object({
   }),
 });
 
+export const AccessSessionSetScopeRequestSchema = z.object({
+  type: z.literal("access.session.set_scope.request"),
+  requestId: z.string(),
+  sessionId: z.string().min(1),
+  scope: SessionScopeSchema.nullable(),
+});
+
+export const AccessSessionSetScopeResponseSchema = z.object({
+  type: z.literal("access.session.set_scope.response"),
+  payload: z.object({
+    requestId: z.string(),
+    sessionId: z.string(),
+    updated: z.boolean(),
+    scope: SessionScopeSchema.nullable(),
+  }),
+});
+
 export const AccessCredentialRevokeRequestSchema = z.object({
   type: z.literal("access.credential.revoke.request"),
   requestId: z.string(),
@@ -373,3 +393,5 @@ export const HelloRejectedActionSchema = z.discriminatedUnion("type", [
 ]);
 
 export type AccessSessionEvictResponse = z.infer<typeof AccessSessionEvictResponseSchema>;
+export type AccessSessionSetScopeRequest = z.infer<typeof AccessSessionSetScopeRequestSchema>;
+export type AccessSessionSetScopeResponse = z.infer<typeof AccessSessionSetScopeResponseSchema>;

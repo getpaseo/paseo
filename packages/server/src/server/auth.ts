@@ -1,7 +1,7 @@
 import { compare, hash, hashSync } from "bcryptjs";
 import type { RequestHandler } from "express";
 import type { IncomingHttpHeaders } from "node:http";
-import type { HelloRejectedAction } from "@getpaseo/protocol/access";
+import type { HelloRejectedAction, SessionScope } from "@getpaseo/protocol/access";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { AccessService } from "./access/index.js";
@@ -24,6 +24,7 @@ export type HttpPluginAccessResult =
       accountId: string;
       permissions?: readonly DaemonPermission[];
       permissionCeiling?: readonly DaemonPermission[];
+      scope?: SessionScope;
       expiresAt?: number;
       sessionMetadata?: Readonly<Record<string, JsonValue>>;
     }
@@ -47,10 +48,12 @@ export interface DaemonAuthConfig {
     peer: "loopback" | "external";
     permissions?: readonly DaemonPermission[];
     permissionCeiling?: readonly DaemonPermission[];
+    scope?: SessionScope;
     expiresAt?: number;
     sessionMetadata?: Readonly<Record<string, JsonValue>>;
   }) => Promise<
-    { allowed: true } | { allowed: false; message: string; action?: HelloRejectedAction }
+    | { allowed: true; scope?: SessionScope }
+    | { allowed: false; message: string; action?: HelloRejectedAction }
   >;
 }
 
@@ -234,6 +237,7 @@ async function resolveAccessHttpIdentity(
   authMethod: "unprotected" | "header_bearer" | "plugin";
   permissions?: readonly DaemonPermission[];
   permissionCeiling?: readonly DaemonPermission[];
+  scope?: SessionScope;
   expiresAt?: number;
   sessionMetadata?: Readonly<Record<string, JsonValue>>;
 } | null> {
@@ -260,6 +264,7 @@ async function resolveAccessHttpIdentity(
         ...(pluginResult.permissionCeiling !== undefined
           ? { permissionCeiling: pluginResult.permissionCeiling }
           : {}),
+        ...(pluginResult.scope !== undefined ? { scope: pluginResult.scope } : {}),
         ...(pluginResult.expiresAt !== undefined ? { expiresAt: pluginResult.expiresAt } : {}),
         ...(pluginResult.sessionMetadata !== undefined
           ? { sessionMetadata: pluginResult.sessionMetadata }

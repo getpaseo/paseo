@@ -6,8 +6,37 @@ import {
   requiredPermissionForInbound,
   requiredPermissionForOutbound,
 } from "./operation-permissions.js";
+import {
+  normalizeScopePath,
+  normalizeSessionScope,
+  normalizedScopeToWire,
+  scopeAllowsLocation,
+  scopeAllowsPath,
+  scopeAllowsProject,
+  scopeAllowsWorkspace,
+  toWireSessionScope,
+  type NormalizedSessionScope,
+  type ProjectScopeTarget,
+  type ScopedLocationTarget,
+  type SessionScope,
+  type WireSessionScope,
+  type WorkspaceScopeTarget,
+} from "./session-scope.js";
 
-export { DAEMON_PERMISSIONS, type DaemonPermission };
+export {
+  DAEMON_PERMISSIONS,
+  normalizeScopePath,
+  normalizeSessionScope,
+  toWireSessionScope,
+  type DaemonPermission,
+  type NormalizedSessionScope,
+  type ProjectScopeTarget,
+  type ScopedLocationTarget,
+  type SessionScope,
+  type WireSessionScope,
+  type WorkspaceScopeTarget,
+};
+export { intersectSessionScopes } from "./session-scope.js";
 
 const daemonPermissionSet: ReadonlySet<string> = new Set(DAEMON_PERMISSIONS);
 
@@ -145,9 +174,11 @@ export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller):
 
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
+  private normalizedScope: NormalizedSessionScope | undefined;
 
-  constructor(permissions: readonly DaemonPermission[]) {
+  constructor(permissions: readonly DaemonPermission[], scope?: SessionScope) {
     this.permissions = new Set(permissions);
+    this.replaceScope(scope);
   }
 
   allowsInbound(message: Pick<SessionInboundMessage, "type">): boolean {
@@ -167,6 +198,42 @@ export class SessionAuthorization {
 
   replacePermissions(permissions: readonly DaemonPermission[]): void {
     this.permissions = new Set(permissions);
+  }
+
+  replaceScope(scope: SessionScope | null | undefined): void {
+    this.normalizedScope = normalizeSessionScope(scope);
+  }
+
+  getScope(): SessionScope | undefined {
+    return normalizedScopeToWire(this.normalizedScope) ?? undefined;
+  }
+
+  hasScope(): boolean {
+    return this.normalizedScope !== undefined;
+  }
+
+  hasProjectOrWorkspaceConstraint(): boolean {
+    return (
+      this.normalizedScope !== undefined &&
+      (this.normalizedScope.projectIds !== undefined ||
+        this.normalizedScope.workspaceIds !== undefined)
+    );
+  }
+
+  allowsPath(candidatePath: string): boolean {
+    return scopeAllowsPath(this.normalizedScope, candidatePath);
+  }
+
+  allowsProject(project: ProjectScopeTarget): boolean {
+    return scopeAllowsProject(this.normalizedScope, project);
+  }
+
+  allowsWorkspace(workspace: WorkspaceScopeTarget): boolean {
+    return scopeAllowsWorkspace(this.normalizedScope, workspace);
+  }
+
+  allowsLocation(target: ScopedLocationTarget): boolean {
+    return scopeAllowsLocation(this.normalizedScope, target);
   }
 
   listPermissions(): DaemonPermission[] {

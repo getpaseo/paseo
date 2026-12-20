@@ -203,7 +203,9 @@ import type {
   AccessMode,
   AccessPolicySetResponse,
   AccessSessionEvictResponse,
+  AccessSessionSetScopeResponse,
   AccessStatusGetResponse,
+  SessionScope,
   WSHelloChallengeMessage,
 } from "@getpaseo/protocol/messages";
 import { signDeviceAuthChallenge, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
@@ -831,6 +833,7 @@ export type AccessInvitationListResult = AccessInvitationListResponse["payload"]
 export type AccessInvitationRevokeResult = AccessInvitationRevokeResponse["payload"];
 export type AccessSessionEvictTarget = { sessionId: string } | { accountId: string };
 export type AccessSessionEvictResult = AccessSessionEvictResponse["payload"];
+export type AccessSessionSetScopeResult = AccessSessionSetScopeResponse["payload"];
 
 export interface DaemonClientTrace {
   isEnabled(): boolean;
@@ -7684,6 +7687,22 @@ export class DaemonClientCore {
         ...("sessionId" in target
           ? { sessionId: target.sessionId }
           : { accountId: target.accountId }),
+      },
+    });
+  }
+
+  async setAccessSessionScope(
+    sessionId: string,
+    scope: SessionScope | null,
+    requestId?: string,
+  ): Promise<AccessSessionSetScopeResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.session.set_scope.response">({
+      requestId,
+      message: {
+        type: "access.session.set_scope.request",
+        sessionId,
+        scope,
       },
     });
   }

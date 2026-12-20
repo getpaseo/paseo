@@ -1,63 +1,29 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { connect } from "node:net";
 import path from "node:path";
-import { WebSocket } from "ws";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
 import { authenticateAndResolve, finalizeAdmissionWithRefresh } from "./access-policy.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
+import {
+  makeOwnerIpcClient,
+  makeTestDaemonClient,
+  waitForCondition,
+  writeTestPlugin,
+} from "./test-fixtures/access-e2e-harness.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 const VERSION = resolveDaemonVersion(import.meta.url);
-let nextClientSeq = 1;
-
-async function writePlugin(id: string, source: string): Promise<string> {
-  const dir = await createTempDir(`paseo-${id}-`);
-  await writeFile(
-    path.join(dir, "paseo-plugin.json"),
-    JSON.stringify({ id, requirements: { paseo: `>=${VERSION}` } }),
-  );
-  await writeFile(path.join(dir, "index.server.ts"), source);
-  return dir;
-}
-
-async function waitFor<T>(fn: () => Promise<T> | T, predicate: (value: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 8_000;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (predicate(value)) return value;
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  throw new Error("Timed out waiting for condition");
-}
-
-function makeClient(
-  url: string,
-  extra?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
-): DaemonClient {
-  return new DaemonClient({
-    url,
-    clientId: `clid_access_auth_e2e_${nextClientSeq++}`,
-    appVersion: VERSION,
-    reconnect: { enabled: false },
-    ...extra,
-  });
-}
-
-function makeOwnerClient(ownerEndpoint: string): DaemonClient {
-  return makeClient("ws://localhost/ws", {
-    webSocketFactory: () =>
-      new WebSocket("ws://localhost/ws", {
-        createConnection: () => connect(ownerEndpoint),
-      }) as unknown as globalThis.WebSocket,
-  });
-}
+const writePlugin = (id: string, source: string) => writeTestPlugin(id, VERSION, source);
+const waitFor = waitForCondition;
+const makeClient = (url: string, extra?: Partial<ConstructorParameters<typeof DaemonClient>[0]>) =>
+  makeTestDaemonClient(url, VERSION, "clid_access_auth_e2e", extra);
+const makeOwnerClient = (ownerEndpoint: string) =>
+  makeOwnerIpcClient(ownerEndpoint, VERSION, "clid_access_auth_e2e");
 
 test("registerAccessAuthenticator, access.admit.before narrowing, expiry eviction, break-glass IPC, and HTTP auth", async () => {
   const authDir = await writePlugin(

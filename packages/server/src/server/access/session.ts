@@ -4,8 +4,10 @@ import type {
   AccessCredentialSummary,
   AccessInvitationRequest,
   AccessPolicy,
+  AccessSessionSetScopeResponse,
   SessionInboundMessage,
   SessionOutboundMessage,
+  SessionScope,
 } from "@getpaseo/protocol/messages";
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
 import {
@@ -57,6 +59,13 @@ export interface AccessSessionOptions {
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
   ) => Promise<number> | number;
+  onSessionSetScope?: (
+    caller: AccessCallerContext,
+    sessionId: string,
+    scope: SessionScope | null,
+  ) =>
+    | Promise<Omit<AccessSessionSetScopeResponse["payload"], "requestId">>
+    | Omit<AccessSessionSetScopeResponse["payload"], "requestId">;
   onAccessDenied?: (event: {
     operation: string;
     requirement: AccessDenialRequirement;
@@ -74,6 +83,7 @@ export class AccessSession {
   private readonly beforePolicyChange: AccessSessionOptions["beforePolicyChange"];
   private readonly beforeInvitationCreate: AccessSessionOptions["beforeInvitationCreate"];
   private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
+  private readonly onSessionSetScope: AccessSessionOptions["onSessionSetScope"];
   private readonly onAccessDenied: AccessSessionOptions["onAccessDenied"];
 
   constructor(options: AccessSessionOptions) {
@@ -86,6 +96,7 @@ export class AccessSession {
     this.beforePolicyChange = options.beforePolicyChange;
     this.beforeInvitationCreate = options.beforeInvitationCreate;
     this.onSessionEvict = options.onSessionEvict;
+    this.onSessionSetScope = options.onSessionSetScope;
     this.onAccessDenied = options.onAccessDenied;
   }
 
@@ -271,6 +282,9 @@ export class AccessSession {
       case "access.session.evict.request":
         await this.evictSessions(message, caller);
         return;
+      case "access.session.set_scope.request":
+        await this.setSessionScope(message, caller);
+        return;
       default:
         return assertNever(message);
     }
@@ -342,6 +356,23 @@ export class AccessSession {
       payload: {
         requestId: message.requestId,
         evicted,
+      },
+    });
+  }
+
+  private async setSessionScope(
+    message: AccessRequest<"access.session.set_scope.request">,
+    caller: AccessCallerContext,
+  ): Promise<void> {
+    if (!this.onSessionSetScope) {
+      throw new Error("Session scope handler is not configured");
+    }
+    const result = await this.onSessionSetScope(caller, message.sessionId, message.scope);
+    this.emit({
+      type: "access.session.set_scope.response",
+      payload: {
+        requestId: message.requestId,
+        ...result,
       },
     });
   }
