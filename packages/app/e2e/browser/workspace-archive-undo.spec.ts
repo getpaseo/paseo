@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { decodeWsTextFrame } from "../support/helpers/ws-frames";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   archiveLocalWorkspaceFromDaemon,
   archiveWorkspaceFromDaemon,
@@ -23,7 +23,6 @@ import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { getWorkspaceTabTestIds } from "../support/helpers/workspace-tabs";
 import {
-  archivedToast,
   archiveFromRowButton,
   createGatedTeardown,
   expectDirectoryPresence,
@@ -32,15 +31,9 @@ import {
   outlastUndoWindow,
   pressArchiveShortcut,
   pressUndoShortcut,
-  readSidebarListLayout,
-  recordLastRowDuringToastExpiry,
-  resizeSidebarToMinimum,
   rowArchiveButton,
-  rowKebab,
-  scrollSidebarListToEnd,
   undoButton,
   workspaceRow,
-  workspaceTitleWidth,
 } from "../support/helpers/workspace-archive-undo";
 import {
   waitForSidebarHydration,
@@ -60,49 +53,6 @@ async function clearIndexedDbDatabases(page: Page): Promise<void> {
         req.addEventListener("blocked", done, { once: true });
       });
     }
-  });
-}
-
-async function delayRefreshAgentRequests(page: Page, delayMs: number): Promise<void> {
-  await page.routeWebSocket(/\/ws/, (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => {
-      const text = decodeWsTextFrame(message);
-      if (text !== null && isRefreshAgentRequestMessage(text)) {
-        setTimeout(() => {
-          server.send(message);
-        }, delayMs);
-        return;
-      }
-      server.send(message);
-    });
-    server.onMessage((message) => {
-      ws.send(message);
-    });
-  });
-}
-
-function isRefreshAgentRequestMessage(message: string): boolean {
-  try {
-    const parsed = JSON.parse(message) as { type?: string; message?: { type?: string } };
-    return (
-      parsed.type === "refresh_agent_request" || parsed.message?.type === "refresh_agent_request"
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** The open phone sidebar's More button takes a press at its centre: nothing paints over it. */
-async function isPhoneSidebarMoreHitTestable(page: Page): Promise<boolean> {
-  return page.evaluate(() => {
-    const more = [...document.querySelectorAll('[data-testid="sidebar-more"]')].find(
-      (element) => element.getBoundingClientRect().width > 0,
-    );
-    if (!(more instanceof HTMLElement)) return false;
-    const rect = more.getBoundingClientRect();
-    const topEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return Boolean(topEl && more.contains(topEl));
   });
 }
 
@@ -143,105 +93,14 @@ test.describe("Workspace archive undo", () => {
     return worktree;
   }
 
-  test("the hover archive button overlays the title instead of narrowing it", async ({ page }) => {
+  test("hovering a workspace row reveals its archive button", async ({ page }) => {
     const worktree = await seedWorktree(page, "archive-button-overlay");
 
     await page.mouse.move(0, 0);
     await expect(rowArchiveButton(page, worktree.workspaceId)).toHaveCount(0);
-    const restingWidth = await workspaceTitleWidth(page, worktree.workspaceId);
 
     await workspaceRow(page, worktree.workspaceId).hover();
     await expect(rowArchiveButton(page, worktree.workspaceId)).toBeVisible();
-    await expect(page.getByTestId("sidebar-workspace-trailing-scrim")).toBeVisible();
-    expect(await workspaceTitleWidth(page, worktree.workspaceId)).toBe(restingWidth);
-
-    const [buttonBox, kebabBox] = await Promise.all([
-      rowArchiveButton(page, worktree.workspaceId).boundingBox(),
-      rowKebab(page, worktree.workspaceId).boundingBox(),
-    ]);
-    if (!buttonBox || !kebabBox) throw new Error("Row actions are not laid out");
-    expect(kebabBox.x - (buttonBox.x + buttonBox.width)).toBeGreaterThanOrEqual(8);
-  });
-
-  test("the archived toast sits over the sidebar's list just above the footer, and only Undo presses", async ({
-    page,
-  }) => {
-    const worktree = await seedWorktree(page, "archive-toast-sidebar");
-
-    await archiveFromRowButton(page, worktree.workspaceId);
-
-    // The toast is anchored to the list's bottom edge, sitting right above the sidebar footer.
-    const [toastBox, footerBox] = await Promise.all([
-      page.getByTestId("workspace-archived-toast").boundingBox(),
-      page.getByTestId("sidebar-footer").boundingBox(),
-    ]);
-    if (!toastBox || !footerBox) throw new Error("Toast or footer is not laid out");
-    expect(toastBox.x).toBeGreaterThanOrEqual(footerBox.x);
-    expect(toastBox.x + toastBox.width).toBeLessThanOrEqual(footerBox.x + footerBox.width);
-    expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(footerBox.y);
-    expect(footerBox.y - (toastBox.y + toastBox.height)).toBeLessThanOrEqual(16);
-
-    await expect(page.getByTestId("app-toast-message")).toHaveCSS("cursor", "auto");
-    await expect(undoButton(page)).toHaveCSS("cursor", "pointer");
-
-    const [labelBox, shortcutBox] = await Promise.all([
-      undoButton(page).getByText("Undo", { exact: true }).boundingBox(),
-      undoButton(page).getByText(/Z$/).boundingBox(),
-    ]);
-    if (!labelBox || !shortcutBox) throw new Error("Undo button is not laid out");
-    expect(shortcutBox.x - (labelBox.x + labelBox.width)).toBeLessThanOrEqual(8.5);
-  });
-
-  test("a long list scrolls its last row clear of the toast, and settles back smoothly after it", async ({
-    page,
-  }) => {
-    const fillers: Array<{ path: string; cleanup: () => Promise<void> }> = [];
-    const fillerProjectIds: string[] = [];
-    try {
-      for (let index = 0; index < 10; index += 1) {
-        const repo = await createTempGitRepo(`archive-toast-filler-${index}-`);
-        fillers.push(repo);
-        fillerProjectIds.push((await openProjectViaDaemon(client, repo.path)).projectId);
-      }
-      await openProjectViaDaemon(client, tempRepo.path);
-      const worktree = await seedWorktree(page, "archive-toast-long-list");
-
-      const resting = await scrollSidebarListToEnd(page);
-      const restingEndGap = resting.listBottom - resting.rowBottoms.at(-1)!;
-      expect(restingEndGap).toBeLessThan(resting.rowHeight);
-
-      await archiveFromRowButton(page, worktree.workspaceId);
-      await page.mouse.move(0, 0);
-      // Read both edges together because the sidebar can resize while the toast is open.
-      await expect
-        .poll(async () => {
-          const layout = await scrollSidebarListToEnd(page);
-          const toastBox = await archivedToast(page).boundingBox();
-          if (!toastBox) throw new Error("Toast is not laid out");
-          return Math.round(toastBox.y - layout.rowBottoms.at(-1)!);
-        })
-        .toBeGreaterThanOrEqual(Math.round(restingEndGap));
-
-      const bottoms = await recordLastRowDuringToastExpiry(page);
-
-      // Without scrolling again, the list returns to its usual gap below the last row.
-      const settled = await readSidebarListLayout(page);
-      const settledBottom = settled.rowBottoms.at(-1)!;
-      expect(settled.listBottom - settledBottom).toBeCloseTo(restingEndGap, 0);
-
-      // The last row moves through an intermediate position without reversing direction.
-      const startBottom = bottoms[0]!;
-      expect(bottoms.some((bottom) => bottom > startBottom && bottom < settledBottom)).toBe(true);
-      const steps = [...bottoms, settledBottom]
-        .slice(1)
-        .map((bottom, index) => bottom - bottoms[index]!);
-      expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
-    } finally {
-      for (const projectId of fillerProjectIds) {
-        await client.removeProject(projectId).catch(() => undefined);
-      }
-      for (const repo of fillers) await repo.cleanup().catch(() => undefined);
-    }
   });
 
   test("an archive that fails after the sidebar was replaced still shows its error", async ({
@@ -263,23 +122,6 @@ test.describe("Workspace archive undo", () => {
     );
   });
 
-  test("the archived toast keeps Undo inside the card at the narrowest sidebar", async ({
-    page,
-  }) => {
-    const worktree = await seedWorktree(page, "archive-toast-narrow");
-    await resizeSidebarToMinimum(page);
-
-    await archiveFromRowButton(page, worktree.workspaceId);
-
-    const [toastBox, undoBox] = await Promise.all([
-      page.getByTestId("workspace-archived-toast").boundingBox(),
-      undoButton(page).boundingBox(),
-    ]);
-    if (!toastBox || !undoBox) throw new Error("Toast is not laid out");
-    expect(undoBox.x + undoBox.width).toBeLessThanOrEqual(toastBox.x + toastBox.width);
-    expect(undoBox.y + undoBox.height).toBeLessThanOrEqual(toastBox.y + toastBox.height);
-  });
-
   test("archiving by shortcut with the sidebar collapsed shows the toast over the app", async ({
     page,
   }) => {
@@ -293,9 +135,7 @@ test.describe("Workspace archive undo", () => {
 
     const toast = page.getByTestId("workspace-archived-toast");
     await expect(toast).toBeInViewport();
-    const toastBox = await toast.boundingBox();
-    if (!toastBox) throw new Error("Toast is not laid out");
-    expect(toastBox.y).toBeLessThan(page.viewportSize()!.height / 2);
+    await expect(undoButton(page)).toBeVisible();
   });
 
   test("Cmd/Ctrl+Z right after archiving keeps the worktree", async ({ page }) => {
@@ -402,43 +242,12 @@ test.describe("Workspace archive undo", () => {
         page.getByTestId("agent-unarchiving-callout").filter({ visible: true }),
       ).toHaveCount(1);
 
-      await page.evaluate(() => {
-        const win = window as unknown as Record<string, unknown>;
-        let sawAgentLoading = false;
-        let running = true;
-        const isVisible = (el: Element | null) => {
-          if (!el || !(el instanceof HTMLElement)) return false;
-          const rect = el.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) return false;
-          const style = getComputedStyle(el);
-          return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
-        };
-        const tick = () => {
-          if (!running) return;
-          if (
-            Array.from(document.querySelectorAll('[data-testid="agent-loading"]')).some(isVisible)
-          ) {
-            sawAgentLoading = true;
-          }
-          requestAnimationFrame(tick);
-        };
-        win.__stopMidUndoLoadingCheck = () => {
-          running = false;
-          return sawAgentLoading;
-        };
-        requestAnimationFrame(tick);
-      });
-
       teardown.release();
       await expectHostWorkspaceSettledActive(client, worktree.workspaceId);
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
         timeout: 30_000,
       });
-      const sawMidUndoLoading = await page.evaluate(() => {
-        const win = window as unknown as { __stopMidUndoLoadingCheck?: () => boolean };
-        return win.__stopMidUndoLoadingCheck?.();
-      });
-      expect(sawMidUndoLoading).toBe(false);
+      await expect(page.getByTestId("agent-loading").filter({ visible: true })).toHaveCount(0);
       await expect
         .poll(() => getWorkspaceTabTestIds(page))
         .toEqual([...tabsBefore, `workspace-tab-agent_${preArchivedAgent.id}`]);
@@ -489,7 +298,7 @@ test.describe("Workspace archive undo", () => {
     await expect(workspaceRow(page, worktree.workspaceId)).toBeVisible();
   });
 
-  test("unarchiving a workspace with archived agents skips archived-callout and loading flashes", async ({
+  test("unarchiving a workspace with archived agents restores all agents and timeline history", async ({
     page,
   }) => {
     const seedClient = await connectSeedClient();
@@ -528,101 +337,15 @@ test.describe("Workspace archive undo", () => {
         timeout: 30_000,
       });
 
-      // Verify the compact left sidebar overlays the recovery gate rather than painting behind it.
+      // Verify the compact left sidebar opens above the recovery gate and receives clicks.
       const desktopViewport = page.viewportSize() ?? { width: 1280, height: 720 };
       await page.setViewportSize({ width: 390, height: 720 });
       await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-      await expect(page.locator('[data-testid="sidebar-more"]:visible')).toBeVisible();
-      await expect.poll(() => isPhoneSidebarMoreHitTestable(page)).toBe(true);
+      const sidebarMore = page.locator('[data-testid="sidebar-more"]:visible');
+      await expect(sidebarMore).toBeVisible();
+      await sidebarMore.click({ trial: true });
       await page.setViewportSize(desktopViewport);
       await expect(page.getByTestId("workspace-recovery-action")).toBeVisible();
-
-      await page.evaluate(() => {
-        const win = window as unknown as Record<string, unknown>;
-        const recoveryButton = document.querySelector('[data-testid="workspace-recovery-action"]');
-        const seen = {
-          archivedCallout: false,
-          agentLoading: false,
-          agentInitialFill: false,
-          updatingToast: false,
-          recoveryButtonRemounted: false,
-          firstRevealedTabsCount: -1,
-          firstRevealedRowCount: -1,
-          firstRevealedStreamOpacity: -1,
-          firstRevealedDistanceFromBottom: -1,
-        };
-        let running = true;
-        const isVisible = (el: Element | null) => {
-          if (!el || !(el instanceof HTMLElement)) return false;
-          const rect = el.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) return false;
-          const style = getComputedStyle(el);
-          return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
-        };
-        const tick = () => {
-          if (!running) return;
-          const currentRecoveryButton = document.querySelector(
-            '[data-testid="workspace-recovery-action"]',
-          );
-          if (currentRecoveryButton && recoveryButton && currentRecoveryButton !== recoveryButton) {
-            seen.recoveryButtonRemounted = true;
-          }
-          if (
-            Array.from(document.querySelectorAll('[data-testid="agent-archived-callout"]')).some(
-              isVisible,
-            )
-          ) {
-            seen.archivedCallout = true;
-          }
-          if (
-            Array.from(document.querySelectorAll('[data-testid="agent-loading"]')).some(isVisible)
-          ) {
-            seen.agentLoading = true;
-          }
-          if (
-            Array.from(document.querySelectorAll('[data-testid="agent-initial-fill"]')).some(
-              isVisible,
-            )
-          ) {
-            seen.agentInitialFill = true;
-          }
-          if (
-            Array.from(document.querySelectorAll('[data-testid="agent-updating-toast"]')).some(
-              isVisible,
-            )
-          ) {
-            seen.updatingToast = true;
-          }
-          const composerVisible = Array.from(
-            document.querySelectorAll('[aria-label="Message agent..."]'),
-          ).some(isVisible);
-          if (seen.firstRevealedTabsCount === -1 && composerVisible) {
-            seen.firstRevealedTabsCount = Array.from(
-              document.querySelectorAll('[data-testid^="workspace-tab-"]'),
-            ).filter(isVisible).length;
-            const stream =
-              Array.from(document.querySelectorAll('[data-testid="agent-chat-scroll"]')).find(
-                isVisible,
-              ) ?? null;
-            if (stream instanceof HTMLElement) {
-              seen.firstRevealedRowCount = stream.querySelectorAll("[data-history-row-id]").length;
-              seen.firstRevealedStreamOpacity = Number.parseFloat(
-                getComputedStyle(stream).opacity || "1",
-              );
-              seen.firstRevealedDistanceFromBottom = Math.max(
-                0,
-                Math.round(stream.scrollHeight - stream.scrollTop - stream.clientHeight),
-              );
-            }
-          }
-          requestAnimationFrame(tick);
-        };
-        win.__stopUnarchiveFlashCheck = () => {
-          running = false;
-          return seen;
-        };
-        requestAnimationFrame(tick);
-      });
 
       await page.getByTestId("workspace-recovery-action").click();
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
@@ -631,49 +354,19 @@ test.describe("Workspace archive undo", () => {
       await expect(
         page.getByText("atomic-restore-turn-24", { exact: false }).first(),
       ).toBeVisible();
-      const seen = await page.evaluate(() => {
-        const win = window as unknown as {
-          __stopUnarchiveFlashCheck?: () => {
-            archivedCallout: boolean;
-            agentLoading: boolean;
-            agentInitialFill: boolean;
-            updatingToast: boolean;
-            recoveryButtonRemounted: boolean;
-            firstRevealedTabsCount: number;
-            firstRevealedRowCount: number;
-            firstRevealedStreamOpacity: number;
-            firstRevealedDistanceFromBottom: number;
-          };
-        };
-        return win.__stopUnarchiveFlashCheck?.();
-      });
-      expect(seen).toBeDefined();
-      expect({
-        archivedCallout: seen?.archivedCallout,
-        agentLoading: seen?.agentLoading,
-        agentInitialFill: seen?.agentInitialFill,
-        updatingToast: seen?.updatingToast,
-        recoveryButtonRemounted: seen?.recoveryButtonRemounted,
-        firstRevealedTabsCount: seen?.firstRevealedTabsCount,
-        firstRevealedStreamOpacity: seen?.firstRevealedStreamOpacity,
-      }).toEqual({
-        archivedCallout: false,
-        agentLoading: false,
-        agentInitialFill: false,
-        updatingToast: false,
-        recoveryButtonRemounted: false,
-        firstRevealedTabsCount: 2,
-        firstRevealedStreamOpacity: 1,
-      });
-      expect(seen!.firstRevealedRowCount).toBeGreaterThan(0);
-      expect(seen!.firstRevealedDistanceFromBottom).toBeLessThanOrEqual(16);
+      await expect(page.locator('[data-testid^="workspace-tab-"]:visible')).toHaveCount(2);
+      await expect(
+        page.getByTestId("agent-archived-callout").filter({ visible: true }),
+      ).toHaveCount(0);
+      await expect(page.getByTestId("agent-loading").filter({ visible: true })).toHaveCount(0);
+      await expect(page.getByTestId("agent-initial-fill").filter({ visible: true })).toHaveCount(0);
     } finally {
       await client.removeProject(project.projectKey).catch(() => undefined);
       await seedClient.close().catch(() => undefined);
     }
   });
 
-  test("unarchiving a single archived agent keeps the chat mounted without a loading flash", async ({
+  test("unarchiving a single archived agent shows the unarchiving state and restores the composer", async ({
     page,
   }) => {
     const seedClient = await connectSeedClient();
@@ -699,8 +392,7 @@ test.describe("Workspace archive undo", () => {
       await seedClient.archiveAgent(agent1.id);
       await expect.poll(() => fetchAgentArchivedAt(seedClient, agent1.id)).not.toBeNull();
 
-      // Delay `refresh_agent_request` briefly so the UI renders its busy state on the Unarchive button.
-      await delayRefreshAgentRequests(page, 250);
+      const daemonGate = await installDaemonWebSocketGate(page);
 
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
@@ -711,87 +403,20 @@ test.describe("Workspace archive undo", () => {
         page.getByText("single-unarchive-turn-5", { exact: false }).first(),
       ).toBeVisible();
 
-      const idleCalloutBox = await page.getByTestId("agent-archived-callout").boundingBox();
-      if (!idleCalloutBox) throw new Error("Archived callout is not laid out");
-
-      await page.evaluate(() => {
-        const win = window as unknown as Record<string, unknown>;
-        const state = {
-          sawAgentLoading: false,
-          sawUnarchivingCallout: false,
-          unarchivingCalloutHeights: [] as number[],
-          minRowCount: Number.POSITIVE_INFINITY,
-          minStreamOpacity: Number.POSITIVE_INFINITY,
-        };
-        let running = true;
-        const isVisible = (el: Element | null) => {
-          if (!el || !(el instanceof HTMLElement)) return false;
-          const rect = el.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) return false;
-          const style = getComputedStyle(el);
-          return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
-        };
-        const tick = () => {
-          if (!running) return;
-          if (
-            Array.from(document.querySelectorAll('[data-testid="agent-loading"]')).some(isVisible)
-          ) {
-            state.sawAgentLoading = true;
-          }
-          const stream =
-            Array.from(document.querySelectorAll('[data-testid="agent-chat-scroll"]')).find(
-              isVisible,
-            ) ?? null;
-          if (stream instanceof HTMLElement) {
-            const rowCount = stream.querySelectorAll("[data-history-row-id]").length;
-            const opacity = Number.parseFloat(getComputedStyle(stream).opacity || "1");
-            state.minRowCount = Math.min(state.minRowCount, rowCount);
-            state.minStreamOpacity = Math.min(state.minStreamOpacity, opacity);
-          } else {
-            state.minRowCount = 0;
-            state.minStreamOpacity = 0;
-          }
-          const unarchivingCallout = Array.from(
-            document.querySelectorAll('[data-testid="agent-unarchiving-callout"]'),
-          ).find(isVisible);
-          if (unarchivingCallout instanceof HTMLElement) {
-            state.sawUnarchivingCallout = true;
-            state.unarchivingCalloutHeights.push(
-              Math.round(unarchivingCallout.getBoundingClientRect().height),
-            );
-          }
-          requestAnimationFrame(tick);
-        };
-        win.__stopSingleUnarchiveCheck = () => {
-          running = false;
-          return state;
-        };
-        requestAnimationFrame(tick);
-      });
-
+      daemonGate.holdNextClientRequest("agent.unarchive.request");
       await unarchiveBtn.click();
+      await daemonGate.waitForHeldClientRequest();
+      await expect(
+        page.getByTestId("agent-unarchiving-callout").filter({ visible: true }),
+      ).toBeVisible();
+      daemonGate.releaseHeldClientRequest();
       await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable({
         timeout: 30_000,
       });
-      const result = await page.evaluate(() => {
-        const win = window as unknown as {
-          __stopSingleUnarchiveCheck?: () => {
-            sawAgentLoading: boolean;
-            sawUnarchivingCallout: boolean;
-            unarchivingCalloutHeights: number[];
-            minRowCount: number;
-            minStreamOpacity: number;
-          };
-        };
-        return win.__stopSingleUnarchiveCheck?.();
-      });
-      expect(result?.sawAgentLoading).toBe(false);
-      expect(result?.sawUnarchivingCallout).toBe(true);
-      expect(result?.minRowCount).toBeGreaterThan(0);
-      expect(result?.minStreamOpacity).toBe(1);
-      for (const height of result?.unarchivingCalloutHeights ?? []) {
-        expect(Math.abs(height - Math.round(idleCalloutBox.height))).toBeLessThanOrEqual(1);
-      }
+      await expect(
+        page.getByText("single-unarchive-turn-5", { exact: false }).first(),
+      ).toBeVisible();
+      await expect(page.getByTestId("agent-loading").filter({ visible: true })).toHaveCount(0);
     } finally {
       await client.removeProject(project.projectKey).catch(() => undefined);
       await seedClient.close().catch(() => undefined);

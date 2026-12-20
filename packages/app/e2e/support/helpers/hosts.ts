@@ -317,10 +317,9 @@ export async function expectHostSelectorStatusIcon(
   }
 }
 
-// The auto-seed fixture rewrites the host registry on every navigation. Setting the
-// disable-once flag to the current nonce makes it skip exactly one reload, which is what proves
-// the appearance survived rather than being reseeded.
-export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
+// The auto-seed fixture rewrites storage on every navigation. Setting the disable-once flag to
+// the current nonce makes it skip exactly one document load.
+export async function keepStorageOnNextLoad(page: Page): Promise<void> {
   await page.evaluate(
     (keys) => {
       const nonce = localStorage.getItem(keys.nonce);
@@ -331,6 +330,11 @@ export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
     },
     { nonce: SEED_NONCE_KEY, disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY },
   );
+}
+
+// What survives this reload was persisted by the app rather than reseeded.
+export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
+  await keepStorageOnNextLoad(page);
   await page.reload();
 }
 

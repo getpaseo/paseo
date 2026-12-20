@@ -1,4 +1,4 @@
-import type { Ref } from "react";
+import type { ReactElement, Ref } from "react";
 
 /** UTF-16 offsets into the prompt string. */
 export interface PromptSelection {
@@ -10,6 +10,22 @@ export interface PromptSnapshot {
   text: string;
   selection: PromptSelection;
 }
+
+export type PromptTokenKind = "file" | "command" | "skill";
+
+export interface PromptToken {
+  kind: PromptTokenKind;
+  /** The token's source text is text.slice(start, end). A pill always serializes to exactly that. */
+  start: number;
+  end: number;
+  /** Text shown in the pill. */
+  label: string;
+  /** Full value for the tooltip and accessible name, such as the relative path. */
+  title: string;
+}
+
+/** Pure and synchronous. Tokens are sorted, do not overlap and never span a line break. */
+export type PromptTokenizer = (text: string) => readonly PromptToken[];
 
 export interface PromptKeyEvent {
   key: string;
@@ -81,7 +97,7 @@ export interface PromptEditorHandle {
   reset(): void;
 }
 
-export interface PromptEditorProps {
+interface PromptEditorBaseProps {
   ref?: Ref<PromptEditorHandle>;
   /** Text at mount. Uncontrolled afterwards; use the handle to change it. */
   initialText: string;
@@ -127,3 +143,23 @@ export interface PromptEditorProps {
   onRenderedLinesChange?(lines: number): void;
   testID?: string;
 }
+
+/** Renders a pill's content. A pill does not know where it sits, so the token has no offsets. */
+export type PromptTokenRenderer = (
+  token: Omit<PromptToken, "start" | "end">,
+  state: { selected: boolean },
+) => ReactElement;
+
+/**
+ * A tokenizer comes with the renderer that draws its pills, so no caller can show tokens it has
+ * no way to present. Omitting both leaves the prompt as plain text.
+ */
+export type PromptTokenProps =
+  | {
+      /** A new identity re-tokenizes the current text without adding an undo step. */
+      tokenize: PromptTokenizer;
+      renderToken: PromptTokenRenderer;
+    }
+  | { tokenize?: undefined; renderToken?: PromptTokenRenderer };
+
+export type PromptEditorProps = PromptEditorBaseProps & PromptTokenProps;

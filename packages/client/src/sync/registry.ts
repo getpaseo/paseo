@@ -179,6 +179,8 @@ interface Entry extends Partition {
   unobserve: (() => void) | null;
   /** Live frames held while a catch-up read runs; `null` when none runs. */
   pending: SyncUpdatePayload<unknown>[] | null;
+  /** The single in-flight catch-up for this entry, when one runs. */
+  catchUpInFlight: { refresh: boolean } | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
   /** Monotonic counter incremented before every sync request sent for this entry. */
@@ -188,6 +190,8 @@ interface Entry extends Partition {
 }
 
 const DEFAULT_BACKOFF: SyncBackoff = { initialMs: 1_000, maxMs: 30_000 };
+/** Catch-up passes that may end with the same stuck head frame before dropping only that frame. */
+const MAX_CATCH_UP_STUCK_HEAD_PASSES = 2;
 const DEFAULT_CACHE_ENTRIES = 64;
 const NO_PENDING: ReadonlySet<string> = Object.freeze(new Set<string>());
 const LOADING: SyncSnapshot<never> = Object.freeze({
@@ -292,6 +296,7 @@ export class SyncedStoreRegistry {
     for (const entry of this.entries.values()) {
       entry.generation += 1;
       entry.pending = null;
+      entry.catchUpInFlight = null;
       this.clearRetry(entry);
       if (entry.snapshot.status === "error" && !entry.sub) continue;
       this.setSnapshot(entry, { status: entry.view ? "stale" : "loading", loadingOlder: false });
@@ -361,6 +366,7 @@ export class SyncedStoreRegistry {
       sub: null,
       unobserve: null,
       pending: null,
+      catchUpInFlight: null,
       generation: 0,
       syncRequestSeq: 0,
       backoffMs: this.backoff.initialMs,
@@ -466,29 +472,95 @@ export class SyncedStoreRegistry {
     );
   }
 
-  /** Reads `after` pages until the host has nothing newer, then replays held live frames. */
+  /**
+   * Runs one catch-up for the entry. Later triggers join the flight instead of issuing a
+   * competing read whose older response could commit over a newer cursor.
+   */
   private async catchUp(entry: Entry): Promise<void> {
-    entry.pending ??= [];
+    if (entry.catchUpInFlight) return;
+    const flight = { refresh: false };
+    entry.catchUpInFlight = flight;
     const generation = entry.generation;
     try {
-      let view = entry.view;
-      let payload: SyncResponse;
-      let requestSeq = 0;
-      do {
-        requestSeq = ++entry.syncRequestSeq;
-        payload = await this.request(entry, view, {});
+      let stuckHead: string | null = null;
+      let stuckPasses = 0;
+      for (;;) {
         if (generation !== entry.generation) return;
-        view = fold(entry, view, payload);
-        this.commit(entry, view, {}, requestSeq);
-      } while (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq));
-      const held = entry.pending ?? [];
-      entry.pending = null;
-      this.setSnapshot(entry, { status: "ready", error: null });
-      for (const frame of held) {
-        if (frame.epoch === view.cursor.epoch) this.receiveFrame(entry, frame);
+        flight.refresh = false;
+        entry.pending ??= [];
+        if (!(await this.fetchCatchUpPages(entry, generation))) return;
+        if (!this.replayHeldFrames(entry, generation)) return;
+        if (generation !== entry.generation) return;
+        if (flight.refresh) continue;
+        const remaining: SyncUpdatePayload<unknown>[] | null = entry.pending;
+        if (!remaining || remaining.length === 0) {
+          // An overlay committed during replay is reconciled by one more pass before returning.
+          if (this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) continue;
+          break;
+        }
+        const head = `${remaining[0]!.epoch}:${remaining[0]!.seq}`;
+        if (head === stuckHead) {
+          stuckPasses += 1;
+        } else {
+          stuckHead = head;
+          stuckPasses = 1;
+        }
+        if (stuckPasses >= MAX_CATCH_UP_STUCK_HEAD_PASSES) {
+          // Drop only the stuck head; frames behind it may still resolve on the next pass.
+          entry.pending = remaining.length > 1 ? remaining.slice(1) : null;
+          stuckHead = null;
+          stuckPasses = 0;
+          if (!entry.pending && !this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) {
+            break;
+          }
+        }
       }
     } catch (error) {
       if (generation === entry.generation) this.fail(entry, error);
+    } finally {
+      if (entry.catchUpInFlight === flight) entry.catchUpInFlight = null;
+    }
+  }
+
+  /**
+   * Replays every held frame through `receiveFrame`: a frame from another epoch (or with a
+   * gap) re-queues itself in `pending` and the next pass realigns the cursor first. Returns
+   * `false` when the flight died during the replay.
+   */
+  private replayHeldFrames(entry: Entry, generation: number): boolean {
+    const held = entry.pending ?? [];
+    entry.pending = null;
+    if (generation !== entry.generation) return false;
+    this.setSnapshot(entry, { status: "ready", error: null });
+    if (generation !== entry.generation) return false;
+    for (const frame of held) {
+      if (generation !== entry.generation) return false;
+      this.receiveFrame(entry, frame);
+    }
+    return true;
+  }
+
+  /** Fetches `after` pages until the host has nothing newer; `false` when the flight is dead. */
+  private async fetchCatchUpPages(entry: Entry, generation: number): Promise<boolean> {
+    let view = entry.view;
+    for (;;) {
+      if (generation !== entry.generation) return false;
+      const requestBase = view;
+      const requestSeq = ++entry.syncRequestSeq;
+      const payload = await this.request(entry, requestBase, {});
+      if (generation !== entry.generation) return false;
+      if (entry.view !== null && entry.view !== requestBase) {
+        // A newer response committed while this request was in flight; re-ask from the
+        // current view rather than folding a delta read against an older base over it.
+        view = entry.view;
+        continue;
+      }
+      view = fold(entry, requestBase, payload);
+      this.commit(entry, view, {}, requestSeq);
+      if (generation !== entry.generation) return false;
+      if (!payload.sync?.hasNewer && !this.hasUnreconciledCommit(entry.key, requestSeq)) {
+        return true;
+      }
     }
   }
 
@@ -513,7 +585,8 @@ export class SyncedStoreRegistry {
       if (!current || meta.epoch !== current.cursor.epoch || payload.snapshot === undefined) {
         // The history was replaced while the page was in flight; catch up instead.
         this.setSnapshot(entry, { loadingOlder: false });
-        if (current) void this.catchUp(entry);
+        if (entry.catchUpInFlight) entry.catchUpInFlight.refresh = true;
+        else if (current) void this.catchUp(entry);
         return;
       }
       this.commit(
@@ -561,6 +634,7 @@ export class SyncedStoreRegistry {
     entry.unobserve?.();
     entry.unobserve = null;
     entry.pending = null;
+    entry.catchUpInFlight = null;
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -587,6 +661,7 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     entry.listeners.clear();
     entry.pending = null;
+    entry.catchUpInFlight = null;
     this.clearRetry(entry);
     entry.unobserve?.();
     entry.unobserve = null;

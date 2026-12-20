@@ -25,11 +25,7 @@ import {
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import {
-  WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
-  type WorkspaceDesktopTabRowItem,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceTabs } from "@/screens/workspace/tabs";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { ShellLayoutProvider, useCenterChromeLayout } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
@@ -180,7 +176,6 @@ function WorkspaceTabRail({ label, isActive }: { label: string; isActive: boolea
   const workspace = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
   const centerChrome = useCenterChromeLayout();
-  const [, setHoveredCloseTabKey] = useState<string | null>(null);
   const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspace.key] ?? null);
 
   const destination = useWorkspaceSwitchDestination(
@@ -203,18 +198,9 @@ function WorkspaceTabRail({ label, isActive }: { label: string; isActive: boolea
     () => (pane ? deriveWorkspacePaneState({ pane, tabs: uiTabs }) : null),
     [pane, uiTabs],
   );
-  const items = useMemo<WorkspaceDesktopTabRowItem[]>(
-    () =>
-      (paneState?.tabs ?? []).map((tab) => ({
-        tab: tab.descriptor,
-        isActive: tab.descriptor.tabId === paneState?.activeTabId,
-        isCloseHovered: false,
-        isClosingTab: false,
-      })),
-    [paneState],
-  );
+  const tabs = useMemo(() => (paneState?.tabs ?? []).map((tab) => tab.descriptor), [paneState]);
 
-  const firstTabId = items[0]?.tab.tabId ?? null;
+  const firstTabId = tabs[0]?.tabId ?? null;
   const handleSelectFirstTab = useCallback(() => {
     if (firstTabId) {
       commands.tabs.selectInPane(DEFAULT_PANE_ID, firstTabId);
@@ -223,39 +209,15 @@ function WorkspaceTabRail({ label, isActive }: { label: string; isActive: boolea
   const handleNewTab = useCallback(() => {
     commands.tabs.openNewTab({ paneId: DEFAULT_PANE_ID });
   }, [commands]);
-  const handleReorderTabs = useCallback(
-    (nextTabs: { tabId: string }[]) => {
-      commands.tabs.reorder(
-        DEFAULT_PANE_ID,
-        nextTabs.map((tab) => tab.tabId),
-      );
-    },
-    [commands],
-  );
 
   return (
     <View role="region" aria-label={label} style={PANE_CONTAINER_STYLE}>
-      <WorkspaceDesktopTabsRow
+      <WorkspaceTabs
         paneId={DEFAULT_PANE_ID}
         isFocused={isActive}
-        ownsKeyboardShortcuts={false}
-        tabs={items}
-        workspace={workspace}
-        setHoveredCloseTabKey={setHoveredCloseTabKey}
-        onNavigateTab={commands.tabs.reveal}
-        onCloseTab={commands.tabs.close}
-        onCopyResumeCommand={NOOP}
-        onCopyAgentId={NOOP}
-        onCopyTerminalId={NOOP}
-        onReloadAgent={NOOP}
-        onRenameTab={NOOP}
-        onCloseTabsToLeft={commands.tabs.closeToLeft}
-        onCloseTabsToRight={commands.tabs.closeToRight}
-        onCloseOtherTabs={commands.tabs.closeOthers}
-        onCreateNewTab={commands.tabs.openNewTab}
-        onReorderTabs={handleReorderTabs}
+        tabs={tabs}
+        activeTabId={paneState?.activeTabId ?? null}
         focusModeEnabled={false}
-        onExitFocusMode={NOOP}
         availableWidth={centerChrome.tabRailWidth}
       />
       <View style={ACTION_ROW_STYLE}>
@@ -322,18 +284,16 @@ function RetainedDeckView({
           <Text>Switch to Workspace B</Text>
         </Pressable>
       </View>
-      <WorkspaceTabMeasurementScope>
-        {[
-          { workspace: WORKSPACE_A, label: "Workspace A" },
-          { workspace: WORKSPACE_B, label: "Workspace B" },
-        ].map(({ workspace, label }) => (
-          <WorkspaceProvider key={workspace.key} workspace={workspace}>
-            <WorkspaceScreenModelProvider model={models.get(workspace)}>
-              <WorkspaceTabRail label={label} isActive={active === workspace} />
-            </WorkspaceScreenModelProvider>
-          </WorkspaceProvider>
-        ))}
-      </WorkspaceTabMeasurementScope>
+      {[
+        { workspace: WORKSPACE_A, label: "Workspace A" },
+        { workspace: WORKSPACE_B, label: "Workspace B" },
+      ].map(({ workspace, label }) => (
+        <WorkspaceProvider key={workspace.key} workspace={workspace}>
+          <WorkspaceScreenModelProvider model={models.get(workspace)}>
+            <WorkspaceTabRail label={label} isActive={active === workspace} />
+          </WorkspaceScreenModelProvider>
+        </WorkspaceProvider>
+      ))}
     </WorkspaceSwitchDeck>
   );
 }

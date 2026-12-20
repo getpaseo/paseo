@@ -5,34 +5,15 @@ import { beforeEach, expect, it } from "vitest";
 import { cdp, page } from "vitest/browser";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
-import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { ExplorerFrame } from "./frame";
+import { makeShellIntent } from "./testing";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE_STYLE = { flexDirection: "row", height: 200 } as const;
 const FILL = { flex: 1 };
-
-function makeIntent(overrides: Partial<ShellIntent> = {}): ShellIntent {
-  return {
-    chromeEnabled: true,
-    focusMode: false,
-    leadingWantedDocked: false,
-    leadingPreferredWidth: 320,
-    trailingWantedOpen: true,
-    trailingPreferredWidth: 320,
-    trailingMinWidth: 240,
-    centerMinWidth: 0,
-    activeOverlay: "none",
-    floatingHeaderEligible: false,
-    hasTopLeftWindowControls: false,
-    leadingUsageItemShown: false,
-    consumesWideTopInset: true,
-    ...overrides,
-  };
-}
 
 beforeEach(() => {
   useWorkspaceLayoutStore.setState({ explorerSidebarWidthByWorkspace: {} });
@@ -63,7 +44,7 @@ it("sizes dock allocation synchronously on Frame 1 from ShellLayout without onLa
     return host.querySelector('[role="complementary"]')?.getBoundingClientRect().width;
   }
 
-  const intent = makeIntent();
+  const intent = makeShellIntent();
 
   try {
     await act(async () => {
@@ -105,7 +86,7 @@ it("eliminates #9465 narrow-then-wide jump when opening Explorer on an 800px por
     return (
       <ViewportProvider>
         <ShellLayoutProvider
-          intent={makeIntent({
+          intent={makeShellIntent({
             leadingWantedDocked: true,
             trailingWantedOpen: open,
           })}
@@ -157,7 +138,7 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     );
     return (
       <ShellLayoutProvider
-        intent={makeIntent({
+        intent={makeShellIntent({
           trailingPreferredWidth: storedWidth ?? 320,
           trailingMinWidth: minWidth ?? 240,
         })}

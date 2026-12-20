@@ -2156,6 +2156,19 @@ export const ru: TranslationResources = {
       hostDisconnected: "Хост не подключён",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Изменить",
+      title: "Изменить профиль",
+      name: "Имя",
+      avatar: "Аватар",
+      chooseImage: "Выбрать изображение",
+      useInitials: "Использовать инициалы",
+      save: "Сохранить изменения",
+      saved: "Профиль обновлён",
+      imageTooLarge: "Изображение слишком большое",
+    },
+  },
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",
@@ -2185,6 +2198,40 @@ export const ru: TranslationResources = {
       confirmMessage: "Это устройство подключено через Tailscale и потеряет соединение с хостом.",
       confirmAction: "Выключить",
     },
+    invite: {
+      title: "Подключить или пригласить",
+      addDeviceTitle: "Добавить устройство для {{name}}",
+      shareTitle: "Пригласить: {{name}}",
+      myDevice: "Моё устройство",
+      someoneElse: "Другой человек",
+      name: "Имя",
+      role: "Роль",
+      roleHint: "Владельцы могут приглашать людей и управлять доступом",
+      openRouteWarning:
+        "Защита выключена. Любой, у кого есть этот адрес, сможет подключиться как владелец, пока вы не включите защиту.",
+      connection: "Подключение",
+      direct: "Прямое",
+      create: "Создать приглашение",
+      creating: "Создание...",
+      done: "Готово",
+      nameRequired: "Введите имя",
+      nameTooLong: "Не более {{max}} символов",
+      relayOff: "Ретрансляция отключена на этом хосте",
+      noAddress: "У этого хоста нет адреса для передачи",
+      connectionLost: "{{connection}} больше недоступно. Выберите другое подключение.",
+      shareHint: "Отсканируйте это в Paseo или откройте ссылку",
+      shareHintNamed: "{{name}} может отсканировать это в Paseo или открыть ссылку",
+      shareHintAddress: "Отсканируйте это в Paseo или вставьте ссылку в «Добавить хост»",
+      shareHintAddressNamed:
+        "{{name}} может отсканировать это в Paseo или вставить ссылку в «Добавить хост»",
+      expiresMinutes: "Одноразовое · Истекает через {{count}} мин",
+      expiresHours: "Одноразовое · Истекает через {{count}} ч",
+      expiresDays: "Одноразовое · Истекает через {{count}} д",
+      expired: "Срок приглашения истёк",
+      createNew: "Создать новое приглашение",
+      createFailed: "Не удалось создать приглашение",
+      noLink: "Адрес хоста изменился во время создания приглашения. Повторите попытку.",
+    },
     access: {
       title: "Доступ",
       passwordLabel: "Пароль",
@@ -2194,6 +2241,62 @@ export const ru: TranslationResources = {
       passwordSetHint: "Требуется для удалённых подключений",
       passwordEnvSummary: "Задан через окружение",
       passwordEnvHint: "Управляется переменной PASEO_PASSWORD на этом хосте",
+      yourAccountTitle: "Ваш аккаунт",
+      sharedTitle: "Общий доступ",
+      protectionLabel: "Защита",
+      protectionHint: "Подключаться могут только приглашённые аккаунты",
+      relayOnlyLabel: "Только по приглашению через релей",
+      relayOnlyHint: "Прямое подключение и Tailscale остаются открытыми",
+      protectionHintPassword: "Подключиться могут приглашённые аккаунты и все, кто знает пароль",
+      relayOnlyHintPassword: "Для relay нужно приглашение или пароль",
+      roleOwner: "Владелец",
+      roleCollaborator: "Участник",
+      deviceCountNone: "Нет устройств",
+      deviceCount_one: "{{count}} устройство",
+      deviceCount_few: "{{count}} устройства",
+      deviceCount_many: "{{count}} устройств",
+      deviceCount_other: "{{count}} устройства",
+      online: "В сети",
+      revoke: "Отозвать",
+      revokeAccess: "Отозвать доступ",
+      addDevice: "Добавить устройство",
+      inviteExpiresMinutes: "Приглашение истекает через {{count}} мин",
+      inviteExpiresHours: "Приглашение истекает через {{count}} ч",
+      inviteExpiresDays: "Приглашение истекает через {{count}} д",
+      inviteeUnnamed: "Приглашённый аккаунт",
+      loading: "Загрузка доступа...",
+      loadError: "Не удалось загрузить доступ",
+      turnOffProtectionTitle: "Отключить защиту?",
+      turnOffProtectionMessage:
+        "Любой, у кого есть ссылка или доступ к сети, сможет подключиться без приглашения.",
+      turnOffProtectionConfirm: "Отключить",
+      turnOffProtectionMessagePassword:
+        "Любой, кто знает пароль, сможет подключиться без приглашения.",
+      turnOffProtectionRelayNote: "Только по приглашению через relay остаётся включённым.",
+      otherConnectionsTitle: "Другие подключения",
+      revokeDeviceTitle: "Отозвать {{name}}?",
+      revokeDeviceMessage: "Это устройство будет отключено и потеряет доступ.",
+      revokeAccountTitle: "Отозвать доступ для {{name}}?",
+      revokeAccountMessage: "Все устройства этого аккаунта будут отключены и потеряют доступ.",
+      revokeInviteTitle: "Отозвать приглашение для {{name}}?",
+      revokeInviteMessage: "Ссылка-приглашение перестанет работать.",
+      revokePasswordNote: "Любой, кто знает пароль хоста, по-прежнему сможет подключиться.",
+      protectionError: "Не удалось изменить защиту",
+      revokeError: "Не удалось отозвать",
+    },
+    protection: {
+      title: "Включить защиту",
+      intro:
+        "Подключаться могут только приглашённые аккаунты. Остальные могут подключиться снова по приглашению.",
+      staysConnected: "Останутся подключены",
+      disconnects: "Будут отключены",
+      confirm: "Включить защиту",
+      confirming: "Включение...",
+      introPassword:
+        "Подключиться могут приглашённые аккаунты и все, кто знает пароль. Остальные смогут переподключиться по приглашению или паролю.",
+      clientsLoading: "Проверяем, кто подключён...",
+      clientsUnavailable:
+        "Не удалось проверить, кто подключён. Некоторые подключения могут отключиться.",
     },
     password: {
       setTitle: "Задать пароль",
@@ -2334,6 +2437,29 @@ export const ru: TranslationResources = {
       title: "Требуется сопряжение",
       description: "Повторно выполните сопряжение этого устройства с хостом для подключения.",
     },
+    inviteRequired: {
+      title: "Требуется приглашение",
+      description:
+        "{{hostName}} принимает только приглашённые аккаунты. Попросите приглашение у владельца.",
+    },
+    accessRevoked: {
+      title: "Доступ отозван",
+      description: "Владелец закрыл вам доступ к этому хосту. Попросите у него новое приглашение.",
+    },
+    deviceNotRecognized: {
+      title: "Устройство не распознано",
+      description:
+        "{{hostName}} не распознаёт это устройство. Попросите у владельца новое приглашение.",
+    },
+    inviteExpired: {
+      title: "Приглашение истекло",
+      description: "Это приглашение больше не действует. Попросите у владельца новое приглашение.",
+    },
+    invalidInvite: {
+      title: "Недействительная ссылка-приглашение",
+      description:
+        "Эту ссылку-приглашение нельзя использовать. Попросите у владельца новое приглашение.",
+    },
     refusedByHost: {
       title: "Подключение отклонено хостом {{hostName}}",
       description: "Проверьте настройки этого хоста и повторите попытку.",
@@ -2343,11 +2469,13 @@ export const ru: TranslationResources = {
       passwordRequired: "Требуется пароль",
       updateRequired: "Требуется обновление",
       pairingRequired: "Требуется сопряжение",
+      inviteRequired: "Требуется приглашение",
+      accessRevoked: "Доступ отозван",
       refused: "Отклонено",
     },
     actions: {
       enterPassword: "Ввести пароль",
-      pairLink: "Вставить ссылку сопряжения",
+      pairLink: "Вставить ссылку-приглашение",
       scanQr: "Сканировать QR-код",
       checkForUpdates: "Проверить обновления",
     },
@@ -2434,6 +2562,7 @@ export const ru: TranslationResources = {
         hostRequired: "Требуется хост",
         invalidPort: "Порт должен быть в диапазоне от 1 до 65535.",
         invalidConnection: "Неверное соединение",
+        emptyInvite: "В ссылке-приглашении нет приглашения",
         failedTitle: "Соединение не удалось",
         failedToConnect: "Не удалось подключиться к {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (дополнительные сведения отсутствуют)",
@@ -2957,6 +3086,11 @@ export const ru: TranslationResources = {
         pausedDescription:
           "Все уведомления, включая уведомления от плагинов, приостановлены на этом устройстве",
       },
+      hidePreviews: {
+        label: "Скрывать предпросмотр уведомлений",
+        description: "Отправлять общие push-уведомления без текста сообщений и команд",
+        info: "Мобильные push-уведомления проходят через серверы Expo и Google или Apple без шифрования. Включите этот параметр, чтобы код, промпты, пути и данные плагинов оставались на устройстве.",
+      },
       events: {
         title: "События",
         agentPermission: {
@@ -2991,6 +3125,9 @@ export const ru: TranslationResources = {
       legacyHostTitle: "Обновите хост для настроек push-уведомлений",
       legacyHostHint:
         "Обновите подключённые хосты для синхронизации настроек push-уведомлений с этого устройства",
+      legacyHidePreviewsHostTitle: "Обновите хост для скрытия предпросмотра",
+      legacyHidePreviewsHostHint:
+        "Обновите подключённые хосты, чтобы удалять предпросмотр из push-уведомлений до отправки с вашего компьютера",
       desktop: {
         title: "Система",
       },

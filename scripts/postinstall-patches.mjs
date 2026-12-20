@@ -161,6 +161,13 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",
   },
+  // GPUI's V8 has no streams, and the highlight engine extends TransformStream as soon as it is
+  // imported. Paseo pushes code into the tokenizer and never pipes through it. Remove when GPUI
+  // provides TransformStream or the engine no longer requires it at import.
+  {
+    nodeModulesPath: "node_modules/@pierre/highlights",
+    patchPrefix: "@pierre+highlights+",
+  },
   // Backport of https://github.com/mermaid-js/mermaid/pull/8459 (lexer half): a flowchart label
   // with an "@" parses. The patch header has the details. Remove when the app uses mermaid 12.
   {

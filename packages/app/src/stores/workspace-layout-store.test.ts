@@ -1,3 +1,4 @@
+import { openTabInLayoutFocused } from "./workspace-layout-actions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@react-native-async-storage/async-storage", () => {
@@ -34,6 +35,9 @@ import {
   createDefaultLayout,
   createWorkspaceLayoutWithExplorerSidebar,
   findPaneById,
+  selectPaneTabs,
+  findTabById,
+  findTabMatching,
   findPaneContainingTab,
   FOCUSED_PANE_PLACEMENT,
   getFocusedBrowserId,
@@ -174,8 +178,8 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
       return { ready: Promise.resolve(), release: async () => undefined };
     },
     readCursor: () => undefined,
-    fetchPage: async () => ({ hasNewer: false, endCursor: null }),
-    fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+    fetchPage: async () => ({ hasNewer: false, endCursor: null, outcome: "applied" }),
+    fetchLatestTail: async () => undefined,
     onCatchUpEnded: () => undefined,
     reportError: () => undefined,
     onCatchUpOwed: () => undefined,
@@ -318,6 +322,57 @@ describe("workspace-layout-store helpers", () => {
     expect(persistedIds.has(restoredNewTab?.tabId ?? "")).toBe(false);
   });
 
+  it("reuses the first matching tab in a nested split even when its pane is hidden", () => {
+    const target = { kind: "draft", draftId: "shared" } as const;
+    const root: SplitNode = {
+      kind: "group",
+      group: {
+        id: "outer",
+        direction: "horizontal",
+        sizes: [0.5, 0.5],
+        children: [
+          createPane({ id: "left", tabIds: ["other"] }),
+          {
+            kind: "group",
+            group: {
+              id: "right",
+              direction: "vertical",
+              sizes: [0.5, 0.5],
+              children: [
+                createPane({
+                  id: "top",
+                  hidden: true,
+                  tabIds: ["first"],
+                  targetsByTabId: { first: { ...target } },
+                }),
+                createPane({
+                  id: "bottom",
+                  tabIds: ["second"],
+                  targetsByTabId: { second: { ...target } },
+                }),
+              ],
+            },
+          },
+        ],
+      },
+    };
+    const first = findTabMatching(
+      root,
+      (tab) => tab.target.kind === "draft" && tab.target.draftId === target.draftId,
+    );
+    expect(first?.tabId).toBe("first");
+    expect(findTabById(root, "first")?.tabId).toBe("first");
+    const result = openTabInLayoutFocused({
+      layout: { root, focusedPaneId: "bottom" },
+      target,
+      now: 2,
+      placement: { mode: "focused" },
+      explorerSidebarPaneId: null,
+    });
+    expect(result?.tabId).toBe("first");
+    expect(result && collectTabIds(result.layout.root)).toEqual(["other", "first", "second"]);
+  });
+
   it("finds panes and tabs across nested groups", () => {
     const root: SplitNode = {
       kind: "group",
@@ -357,6 +412,19 @@ describe("workspace-layout-store helpers", () => {
       "tab-c",
       "tab-d",
     ]);
+  });
+
+  it("returns the same pane tabs on every read of an unchanged layout", () => {
+    const root = createPane({ id: "left", tabIds: ["tab-a"] });
+    const state = { layoutByWorkspace: { ws: { root, focusedPaneId: "left" } } };
+
+    const tabs = selectPaneTabs(state, "ws", "left");
+    const missing = selectPaneTabs(state, "ws", "missing");
+
+    expect(tabs.map((tab) => tab.tabId)).toEqual(["tab-a"]);
+    expect(selectPaneTabs(state, "ws", "left")).toBe(tabs);
+    expect(missing).toEqual([]);
+    expect(selectPaneTabs(state, "ws", "missing")).toBe(missing);
   });
 
   it("derives the focused browser id from the focused pane active tab", () => {

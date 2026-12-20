@@ -1,0 +1,133 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { createCoreRegistries } from "@/core-actions";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import {
+  createPostUnarchiveRevealHolds,
+  usePostUnarchiveRevealHold,
+} from "@/screens/workspace/post-unarchive-reveal-holds";
+import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
+import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
+import { WorkspaceProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
+const noop = () => {};
+const queryClient = new QueryClient();
+const core = createCoreRegistries();
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+/** The gate as `useWorkspaceGate` describes it for a route, on a focused screen. */
+function gateState(routeState: WorkspaceRouteState, isHoldingHandoff = false): WorkspaceGateState {
+  return {
+    ...coverWorkspace({ routeState, isHoldingHandoff }),
+    revealHolds: createPostUnarchiveRevealHolds(),
+    isPaneRouteFocused: !isHoldingHandoff,
+    paneFocusSuspended: isHoldingHandoff,
+    visibleAgentIds: [],
+    actions: {
+      onRetryHost: noop,
+      onManageHost: noop,
+      onDismissMissingWorkspace: noop,
+      onUnarchiveWorkspace: noop,
+      onRetryRecoveryInspection: noop,
+    },
+  };
+}
+
+/** Workspace content with something that must be laid out before it can be revealed. */
+function Content() {
+  usePostUnarchiveRevealHold(true);
+  return <div data-testid="workspace-content" />;
+}
+
+function render(gate: WorkspaceGateState) {
+  if (!root) {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  }
+  act(() =>
+    root?.render(
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider registries={core}>
+          <WorkspaceProvider workspace={WORKSPACE}>
+            <WorkspaceGate gate={gate} isFocused switchDestination={null}>
+              <Content />
+            </WorkspaceGate>
+          </WorkspaceProvider>
+        </CoreRegistriesProvider>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+function query(testId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+});
+
+const READY: WorkspaceRouteState = { kind: "ready" };
+const LOADING: WorkspaceRouteState = { kind: "loading", hostName: "Laptop", waitingFor: "cache" };
+/** What the route shows through a post-unarchive handoff. */
+const UNARCHIVING: WorkspaceRouteState = {
+  kind: "archived",
+  hostName: "Laptop",
+  recovery: {
+    kind: "recoverable",
+    phase: "unarchiving",
+    error: null,
+    recovery: {
+      kind: "recoverable",
+      workspaceId: WORKSPACE.workspaceId,
+      workspaceName: "Gate",
+      action: "unarchive",
+      branch: null,
+    },
+  },
+};
+
+describe("WorkspaceGate", () => {
+  it("shows the workspace once the route is ready, holding nothing back", () => {
+    const gate = gateState(READY);
+    render(gate);
+    expect(query("workspace-content")).not.toBeNull();
+    expect(query("workspace-loading")).toBeNull();
+    expect(gate.revealHolds.isHeld()).toBe(false);
+  });
+
+  it("shows the gate instead of the workspace while the route cannot be used", () => {
+    render(gateState(LOADING));
+    expect(query("workspace-loading")).not.toBeNull();
+    expect(query("workspace-content")).toBeNull();
+  });
+
+  it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
+    const held = gateState(UNARCHIVING, true);
+    render(held);
+    const content = query("workspace-content");
+    if (!content) throw new Error("content is not mounted behind the gate");
+    expect(getComputedStyle(content).visibility).toBe("hidden");
+    expect(query("workspace-recovery-action")).not.toBeNull();
+    expect(held.revealHolds.isHeld()).toBe(true);
+
+    render({ ...gateState(READY), revealHolds: held.revealHolds });
+    // The same node is revealed, not mounted again.
+    expect(query("workspace-content")).toBe(content);
+    expect(getComputedStyle(content).visibility).toBe("visible");
+    expect(query("workspace-recovery-action")).toBeNull();
+    expect(held.revealHolds.isHeld()).toBe(false);
+  });
+});

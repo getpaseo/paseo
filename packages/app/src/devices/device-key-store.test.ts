@@ -59,4 +59,16 @@ describe("createAppDeviceKeyStore", () => {
     expect(regenerated.publicKeyB64).not.toBe(a.publicKeyB64);
     expect(regenerated.privateKeyBytes).toHaveLength(32);
   });
+
+  it("reads an existing public key without creating or persisting one", async () => {
+    const storage = inMemoryStorage();
+    const store = createAppDeviceKeyStore({ storage });
+
+    expect(await store.peekPublicKeyB64()).toBeNull();
+    expect(storage.getSetCallCount()).toBe(0);
+
+    const created = await store.getOrCreateKeypair();
+    const other = createAppDeviceKeyStore({ storage });
+    expect(await other.peekPublicKeyB64()).toBe(created.publicKeyB64);
+  });
 });
