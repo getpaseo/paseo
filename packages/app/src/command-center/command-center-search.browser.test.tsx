@@ -1081,11 +1081,8 @@ function rowTestId(serverId: string, workspaceId: string) {
 }
 
 function expectRowOrder(panel: HTMLElement, expectedTestIds: readonly string[]) {
-  const elements = expectedTestIds.map((testId) => {
-    const element = panel.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
-    expect(element, `missing row ${testId}`).not.toBeNull();
-    return element!;
-  });
+  const scope = within(panel);
+  const elements = expectedTestIds.map((testId) => scope.getByTestId(testId));
   for (let index = 1; index < elements.length; index += 1) {
     const position = elements[index - 1]!.compareDocumentPosition(elements[index]!);
     expect(
@@ -1136,13 +1133,8 @@ describe.each([
     queryClient.clear();
   });
 
-  /** Opens Command Center and types `query`. A host given `heads` has sent its head. */
-  async function openAndType(
-    query: string,
-    heads: { first?: ArchivedWorkspacePayload[]; second?: ArchivedWorkspacePayload[] } = {},
-  ) {
-    if (heads.first) keepArchiveHead(SERVER_ID, heads.first);
-    if (heads.second) keepArchiveHead(SECOND_SERVER_ID, heads.second);
+  /** Opens Command Center and types `query`. */
+  async function openAndType(query: string) {
     const view = mountCommandCenter();
     await userEvent.fill(await view.findByTestId("command-center-input"), query);
     await waitForAsk(first, query);

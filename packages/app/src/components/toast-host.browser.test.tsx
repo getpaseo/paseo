@@ -253,12 +253,18 @@ describe("ToastViewport", () => {
   it("clears desktop workspace chrome top/left/right insets when registered and resets on unmount", async () => {
     let api: ToastApi | null = null;
     let setChromeActive: ((active: boolean) => void) | null = null;
+    const chromeTopExtra = 38;
+    const chromeLeft = 260;
     function ChromeHost() {
       const host = useToastHost();
       const [active, setActive] = useState(false);
       api = host.api;
       setChromeActive = setActive;
-      useRegisterAppShellToastChrome(active, { topExtra: 38, left: 260, right: 0 });
+      useRegisterAppShellToastChrome(active, {
+        topExtra: chromeTopExtra,
+        left: chromeLeft,
+        right: 0,
+      });
       return <ToastViewport toast={host.toast} onDismiss={host.dismiss} placement="app-shell" />;
     }
     container = document.createElement("div");
@@ -284,7 +290,8 @@ describe("ToastViewport", () => {
       setChromeActive!(true);
     });
     const clearedRect = alert.getBoundingClientRect();
-    expect(clearedRect.top).toBeGreaterThan(defaultRect.top);
+    expect(clearedRect.top - defaultRect.top).toBeGreaterThanOrEqual(chromeTopExtra);
+    expect(clearedRect.left).toBeGreaterThanOrEqual(chromeLeft);
     expect(clearedRect.left).toBeGreaterThan(defaultRect.left);
 
     act(() => {
