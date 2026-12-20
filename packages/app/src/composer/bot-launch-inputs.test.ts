@@ -47,7 +47,9 @@ describe("Bot launch inputs", () => {
   it("keeps values in an external model and resets them only for a new Bot", () => {
     const first = { id: "bot-1", name: "One", provider: "claude", launchFields: FIELDS };
     const model = openBotLaunchInputModel(first);
+    expect(model.getState()).toBe(model.getState());
     model.setValue("topic", "v2");
+    expect(model.getState()).toBe(model.getState());
     expect(model.format("Prepare").text).toContain("Topic: v2");
     model.applyProfile({ ...first, name: "Renamed" });
     expect(model.getState().values.topic).toBe("v2");

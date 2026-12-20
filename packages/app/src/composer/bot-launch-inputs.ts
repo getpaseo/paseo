@@ -72,17 +72,20 @@ export function openBotLaunchInputModel(
   let values: BotLaunchValues = initialBotLaunchValues(currentProfile?.launchFields ?? []);
   let closed = false;
   const listeners = new Set<() => void>();
-  const publish = () => {
-    if (!closed) for (const listener of listeners) listener();
-  };
   const missingRequired = () =>
     missingRequiredLaunchFields(currentProfile?.launchFields ?? [], values);
+  const buildState = (): BotLaunchInputState => ({
+    profileId: currentProfile?.id ?? null,
+    values,
+    missingRequired: missingRequired(),
+  });
+  let state: BotLaunchInputState = buildState();
+  const publish = () => {
+    state = buildState();
+    if (!closed) for (const listener of listeners) listener();
+  };
   return {
-    getState: () => ({
-      profileId: currentProfile?.id ?? null,
-      values,
-      missingRequired: missingRequired(),
-    }),
+    getState: () => state,
     subscribe(listener) {
       if (closed) return () => {};
       listeners.add(listener);
