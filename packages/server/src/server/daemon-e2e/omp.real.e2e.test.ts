@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +18,7 @@ import {
   OmpAgentClient,
   formatOmpVersionSupport,
 } from "../agent/providers/omp/agent.js";
+import { OMP_DISCOVERABLE_HOST_TOOLS_MIN_VERSION } from "../agent/providers/omp/host-tools.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
@@ -223,6 +224,15 @@ async function skipUnlessOmpSendsForms(context: { skip: (note?: string) => void 
   }
 }
 
+async function skipUnlessOmpLoadsToolsOnDemand(context: {
+  skip: (note?: string) => void;
+}): Promise<void> {
+  const version = await installedOmpVersion();
+  if (!version || semver.lt(version, OMP_DISCOVERABLE_HOST_TOOLS_MIN_VERSION)) {
+    context.skip(`OMP ${version ?? "unknown"} registers every host tool as essential`);
+  }
+}
+
 async function askWithForm(harness: Harness) {
   const agent = await harness.client.createAgent({
     cwd: harness.cwd,
@@ -292,6 +302,64 @@ function completedTools(items: AgentTimelineItem[], pattern: RegExp) {
   return latestTools(items).filter(
     (item) => pattern.test(item.name) && item.status === "completed",
   );
+}
+
+interface OmpSessionEntry {
+  type: string;
+  customType?: string;
+  data?: { wire?: { tools?: Array<{ name: string }> } };
+  message?: {
+    role?: string;
+    toolName?: string;
+    isError?: boolean;
+    details?: {
+      toolCommands?: Array<{ tool: string; mode: string; exitCode: number }>;
+      cells?: Array<{ status?: string; statusEvents?: Array<{ op?: string }> }>;
+    };
+  };
+}
+
+async function ompSessionEntries(harness: Harness, agentId: string): Promise<OmpSessionEntry[]> {
+  const sessionFile = (await harness.client.fetchAgent(agentId))?.agent.persistence?.nativeHandle;
+  if (!sessionFile) throw new Error("Expected the OMP agent to persist a session file");
+  return readFileSync(sessionFile, "utf8")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as OmpSessionEntry);
+}
+
+/** The tools OMP put on the wire with the first request: its `committed-head` entry records them. */
+function firstRequestToolNames(entries: OmpSessionEntry[]): string[] {
+  const head = entries.find(
+    (entry) => entry.type === "custom" && entry.customType === "committed-head",
+  );
+  if (!head) throw new Error("Expected OMP to record the tools of its first request");
+  return (head.data?.wire?.tools ?? []).map((tool) => tool.name);
+}
+
+/**
+ * How many times OMP dispatched `toolName` to Paseo and got a result. OMP reaches a host tool
+ * three ways: a direct call, a `bash` tool command, or an `eval` cell calling `tool.<name>()`.
+ * A failed call, such as `bash` running an unmounted name, is not a dispatch.
+ */
+function hostToolDispatches(entries: OmpSessionEntry[], toolName: string): number {
+  let dispatches = 0;
+  for (const entry of entries) {
+    const result = entry.message;
+    if (entry.type !== "message" || result?.role !== "toolResult" || result.isError) continue;
+    if (result.toolName === toolName) dispatches += 1;
+    for (const command of result.details?.toolCommands ?? []) {
+      if (command.tool === toolName && command.mode === "execute" && command.exitCode === 0) {
+        dispatches += 1;
+      }
+    }
+    for (const cell of result.details?.cells ?? []) {
+      if (cell.status === "complete") {
+        dispatches += (cell.statusEvents ?? []).filter((event) => event.op === toolName).length;
+      }
+    }
+  }
+  return dispatches;
 }
 
 async function createAgent(harness: Harness, title: string, modeId = "full") {
@@ -416,6 +484,43 @@ describe("daemon E2E (real OMP)", () => {
           expect(finish.status).toBe("idle");
           expect(prompts).toEqual([expect.stringContaining("PASEO_APPEND_PROMPT")]);
           expect(prompts[0]?.includes("OMP_WORKSPACE_PROMPT")).toBe(true);
+        } finally {
+          await closeHarness(harness);
+        }
+      } finally {
+        await model.close();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "puts only core Paseo host tools in the first OMP request",
+    async (context) => {
+      await skipUnlessOmpLoadsToolsOnDemand(context);
+      const model = await startScriptedModel({});
+      try {
+        const harness = await createHarness({
+          ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl }),
+        });
+        try {
+          const agent = await harness.client.createAgent({
+            cwd: harness.cwd,
+            title: "first-request-tools",
+            provider: "omp",
+            model: "offline/offline-1",
+            modeId: "full",
+          });
+          await harness.client.sendMessage(agent.id, "Say hi.");
+          const finish = await harness.client.waitForFinish(agent.id, TIMEOUT_MS);
+          expect(finish.status).toBe("idle");
+
+          const wireTools = firstRequestToolNames(await ompSessionEntries(harness, agent.id));
+          expect(wireTools).toEqual(
+            expect.arrayContaining(["create_agent", "send_agent_prompt", "list_agents"]),
+          );
+          expect(wireTools).not.toContain("create_workspace");
+          expect(wireTools).not.toContain("list_hosts");
         } finally {
           await closeHarness(harness);
         }
@@ -878,8 +983,10 @@ describe("daemon E2E (real OMP)", () => {
           agent.id,
           "Use the Paseo host tool list_agents exactly once. Find the agent titled native-host-tool in the result, then reply exactly HOST_TOOL_OK:<its id>.",
         );
-        const hostTools = completedTools(items, /^list_agents$/i);
-        expect(hostTools).toHaveLength(1);
+        // `list_agents` is a core tool, loaded up front. A model that also treats it as a mounted
+        // `bash` command or reaches it from `eval` still dispatches it through the host tool.
+        const entries = await ompSessionEntries(harness, agent.id);
+        expect(hostToolDispatches(entries, "list_agents")).toBe(1);
         expect(
           items
             .filter((item) => item.type === "assistant_message")
@@ -887,6 +994,35 @@ describe("daemon E2E (real OMP)", () => {
             .join("")
             .replace(/\s/g, ""),
         ).toContain(`HOST_TOOL_OK:${agent.id}`);
+      } finally {
+        await closeHarness(harness);
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "a discoverable Paseo host tool executes on demand",
+    async (context) => {
+      await skipUnlessOmpLoadsToolsOnDemand(context);
+      const harness = await createHarness();
+      try {
+        const agent = await createAgent(harness, "discoverable-host-tool");
+        const items = await promptAndFinish(
+          harness,
+          agent.id,
+          "Use the Paseo host tool list_workspaces exactly once. Find the workspace whose cwd ends with the basename of your current working directory, then reply exactly WORKSPACE_OK:<its id>.",
+        );
+        const entries = await ompSessionEntries(harness, agent.id);
+        expect(firstRequestToolNames(entries)).not.toContain("list_workspaces");
+        expect(hostToolDispatches(entries, "list_workspaces")).toBeGreaterThanOrEqual(1);
+        expect(
+          items
+            .filter((item) => item.type === "assistant_message")
+            .map((item) => item.text)
+            .join("")
+            .replace(/\s/g, ""),
+        ).toMatch(/WORKSPACE_OK:wks_[0-9a-f]+/);
       } finally {
         await closeHarness(harness);
       }

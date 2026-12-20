@@ -132,7 +132,11 @@ import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "
 import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";
 import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
-import { handleOmpHostToolRuntimeEvent, OmpHostToolRouter } from "./host-tools.js";
+import {
+  handleOmpHostToolRuntimeEvent,
+  OmpHostToolRouter,
+  supportsOmpDiscoverableHostTools,
+} from "./host-tools.js";
 import { OmpSubagentIndex } from "./subagent-index.js";
 import { OmpQuestionUi } from "./question-ui.js";
 import { mapOmpToolDetail } from "./tool-call-mapper.js";
@@ -170,6 +174,11 @@ export interface OmpAgentClientOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
   runtime?: OmpRuntime;
+  /**
+   * The version of the OMP that `runtime` launches. Defaults to the installed `omp --version`,
+   * or to unknown when a `runtime` is injected, which is not the installed binary.
+   */
+  readOmpVersion?: () => Promise<string | undefined>;
   providerIdleScheduler?: OmpProviderIdleScheduler;
   noTurnScheduler?: OmpNoTurnScheduler;
   usagePollScheduler?: OmpUsagePollScheduler;
@@ -2850,6 +2859,8 @@ export class OmpAgentClient implements AgentClient {
   private readonly usagePollScheduler?: OmpUsagePollScheduler;
   private readonly providerIdleDeadlineMs?: number;
   private readonly runtime?: OmpRuntime;
+  private readonly readOmpVersion: () => Promise<string | undefined>;
+  private ompVersionLookup?: Promise<string | undefined>;
   private readonly mountNotices = new OmpMountNoticeLedgers();
 
   constructor(options: OmpAgentClientOptions) {
@@ -2865,6 +2876,9 @@ export class OmpAgentClient implements AgentClient {
     this.logger = options.logger;
     this.runtimeSettings = runtimeSettings;
     this.installation = createOmpInstallation(runtimeSettings);
+    this.readOmpVersion =
+      options.readOmpVersion ??
+      (options.runtime ? async () => undefined : () => this.inspectInstalledOmpVersion());
     this.providerIdleScheduler = options.providerIdleScheduler;
     this.noTurnScheduler = options.noTurnScheduler;
     this.usagePollScheduler = options.usagePollScheduler;
@@ -2889,15 +2903,23 @@ export class OmpAgentClient implements AgentClient {
     if (!catalog && !config.mcpServers) {
       return;
     }
+    const discoverableHostTools = supportsOmpDiscoverableHostTools(await this.lookupOmpVersion());
     // Paseo starts stdio MCP servers for OMP, so they run behind the agent's wrap as OMP does.
     const bridge = await OmpMcpBridge.connect({
       servers: config.mcpServers,
+      discoverable: discoverableHostTools,
       cwd: config.cwd,
       logger: this.logger,
       env: { ...process.env, ...this.runtimeSettings?.env, ...launch.env },
       wrap: launch.wrap,
     });
-    const router = new OmpHostToolRouter({ runtimeSession, catalog, bridge, logger: this.logger });
+    const router = new OmpHostToolRouter({
+      runtimeSession,
+      discoverableHostTools,
+      catalog,
+      bridge,
+      logger: this.logger,
+    });
     try {
       await router.register();
       return router;
@@ -3352,6 +3374,27 @@ export class OmpAgentClient implements AgentClient {
   private resolveRuntime(providerOptions: Record<string, unknown> | undefined): OmpRuntime {
     const { runtimeOptions } = resolveOmpProviderOptions(providerOptions);
     return this.runtime ?? createRuntime(this.logger, this.runtimeSettings, runtimeOptions);
+  }
+
+  private async inspectInstalledOmpVersion(): Promise<string | undefined> {
+    const inspection = await this.installation.inspect?.({ signal: AbortSignal.timeout(10_000) });
+    return inspection?.status === "installed" ? inspection.version : undefined;
+  }
+
+  /** One `omp --version` per client; an unreadable version is looked up again by the next session. */
+  private lookupOmpVersion(): Promise<string | undefined> {
+    this.ompVersionLookup ??= this.readOmpVersion().then(
+      (version) => {
+        if (!version) this.ompVersionLookup = undefined;
+        return version;
+      },
+      (error: unknown) => {
+        this.ompVersionLookup = undefined;
+        this.logger.warn({ err: error }, "OMP version unavailable; registering host tools eagerly");
+        return undefined;
+      },
+    );
+    return this.ompVersionLookup;
   }
 
   private async resolveOmpLaunch(): Promise<ResolvedProviderLaunch> {

@@ -1,4 +1,6 @@
 import type { Logger } from "pino";
+import coerceVersion from "semver/functions/coerce.js";
+import gte from "semver/functions/gte.js";
 
 import {
   addModelVisibleStructuredContent,
@@ -18,6 +20,29 @@ import {
   type OmpRpcHostToolUpdate,
 } from "./rpc-types.js";
 
+// First OMP release that mounts an enabled `discoverable` host tool as a bash command with a
+// schema-derived `--help`, instead of shipping its schema on every request. Before it, OMP put
+// every non-essential host tool behind `xd://` devices, so each one had to stay `essential`.
+export const OMP_DISCOVERABLE_HOST_TOOLS_MIN_VERSION = "19.1.0";
+
+// Paseo tools the model must be able to call directly, without finding them first: the agent
+// orchestration set that nearly every Paseo session uses, and `speak`, which voice mode needs
+// callable on the first turn. Every other host tool is `discoverable` where OMP supports it.
+export const OMP_CORE_HOST_TOOL_NAMES: Readonly<Record<string, true>> = {
+  create_agent: true,
+  send_agent_prompt: true,
+  get_agent_status: true,
+  list_agents: true,
+  wait_for_agent: true,
+  speak: true,
+};
+
+/** Whether an OMP of this version loads `discoverable` host tools on demand. Unknown means no. */
+export function supportsOmpDiscoverableHostTools(version: string | undefined): boolean {
+  const parsed = version ? coerceVersion(version) : null;
+  return parsed !== null && gte(parsed, OMP_DISCOVERABLE_HOST_TOOLS_MIN_VERSION);
+}
+
 interface PendingOmpHostToolCall {
   controller: AbortController;
   canceled: boolean;
@@ -25,17 +50,25 @@ interface PendingOmpHostToolCall {
 
 interface OmpHostToolRouterInput {
   runtimeSession: OmpRuntimeSession;
+  /** The OMP loads `discoverable` host tools on demand; see {@link supportsOmpDiscoverableHostTools}. */
+  discoverableHostTools: boolean;
   catalog?: PaseoToolCatalog;
   bridge?: OmpMcpBridge;
   logger: Logger;
 }
 
-export function serializeOmpHostTools(catalog: PaseoToolCatalog): OmpRpcHostToolDefinition[] {
+export function serializeOmpHostTools(
+  catalog: PaseoToolCatalog,
+  discoverableHostTools: boolean,
+): OmpRpcHostToolDefinition[] {
   return [...catalog.tools.values()].map((tool) => {
     const definition: OmpRpcHostToolDefinition = {
       name: tool.name,
       description: tool.description,
-      loadMode: "essential",
+      loadMode:
+        discoverableHostTools && !Object.hasOwn(OMP_CORE_HOST_TOOL_NAMES, tool.name)
+          ? "discoverable"
+          : "essential",
       parameters: serializePaseoToolInputParameters(tool),
     };
     if (tool.title) {
@@ -103,6 +136,7 @@ function isOmpHostToolEventType(type: string): boolean {
 
 export class OmpHostToolRouter {
   private readonly runtimeSession: OmpRuntimeSession;
+  private readonly discoverableHostTools: boolean;
   private readonly catalog?: PaseoToolCatalog;
   readonly bridge?: OmpMcpBridge;
   private readonly logger: Logger;
@@ -111,6 +145,7 @@ export class OmpHostToolRouter {
 
   constructor(input: OmpHostToolRouterInput) {
     this.runtimeSession = input.runtimeSession;
+    this.discoverableHostTools = input.discoverableHostTools;
     this.catalog = input.catalog;
     this.bridge = input.bridge;
     this.logger = input.logger;
@@ -118,7 +153,7 @@ export class OmpHostToolRouter {
 
   async register(): Promise<string[]> {
     return await this.runtimeSession.setHostTools([
-      ...(this.catalog ? serializeOmpHostTools(this.catalog) : []),
+      ...(this.catalog ? serializeOmpHostTools(this.catalog, this.discoverableHostTools) : []),
       ...(this.bridge?.definitions ?? []),
     ]);
   }

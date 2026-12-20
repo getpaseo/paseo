@@ -449,18 +449,18 @@ class ManualUsagePollScheduler implements OmpUsagePollScheduler {
   }
 }
 
-function createToolCatalog(): PaseoToolCatalog {
+function createToolCatalog(...names: string[]): PaseoToolCatalog {
   return {
-    tools: new Map([
-      [
-        "create_agent",
+    tools: new Map(
+      (names.length > 0 ? names : ["create_agent"]).map((name) => [
+        name,
         {
-          name: "create_agent",
-          description: "Create a Paseo agent.",
+          name,
+          description: `The ${name} tool.`,
           handler: async () => ({ content: [] }),
         },
-      ],
-    ]),
+      ]),
+    ),
     getTool: () => undefined,
     executeTool: async () => ({ content: [] }),
   };
@@ -533,6 +533,43 @@ describe("OMP agent client and session", () => {
       supportsMcpServers: true,
       supportsNativePaseoTools: true,
     });
+  });
+
+  test("registers non-core host tools as discoverable when OMP can load them on demand", async () => {
+    const omp = new OmpHarness({ readOmpVersion: async () => "19.8.2" });
+    await omp.start({}, createToolCatalog("create_agent", "browser_list_tabs"));
+
+    expect(
+      Object.fromEntries(omp.registeredHostTools()[0]!.map((tool) => [tool.name, tool.loadMode])),
+    ).toEqual({ create_agent: "essential", browser_list_tabs: "discoverable" });
+  });
+
+  test.each([
+    ["an OMP before on-demand loading", async () => "19.0.5"],
+    ["an OMP whose version cannot be read", async () => undefined],
+    [
+      "an OMP whose version lookup fails",
+      async () => {
+        throw new Error("omp --version failed");
+      },
+    ],
+  ])("registers every host tool as essential for %s", async (_label, readOmpVersion) => {
+    const omp = new OmpHarness({ readOmpVersion });
+    await omp.start({}, createToolCatalog("create_agent", "browser_list_tabs"));
+
+    expect(omp.registeredHostTools()[0]!.map((tool) => tool.loadMode)).toEqual([
+      "essential",
+      "essential",
+    ]);
+  });
+
+  test("reads the OMP version once for every session of a client", async () => {
+    const readOmpVersion = vi.fn(async () => "19.8.2");
+    const omp = new OmpHarness({ readOmpVersion });
+    await omp.start({}, createToolCatalog("create_agent"));
+    await omp.start({}, createToolCatalog("create_agent"));
+
+    expect(readOmpVersion).toHaveBeenCalledTimes(1);
   });
 
   test.each(["max", "persistent"])(

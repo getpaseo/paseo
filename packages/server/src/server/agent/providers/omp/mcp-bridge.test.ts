@@ -88,6 +88,38 @@ describe("OMP MCP host tools", () => {
     }
   });
 
+  test("registers bridged MCP tools as discoverable when OMP can load them on demand", async () => {
+    await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
+    const omp = new OmpHarness({ readOmpVersion: async () => "19.8.2" });
+    await omp.start({ mcpServers: { local: healthy } });
+    try {
+      expect(
+        omp
+          .registeredHostTools()
+          .at(-1)
+          ?.map((tool) => tool.loadMode),
+      ).toEqual(["discoverable"]);
+    } finally {
+      await omp.close();
+    }
+  });
+
+  test("registers bridged MCP tools as essential for an OMP before on-demand loading", async () => {
+    await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
+    const omp = new OmpHarness({ readOmpVersion: async () => "19.0.5" });
+    await omp.start({ mcpServers: { local: healthy } });
+    try {
+      expect(
+        omp
+          .registeredHostTools()
+          .at(-1)
+          ?.map((tool) => tool.loadMode),
+      ).toEqual(["essential"]);
+    } finally {
+      await omp.close();
+    }
+  });
+
   test("skips a failed server and registers a healthy one", async () => {
     await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
     const omp = new OmpHarness();

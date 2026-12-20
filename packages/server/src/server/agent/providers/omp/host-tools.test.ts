@@ -7,6 +7,7 @@ import {
   handleOmpHostToolRuntimeEvent,
   OmpHostToolRouter,
   serializeOmpHostTools,
+  supportsOmpDiscoverableHostTools,
 } from "./host-tools.js";
 import type { OmpRpcHostToolResult } from "./rpc-types.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
@@ -38,7 +39,12 @@ class OmpHostToolHarness {
     private readonly catalog: PaseoToolCatalog,
     private readonly runtimeSession: Awaited<ReturnType<FakeOmp["startSession"]>>,
   ) {
-    this.router = new OmpHostToolRouter({ runtimeSession, catalog, logger: this.logger });
+    this.router = new OmpHostToolRouter({
+      runtimeSession,
+      discoverableHostTools: false,
+      catalog,
+      logger: this.logger,
+    });
   }
 
   static async withTools(tools: PaseoToolDefinition[]): Promise<OmpHostToolHarness> {
@@ -135,37 +141,71 @@ class OmpHostToolHarness {
 }
 
 describe("OMP host tools", () => {
-  test("marks every caller-scoped Paseo tool essential for direct invocation", () => {
-    const catalog = createCatalog([
-      {
-        name: "create_agent",
-        title: "Create agent",
-        description: "Create a Paseo agent.",
-        inputSchema: { initialPrompt: z.string().describe("Prompt for the new agent.") },
+  const toolCatalog = () =>
+    createCatalog(
+      [
+        "create_agent",
+        "send_agent_prompt",
+        "get_agent_status",
+        "list_agents",
+        "wait_for_agent",
+        "speak",
+        "browser_list_tabs",
+        "create_workspace",
+      ].map((name) => ({
+        name,
+        title: name === "create_agent" ? "Create agent" : undefined,
+        description: `The ${name} tool.`,
+        inputSchema: { value: z.string().describe("A value.") },
         handler: async () => ({ content: [] }),
-      },
-      {
-        name: "browser_list_tabs",
-        description: "List browser tabs.",
-        handler: async () => ({ content: [] }),
-      },
-    ]);
+      })),
+    );
 
-    expect(serializeOmpHostTools(catalog)).toEqual([
-      {
-        name: "create_agent",
-        label: "Create agent",
-        description: "Create a Paseo agent.",
-        loadMode: "essential",
-        parameters: expect.objectContaining({ type: "object", required: ["initialPrompt"] }),
-      },
-      {
-        name: "browser_list_tabs",
-        description: "List browser tabs.",
-        loadMode: "essential",
-        parameters: expect.objectContaining({ type: "object" }),
-      },
-    ]);
+  test("keeps core Paseo tools essential and loads every other tool on demand", () => {
+    const loadModes = Object.fromEntries(
+      serializeOmpHostTools(toolCatalog(), true).map((tool) => [tool.name, tool.loadMode]),
+    );
+
+    expect(loadModes).toEqual({
+      create_agent: "essential",
+      send_agent_prompt: "essential",
+      get_agent_status: "essential",
+      list_agents: "essential",
+      wait_for_agent: "essential",
+      speak: "essential",
+      browser_list_tabs: "discoverable",
+      create_workspace: "discoverable",
+    });
+  });
+
+  test("serializes the definition around the load mode", () => {
+    expect(serializeOmpHostTools(toolCatalog(), true)[0]).toEqual({
+      name: "create_agent",
+      label: "Create agent",
+      description: "The create_agent tool.",
+      loadMode: "essential",
+      parameters: expect.objectContaining({ type: "object", required: ["value"] }),
+    });
+  });
+
+  test("marks every tool essential when OMP cannot load tools on demand", () => {
+    const loadModes = serializeOmpHostTools(toolCatalog(), false).map((tool) => tool.loadMode);
+
+    expect(loadModes).toHaveLength(8);
+    expect(new Set(loadModes)).toEqual(new Set(["essential"]));
+  });
+
+  test.each([
+    ["18.18.3", false],
+    ["19.0.9", false],
+    ["19.1.0", true],
+    ["19.8.2", true],
+    ["20.0.0", true],
+    ["19.2.0-beta.1", true],
+    [undefined, false],
+    ["unknown", false],
+  ])("OMP %s loads host tools on demand: %s", (version, expected) => {
+    expect(supportsOmpDiscoverableHostTools(version)).toBe(expected);
   });
 
   test("routes calls and progress through the typed OMP runtime", async () => {

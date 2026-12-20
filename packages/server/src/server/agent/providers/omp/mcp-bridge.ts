@@ -20,10 +20,12 @@ export class OmpMcpBridge {
     cwd: string;
     logger: Logger;
     env: NodeJS.ProcessEnv;
+    /** Register bridged tools as `discoverable`, so OMP loads their schemas on demand. */
+    discoverable: boolean;
     /** Start each stdio server as `[...wrap, command, ...args]`. */
     wrap?: readonly [string, ...string[]];
   }): Promise<OmpMcpBridge> {
-    const { servers, cwd, logger, env, wrap } = input;
+    const { servers, cwd, logger, env, wrap, discoverable } = input;
     const bridge = new OmpMcpBridge();
     const connections = await Promise.all(
       Object.entries(servers ?? {}).map(async ([serverName, config]) => {
@@ -57,7 +59,7 @@ export class OmpMcpBridge {
           name,
           label: `${serverName} / ${tool.name}`,
           description: tool.description || `${tool.name} from ${serverName}`,
-          loadMode: "essential",
+          loadMode: discoverable ? "discoverable" : "essential",
           parameters: tool.inputSchema,
         });
       }
