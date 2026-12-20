@@ -27,8 +27,8 @@ import { getServerId } from "../support/helpers/server-id";
 import {
   closeSidebarDisplayPreferences,
   openSidebarDisplayPage,
-  selectSidebarGrouping,
   selectSidebarStatusGrouping,
+  workspaceRowTestId,
 } from "../support/helpers/sidebar";
 import { seedParentWithSubagent, seedSubagent } from "../support/helpers/subagents";
 import {
@@ -76,18 +76,14 @@ interface WorkspaceScriptStarter {
   }>;
 }
 
-function rowTestId(workspaceId: string): string {
-  return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
-}
-
 function workspaceRow(page: Page, workspaceId: string) {
-  return page.getByTestId(rowTestId(workspaceId));
+  return page.getByTestId(workspaceRowTestId(workspaceId));
 }
 
 function rowInStatusGroup(page: Page, bucket: string, workspaceId: string) {
   return page
     .getByTestId(`sidebar-status-group-rows-${bucket}`)
-    .getByTestId(rowTestId(workspaceId));
+    .getByTestId(workspaceRowTestId(workspaceId));
 }
 
 function waitingCount(page: Page, workspaceId: string) {
@@ -653,39 +649,47 @@ test.describe("Waiting on background work", () => {
     await expect(pill.getByTestId("status-ring")).toHaveCount(0);
   });
 
-  test("the row and status group transition from Waiting to Ready to review when the command ends", async ({
+  test("the row shows the waiting mark, then the unread dot when the command ends", async ({
     page,
   }) => {
     const other = await seedFinishedAgent("waiting-status-other-", "Other agent");
     seeded.push(other);
     await openAgentRoute(page, { workspaceId: other.workspaceId, agentId: other.agentId });
 
-    const subject = await seedBackgroundShellAgent("Grouped subject");
+    // The command's timer starts when the agent is seeded, so seed it once the app is open.
+    const subject = await seedBackgroundShellAgent("Row subject");
     seeded.push(subject);
     const row = workspaceRow(page, subject.workspaceId);
 
-    await test.step("shows the waiting mark and groups the row under Waiting", async () => {
-      await expect(row.getByTestId("workspace-status-indicator-waiting")).toBeVisible({
-        timeout: 30_000,
-      });
-      await selectSidebarStatusGrouping(page);
-      await expect(rowInStatusGroup(page, "waiting", subject.workspaceId)).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(page.getByTestId("sidebar-status-group-waiting")).toContainText("Waiting");
-      await expect(rowInStatusGroup(page, "running", subject.workspaceId)).toHaveCount(0);
+    await expect(row.getByTestId("workspace-status-indicator-waiting")).toBeVisible({
+      timeout: 30_000,
     });
+    await expect(row.getByTestId("workspace-status-indicator-attention")).toBeVisible({
+      timeout: BACKGROUND_COMMAND_MS + 15_000,
+    });
+  });
 
-    await test.step("moves the row to Ready to review and shows the unread dot once the command ends", async () => {
-      await expect(rowInStatusGroup(page, "attention", subject.workspaceId)).toBeVisible({
-        timeout: BACKGROUND_COMMAND_MS + 15_000,
-      });
-      await expect(rowInStatusGroup(page, "waiting", subject.workspaceId)).toHaveCount(0);
-      await selectSidebarGrouping(page, "project");
-      await expect(row.getByTestId("workspace-status-indicator-attention")).toBeVisible({
-        timeout: 30_000,
-      });
+  test("status grouping files the row under Waiting, then under Ready to review", async ({
+    page,
+  }) => {
+    const other = await seedFinishedAgent("waiting-status-other-", "Other agent");
+    seeded.push(other);
+    await openAgentRoute(page, { workspaceId: other.workspaceId, agentId: other.agentId });
+    await selectSidebarStatusGrouping(page);
+
+    const subject = await seedBackgroundShellAgent("Grouped subject");
+    seeded.push(subject);
+
+    await expect(rowInStatusGroup(page, "waiting", subject.workspaceId)).toBeVisible({
+      timeout: 30_000,
     });
+    await expect(page.getByTestId("sidebar-status-group-waiting")).toContainText("Waiting");
+    await expect(rowInStatusGroup(page, "running", subject.workspaceId)).toHaveCount(0);
+
+    await expect(rowInStatusGroup(page, "attention", subject.workspaceId)).toBeVisible({
+      timeout: BACKGROUND_COMMAND_MS + 15_000,
+    });
+    await expect(rowInStatusGroup(page, "waiting", subject.workspaceId)).toHaveCount(0);
   });
 
   test("the row counts the background work and follows the Waiting count toggle", async ({

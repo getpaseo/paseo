@@ -58,6 +58,7 @@ import {
   expectWorkspaceAbsentFromSidebar,
   openWorkspaceSidebarKebab,
   selectWorkspaceInSidebar,
+  workspaceRowTestId,
 } from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
@@ -175,10 +176,6 @@ async function createLabel(
   await page.getByTestId("workspace-label-picker-create-submit").click();
   await expectAssigned(page, input.name, true);
   await page.keyboard.press("Escape");
-}
-
-function workspaceRowTestId(workspaceId: string): string {
-  return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
 }
 
 async function fetchWorkspaceDescriptor(

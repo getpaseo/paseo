@@ -72,7 +72,7 @@ import { expectAppRoute } from "../support/helpers/route-assertions";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
-import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
+import { selectSidebarStatusGrouping, workspaceRowTestId } from "../support/helpers/sidebar";
 import { killProcessTree, spawnTsx } from "../support/helpers/spawn-node";
 import { withDisabledE2ESpeechEnv } from "../support/helpers/speech-env";
 import {
@@ -376,8 +376,8 @@ async function assertSameDirectoryIndicatorIsolation(
   },
 ): Promise<void> {
   const serverId = getServerId();
-  const firstRowTestId = `sidebar-workspace-row-${serverId}:${input.seeded.workspaceId}`;
-  const secondRowTestId = `sidebar-workspace-row-${serverId}:${input.secondWorkspaceId}`;
+  const firstRowTestId = workspaceRowTestId(input.seeded.workspaceId, serverId);
+  const secondRowTestId = workspaceRowTestId(input.secondWorkspaceId, serverId);
 
   await expectWorkspaceRowHasOnlyIndicator(page, {
     rowTestId: firstRowTestId,
@@ -399,7 +399,7 @@ async function assertSameDirectoryIndicatorIsolation(
     previousWorkspaceId: input.seeded.workspaceId,
     projectDisplayName: input.seeded.projectDisplayName,
   });
-  const createdRowTestId = `sidebar-workspace-row-${serverId}:${createdWorkspace.workspaceId}`;
+  const createdRowTestId = workspaceRowTestId(createdWorkspace.workspaceId, serverId);
 
   await expect
     .poll(
@@ -1077,7 +1077,7 @@ test.describe("Workspace model regressions", () => {
         projectDisplayName: seeded.projectDisplayName,
       });
       const createdRow = page.getByTestId(
-        `sidebar-workspace-row-${serverId}:${createdWorkspace.workspaceId}`,
+        workspaceRowTestId(createdWorkspace.workspaceId, serverId),
       );
 
       await expect
@@ -1207,8 +1207,8 @@ test.describe("Workspace model regressions", () => {
       await waitForSidebarHydration(page);
       await expectWorkspaceTabVisible(page, agents.child.id);
 
-      const parentRowTestId = `sidebar-workspace-row-${serverId}:${agents.parent.workspaceId}`;
-      const childRowTestId = `sidebar-workspace-row-${serverId}:${agents.child.workspaceId}`;
+      const parentRowTestId = workspaceRowTestId(agents.parent.workspaceId, serverId);
+      const childRowTestId = workspaceRowTestId(agents.child.workspaceId, serverId);
       await expectWorkspaceRowHasOnlyIndicator(page, {
         rowTestId: childRowTestId,
         indicator: "running",
@@ -1256,7 +1256,7 @@ metroTest.describe("Workspace model restart regressions", () => {
         await page.goto(buildHostWorkspaceRoute(serverId, seeded.workspaceA));
         await waitForSidebarHydration(page);
         await expectWorkspaceRowHasOnlyIndicator(page, {
-          rowTestId: `sidebar-workspace-row-${serverId}:${seeded.workspaceB}`,
+          rowTestId: workspaceRowTestId(seeded.workspaceB, serverId),
           indicator: "done",
         });
         await expect
@@ -1305,14 +1305,14 @@ metroTest.describe("Workspace model restart regressions", () => {
 
         for (const workspaceId of [seeded.workspaceB, createdWorkspaceId]) {
           await expectWorkspaceRowHasOnlyIndicator(page, {
-            rowTestId: `sidebar-workspace-row-${serverId}:${workspaceId}`,
+            rowTestId: workspaceRowTestId(workspaceId, serverId),
             indicator: "done",
           });
         }
         await switchSidebarToStatusGrouping(page);
         for (const workspaceId of [seeded.workspaceB, createdWorkspaceId]) {
           await expectWorkspaceRowInStatusBucket(page, {
-            rowTestId: `sidebar-workspace-row-${serverId}:${workspaceId}`,
+            rowTestId: workspaceRowTestId(workspaceId, serverId),
             bucket: "done",
           });
         }
@@ -1631,7 +1631,7 @@ test.describe("Workspace navigation regression", () => {
         );
 
         const secondRow = page.getByTestId(
-          `sidebar-workspace-row-${serverId}:${secondWorkspace.workspaceId}`,
+          workspaceRowTestId(secondWorkspace.workspaceId, serverId),
         );
         await expect(secondRow).toBeVisible({ timeout: 30_000 });
         await secondRow.click();
