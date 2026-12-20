@@ -1044,14 +1044,25 @@ describe("bundled Paseo skill", () => {
       );
       const section = skill.split("Materialize the selected profile into the call:")[1]!;
       const bullets = section.split(/\r?\n\r?\n/)[1]!;
-      const fieldNames = (text: string) =>
-        new Set([...text.matchAll(/`([a-zA-Z]+)`/g)].map((match) => match[1]!));
       const { tools } = await client.listTools();
       const tool = tools.find((entry) => entry.name === "list_profiles")!;
-      // The description names the fields to copy between "copy its" and "into create_agent".
-      const copyClause = tool.description!.split("copy its")[1]!.split("into create_agent")[0]!;
-      const advertised = [...fieldNames(copyClause)];
-      expect([...fieldNames(bullets)].sort()).toEqual(advertised.sort());
+      const expected = [
+        ["provider", "model", "provider/model", "provider"],
+        ["modeId", "settings.modeId"],
+        ["thinkingOptionId", "settings.thinkingOptionId"],
+        ["systemPrompt", "settings.systemPrompt"],
+        ["options", "settings.features"],
+      ];
+      const instructions = tool.description!.split("create_agent")[1]!.split(/\.\s/)[0]!;
+      const mappingFields = (clause: string) =>
+        [...clause.matchAll(/`([^`]+)`/g)]
+          .map((match) => match[1]!.replace(/^create_agent\./, ""))
+          .filter((field) => field !== "profile");
+      for (const clauses of [instructions.split(","), bullets.split(/\r?\n/)]) {
+        const mappings = clauses.map(mappingFields);
+        expect(mappings).toHaveLength(expected.length);
+        expect(mappings).toEqual(expect.arrayContaining(expected));
+      }
       // Every `settings.X` destination must be a setting create_agent accepts.
       const createAgent = tools.find((entry) => entry.name === "create_agent")!;
       const settingsSchema = (
@@ -1062,9 +1073,6 @@ describe("bundled Paseo skill", () => {
       ).settings;
       const accepted = Object.keys(settingsSchema?.properties ?? {});
       const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
-      const mappings = bullets.split(/\r?\n/);
-      expect(mappings).toContain("- copy `systemPrompt` to `settings.systemPrompt`");
-      expect(mappings).toContain("- copy `options` to `settings.features`");
       for (const destination of destinations) expect(accepted).toContain(destination);
     } finally {
       await client.close();
