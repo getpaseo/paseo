@@ -1,9 +1,11 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, test } from "vitest";
 import http from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
 import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
@@ -13,6 +15,7 @@ import { connectToDaemon } from "../../utils/client.js";
 import {
   persistDaemonPasswordHash,
   runSetPasswordCommand,
+  setDaemonPasswordInConfig,
   type PromptPassword,
 } from "./set-password.js";
 
@@ -159,6 +162,93 @@ describe("daemon set-password command", () => {
     expect(removeRes.data.message).not.toMatch(/Restart the daemon/i);
     expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
   });
+
+  test("preserves other config fields and replaces the hash already saved", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-preserve-"));
+    homes.push(home);
+    const configPath = path.join(home, "config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        daemon: { listen: "127.0.0.1:9999", relay: { enabled: false } },
+        app: { baseUrl: "https://app.paseo.sh" },
+      }),
+    );
+
+    const written = await setDaemonPasswordInConfig("shared-secret", { home });
+    expect(written.configPath).toBe(configPath);
+    expect(written.restartCommand).toBe(`paseo daemon restart --home ${JSON.stringify(home)}`);
+    const config = JSON.parse(await readFile(configPath, "utf-8"));
+    expect(config.daemon.listen).toBe("127.0.0.1:9999");
+    expect(config.daemon.relay.enabled).toBe(false);
+    expect(config.app.baseUrl).toBe("https://app.paseo.sh");
+    const firstHash = config.daemon.auth.password;
+    expect(firstHash).toMatch(/^\$2[aby]\$12\$/);
+    expect(await isBearerTokenValidAsync({ password: firstHash, token: "shared-secret" })).toBe(
+      true,
+    );
+
+    await runSetPasswordCommand(
+      {
+        home,
+        daemonTarget: { kind: "instance", home },
+        promptPassword: promptSequence(["new-secret", "new-secret"]),
+      },
+      {} as Command,
+    );
+    const hash = readPersistedConfig(home).daemon?.auth?.password;
+    expect(await isBearerTokenValidAsync({ password: hash, token: "new-secret" })).toBe(true);
+  });
+
+  test("refuses a mismatched confirmation", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-mismatch-"));
+    homes.push(home);
+
+    await expect(
+      runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence(["first-secret", "second-secret"]),
+        },
+        {} as Command,
+      ),
+    ).rejects.toMatchObject({ code: "PASSWORD_MISMATCH" });
+  });
+
+  test("reports that a terminal is required when stdin is piped", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-piped-"));
+    homes.push(home);
+    const cli = fileURLToPath(new URL("../../../dist/index.js", import.meta.url));
+    const child = spawn(
+      process.execPath,
+      [cli, "daemon", "set-password", "--home", home, "--json"],
+      {
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+          ),
+          HOME: home,
+          USERPROFILE: home,
+        },
+        stdio: "pipe",
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const exit = new Promise((resolve) => child.once("close", resolve));
+    child.stdin.end("x\nx\n");
+
+    expect(await exit, stderr).toBe(1);
+    const { error } = JSON.parse(stderr);
+    expect(error.code).toBe("PASSWORD_TTY_REQUIRED");
+    expect(error.message).toMatch(/needs a terminal/);
+    expect(error.details).toMatch(/PASEO_PASSWORD/);
+    await expect(readFile(path.join(home, "config.json"), "utf-8")).rejects.toThrow();
+  }, 30_000);
 
   test("rejects passwords over 72 UTF-8 bytes", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-len-"));
