@@ -7522,19 +7522,19 @@ rl.on("line", (line) => {
     });
   }
 
-  async function createDefaultSession() {
+  async function openModelSession(options?: { model: string; thinkingOptionId: string }) {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-switch-"));
     onTestFinished(() =>
       rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
     );
     const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
-    const session = await client.createSession({ provider: "acp", cwd: dir });
+    const session = await client.createSession({ provider: "acp", cwd: dir, ...options });
     onTestFinished(() => session.close());
     return session;
   }
 
   test("uses the active model's effort selector and publishes its removal", async () => {
-    const session = await createDefaultSession();
+    const session = await openModelSession();
     await session.setModel!("narrow-reasoning");
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({
       model: "narrow-reasoning",
@@ -7559,54 +7559,21 @@ rl.on("line", (line) => {
     ["denied", /Model denied/i],
     ["legacy", /Legacy failed: model offline/],
   ] as const)("surfaces the selected model write error for %s", async (model, error) => {
-    const session = await createDefaultSession();
+    const session = await openModelSession();
     await expect(session.setModel!(model)).rejects.toThrow(error);
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: "reasoning-default" });
   });
 
-  test("creates a session when switching to a model that omits thought_level even if thinkingOptionId is configured", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-"));
-    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
-    const client = createModelThinkingClient(scriptPath);
-    let session: AgentSession | null = null;
-    try {
-      session = await client.createSession({
-        provider: "acp",
-        cwd: dir,
-        model: "non-reasoning",
-        thinkingOptionId: "low",
-      });
+  test.each(["low", "max"])(
+    "clears requested level %s on startup without a thinking selector",
+    async (thinkingOptionId) => {
+      const session = await openModelSession({ model: "non-reasoning", thinkingOptionId });
       await expect(session.getRuntimeInfo()).resolves.toMatchObject({
         model: "non-reasoning",
         thinkingOptionId: null,
       });
-    } finally {
-      await session?.close();
-      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    }
-  });
-
-  test("clears startup thinkingOptionId when switching to a non-reasoning model even if requested matches startup default", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-same-"));
-    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
-    const client = createModelThinkingClient(scriptPath);
-    let session: AgentSession | null = null;
-    try {
-      session = await client.createSession({
-        provider: "acp",
-        cwd: dir,
-        model: "non-reasoning",
-        thinkingOptionId: "max",
-      });
-      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-        model: "non-reasoning",
-        thinkingOptionId: null,
-      });
-    } finally {
-      await session?.close();
-      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    }
-  });
+    },
+  );
 
   test.each([
     ["low", "narrow-reasoning", "low"],
@@ -7615,26 +7582,12 @@ rl.on("line", (line) => {
     ["medium", "alias", "high"],
   ])(
     "starts with requested level %s on %s and reports %s",
-    async (requestedThinking, model, expected) => {
-      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-narrow-"));
-      const scriptPath = await writeModelDependentThinkingAcpScript(dir);
-      const client = createModelThinkingClient(scriptPath);
-      let session: AgentSession | null = null;
-      try {
-        session = await client.createSession({
-          provider: "acp",
-          cwd: dir,
-          model,
-          thinkingOptionId: requestedThinking,
-        });
-        await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-          model: "narrow-reasoning",
-          thinkingOptionId: expected,
-        });
-      } finally {
-        await session?.close();
-        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-      }
+    async (thinkingOptionId, model, expected) => {
+      const session = await openModelSession({ model, thinkingOptionId });
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "narrow-reasoning",
+        thinkingOptionId: expected,
+      });
     },
   );
 
@@ -7645,26 +7598,9 @@ rl.on("line", (line) => {
   ])(
     "fails startup when %s returns Invalid params for thinking level %s",
     async (model, thinkingOptionId) => {
-      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-invalid-"));
-      const scriptPath = await writeModelDependentThinkingAcpScript(dir);
-      const client = createModelThinkingClient(scriptPath);
-      try {
-        await expect(
-          client.createSession({
-            provider: "acp",
-            cwd: dir,
-            model,
-            thinkingOptionId,
-          }),
-        ).rejects.toThrow(/Invalid params/i);
-      } finally {
-        await rm(dir, {
-          recursive: true,
-          force: true,
-          maxRetries: 10,
-          retryDelay: 100,
-        });
-      }
+      await expect(openModelSession({ model, thinkingOptionId })).rejects.toThrow(
+        /Invalid params/i,
+      );
     },
   );
 });
