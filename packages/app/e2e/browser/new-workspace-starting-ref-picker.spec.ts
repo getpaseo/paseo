@@ -45,7 +45,7 @@ test.describe("New workspace starting ref popover", () => {
     await selectWorkspaceIsolation(page, "worktree");
 
     await test.step("opens before the branches arrive, then lists them", async () => {
-      await branchSuggestions.waitForResponse();
+      await branchSuggestions.waitForFirstResponse();
       await openStartingRefPicker(page);
       await expect(popover).toBeVisible();
       await expect(lastBranch).toHaveCount(0);

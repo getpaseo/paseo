@@ -740,8 +740,8 @@ export interface BranchSuggestionsControl {
   release(): void;
   /** Queues responses again until the next `release()`. */
   hold(): void;
-  waitForRequest(): Promise<void>;
-  waitForResponse(): Promise<void>;
+  /** Resolves once, when the daemon first replies. A later `hold()` does not re-arm it. */
+  waitForFirstResponse(): Promise<void>;
 }
 
 /**
@@ -757,12 +757,8 @@ export async function watchBrowserBranchSuggestions(
   const daemonPortPattern = daemonWsRoutePattern();
   const delayedForwards: Array<() => void> = [];
   let releaseRequested = !options.hold;
-  let resolveRequest: (() => void) | null = null;
   let resolveResponse: (() => void) | null = null;
-  const requestSeen = new Promise<void>((resolve) => {
-    resolveRequest = resolve;
-  });
-  const responseSeen = new Promise<void>((resolve) => {
+  const firstResponseSeen = new Promise<void>((resolve) => {
     resolveResponse = resolve;
   });
 
@@ -770,10 +766,6 @@ export async function watchBrowserBranchSuggestions(
     const server = ws.connectToServer();
 
     ws.onMessage((message) => {
-      const sessionMessage = frames.client(message);
-      if (sessionMessage?.type === "branch_suggestions_request") {
-        resolveRequest?.();
-      }
       server.send(message);
     });
 
@@ -800,8 +792,7 @@ export async function watchBrowserBranchSuggestions(
     hold() {
       releaseRequested = false;
     },
-    waitForRequest: () => requestSeen,
-    waitForResponse: () => responseSeen,
+    waitForFirstResponse: () => firstResponseSeen,
   };
 }
 
