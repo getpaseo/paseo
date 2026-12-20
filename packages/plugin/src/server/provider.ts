@@ -1,6 +1,8 @@
+import { AgentUsageSchema } from "@getpaseo/protocol/agent-usage";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentModePermissionTier,
+  type AgentUsage as ProviderUsage,
   type JsonValue,
   type McpToolIdentity,
 } from "@getpaseo/protocol/agent-types";
@@ -8,7 +10,7 @@ import { z, type ZodType } from "zod";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 
-export type { McpToolIdentity, ProviderConfigField };
+export type { McpToolIdentity, ProviderConfigField, ProviderUsage };
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -683,17 +685,6 @@ export type ProviderPermissionResponse =
       message?: string;
       interrupt?: boolean;
     };
-
-export interface ProviderUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  cacheWriteTokens?: number;
-  reasoningTokens?: number;
-  outputTokens?: number;
-  totalCostUsd?: number;
-  contextWindowMaxTokens?: number;
-  contextWindowUsedTokens?: number;
-}
 
 /**
  * One row of provider-owned detail about a session or a turn. Format `value` for
@@ -1397,18 +1388,6 @@ const commandSchema = z
     kind: z.enum(["command", "skill"]).optional(),
   })
   .strip();
-const usageSchema = z
-  .object({
-    inputTokens: z.number().optional(),
-    cachedInputTokens: z.number().optional(),
-    cacheWriteTokens: z.number().optional(),
-    reasoningTokens: z.number().optional(),
-    outputTokens: z.number().optional(),
-    totalCostUsd: z.number().optional(),
-    contextWindowMaxTokens: z.number().optional(),
-    contextWindowUsedTokens: z.number().optional(),
-  } satisfies Record<keyof ProviderUsage, z.ZodType>)
-  .strip();
 const metricSchema = z
   .object({
     label: z.string(),
@@ -1747,7 +1726,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.usage"),
       sessionId: idSchema,
       turnId: idSchema.optional(),
-      usage: usageSchema,
+      usage: AgentUsageSchema,
     })
     .strip(),
   z

@@ -66,7 +66,6 @@ import {
   type ToolCallStatus,
   type ToolCallUpdate,
   type ToolKind,
-  type Usage,
   type UsageUpdate,
   type WaitForTerminalExitRequest,
   type WriteTextFileRequest,
@@ -768,14 +767,6 @@ export interface ACPProviderModeWriteResult {
 
 export interface ACPBeforeModeWriteResult {
   configOptions?: SessionConfigOption[];
-}
-
-export function mapACPUsage(usage: Usage | null | undefined): AgentUsage | undefined {
-  if (!usage) {
-    return undefined;
-  }
-
-  return mapAcpTokenUsage(usage);
 }
 
 export function resolveACPModeSelection({
@@ -4182,7 +4173,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private handlePromptResponse(response: PromptResponse, turnId: string): void {
-    this.currentTurnUsage = mapACPUsage(response.usage) ?? this.currentTurnUsage;
+    if (response.usage) {
+      this.currentTurnUsage = mapAcpTokenUsage(response.usage);
+    }
 
     switch (response.stopReason) {
       case "cancelled":

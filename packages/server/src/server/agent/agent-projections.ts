@@ -1,3 +1,4 @@
+import { AgentUsageSchema } from "@getpaseo/protocol/agent-usage";
 import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
@@ -646,16 +647,7 @@ function projectSessionMetrics(metrics: AgentMetric[] | undefined): {
   return metrics?.length ? { sessionMetrics: metrics.map((metric) => ({ ...metric })) } : {};
 }
 
-const usageFields = Object.keys({
-  inputTokens: true,
-  cachedInputTokens: true,
-  cacheWriteTokens: true,
-  reasoningTokens: true,
-  outputTokens: true,
-  totalCostUsd: true,
-  contextWindowMaxTokens: true,
-  contextWindowUsedTokens: true,
-} satisfies Record<keyof AgentUsage, true>) as (keyof AgentUsage)[];
+const usageFields = AgentUsageSchema.keyof().options;
 
 function assignFiniteNumber(
   source: { [key: string]: JsonValue },

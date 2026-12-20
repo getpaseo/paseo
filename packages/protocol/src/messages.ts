@@ -1,3 +1,4 @@
+import { AgentUsageSchema } from "./agent-usage.js";
 import { AgentMessageSchema } from "./agent-message.js";
 import {
   AgentQueueCollection,
@@ -464,7 +465,6 @@ import type {
   AgentProviderNotice,
   ToolCallDetail,
   ToolCallTimelineItem,
-  AgentUsage,
 } from "./agent-types.js";
 
 export const AgentStatusSchema = z.enum(AGENT_LIFECYCLE_STATUSES);
@@ -635,17 +635,6 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
     supportsRewindBoth: z.boolean().optional().default(false),
   })
   .catchall(z.boolean());
-
-const AgentUsageSchema: z.ZodType<AgentUsage> = z.object({
-  inputTokens: z.number().optional(),
-  cachedInputTokens: z.number().optional(),
-  cacheWriteTokens: z.number().optional(),
-  reasoningTokens: z.number().optional(),
-  outputTokens: z.number().optional(),
-  totalCostUsd: z.number().optional(),
-  contextWindowMaxTokens: z.number().optional(),
-  contextWindowUsedTokens: z.number().optional(),
-} satisfies Record<keyof AgentUsage, z.ZodType>);
 
 export const AgentMetricSchema: z.ZodType<AgentMetric> = z.object({
   label: z.string(),
