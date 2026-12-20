@@ -144,8 +144,635 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
+const INVALID = Symbol("invalid");
+type StoredToolPolicy = NonNullable<NonNullable<RawStoredAgentConfig["toolPolicy"]>>;
+type StoredRuntimeInfo = NonNullable<RawStoredAgentRecord["runtimeInfo"]>;
+type StoredOptionControl = NonNullable<RawStoredAgentRecord["controls"]>[number];
+type StoredFeature = NonNullable<RawStoredAgentRecord["features"]>[number];
+type StoredMetric = NonNullable<RawStoredAgentRecord["sessionMetrics"]>[number];
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validateStringRecord(value: unknown): Record<string, string> | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  const keys = Object.keys(value);
+  const out: Record<string, string> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key === "__proto__") return INVALID;
+    const entry = value[key];
+    if (typeof entry !== "string") return INVALID;
+    out[key] = entry;
+  }
+  return out;
+}
+
+function validateUnknownRecord(value: unknown): Record<string, unknown> | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  const keys = Object.keys(value);
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key === "__proto__") return INVALID;
+    out[key] = value[key];
+  }
+  return out;
+}
+
+function assignOptionalString(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const val = src[key];
+  if (val !== undefined) {
+    if (typeof val !== "string") return false;
+    out[key] = val;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptionalNullableString(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const val = src[key];
+  if (val !== undefined) {
+    if (val !== null && typeof val !== "string") return false;
+    out[key] = val;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptionalBoolean(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const val = src[key];
+  if (val !== undefined) {
+    if (typeof val !== "boolean") return false;
+    out[key] = val;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptionalNullableRecord(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const val = src[key];
+  if (val === null) {
+    out[key] = null;
+  } else if (val !== undefined) {
+    const validated = validateUnknownRecord(val);
+    if (validated === INVALID) return false;
+    out[key] = validated;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function assignOptionalUnknownRecord(
+  out: Record<string, unknown>,
+  src: Record<string, unknown>,
+  key: string,
+): boolean {
+  const val = src[key];
+  if (val !== undefined) {
+    const validated = validateUnknownRecord(val);
+    if (validated === INVALID) return false;
+    out[key] = validated;
+  } else if (key in src) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function isAgentStatus(value: unknown): value is RawStoredAgentRecord["lastStatus"] {
+  return (
+    value === "initializing" ||
+    value === "idle" ||
+    value === "running" ||
+    value === "error" ||
+    value === "closed"
+  );
+}
+
+function validatePersistenceHandleObject(value: unknown): StoredPersistenceHandle | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  const { provider, sessionId } = value;
+  if (typeof provider !== "string" || typeof sessionId !== "string") return INVALID;
+  const out: StoredPersistenceHandle = { provider, sessionId };
+  if (value.nativeHandle !== undefined) out.nativeHandle = value.nativeHandle;
+  else if ("nativeHandle" in value) out.nativeHandle = undefined;
+  if (!assignOptionalUnknownRecord(out, value, "metadata")) return INVALID;
+  return out;
+}
+
+function validatePersistenceHandleArray(
+  value: unknown,
+): StoredPersistenceHandle[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const out: StoredPersistenceHandle[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const validated = validatePersistenceHandleObject(value[i]);
+    if (validated === INVALID) return INVALID;
+    out.push(validated);
+  }
+  return out;
+}
+
+function validatePreapprovedEntry(
+  entry: unknown,
+): StoredToolPolicy["preapproved"][number] | typeof INVALID {
+  if (!isPlainRecord(entry)) return INVALID;
+  const entryKeys = Object.keys(entry);
+  if (entry.kind === "mcp") {
+    if (entryKeys.length !== 3) return INVALID;
+    if (typeof entry.server !== "string" || typeof entry.tool !== "string") return INVALID;
+    return { kind: "mcp", server: entry.server, tool: entry.tool };
+  }
+  if (entry.kind === "tool") {
+    if (entryKeys.length !== 2) return INVALID;
+    if (typeof entry.name !== "string") return INVALID;
+    return { kind: "tool", name: entry.name };
+  }
+  return INVALID;
+}
+
+function validateToolPolicy(value: unknown): StoredToolPolicy | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key !== "preapproved" && key !== "unmatched" && key !== "denyMessage") return INVALID;
+  }
+  if (!Array.isArray(value.preapproved)) return INVALID;
+  const outPreapproved: StoredToolPolicy["preapproved"] = [];
+  for (let i = 0; i < value.preapproved.length; i++) {
+    const validated = validatePreapprovedEntry(value.preapproved[i]);
+    if (validated === INVALID) return INVALID;
+    outPreapproved.push(validated);
+  }
+  const out: StoredToolPolicy = { preapproved: outPreapproved };
+  const { unmatched } = value;
+  if (unmatched !== undefined) {
+    if (unmatched !== "ask" && unmatched !== "deny") return INVALID;
+    out.unmatched = unmatched;
+  } else if ("unmatched" in value) {
+    out.unmatched = undefined;
+  }
+  if (!assignOptionalString(out, value, "denyMessage")) return INVALID;
+  return out;
+}
+
+function validateSerializableConfig(value: unknown):
+  | {
+      config: Omit<RawStoredAgentConfig, "featureValues">;
+      featureValues: Record<string, unknown> | null;
+    }
+  | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  const out: Omit<RawStoredAgentConfig, "featureValues"> = {};
+  if (
+    !assignOptionalNullableString(out, value, "modeId") ||
+    !assignOptionalNullableString(out, value, "model") ||
+    !assignOptionalNullableString(out, value, "thinkingOptionId") ||
+    !assignOptionalNullableString(out, value, "systemPrompt") ||
+    !assignOptionalNullableRecord(out, value, "providerOptions") ||
+    !assignOptionalNullableRecord(out, value, "mcpServers")
+  ) {
+    return INVALID;
+  }
+
+  let validatedFeatureValues: Record<string, unknown> | null = null;
+  if (value.featureValues !== undefined && value.featureValues !== null) {
+    const validated = validateUnknownRecord(value.featureValues);
+    if (validated === INVALID) return INVALID;
+    validatedFeatureValues = validated;
+  }
+
+  if (value.toolPolicy === null) {
+    out.toolPolicy = null;
+  } else if (value.toolPolicy !== undefined) {
+    const validated = validateToolPolicy(value.toolPolicy);
+    if (validated === INVALID) return INVALID;
+    out.toolPolicy = validated;
+  } else if ("toolPolicy" in value) {
+    out.toolPolicy = undefined;
+  }
+
+  return { config: out, featureValues: validatedFeatureValues };
+}
+
+function validateRuntimeInfo(value: unknown): StoredRuntimeInfo | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  const { provider, sessionId } = value;
+  if (typeof provider !== "string") return INVALID;
+  if (sessionId !== null && typeof sessionId !== "string") return INVALID;
+  const out: StoredRuntimeInfo = { provider, sessionId };
+  if (
+    !assignOptionalNullableString(out, value, "model") ||
+    !assignOptionalNullableString(out, value, "thinkingOptionId") ||
+    !assignOptionalNullableString(out, value, "modeId") ||
+    !assignOptionalUnknownRecord(out, value, "extra")
+  ) {
+    return INVALID;
+  }
+  return out;
+}
+
+function validateControlChoice(
+  choice: unknown,
+): Extract<StoredOptionControl, { type: "select" }>["choices"][number] | typeof INVALID {
+  if (!isPlainRecord(choice)) return INVALID;
+  if (typeof choice.value !== "string" || typeof choice.label !== "string") return INVALID;
+  const outChoice: Extract<StoredOptionControl, { type: "select" }>["choices"][number] = {
+    value: choice.value,
+    label: choice.label,
+  };
+  if (!assignOptionalString(outChoice, choice, "description")) return INVALID;
+  return outChoice;
+}
+
+function assignDescriptorFields(
+  out: Record<string, unknown>,
+  item: Record<string, unknown>,
+): boolean {
+  return (
+    assignOptionalString(out, item, "description") &&
+    assignOptionalString(out, item, "tooltip") &&
+    assignOptionalString(out, item, "icon")
+  );
+}
+
+function assignDesktopTrigger(
+  out: { desktopTrigger?: "icon" | "label" },
+  item: Record<string, unknown>,
+): boolean {
+  const { desktopTrigger } = item;
+  if (desktopTrigger !== undefined) {
+    if (desktopTrigger !== "icon" && desktopTrigger !== "label") return false;
+    out.desktopTrigger = desktopTrigger;
+  } else if ("desktopTrigger" in item) {
+    out.desktopTrigger = undefined;
+  }
+  return true;
+}
+
+function validateControlItem(item: unknown): StoredOptionControl | typeof INVALID {
+  if (!isPlainRecord(item)) return INVALID;
+  const { type, key, label } = item;
+  if (typeof key !== "string" || typeof label !== "string") return INVALID;
+
+  if (type === "toggle") {
+    const control: Extract<StoredOptionControl, { type: "toggle" }> = {
+      type: "toggle",
+      key,
+      label,
+    };
+    if (
+      !assignDescriptorFields(control, item) ||
+      !assignOptionalBoolean(control, item, "defaultValue")
+    ) {
+      return INVALID;
+    }
+    return control;
+  }
+  if (type !== "select" || !Array.isArray(item.choices)) return INVALID;
+  const outChoices: Extract<StoredOptionControl, { type: "select" }>["choices"] = [];
+  for (let j = 0; j < item.choices.length; j++) {
+    const validatedChoice = validateControlChoice(item.choices[j]);
+    if (validatedChoice === INVALID) return INVALID;
+    outChoices.push(validatedChoice);
+  }
+  const control: Extract<StoredOptionControl, { type: "select" }> = {
+    type: "select",
+    key,
+    label,
+    choices: outChoices,
+  };
+  if (
+    !assignDesktopTrigger(control, item) ||
+    !assignDescriptorFields(control, item) ||
+    !assignOptionalString(control, item, "defaultValue")
+  ) {
+    return INVALID;
+  }
+  return control;
+}
+
+function validateControls(value: unknown): StoredOptionControl[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const out: StoredOptionControl[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const validated = validateControlItem(value[i]);
+    if (validated === INVALID) return INVALID;
+    out.push(validated);
+  }
+  return out;
+}
+
+function validateFeatureOption(
+  option: unknown,
+): Extract<StoredFeature, { type: "select" }>["options"][number] | typeof INVALID {
+  if (!isPlainRecord(option)) return INVALID;
+  if (typeof option.id !== "string" || typeof option.label !== "string") return INVALID;
+  const outOption: Extract<StoredFeature, { type: "select" }>["options"][number] = {
+    id: option.id,
+    label: option.label,
+  };
+  if (
+    !assignOptionalString(outOption, option, "description") ||
+    !assignOptionalBoolean(outOption, option, "isDefault") ||
+    !assignOptionalUnknownRecord(outOption, option, "metadata")
+  ) {
+    return INVALID;
+  }
+  return outOption;
+}
+
+function validateFeatureItem(item: unknown): StoredFeature | typeof INVALID {
+  if (!isPlainRecord(item)) return INVALID;
+  const { type, id, label } = item;
+  if (typeof id !== "string" || typeof label !== "string") return INVALID;
+
+  if (type === "toggle") {
+    if (typeof item.value !== "boolean") return INVALID;
+    const feature: Extract<StoredFeature, { type: "toggle" }> = {
+      type: "toggle",
+      id,
+      label,
+      value: item.value,
+    };
+    return assignDescriptorFields(feature, item) ? feature : INVALID;
+  }
+  if (type !== "select" || !Array.isArray(item.options)) return INVALID;
+  if (item.value !== null && typeof item.value !== "string") return INVALID;
+  const outOptions: Extract<StoredFeature, { type: "select" }>["options"] = [];
+  for (let j = 0; j < item.options.length; j++) {
+    const validatedOption = validateFeatureOption(item.options[j]);
+    if (validatedOption === INVALID) return INVALID;
+    outOptions.push(validatedOption);
+  }
+  const feature: Extract<StoredFeature, { type: "select" }> = {
+    type: "select",
+    id,
+    label,
+    value: item.value,
+    options: outOptions,
+  };
+  if (!assignDesktopTrigger(feature, item) || !assignDescriptorFields(feature, item)) {
+    return INVALID;
+  }
+  return feature;
+}
+
+function validateFeatures(value: unknown): StoredFeature[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const out: StoredFeature[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const validated = validateFeatureItem(value[i]);
+    if (validated === INVALID) return INVALID;
+    out.push(validated);
+  }
+  return out;
+}
+
+function validateSessionMetrics(value: unknown): StoredMetric[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const out: StoredMetric[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (!isPlainRecord(item)) return INVALID;
+    const { label, value: metricValue, tone } = item;
+    if (typeof label !== "string" || typeof metricValue !== "string") return INVALID;
+    const metric: StoredMetric = { label, value: metricValue };
+    if (tone !== undefined) {
+      if (tone !== "default" && tone !== "ok" && tone !== "warning" && tone !== "danger") {
+        return INVALID;
+      }
+      metric.tone = tone;
+    } else if ("tone" in item) {
+      metric.tone = undefined;
+    }
+    out.push(metric);
+  }
+  return out;
+}
+
+function validateOwner(value: unknown): DaemonAgentOwner | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+  if (
+    value.kind !== "daemon" ||
+    typeof value.daemonId !== "string" ||
+    typeof value.executionId !== "string"
+  ) {
+    return INVALID;
+  }
+  return { kind: "daemon", daemonId: value.daemonId, executionId: value.executionId };
+}
+
+function assignAgentScalarOptionalFields(
+  out: Record<string, unknown>,
+  value: Record<string, unknown>,
+): boolean {
+  if (
+    !assignOptionalString(out, value, "workspaceId") ||
+    !assignOptionalString(out, value, "lastActivityAt") ||
+    !assignOptionalNullableString(out, value, "lastUserMessageAt") ||
+    !assignOptionalNullableString(out, value, "title") ||
+    !assignOptionalBoolean(out, value, "resumeOnStartup") ||
+    !assignOptionalNullableString(out, value, "lastModeId") ||
+    !assignOptionalNullableString(out, value, "lastError") ||
+    !assignOptionalBoolean(out, value, "requiresAttention") ||
+    !assignOptionalNullableString(out, value, "attentionTimestamp") ||
+    !assignOptionalBoolean(out, value, "internal") ||
+    !assignOptionalBoolean(out, value, "background") ||
+    !assignOptionalNullableString(out, value, "archivedAt")
+  ) {
+    return false;
+  }
+  const { attentionReason } = value;
+  if (attentionReason !== undefined) {
+    if (
+      attentionReason !== null &&
+      attentionReason !== "finished" &&
+      attentionReason !== "error" &&
+      attentionReason !== "permission"
+    ) {
+      return false;
+    }
+    out.attentionReason = attentionReason;
+  } else if ("attentionReason" in value) {
+    out.attentionReason = undefined;
+  }
+  return true;
+}
+
+function assignAgentNestedOptionalFields(
+  out: StoredAgentRecord,
+  value: Record<string, unknown>,
+): boolean {
+  if (value.launchEnv !== undefined) {
+    const validated = validateStringRecord(value.launchEnv);
+    if (validated === INVALID) return false;
+    out.launchEnv = validated;
+  } else if ("launchEnv" in value) {
+    out.launchEnv = undefined;
+  }
+  if (value.runtimeInfo !== undefined) {
+    const validated = validateRuntimeInfo(value.runtimeInfo);
+    if (validated === INVALID) return false;
+    out.runtimeInfo = validated;
+  } else if ("runtimeInfo" in value) {
+    out.runtimeInfo = undefined;
+  }
+  if (value.persistence === null) {
+    out.persistence = null;
+  } else if (value.persistence !== undefined) {
+    const validated = validatePersistenceHandleObject(value.persistence);
+    if (validated === INVALID) return false;
+    out.persistence = validated;
+  } else if ("persistence" in value) {
+    out.persistence = undefined;
+  }
+  if (value.previousSessions !== undefined) {
+    const validated = validatePersistenceHandleArray(value.previousSessions);
+    if (validated === INVALID) return false;
+    out.previousSessions = validated;
+  } else if ("previousSessions" in value) {
+    out.previousSessions = undefined;
+  }
+  if (value.sessionMetrics !== undefined) {
+    const validated = validateSessionMetrics(value.sessionMetrics);
+    if (validated === INVALID) return false;
+    out.sessionMetrics = validated;
+  } else if ("sessionMetrics" in value) {
+    out.sessionMetrics = undefined;
+  }
+  return true;
+}
+
+function assignAgentConfigAndControls(
+  out: StoredAgentRecord,
+  value: Record<string, unknown>,
+  validatedOwner: DaemonAgentOwner | undefined,
+): boolean {
+  let configOut: Omit<RawStoredAgentConfig, "featureValues"> | null | undefined;
+  let featureValues: Record<string, unknown> | null = null;
+  if (value.config === null) {
+    configOut = null;
+  } else if (value.config !== undefined) {
+    const validatedConfig = validateSerializableConfig(value.config);
+    if (validatedConfig === INVALID) return false;
+    configOut = validatedConfig.config;
+    featureValues = validatedConfig.featureValues;
+  }
+
+  if (validatedOwner?.kind === "daemon" && !configOut?.toolPolicy?.unmatched) {
+    configOut = {
+      ...configOut,
+      toolPolicy: { preapproved: [], ...configOut?.toolPolicy, unmatched: "deny" },
+    };
+  }
+  if (configOut && featureValues && Object.keys(featureValues).length > 0) {
+    configOut = {
+      ...configOut,
+      providerOptions: { ...featureValues, ...configOut.providerOptions },
+    };
+  }
+  out.config = configOut;
+
+  let validatedControls: StoredOptionControl[] | undefined;
+  if (value.controls !== undefined) {
+    const validated = validateControls(value.controls);
+    if (validated === INVALID) return false;
+    validatedControls = validated;
+  }
+  let validatedFeatures: StoredFeature[] | undefined;
+  if (value.features !== undefined) {
+    const validated = validateFeatures(value.features);
+    if (validated === INVALID) return false;
+    validatedFeatures = validated;
+  }
+  if (validatedControls !== undefined) {
+    out.controls = validatedControls;
+  } else if (validatedFeatures !== undefined) {
+    out.controls = controlsFromFeatures(validatedFeatures);
+  }
+  return true;
+}
+
+function parseStoredAgentRecordFast(value: unknown): StoredAgentRecord | typeof INVALID {
+  if (!isPlainRecord(value)) return INVALID;
+
+  const { id, provider, cwd, createdAt, updatedAt } = value;
+  if (
+    typeof id !== "string" ||
+    typeof provider !== "string" ||
+    typeof cwd !== "string" ||
+    typeof createdAt !== "string" ||
+    typeof updatedAt !== "string"
+  ) {
+    return INVALID;
+  }
+
+  const labels = value.labels === undefined ? {} : validateStringRecord(value.labels);
+  if (labels === INVALID) return INVALID;
+
+  const metadata = value.metadata === undefined ? {} : validateUnknownRecord(value.metadata);
+  if (metadata === INVALID) return INVALID;
+
+  const lastStatus = value.lastStatus === undefined ? "closed" : value.lastStatus;
+  if (!isAgentStatus(lastStatus)) return INVALID;
+
+  const out: StoredAgentRecord = {
+    id,
+    provider,
+    cwd,
+    createdAt,
+    updatedAt,
+    labels,
+    metadata: metadata as Record<string, JsonValue>,
+    lastStatus,
+  };
+
+  let validatedOwner: DaemonAgentOwner | undefined;
+  if (value.owner !== undefined) {
+    const validated = validateOwner(value.owner);
+    if (validated === INVALID) return INVALID;
+    validatedOwner = validated;
+    out.owner = validated;
+  } else if ("owner" in value) {
+    out.owner = undefined;
+  }
+
+  if (
+    !assignAgentScalarOptionalFields(out, value) ||
+    !assignAgentNestedOptionalFields(out, value) ||
+    !assignAgentConfigAndControls(out, value, validatedOwner)
+  ) {
+    return INVALID;
+  }
+  return out;
+}
+
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
-  return STORED_AGENT_SCHEMA.parse(value);
+  const parsed = parseStoredAgentRecordFast(value);
+  return parsed === INVALID ? STORED_AGENT_SCHEMA.parse(value) : parsed;
 }
 
 type StoredPersistenceHandle = z.infer<typeof PERSISTENCE_HANDLE_OBJECT_SCHEMA>;

@@ -1,19 +1,14 @@
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
-import {
-  compareMatchClasses,
-  textFieldsMatchClass,
-  type MatchClass,
-} from "@getpaseo/protocol/search/text-match";
+import { textFieldsMatchClass, type MatchClass } from "@getpaseo/protocol/search/text-match";
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
-import { CursorError } from "../pagination/cursor.js";
+import { CursorError, type DecodedCursor } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
   AGENT_STATUS_SORT_ORDER,
-  compareAgentListItems,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
 } from "./agent-projections.js";
@@ -113,6 +108,118 @@ export interface QueryAgentsResult {
   nextCursor: string | null;
 }
 
+const AGENT_ID_COLLATOR = new Intl.Collator();
+
+function compareAgentIds(left: string, right: string): number {
+  if (left === right) return 0;
+  return AGENT_ID_COLLATOR.compare(left, right);
+}
+
+function siftUpTopK<T>(heap: T[], index: number, compare: (left: T, right: T) => number): void {
+  const item = heap[index]!;
+  while (index > 0) {
+    const parent = (index - 1) >> 1;
+    const parentItem = heap[parent]!;
+    if (compare(item, parentItem) <= 0) break;
+    heap[index] = parentItem;
+    index = parent;
+  }
+  heap[index] = item;
+}
+
+function siftDownTopK<T>(heap: T[], index: number, compare: (left: T, right: T) => number): void {
+  const len = heap.length;
+  const item = heap[index]!;
+  while (true) {
+    let child = (index << 1) + 1;
+    if (child >= len) break;
+    const right = child + 1;
+    if (right < len && compare(heap[right]!, heap[child]!) > 0) {
+      child = right;
+    }
+    const childItem = heap[child]!;
+    if (compare(childItem, item) <= 0) break;
+    heap[index] = childItem;
+    index = child;
+  }
+  heap[index] = item;
+}
+
+function pushBoundedTopK<T>(
+  heap: T[],
+  capacity: number,
+  item: T,
+  compare: (left: T, right: T) => number,
+): void {
+  if (heap.length < capacity) {
+    heap.push(item);
+    siftUpTopK(heap, heap.length - 1, compare);
+    return;
+  }
+  if (compare(item, heap[0]!) < 0) {
+    heap[0] = item;
+    siftDownTopK(heap, 0, compare);
+  }
+}
+
+interface DefaultSortRow {
+  agent: AgentSnapshotPayload;
+  updatedAtMs: number;
+  index: number;
+}
+
+function compareDefaultSortRows(left: DefaultSortRow, right: DefaultSortRow): number {
+  if (left.updatedAtMs !== right.updatedAtMs) {
+    return left.updatedAtMs < right.updatedAtMs ? 1 : -1;
+  }
+  const idDelta = compareAgentIds(left.agent.id, right.agent.id);
+  if (idDelta !== 0) return idDelta;
+  return left.index - right.index;
+}
+
+interface AttentionSortRow {
+  agent: AgentSnapshotPayload;
+  attention: number;
+  statusRank: number;
+  recencyMs: number;
+  index: number;
+}
+
+function compareAttentionSortRows(left: AttentionSortRow, right: AttentionSortRow): number {
+  if (left.attention !== right.attention) {
+    return right.attention - left.attention;
+  }
+  if (left.statusRank !== right.statusRank) {
+    return left.statusRank - right.statusRank;
+  }
+  if (left.recencyMs !== right.recencyMs) {
+    return right.recencyMs - left.recencyMs;
+  }
+  const idDelta = compareAgentIds(left.agent.id, right.agent.id);
+  if (idDelta !== 0) return idDelta;
+  return left.index - right.index;
+}
+
+interface QuerySortRow {
+  entry: QueryAgentsEntry;
+  matchClass: MatchClass;
+  matchClassRank: number;
+  recencyMs: number;
+  index: number;
+}
+
+function compareQuerySortRows(left: QuerySortRow, right: QuerySortRow): number {
+  if (left.matchClassRank !== right.matchClassRank) {
+    return left.matchClassRank - right.matchClassRank;
+  }
+  if (left.recencyMs !== right.recencyMs) {
+    return right.recencyMs - left.recencyMs;
+  }
+  const idDelta = compareAgentIds(left.entry.agent.id, right.entry.agent.id);
+  if (idDelta !== 0) return idDelta;
+  return left.index - right.index;
+}
+
 const AGENT_MATCH_CLASS_CURSOR_ORDER: Record<MatchClass, number> = {
   word: 0,
   "inside-word": 1,
@@ -171,17 +278,16 @@ function decodeAgentQueryCursor(token: string, query: string): AgentQueryCursor 
 }
 
 function isAfterAgentQueryCursor(
-  item: { entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number },
+  item: { matchClassRank: number; recencyMs: number; id: string },
   cursor: AgentQueryCursor,
 ): boolean {
-  const itemRank = AGENT_MATCH_CLASS_CURSOR_ORDER[item.matchClass];
-  if (itemRank !== cursor.matchClassRank) {
-    return itemRank > cursor.matchClassRank;
+  if (item.matchClassRank !== cursor.matchClassRank) {
+    return item.matchClassRank > cursor.matchClassRank;
   }
   if (item.recencyMs !== cursor.recencyMs) {
     return item.recencyMs < cursor.recencyMs;
   }
-  return item.entry.agent.id.localeCompare(cursor.id) > 0;
+  return compareAgentIds(item.id, cursor.id) > 0;
 }
 
 interface AgentAttentionCursor {
@@ -230,6 +336,7 @@ function decodeAgentAttentionCursor(token: string): AgentAttentionCursor {
 function isAfterAgentAttentionCursor(
   agent: AgentSnapshotPayload,
   cursor: AgentAttentionCursor,
+  precomputedRecencyMs?: number,
 ): boolean {
   const attentionDelta =
     Number(cursor.requiresAttention) - Number(agent.requiresAttention ?? false);
@@ -240,11 +347,11 @@ function isAfterAgentAttentionCursor(
   if (statusRank !== cursor.statusRank) {
     return statusRank > cursor.statusRank;
   }
-  const recencyMs = resolveAgentListActivityTime(agent);
+  const recencyMs = precomputedRecencyMs ?? resolveAgentListActivityTime(agent);
   if (recencyMs !== cursor.recencyMs) {
     return recencyMs < cursor.recencyMs;
   }
-  return agent.id.localeCompare(cursor.id) > 0;
+  return compareAgentIds(agent.id, cursor.id) > 0;
 }
 
 export function matchesAgentSnapshotFilters(
@@ -287,6 +394,48 @@ export function matchesAgentCwd(filterCwd: string | undefined, candidateCwd: str
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
   return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
+}
+
+function createAgentCwdMatcher(
+  filterCwd: string | undefined,
+): (filterCwd: string | undefined, candidateCwd: string) => boolean {
+  const trimmed = filterCwd?.trim();
+  if (!trimmed) return () => true;
+  const expandedFilterCwd = expandUserPath(trimmed);
+  const cache = new Map<string, boolean>();
+  return (_filterCwd, candidateCwd) => {
+    const cached = cache.get(candidateCwd);
+    if (cached !== undefined) return cached;
+    const matched = isSameOrDescendantPath(expandedFilterCwd, expandUserPath(candidateCwd));
+    cache.set(candidateCwd, matched);
+    return matched;
+  };
+}
+
+function prepareAgentQueryMatchClass(
+  query: string,
+): (
+  agent: AgentSnapshotPayload,
+  project: ProjectPlacementPayload | null,
+  workspace?: PersistedWorkspaceRecord | null,
+) => MatchClass | null {
+  const trimmed = query.trim();
+  if (!trimmed) return () => "word";
+  const classify = (fields: string[]) => textFieldsMatchClass(trimmed, fields);
+  const fields: string[] = ["", "", "", "", "", "", "", "", ""];
+  return (agent, project, workspace) => {
+    const model = agent.runtimeInfo?.model ?? agent.model ?? "";
+    fields[0] = agent.title ?? "";
+    fields[1] = agent.id;
+    fields[2] = agent.cwd;
+    fields[3] = project?.workspaceName ?? workspace?.title ?? workspace?.displayName ?? "";
+    fields[4] = project?.checkout.currentBranch ?? workspace?.branch ?? "";
+    fields[5] = project?.projectName ?? "";
+    fields[6] = agent.provider;
+    fields[7] = model;
+    fields[8] = model ? `${agent.provider}/${model}` : "";
+    return classify(fields);
+  };
 }
 
 export function agentQueryMatchClass(
@@ -482,26 +631,17 @@ export class AgentDirectory {
       ? decodeAgentQueryCursor(input.cursor, queryText)
       : null;
     const candidates = await this.loadQueryCandidates(input, loadCandidates);
-    const matched = await this.matchAndRankAgents(candidates, input, queryText);
+    const { totalCount, selected, hasMore } = await this.matchAndRankAgents(
+      candidates,
+      input,
+      queryText,
+      decodedQueryCursor,
+    );
 
-    const totalCount = matched.length;
-    const afterCursor = decodedQueryCursor
-      ? matched.filter(
-          (item) =>
-            item.matchClass !== null &&
-            isAfterAgentQueryCursor(
-              { entry: item.entry, matchClass: item.matchClass, recencyMs: item.recencyMs },
-              decodedQueryCursor,
-            ),
-        )
-      : matched;
-
-    const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
-    const entries = sliced.map((item) => item.entry);
-    const hasMore = sliced.length < afterCursor.length;
-    const lastSelected = sliced.at(-1);
+    const entries = selected.map((item) => item.entry);
+    const lastSelected = selected.at(-1);
     const nextCursor =
-      hasMore && lastSelected?.matchClass
+      hasMore && lastSelected
         ? encodeAgentQueryCursor({
             query: queryText,
             matchClass: lastSelected.matchClass,
@@ -525,10 +665,7 @@ export class AgentDirectory {
     const decodedDefaultCursor =
       !attentionOrder && input.cursor ? this.pager.decode(input.cursor, sort) : null;
     const candidates = await this.loadQueryCandidates(input, loadCandidates);
-    const projectKeys =
-      input.projectKeys && input.projectKeys.length > 0
-        ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
-        : null;
+    const projectKeys = normalizeProjectKeys(input.projectKeys);
     const activePlacements = input.activePlacementsByWorkspaceId ?? null;
     const getPlacement = this.createCachedPlacementLoader(activePlacements);
 
@@ -541,29 +678,17 @@ export class AgentDirectory {
       getPlacement,
     });
 
-    eligible.sort((left, right) =>
-      attentionOrder ? compareAgentListItems(left, right) : this.pager.compare(left, right, sort),
-    );
     const totalCount = eligible.length;
-    let afterCursor = eligible;
-    if (decodedAttentionCursor) {
-      afterCursor = eligible.filter((agent) =>
-        isAfterAgentAttentionCursor(agent, decodedAttentionCursor),
-      );
-    } else if (decodedDefaultCursor) {
-      afterCursor = eligible.filter(
-        (agent) => this.pager.compareWithCursor(agent, decodedDefaultCursor, sort) > 0,
-      );
-    }
+    const { sliced, hasMore } = attentionOrder
+      ? selectAttentionPage(eligible, decodedAttentionCursor, input.limit)
+      : selectDefaultPage(eligible, decodedDefaultCursor, input.limit, this.pager, sort);
 
-    const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
     const entries = await Promise.all(
       sliced.map(async (agent) => ({
         agent,
         project: await getPlacement(agent.workspaceId),
       })),
     );
-    const hasMore = sliced.length < afterCursor.length;
     const lastSelected = sliced.at(-1);
     let nextCursor: string | null = null;
     if (hasMore && lastSelected) {
@@ -635,75 +760,92 @@ export class AgentDirectory {
     ) => Promise<AgentSnapshotPayload[]>,
   ): Promise<AgentSnapshotPayload[]> {
     const workspaceIdFilter = input.workspaceId?.trim() || undefined;
-    let candidates = await loadCandidates({
-      workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
+    const activePlacements = input.activePlacementsByWorkspaceId ?? null;
+    const candidates = await loadCandidates({
+      workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : activePlacements?.keys(),
       labels: input.labels,
-      includeArchived: input.includeArchived,
+      includeArchived: activePlacements ? false : input.includeArchived,
       includeBackground: input.includeBackground,
       includeUnavailablePersisted: input.includeUnavailablePersisted,
     });
-    if (workspaceIdFilter) {
-      candidates = candidates.filter((agent) => agent.workspaceId === workspaceIdFilter);
+    const hasSnapshotFilters = hasSnapshotFilterCriteria(input);
+    if (!workspaceIdFilter && !activePlacements && !hasSnapshotFilters) {
+      return candidates;
     }
-    const activePlacements = input.activePlacementsByWorkspaceId ?? null;
-    if (activePlacements) {
-      candidates = candidates.filter(
-        (agent) =>
-          !agent.archivedAt && agent.workspaceId != null && activePlacements.has(agent.workspaceId),
-      );
+    const cwdMatcher = createAgentCwdMatcher(input.cwd);
+    const filtered: AgentSnapshotPayload[] = [];
+    for (let index = 0; index < candidates.length; index++) {
+      const agent = candidates[index]!;
+      if (!matchesQueryCandidateScope(agent, workspaceIdFilter, activePlacements)) continue;
+      if (hasSnapshotFilters && !matchesAgentSnapshotFilters(agent, input, cwdMatcher)) continue;
+      filtered.push(agent);
     }
-    return candidates.filter((agent) => matchesAgentSnapshotFilters(agent, input));
+    return filtered;
   }
 
   private async matchAndRankAgents(
     candidates: AgentSnapshotPayload[],
     input: QueryAgentsInput,
     queryText: string,
-    defaultSort: readonly SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined),
-  ): Promise<Array<{ entry: QueryAgentsEntry; matchClass: MatchClass | null; recencyMs: number }>> {
-    const projectKeys =
-      input.projectKeys && input.projectKeys.length > 0
-        ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
-        : null;
-    const getPlacement = this.createCachedPlacementLoader(
+    decodedQueryCursor: AgentQueryCursor | null,
+  ): Promise<{ totalCount: number; selected: QuerySortRow[]; hasMore: boolean }> {
+    const projectKeys = normalizeProjectKeys(input.projectKeys);
+    const placementsByWorkspaceId = await this.resolvePlacementsForCandidates(
+      candidates,
       input.activePlacementsByWorkspaceId ?? null,
     );
-    const getWorkspaceRecord = this.createCachedWorkspaceLoader();
+    const workspacesById =
+      !input.requireProjectPlacement && !projectKeys?.size
+        ? await this.resolveMissingWorkspacesForCandidates(candidates, placementsByWorkspaceId)
+        : null;
 
-    const includeProjectless = input.includeProjectless !== false;
-    const hydrated = await Promise.all(
-      candidates.map(async (agent) => {
-        const project = await getPlacement(agent.workspaceId);
-        if (projectKeys?.size && (!project || !projectKeys.has(project.projectKey))) return null;
-        const workspace =
-          !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
-        if (
-          (input.requireProjectPlacement || !includeProjectless) &&
-          !project &&
-          (!includeProjectless || !workspace || workspace.projectId !== null)
-        ) {
-          return null;
-        }
-        const recencyMs = resolveAgentListActivityTime(agent);
-        if (queryText.length === 0) {
-          return { entry: { agent, project }, matchClass: null, recencyMs };
-        }
-        const matchClass = agentQueryMatchClass(queryText, agent, project, workspace);
-        return matchClass ? { entry: { agent, project }, matchClass, recencyMs } : null;
-      }),
-    );
-
-    const matched = hydrated.filter((item): item is NonNullable<typeof item> => item !== null);
-    matched.sort((left, right) => {
-      if (queryText.length > 0 && left.matchClass && right.matchClass) {
-        const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
-        if (classDelta !== 0) return classDelta;
-        if (right.recencyMs !== left.recencyMs) return right.recencyMs - left.recencyMs;
-        return left.entry.agent.id.localeCompare(right.entry.agent.id);
-      }
-      return this.pager.compare(left.entry.agent, right.entry.agent, defaultSort);
+    return selectQueryMatches({
+      candidates,
+      input,
+      queryText,
+      decodedQueryCursor,
+      projectKeys,
+      placementsByWorkspaceId,
+      workspacesById,
     });
-    return matched;
+  }
+
+  private async resolvePlacementsForCandidates(
+    candidates: readonly AgentSnapshotPayload[],
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+  ): Promise<ReadonlyMap<string, ProjectPlacementPayload | null> | null> {
+    if (activePlacements) return activePlacements;
+    const resolvePlacement = this.deps.resolveProjectPlacement;
+    if (!resolvePlacement) return null;
+    const uniqueIds = collectUniqueWorkspaceIds(candidates);
+    const resolved = new Map<string, ProjectPlacementPayload | null>();
+    if (uniqueIds.length === 0) return resolved;
+    const values = await Promise.all(uniqueIds.map((id) => resolvePlacement(id)));
+    for (let index = 0; index < uniqueIds.length; index++) {
+      resolved.set(uniqueIds[index]!, values[index] ?? null);
+    }
+    return resolved;
+  }
+
+  private async resolveMissingWorkspacesForCandidates(
+    candidates: readonly AgentSnapshotPayload[],
+    placementsByWorkspaceId: ReadonlyMap<string, ProjectPlacementPayload | null> | null,
+  ): Promise<Map<string, PersistedWorkspaceRecord | null> | null> {
+    const missingIds = new Set<string>();
+    for (let index = 0; index < candidates.length; index++) {
+      const workspaceId = candidates[index]!.workspaceId;
+      if (workspaceId && !(placementsByWorkspaceId?.get(workspaceId) ?? null)) {
+        missingIds.add(workspaceId);
+      }
+    }
+    if (missingIds.size === 0) return null;
+    const ids = [...missingIds];
+    const values = await Promise.all(ids.map((id) => this.deps.workspaces.get(id)));
+    const workspacesById = new Map<string, PersistedWorkspaceRecord | null>();
+    for (let index = 0; index < ids.length; index++) {
+      workspacesById.set(ids[index]!, values[index] ?? null);
+    }
+    return workspacesById;
   }
 
   private createCachedPlacementLoader(
@@ -724,20 +866,6 @@ export class AgentDirectory {
       return promise;
     };
   }
-
-  private createCachedWorkspaceLoader(): (
-    workspaceId: string | undefined,
-  ) => Promise<PersistedWorkspaceRecord | null> {
-    const cache = new Map<string, Promise<PersistedWorkspaceRecord | null>>();
-    return (workspaceId) => {
-      if (!workspaceId) return Promise.resolve(null);
-      const cached = cache.get(workspaceId);
-      if (cached) return cached;
-      const promise = this.deps.workspaces.get(workspaceId);
-      cache.set(workspaceId, promise);
-      return promise;
-    };
-  }
 }
 
 function admits(
@@ -748,4 +876,433 @@ function admits(
   if (agent.internal) return false;
   if (agent.background) return visibility === true;
   return !inBackgroundWorkspace || visibility !== false;
+}
+
+function normalizeProjectKeys(projectKeys: readonly string[] | undefined): Set<string> | null {
+  if (!projectKeys || projectKeys.length === 0) return null;
+  return new Set(projectKeys.filter((item) => item.trim().length > 0));
+}
+
+function collectUniqueWorkspaceIds(candidates: readonly AgentSnapshotPayload[]): string[] {
+  const uniqueIds = new Set<string>();
+  for (let index = 0; index < candidates.length; index++) {
+    const workspaceId = candidates[index]!.workspaceId;
+    if (workspaceId) uniqueIds.add(workspaceId);
+  }
+  return [...uniqueIds];
+}
+
+function hasSnapshotFilterCriteria(input: QueryAgentsInput): boolean {
+  return (
+    Boolean(input.statuses && input.statuses.length > 0) ||
+    Boolean(input.archivedOnly) ||
+    Boolean(input.excludeSubagents) ||
+    Boolean(input.cwd?.trim()) ||
+    typeof input.requiresAttention === "boolean" ||
+    input.thinkingOptionId !== undefined
+  );
+}
+
+function matchesQueryCandidateScope(
+  agent: AgentSnapshotPayload,
+  workspaceIdFilter: string | undefined,
+  activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+): boolean {
+  if (workspaceIdFilter && agent.workspaceId !== workspaceIdFilter) return false;
+  if (!activePlacements) return true;
+  return !agent.archivedAt && agent.workspaceId != null && activePlacements.has(agent.workspaceId);
+}
+
+function selectAttentionPage(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: AgentAttentionCursor | null,
+  limit: number | undefined,
+): { sliced: AgentSnapshotPayload[]; hasMore: boolean } {
+  if (limit === 0) {
+    return { sliced: [], hasMore: hasAnyAfterAttentionCursor(eligible, cursor) };
+  }
+  if (limit !== undefined && limit > 0 && limit + 1 < eligible.length) {
+    return selectAttentionTopK(eligible, cursor, limit);
+  }
+  return selectAttentionAll(eligible, cursor, limit);
+}
+
+function hasAnyAfterAttentionCursor(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: AgentAttentionCursor | null,
+): boolean {
+  for (let index = 0; index < eligible.length; index++) {
+    if (!cursor || isAfterAgentAttentionCursor(eligible[index]!, cursor)) return true;
+  }
+  return false;
+}
+
+function beatsAttentionWorst(
+  agent: AgentSnapshotPayload,
+  attention: number,
+  statusRank: number,
+  worst: AttentionSortRow,
+): number | null {
+  if (attention < worst.attention) return null;
+  if (attention > worst.attention) return resolveAgentListActivityTime(agent);
+  if (statusRank > worst.statusRank) return null;
+  if (statusRank < worst.statusRank) return resolveAgentListActivityTime(agent);
+  const recencyMs = resolveAgentListActivityTime(agent);
+  if (recencyMs < worst.recencyMs) return null;
+  if (recencyMs === worst.recencyMs && compareAgentIds(agent.id, worst.agent.id) >= 0) return null;
+  return recencyMs;
+}
+
+function selectAttentionTopK(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: AgentAttentionCursor | null,
+  limit: number,
+): { sliced: AgentSnapshotPayload[]; hasMore: boolean } {
+  const heapCapacity = limit + 1;
+  const heap: AttentionSortRow[] = [];
+  for (let index = 0; index < eligible.length; index++) {
+    const agent = eligible[index]!;
+    if (cursor && !isAfterAgentAttentionCursor(agent, cursor)) continue;
+    const attention = agent.requiresAttention ? 1 : 0;
+    const statusRank = AGENT_STATUS_SORT_ORDER[agent.status] ?? 999;
+    let recencyMs: number;
+    if (heap.length === heapCapacity) {
+      const candidateRecency = beatsAttentionWorst(agent, attention, statusRank, heap[0]!);
+      if (candidateRecency === null) continue;
+      recencyMs = candidateRecency;
+    } else {
+      recencyMs = resolveAgentListActivityTime(agent);
+    }
+    pushBoundedTopK(
+      heap,
+      heapCapacity,
+      { agent, attention, statusRank, recencyMs, index },
+      compareAttentionSortRows,
+    );
+  }
+  heap.sort(compareAttentionSortRows);
+  const hasMore = heap.length > limit;
+  const selected = hasMore ? heap.slice(0, limit) : heap;
+  return { sliced: selected.map((row) => row.agent), hasMore };
+}
+
+function selectAttentionAll(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: AgentAttentionCursor | null,
+  limit: number | undefined,
+): { sliced: AgentSnapshotPayload[]; hasMore: boolean } {
+  const rows: AttentionSortRow[] = [];
+  for (let index = 0; index < eligible.length; index++) {
+    const agent = eligible[index]!;
+    if (cursor && !isAfterAgentAttentionCursor(agent, cursor)) continue;
+    rows.push({
+      agent,
+      attention: agent.requiresAttention ? 1 : 0,
+      statusRank: AGENT_STATUS_SORT_ORDER[agent.status] ?? 999,
+      recencyMs: resolveAgentListActivityTime(agent),
+      index,
+    });
+  }
+  rows.sort(compareAttentionSortRows);
+  const selected = limit !== undefined ? rows.slice(0, limit) : rows;
+  return { sliced: selected.map((row) => row.agent), hasMore: selected.length < rows.length };
+}
+
+function isAfterDefaultCursor(
+  agent: AgentSnapshotPayload,
+  updatedAtMs: number,
+  cursor: DecodedCursor<FetchAgentsSortKey>,
+  cursorUpdatedAt: number | null,
+  pager: SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>,
+  sort: readonly SortSpec<FetchAgentsSortKey>[],
+): boolean {
+  if (cursorUpdatedAt !== null && !Number.isNaN(updatedAtMs)) {
+    if (updatedAtMs !== cursorUpdatedAt) return updatedAtMs < cursorUpdatedAt;
+    return compareAgentIds(agent.id, cursor.id) > 0;
+  }
+  return pager.compareWithCursor(agent, cursor, sort) > 0;
+}
+
+function selectDefaultPage(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: DecodedCursor<FetchAgentsSortKey> | null,
+  limit: number | undefined,
+  pager: SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>,
+  sort: readonly SortSpec<FetchAgentsSortKey>[],
+): { sliced: AgentSnapshotPayload[]; hasMore: boolean } {
+  const rawCursorUpdatedAt = cursor ? (cursor.values.updated_at ?? null) : null;
+  const cursorUpdatedAt =
+    typeof rawCursorUpdatedAt === "number" && !Number.isNaN(rawCursorUpdatedAt)
+      ? rawCursorUpdatedAt
+      : null;
+
+  if (limit === 0) {
+    return {
+      sliced: [],
+      hasMore: hasAnyAfterDefaultCursor(eligible, cursor, cursorUpdatedAt, pager, sort),
+    };
+  }
+  if (limit !== undefined && limit > 0 && limit + 1 < eligible.length) {
+    return selectDefaultTopK(eligible, cursor, cursorUpdatedAt, limit, pager, sort);
+  }
+  return selectDefaultAll(eligible, cursor, cursorUpdatedAt, limit, pager, sort);
+}
+
+function hasAnyAfterDefaultCursor(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: DecodedCursor<FetchAgentsSortKey> | null,
+  cursorUpdatedAt: number | null,
+  pager: SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>,
+  sort: readonly SortSpec<FetchAgentsSortKey>[],
+): boolean {
+  if (!cursor) return eligible.length > 0;
+  for (let index = 0; index < eligible.length; index++) {
+    const agent = eligible[index]!;
+    const updatedAtMs = Date.parse(agent.updatedAt);
+    if (isAfterDefaultCursor(agent, updatedAtMs, cursor, cursorUpdatedAt, pager, sort)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function beatsDefaultWorst(
+  agent: AgentSnapshotPayload,
+  updatedAtMs: number,
+  worst: DefaultSortRow,
+): boolean {
+  if (Number.isNaN(updatedAtMs) || Number.isNaN(worst.updatedAtMs)) return true;
+  if (updatedAtMs !== worst.updatedAtMs) return updatedAtMs > worst.updatedAtMs;
+  return compareAgentIds(agent.id, worst.agent.id) < 0;
+}
+
+function selectDefaultTopK(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: DecodedCursor<FetchAgentsSortKey> | null,
+  cursorUpdatedAt: number | null,
+  limit: number,
+  pager: SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>,
+  sort: readonly SortSpec<FetchAgentsSortKey>[],
+): { sliced: AgentSnapshotPayload[]; hasMore: boolean } {
+  const heapCapacity = limit + 1;
+  const heap: DefaultSortRow[] = [];
+  for (let index = 0; index < eligible.length; index++) {
+    const agent = eligible[index]!;
+    const updatedAtMs = Date.parse(agent.updatedAt);
+    if (cursor && !isAfterDefaultCursor(agent, updatedAtMs, cursor, cursorUpdatedAt, pager, sort)) {
+      continue;
+    }
+    if (heap.length === heapCapacity && !beatsDefaultWorst(agent, updatedAtMs, heap[0]!)) {
+      continue;
+    }
+    pushBoundedTopK(heap, heapCapacity, { agent, updatedAtMs, index }, compareDefaultSortRows);
+  }
+  heap.sort(compareDefaultSortRows);
+  const hasMore = heap.length > limit;
+  const selected = hasMore ? heap.slice(0, limit) : heap;
+  return { sliced: selected.map((row) => row.agent), hasMore };
+}
+
+function selectDefaultAll(
+  eligible: readonly AgentSnapshotPayload[],
+  cursor: DecodedCursor<FetchAgentsSortKey> | null,
+  cursorUpdatedAt: number | null,
+  limit: number | undefined,
+  pager: SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>,
+  sort: readonly SortSpec<FetchAgentsSortKey>[],
+): { sliced: AgentSnapshotPayload[]; hasMore: boolean } {
+  const rows: DefaultSortRow[] = [];
+  for (let index = 0; index < eligible.length; index++) {
+    const agent = eligible[index]!;
+    const updatedAtMs = Date.parse(agent.updatedAt);
+    if (cursor && !isAfterDefaultCursor(agent, updatedAtMs, cursor, cursorUpdatedAt, pager, sort)) {
+      continue;
+    }
+    rows.push({ agent, updatedAtMs, index });
+  }
+  rows.sort(compareDefaultSortRows);
+  const selected = limit !== undefined ? rows.slice(0, limit) : rows;
+  return { sliced: selected.map((row) => row.agent), hasMore: selected.length < rows.length };
+}
+
+function checkAfterQueryCursor(
+  agent: AgentSnapshotPayload,
+  matchClassRank: number,
+  cursor: AgentQueryCursor,
+): { passes: boolean; recencyMs: number | undefined } {
+  if (matchClassRank !== cursor.matchClassRank) {
+    return { passes: matchClassRank > cursor.matchClassRank, recencyMs: undefined };
+  }
+  const recencyMs = resolveAgentListActivityTime(agent);
+  return {
+    passes: isAfterAgentQueryCursor({ matchClassRank, recencyMs, id: agent.id }, cursor),
+    recencyMs,
+  };
+}
+
+function beatsQueryWorst(
+  agent: AgentSnapshotPayload,
+  matchClassRank: number,
+  knownRecencyMs: number | undefined,
+  worst: QuerySortRow,
+): number | null {
+  if (matchClassRank > worst.matchClassRank) return null;
+  if (matchClassRank < worst.matchClassRank) {
+    return knownRecencyMs ?? resolveAgentListActivityTime(agent);
+  }
+  const recencyMs = knownRecencyMs ?? resolveAgentListActivityTime(agent);
+  if (recencyMs < worst.recencyMs) return null;
+  if (recencyMs === worst.recencyMs && compareAgentIds(agent.id, worst.entry.agent.id) >= 0) {
+    return null;
+  }
+  return recencyMs;
+}
+
+function matchCandidateForQuery(
+  agent: AgentSnapshotPayload,
+  requireProjectPlacement: boolean,
+  projectKeys: ReadonlySet<string> | null,
+  placementsByWorkspaceId: ReadonlyMap<string, ProjectPlacementPayload | null> | null,
+  workspacesById: ReadonlyMap<string, PersistedWorkspaceRecord | null> | null,
+  matchAgentQuery: (
+    agent: AgentSnapshotPayload,
+    project: ProjectPlacementPayload | null,
+    workspace?: PersistedWorkspaceRecord | null,
+  ) => MatchClass | null,
+): { project: ProjectPlacementPayload | null; matchClass: MatchClass } | null {
+  const project = agent.workspaceId
+    ? (placementsByWorkspaceId?.get(agent.workspaceId) ?? null)
+    : null;
+  if (requireProjectPlacement && !project) return null;
+  if (projectKeys?.size && (!project || !projectKeys.has(project.projectKey))) return null;
+  const workspace =
+    !project && agent.workspaceId ? (workspacesById?.get(agent.workspaceId) ?? null) : null;
+  const matchClass = matchAgentQuery(agent, project, workspace);
+  return matchClass ? { project, matchClass } : null;
+}
+
+function recordQueryMatch(
+  agent: AgentSnapshotPayload,
+  project: ProjectPlacementPayload | null,
+  matchClass: MatchClass,
+  matchClassRank: number,
+  knownRecencyMs: number | undefined,
+  index: number,
+  useBoundedHeap: boolean,
+  heapCapacity: number,
+  heap: QuerySortRow[],
+  rows: QuerySortRow[],
+): void {
+  if (!useBoundedHeap) {
+    const recencyMs = knownRecencyMs ?? resolveAgentListActivityTime(agent);
+    rows.push({ entry: { agent, project }, matchClass, matchClassRank, recencyMs, index });
+    return;
+  }
+  let recencyMs: number;
+  if (heap.length === heapCapacity) {
+    const candidateRecency = beatsQueryWorst(agent, matchClassRank, knownRecencyMs, heap[0]!);
+    if (candidateRecency === null) return;
+    recencyMs = candidateRecency;
+  } else {
+    recencyMs = knownRecencyMs ?? resolveAgentListActivityTime(agent);
+  }
+  pushBoundedTopK(
+    heap,
+    heapCapacity,
+    { entry: { agent, project }, matchClass, matchClassRank, recencyMs, index },
+    compareQuerySortRows,
+  );
+}
+
+function selectQueryMatches(params: {
+  candidates: readonly AgentSnapshotPayload[];
+  input: QueryAgentsInput;
+  queryText: string;
+  decodedQueryCursor: AgentQueryCursor | null;
+  projectKeys: ReadonlySet<string> | null;
+  placementsByWorkspaceId: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
+  workspacesById: ReadonlyMap<string, PersistedWorkspaceRecord | null> | null;
+}): { totalCount: number; selected: QuerySortRow[]; hasMore: boolean } {
+  const {
+    candidates,
+    input,
+    queryText,
+    decodedQueryCursor,
+    projectKeys,
+    placementsByWorkspaceId,
+    workspacesById,
+  } = params;
+  const matchAgentQuery = prepareAgentQueryMatchClass(queryText);
+  const requireProjectPlacement = input.requireProjectPlacement === true;
+  const limit = input.limit;
+  const useBoundedHeap = limit !== undefined && limit > 0 && limit + 1 < candidates.length;
+  const heapCapacity = useBoundedHeap ? limit + 1 : 0;
+
+  let totalCount = 0;
+  let hasMore = false;
+  const heap: QuerySortRow[] = [];
+  const rows: QuerySortRow[] = [];
+
+  for (let index = 0; index < candidates.length; index++) {
+    const agent = candidates[index]!;
+    const matched = matchCandidateForQuery(
+      agent,
+      requireProjectPlacement,
+      projectKeys,
+      placementsByWorkspaceId,
+      workspacesById,
+      matchAgentQuery,
+    );
+    if (!matched) continue;
+
+    totalCount += 1;
+    const matchClassRank = AGENT_MATCH_CLASS_CURSOR_ORDER[matched.matchClass];
+    let recencyMs: number | undefined;
+    if (decodedQueryCursor) {
+      const cursorCheck = checkAfterQueryCursor(agent, matchClassRank, decodedQueryCursor);
+      if (!cursorCheck.passes) continue;
+      recencyMs = cursorCheck.recencyMs;
+    }
+
+    if (limit === 0) {
+      hasMore = true;
+      continue;
+    }
+
+    recordQueryMatch(
+      agent,
+      matched.project,
+      matched.matchClass,
+      matchClassRank,
+      recencyMs,
+      index,
+      useBoundedHeap,
+      heapCapacity,
+      heap,
+      rows,
+    );
+  }
+
+  return finalizeQueryRows(totalCount, limit, useBoundedHeap, hasMore, heap, rows);
+}
+
+function finalizeQueryRows(
+  totalCount: number,
+  limit: number | undefined,
+  useBoundedHeap: boolean,
+  hasMoreForZeroLimit: boolean,
+  heap: QuerySortRow[],
+  rows: QuerySortRow[],
+): { totalCount: number; selected: QuerySortRow[]; hasMore: boolean } {
+  if (limit === 0) {
+    return { totalCount, selected: [], hasMore: hasMoreForZeroLimit };
+  }
+  if (useBoundedHeap && limit !== undefined) {
+    heap.sort(compareQuerySortRows);
+    const hasMore = heap.length > limit;
+    return { totalCount, selected: hasMore ? heap.slice(0, limit) : heap, hasMore };
+  }
+  rows.sort(compareQuerySortRows);
+  const selected = limit !== undefined ? rows.slice(0, limit) : rows;
+  return { totalCount, selected, hasMore: selected.length < rows.length };
 }

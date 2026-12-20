@@ -4,10 +4,25 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
+import { compareMatchClasses, type MatchClass } from "@getpaseo/protocol/search/text-match";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { buildStoredAgentPayload } from "./agent-projections.js";
+import {
+  AGENT_STATUS_SORT_ORDER,
+  buildStoredAgentPayload,
+  compareAgentListItems,
+  resolveAgentListActivityTime,
+} from "./agent-projections.js";
 import { AgentStorage } from "./agent-storage.js";
-import { AgentDirectory, type BackgroundVisibility } from "./directory.js";
+import {
+  AgentDirectory,
+  agentQueryMatchClass,
+  createFetchAgentsPager,
+  matchesAgentSnapshotFilters,
+  type BackgroundVisibility,
+  type QueryAgentsInput,
+  type QueryAgentsResult,
+} from "./directory.js";
+import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
@@ -477,5 +492,431 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
     expect(attentionP2.entries.map((e) => e.agent.id)).toEqual(["ag-scattered", "ag-inside-word"]);
   } finally {
     await rm(sortHome, { recursive: true, force: true });
+  }
+});
+
+test("memoized workspace ancestry keeps cycles unresolved", () => {
+  const first = {
+    id: "first",
+    workspaceId: "workspace",
+    labels: { "paseo.parent-agent-id": "second" },
+  } as Parameters<typeof resolveWorkspaceRootAgent>[0];
+  const second = { ...first, id: "second", labels: { "paseo.parent-agent-id": "first" } };
+  const descendant = { ...first, id: "descendant" };
+  const agents = new Map([first, second, descendant].map((agent) => [agent.id, agent]));
+  const roots = new Map();
+  expect(resolveWorkspaceRootAgent(first, agents, roots)).toBeNull();
+  expect(resolveWorkspaceRootAgent(second, agents, roots)).toBeNull();
+  expect(resolveWorkspaceRootAgent(descendant, agents, roots)).toBeNull();
+});
+
+// ---------------------------------------------------------------------------
+// Reference baseline implementation for queryAgents equivalence verification
+// ---------------------------------------------------------------------------
+
+const BASELINE_MATCH_CLASS_ORDER: Record<MatchClass, number> = {
+  word: 0,
+  "inside-word": 1,
+  scattered: 2,
+};
+
+function baselineQueryAgentsWithQuery(
+  candidates: readonly AgentSnapshotPayload[],
+  input: QueryAgentsInput,
+  queryText: string,
+  projectKeys: ReadonlySet<string> | null,
+  getPlacement: (workspaceId: string | undefined) => ProjectPlacementPayload | null,
+  workspacesById: ReadonlyMap<string, PersistedWorkspaceRecord>,
+): QueryAgentsResult {
+  const decodedCursor = input.cursor
+    ? (JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8")) as {
+        matchClassRank: number;
+        recencyMs: number;
+        id: string;
+      })
+    : null;
+  const matched = candidates
+    .map((agent) => {
+      const project = getPlacement(agent.workspaceId);
+      if (input.requireProjectPlacement && !project) return null;
+      if (projectKeys?.size && (!project || !projectKeys.has(project.projectKey))) return null;
+      const recencyMs = resolveAgentListActivityTime(agent);
+      const wsRecord =
+        !project && agent.workspaceId ? (workspacesById.get(agent.workspaceId) ?? null) : null;
+      const matchClass = agentQueryMatchClass(queryText, agent, project, wsRecord);
+      return matchClass ? { entry: { agent, project }, matchClass, recencyMs } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+  matched.sort((left, right) => {
+    const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
+    if (classDelta !== 0) return classDelta;
+    if (right.recencyMs !== left.recencyMs) return right.recencyMs - left.recencyMs;
+    return left.entry.agent.id.localeCompare(right.entry.agent.id);
+  });
+  const totalCount = matched.length;
+  const afterCursor = decodedCursor
+    ? matched.filter((item) => {
+        const itemRank = BASELINE_MATCH_CLASS_ORDER[item.matchClass];
+        if (itemRank !== decodedCursor.matchClassRank) {
+          return itemRank > decodedCursor.matchClassRank;
+        }
+        if (item.recencyMs !== decodedCursor.recencyMs) {
+          return item.recencyMs < decodedCursor.recencyMs;
+        }
+        return item.entry.agent.id.localeCompare(decodedCursor.id) > 0;
+      })
+    : matched;
+  const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
+  const entries = sliced.map((item) => item.entry);
+  const hasMore = sliced.length < afterCursor.length;
+  const lastSelected = sliced.at(-1);
+  const nextCursor =
+    hasMore && lastSelected
+      ? Buffer.from(
+          JSON.stringify({
+            mode: "agent_query",
+            query: queryText,
+            matchClassRank: BASELINE_MATCH_CLASS_ORDER[lastSelected.matchClass],
+            recencyMs: lastSelected.recencyMs,
+            id: lastSelected.entry.agent.id,
+          }),
+          "utf8",
+        ).toString("base64url")
+      : null;
+  return { entries, totalCount, hasMore, nextCursor };
+}
+
+function baselineQueryAgentsByDefaultSort(
+  candidates: readonly AgentSnapshotPayload[],
+  input: QueryAgentsInput,
+  projectKeys: ReadonlySet<string> | null,
+  activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+  getPlacement: (workspaceId: string | undefined) => ProjectPlacementPayload | null,
+): QueryAgentsResult {
+  const pager = createFetchAgentsPager();
+  const attentionOrder = input.order === "attention";
+  const sort = pager.normalizeSort(undefined);
+  const decodedAttentionCursor =
+    attentionOrder && input.cursor
+      ? (JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8")) as {
+          requiresAttention: boolean;
+          statusRank: number;
+          recencyMs: number;
+          id: string;
+        })
+      : null;
+  const decodedDefaultCursor =
+    !attentionOrder && input.cursor ? pager.decode(input.cursor, sort) : null;
+
+  const eligible = candidates.filter((agent) => {
+    if (activePlacements) {
+      if (!projectKeys?.size) return true;
+      const placement = agent.workspaceId ? activePlacements.get(agent.workspaceId) : undefined;
+      return Boolean(placement && projectKeys.has(placement.projectKey));
+    }
+    if (!input.requireProjectPlacement && !projectKeys?.size) return true;
+    const placement = getPlacement(agent.workspaceId);
+    if (!placement) return false;
+    return !projectKeys?.size || projectKeys.has(placement.projectKey);
+  });
+
+  eligible.sort((left, right) =>
+    attentionOrder ? compareAgentListItems(left, right) : pager.compare(left, right, sort),
+  );
+  const totalCount = eligible.length;
+  let afterCursor = eligible;
+  if (decodedAttentionCursor) {
+    afterCursor = eligible.filter((agent) => {
+      const attentionDelta =
+        Number(decodedAttentionCursor.requiresAttention) - Number(agent.requiresAttention ?? false);
+      if (attentionDelta !== 0) return attentionDelta > 0;
+      const statusRank = AGENT_STATUS_SORT_ORDER[agent.status] ?? 999;
+      if (statusRank !== decodedAttentionCursor.statusRank) {
+        return statusRank > decodedAttentionCursor.statusRank;
+      }
+      const recencyMs = resolveAgentListActivityTime(agent);
+      if (recencyMs !== decodedAttentionCursor.recencyMs) {
+        return recencyMs < decodedAttentionCursor.recencyMs;
+      }
+      return agent.id.localeCompare(decodedAttentionCursor.id) > 0;
+    });
+  } else if (decodedDefaultCursor) {
+    afterCursor = eligible.filter(
+      (agent) => pager.compareWithCursor(agent, decodedDefaultCursor, sort) > 0,
+    );
+  }
+  const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
+  const entries = sliced.map((agent) => ({
+    agent,
+    project: getPlacement(agent.workspaceId),
+  }));
+  const hasMore = sliced.length < afterCursor.length;
+  const lastSelected = sliced.at(-1);
+  let nextCursor: string | null = null;
+  if (hasMore && lastSelected) {
+    nextCursor = attentionOrder
+      ? Buffer.from(
+          JSON.stringify({
+            mode: "agent_attention",
+            requiresAttention: lastSelected.requiresAttention ?? false,
+            statusRank: AGENT_STATUS_SORT_ORDER[lastSelected.status] ?? 999,
+            recencyMs: resolveAgentListActivityTime(lastSelected),
+            id: lastSelected.id,
+          }),
+          "utf8",
+        ).toString("base64url")
+      : pager.encode(lastSelected, sort);
+  }
+  return { entries, totalCount, hasMore, nextCursor };
+}
+
+function baselineQueryAgents(
+  candidatesInput: readonly AgentSnapshotPayload[],
+  input: QueryAgentsInput,
+  placementsByWorkspaceId: ReadonlyMap<string, ProjectPlacementPayload>,
+  workspacesById: ReadonlyMap<string, PersistedWorkspaceRecord>,
+): QueryAgentsResult {
+  const queryText = input.query?.trim() ?? "";
+  const workspaceIdFilter = input.workspaceId?.trim() || undefined;
+  const activePlacements = input.activePlacementsByWorkspaceId ?? null;
+  let candidates = [...candidatesInput];
+  if (workspaceIdFilter) {
+    candidates = candidates.filter((agent) => agent.workspaceId === workspaceIdFilter);
+  }
+  if (activePlacements) {
+    candidates = candidates.filter(
+      (agent) =>
+        !agent.archivedAt && agent.workspaceId != null && activePlacements.has(agent.workspaceId),
+    );
+  }
+  candidates = candidates.filter((agent) => matchesAgentSnapshotFilters(agent, input));
+
+  const projectKeys =
+    input.projectKeys && input.projectKeys.length > 0
+      ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
+      : null;
+
+  const getPlacement = (workspaceId: string | undefined): ProjectPlacementPayload | null => {
+    if (!workspaceId) return null;
+    if (activePlacements) return activePlacements.get(workspaceId) ?? null;
+    return placementsByWorkspaceId.get(workspaceId) ?? null;
+  };
+
+  if (queryText.length > 0) {
+    return baselineQueryAgentsWithQuery(
+      candidates,
+      input,
+      queryText,
+      projectKeys,
+      getPlacement,
+      workspacesById,
+    );
+  }
+  return baselineQueryAgentsByDefaultSort(
+    candidates,
+    input,
+    projectKeys,
+    activePlacements,
+    getPlacement,
+  );
+}
+
+function buildEquivalenceFixture() {
+  const userHome = homedir();
+  const cwds = [
+    join(userHome, "dev", "paseo"),
+    join(userHome, "dev", "paseo", "packages", "server"),
+    join(userHome, "dev", "paseo", "packages", "app"),
+    join(userHome, "dev", "paseo-other"),
+    join(userHome, "dev", "infra"),
+  ];
+  const statuses: AgentSnapshotPayload["status"][] = [
+    "running",
+    "initializing",
+    "idle",
+    "error",
+    "closed",
+  ];
+  const titles = [
+    "relay worker",
+    "Relay Lead",
+    "unrelayed task",
+    "rxexlxaxy",
+    "auth sync",
+    "build runner",
+    "relay-api handler",
+    "dashboard polish",
+  ];
+  const providers = ["codex", "claude"];
+  const models = ["gpt-5.4", "claude-sonnet-4-6", "o3-mini"];
+  // Deliberately small timestamp pool so there are many exact ties across agents.
+  const timestamps = Array.from({ length: 12 }, (_, idx) =>
+    new Date(Date.parse("2026-04-01T00:00:00.000Z") + idx * 60_000).toISOString(),
+  );
+
+  const workspacesById = new Map<string, PersistedWorkspaceRecord>();
+  const placementsByWorkspaceId = new Map<string, ProjectPlacementPayload>();
+  for (let w = 0; w < 8; w++) {
+    const workspaceId = `wks_${w}`;
+    const cwd = cwds[w % cwds.length]!;
+    const projectKey = `prj_${w % 3}`;
+    workspacesById.set(workspaceId, {
+      workspaceId,
+      projectId: projectKey,
+      cwd,
+      kind: w % 2 === 0 ? "local_checkout" : "worktree",
+      displayName: w % 3 === 0 ? `relay-ws-${w}` : `ws-${w}`,
+      branch: w % 4 === 0 ? "feat/relay-sync" : `main-${w}`,
+      background: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+    });
+    // Leave workspaces 6 and 7 without placements to exercise workspace record fallback.
+    if (w < 6) {
+      placementsByWorkspaceId.set(workspaceId, {
+        projectKey,
+        projectName: w % 2 === 0 ? "Paseo Relay" : "Other Project",
+        workspaceName: w % 3 === 0 ? `relay-ws-${w}` : `ws-${w}`,
+        checkout: {
+          isGit: true,
+          currentBranch: w % 4 === 0 ? "feat/relay-sync" : `main-${w}`,
+          repoRoot: cwd,
+          worktreeRoot: cwd,
+          isPaseoWorktree: w % 2 === 1,
+          remoteUrl: null,
+        },
+      });
+    }
+  }
+
+  // Deterministic pseudo-random IDs including mixed case to test locale collation tie-breaking.
+  const idPrefixes = ["ag", "Ag", "AG", "bg", "Bg", "zg"];
+  const agents: AgentSnapshotPayload[] = [];
+  for (let i = 0; i < 120; i++) {
+    const wsIndex = i % 8;
+    const workspaceId = `wks_${wsIndex}`;
+    const cwd = cwds[wsIndex % cwds.length]!;
+    const status = statuses[(i * 7 + 3) % statuses.length]!;
+    const updatedAt = timestamps[(i * 5) % timestamps.length]!;
+    const lastUserMessageAt = i % 3 === 0 ? timestamps[(i * 3 + 2) % timestamps.length]! : null;
+    const requiresAttention = i % 5 === 0;
+    const archivedAt = i % 11 === 0 ? timestamps[(i * 2) % timestamps.length]! : null;
+    const provider = providers[i % providers.length]!;
+    const model = models[i % models.length]!;
+    const id = `${idPrefixes[i % idPrefixes.length]}-${String((i * 37) % 120).padStart(3, "0")}-${i}`;
+    agents.push({
+      serverId: "srv_test",
+      id,
+      provider,
+      model,
+      cwd,
+      workspaceId,
+      title: titles[i % titles.length]!,
+      status,
+      lifecycle: status,
+      createdAt: timestamps[0]!,
+      updatedAt,
+      lastActivityAt: updatedAt,
+      lastUserMessageAt,
+      archivedAt,
+      requiresAttention,
+      attentionReason: requiresAttention ? "finished" : null,
+      attentionTimestamp: requiresAttention ? updatedAt : null,
+      labels: i % 9 === 0 ? { "paseo.parent-agent-id": "parent-0" } : {},
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: true,
+      },
+      availableModes: [],
+      controls: [],
+      features: [],
+      pendingPermissions: [],
+    } as unknown as AgentSnapshotPayload);
+  }
+
+  const dir = new AgentDirectory({
+    storage,
+    manager: { listAgents: () => [] },
+    workspaces: {
+      get: async (id) => workspacesById.get(id) ?? null,
+    },
+    resolveProjectPlacement: async (workspaceId) =>
+      placementsByWorkspaceId.get(workspaceId) ?? null,
+    projectLive: () => {
+      throw new Error("No live agents");
+    },
+    projectStored: (record, registered) =>
+      buildStoredAgentPayload(record, registered, (_provider, own) => own ?? {}),
+    isProviderVisible: () => true,
+    isStoredProviderAvailable: () => true,
+  });
+
+  return { dir, agents, placementsByWorkspaceId, workspacesById };
+}
+
+test("queryAgents matches baseline across default sort, attention sort, text queries, cwd filters, ties, and cursor pagination", async () => {
+  const { dir, agents, placementsByWorkspaceId, workspacesById } = buildEquivalenceFixture();
+  const loadCandidates = async () => agents;
+
+  const scenarios: QueryAgentsInput[] = [
+    // Default sort with bounded top-K, limit=0, limit>=count, and no limit
+    { limit: 7 },
+    { limit: 0 },
+    { limit: 150 },
+    {},
+    // Default sort with CWD filter (~/...) and ties
+    { cwd: "~/dev/paseo", limit: 5 },
+    { cwd: "~/dev/paseo", statuses: ["running", "idle"], limit: 6 },
+    // Attention sort with bounded top-K, limit=0, limit>=count, and filters
+    { order: "attention", limit: 7 },
+    { order: "attention", limit: 0 },
+    { order: "attention", limit: 200 },
+    { order: "attention", cwd: "~/dev/paseo", excludeSubagents: true, limit: 5 },
+    {
+      order: "attention",
+      requireProjectPlacement: true,
+      projectKeys: ["prj_0", "prj_1"],
+      limit: 6,
+    },
+    {
+      order: "attention",
+      activePlacementsByWorkspaceId: placementsByWorkspaceId,
+      limit: 5,
+    },
+    // Text queries: single-token, multi-token, provider/model, workspace fallback, with CWD & project filters
+    { query: "relay", limit: 7 },
+    { query: "relay", limit: 0 },
+    { query: "relay", limit: 200 },
+    { query: "relay", cwd: "~/dev/paseo", limit: 5 },
+    { query: "codex/gpt-5.4 relay", limit: 6 },
+    { query: "feat/relay-sync", limit: 5 },
+    { query: "relay", requireProjectPlacement: true, projectKeys: ["prj_0"], limit: 4 },
+    {
+      query: "relay",
+      activePlacementsByWorkspaceId: placementsByWorkspaceId,
+      limit: 5,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    let cursor: string | undefined = scenario.cursor;
+    for (let page = 0; page < 30; page++) {
+      const pageInput: QueryAgentsInput = cursor ? { ...scenario, cursor } : scenario;
+      const actual = await dir.queryAgents(pageInput, loadCandidates);
+      const expected = await baselineQueryAgents(
+        agents,
+        pageInput,
+        placementsByWorkspaceId,
+        workspacesById,
+      );
+      expect(actual).toEqual(expected);
+      if (!actual.hasMore || !actual.nextCursor) break;
+      cursor = actual.nextCursor;
+    }
   }
 });

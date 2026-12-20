@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
+import { AgentRunState, ForegroundPromptStart, ForegroundTurnStream } from "./agent-run-state.js";
+import type { AgentStreamEvent } from "./agent-sdk-types.js";
 
 function track(promise: Promise<void>): { readonly resolved: boolean } {
   const state = { resolved: false };
@@ -150,5 +151,183 @@ describe("ForegroundPromptStart", () => {
     finishPublish();
     await flushMicrotasks();
     expect(started.resolved).toBe(true);
+  });
+});
+
+function makeProgressEvent(seq: number): AgentStreamEvent {
+  return {
+    type: "options_changed",
+    provider: "codex",
+    patch: { seq },
+  };
+}
+
+function makeTerminalEvent(turnId: string): AgentStreamEvent {
+  return {
+    type: "turn_completed",
+    provider: "codex",
+    turnId,
+  };
+}
+
+function isTerminal(event: AgentStreamEvent): boolean {
+  return event.type === "turn_completed" || event.type === "turn_failed";
+}
+
+describe("ForegroundTurnStream", () => {
+  test("drains a large pre-queued burst in exact FIFO order and stops at terminal event", async () => {
+    const stream = new ForegroundTurnStream("turn-burst");
+    const count = 5_000;
+
+    for (let i = 0; i < count; i++) {
+      stream.waiter.callback(makeProgressEvent(i));
+    }
+    const terminal = makeTerminalEvent("turn-burst");
+    stream.waiter.callback(terminal);
+    // Events pushed after a terminal event must not be yielded.
+    stream.waiter.callback(makeProgressEvent(count + 1));
+
+    const received: AgentStreamEvent[] = [];
+    for await (const event of stream.events(isTerminal)) {
+      received.push(event);
+    }
+
+    expect(received).toHaveLength(count + 1);
+    for (let i = 0; i < count; i++) {
+      expect(received[i]).toEqual(makeProgressEvent(i));
+    }
+    expect(received[count]).toBe(terminal);
+  });
+
+  test("handles interleaved producer/consumer across compactions and empty waits", async () => {
+    const stream = new ForegroundTurnStream("turn-interleaved");
+    const received: number[] = [];
+    let sawTerminal = false;
+
+    const consumer = (async () => {
+      for await (const event of stream.events(isTerminal)) {
+        if (event.type === "options_changed") {
+          received.push(event.patch.seq as number);
+        } else if (event.type === "turn_completed") {
+          sawTerminal = true;
+        }
+      }
+    })();
+
+    // Phase 1: push 100 events, let consumer drain some while pushing more to exercise
+    // head-cursor compaction while queue stays non-empty.
+    for (let i = 0; i < 100; i++) {
+      stream.waiter.callback(makeProgressEvent(i));
+    }
+    // Interleave small async waves: consumer drains to empty, parks on queueResolve,
+    // and producer wakes it repeatedly.
+    let nextSeq = 100;
+    for (let wave = 0; wave < 25; wave++) {
+      await flushMicrotasks();
+      for (let j = 0; j < 10; j++) {
+        stream.waiter.callback(makeProgressEvent(nextSeq++));
+      }
+    }
+
+    stream.waiter.callback(makeTerminalEvent("turn-interleaved"));
+    await consumer;
+
+    expect(sawTerminal).toBe(true);
+    expect(received).toHaveLength(nextSeq);
+    for (let i = 0; i < nextSeq; i++) {
+      expect(received[i]).toBe(i);
+    }
+  });
+
+  test("exercises compaction while backlog remains non-empty under step-by-step consumption", async () => {
+    const stream = new ForegroundTurnStream("turn-compact");
+    const gen = stream.events(isTerminal);
+
+    // Seed initial backlog of 80 events.
+    let produced = 0;
+    for (let i = 0; i < 80; i++) {
+      stream.waiter.callback(makeProgressEvent(produced++));
+    }
+
+    // Consume 1 and produce 1 for 200 iterations so the queue never empties
+    // and crosses the compaction threshold (queueHead >= 64 && queueHead * 2 >= queue.length)
+    // multiple times.
+    const consumed: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const next = await gen.next();
+      expect(next.done).toBe(false);
+      expect(next.value?.type).toBe("options_changed");
+      if (next.value?.type === "options_changed") {
+        consumed.push(next.value.patch.seq as number);
+      }
+      stream.waiter.callback(makeProgressEvent(produced++));
+    }
+
+    stream.waiter.callback(makeTerminalEvent("turn-compact"));
+    for (;;) {
+      const next = await gen.next();
+      if (next.done) break;
+      if (next.value.type === "options_changed") {
+        consumed.push(next.value.patch.seq as number);
+      }
+    }
+
+    expect(consumed).toHaveLength(produced);
+    for (let i = 0; i < produced; i++) {
+      expect(consumed[i]).toBe(i);
+    }
+  });
+
+  test("supports early return/close while events remain queued", async () => {
+    const stream = new ForegroundTurnStream("turn-early-close");
+    for (let i = 0; i < 150; i++) {
+      stream.waiter.callback(makeProgressEvent(i));
+    }
+
+    const received: number[] = [];
+    for await (const event of stream.events(isTerminal)) {
+      if (event.type === "options_changed") {
+        received.push(event.patch.seq as number);
+      }
+      if (received.length === 10) {
+        break;
+      }
+    }
+
+    expect(received).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  test("drains remaining queued events and terminates when waiter is already settled", async () => {
+    const runs = new AgentRunState();
+    const stream = runs.createTurnStream("turn-settled");
+
+    for (let i = 0; i < 80; i++) {
+      stream.waiter.callback(makeProgressEvent(i));
+    }
+    runs.settleWaiter(stream.waiter);
+
+    const received: number[] = [];
+    for await (const event of stream.events(isTerminal)) {
+      if (event.type === "options_changed") {
+        received.push(event.patch.seq as number);
+      }
+    }
+
+    expect(received).toHaveLength(80);
+    expect(received[0]).toBe(0);
+    expect(received[79]).toBe(79);
+  });
+
+  test("exits immediately when waiter is settled and queue is empty", async () => {
+    const runs = new AgentRunState();
+    const stream = runs.createTurnStream("turn-empty-settled");
+    runs.settleWaiter(stream.waiter);
+
+    const received: AgentStreamEvent[] = [];
+    for await (const event of stream.events(isTerminal)) {
+      received.push(event);
+    }
+
+    expect(received).toEqual([]);
   });
 });

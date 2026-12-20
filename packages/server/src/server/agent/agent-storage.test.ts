@@ -6,9 +6,10 @@ import { promises as fs } from "node:fs";
 import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
 
+import { ZodError } from "zod";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { AgentStorage, parseStoredAgentRecord, type StoredAgentRecord } from "./agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type {
@@ -987,5 +988,153 @@ describe("AgentStorage", () => {
     const afterReload = new AgentStorage(storagePath, createTestLogger());
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
+  });
+});
+
+describe("parseStoredAgentRecord structural validator parity", () => {
+  const minimalBase = {
+    id: "agent-1",
+    provider: "claude",
+    cwd: "/tmp/repo",
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
+  };
+
+  test("fills defaults and preserves missing optional fields", () => {
+    const parsed = parseStoredAgentRecord(minimalBase);
+    expect(parsed).toEqual({
+      ...minimalBase,
+      labels: {},
+      metadata: {},
+      lastStatus: "closed",
+      config: undefined,
+    });
+    expect("config" in parsed).toBe(true);
+    expect("controls" in parsed).toBe(false);
+    expect("workspaceId" in parsed).toBe(false);
+  });
+
+  test("strips unknown keys at top-level and nested objects", () => {
+    const parsed = parseStoredAgentRecord({
+      ...minimalBase,
+      unknownTopLevel: "drop-me",
+      config: {
+        model: "claude-sonnet-4-6",
+        unknownConfigKey: 123,
+      },
+      runtimeInfo: {
+        provider: "claude",
+        sessionId: "sess-1",
+        unknownRuntimeKey: true,
+      },
+      persistence: {
+        provider: "claude",
+        sessionId: "sess-1",
+        unknownPersistenceKey: "drop",
+      },
+      previousSessions: [{ provider: "claude", sessionId: "prev-1", extraKey: 42 }],
+      controls: [{ type: "toggle", key: "fast", label: "Fast", extraControlKey: "drop" }],
+      sessionMetrics: [{ label: "Tokens", value: "100", extraMetricKey: "drop" }],
+      owner: { kind: "daemon", daemonId: "d1", executionId: "e1", extraOwnerKey: "drop" },
+    });
+
+    expect("unknownTopLevel" in parsed).toBe(false);
+    expect("unknownConfigKey" in (parsed.config ?? {})).toBe(false);
+    expect("unknownRuntimeKey" in (parsed.runtimeInfo ?? {})).toBe(false);
+    expect("unknownPersistenceKey" in (parsed.persistence ?? {})).toBe(false);
+    expect("extraKey" in (parsed.previousSessions?.[0] ?? {})).toBe(false);
+    expect("extraControlKey" in (parsed.controls?.[0] ?? {})).toBe(false);
+    expect("extraMetricKey" in (parsed.sessionMetrics?.[0] ?? {})).toBe(false);
+    expect("extraOwnerKey" in (parsed.owner ?? {})).toBe(false);
+  });
+
+  test("folds legacy featureValues, features, and daemon-owned toolPolicy defaults", () => {
+    const parsedLegacy = parseStoredAgentRecord({
+      ...minimalBase,
+      config: {
+        model: "gpt-5",
+        featureValues: { fast_mode: true, shared: "from-legacy" },
+        providerOptions: { shared: "from-options", explicit: 1 },
+      },
+      features: [
+        { type: "toggle", id: "fast_mode", label: "Fast", value: true },
+        {
+          type: "select",
+          id: "effort",
+          label: "Effort",
+          desktopTrigger: "icon",
+          value: "high",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true, description: "Deep" },
+          ],
+        },
+      ],
+      owner: { kind: "daemon", daemonId: "daemon-1", executionId: "exec-1" },
+    });
+
+    expect(parsedLegacy.config).toEqual({
+      model: "gpt-5",
+      providerOptions: { fast_mode: true, shared: "from-options", explicit: 1 },
+      toolPolicy: { preapproved: [], unmatched: "deny" },
+    });
+    expect("featureValues" in (parsedLegacy.config ?? {})).toBe(false);
+    expect("features" in parsedLegacy).toBe(false);
+    expect(parsedLegacy.controls).toEqual([
+      { type: "toggle", key: "fast_mode", label: "Fast" },
+      {
+        type: "select",
+        key: "effort",
+        label: "Effort",
+        desktopTrigger: "icon",
+        defaultValue: "high",
+        choices: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High", description: "Deep" },
+        ],
+      },
+    ]);
+  });
+
+  test("falls back to ZodError on malformed records and strict toolPolicy keys", () => {
+    const malformedInputs: unknown[] = [
+      null,
+      [],
+      "not-an-object",
+      { ...minimalBase, id: 123 },
+      { ...minimalBase, lastStatus: "invalid-status" },
+      { ...minimalBase, labels: { a: 42 } },
+      { ...minimalBase, attentionReason: "unknown-reason" },
+      {
+        ...minimalBase,
+        config: {
+          toolPolicy: { preapproved: [], extraStrictKey: true },
+        },
+      },
+      {
+        ...minimalBase,
+        config: {
+          toolPolicy: {
+            preapproved: [{ kind: "tool", name: "bash", unexpected: 1 }],
+          },
+        },
+      },
+      {
+        ...minimalBase,
+        controls: [{ type: "select", key: "k", label: "L", choices: "not-array" }],
+      },
+      {
+        ...minimalBase,
+        sessionMetrics: [{ label: "Tokens", value: "10", tone: "invalid" }],
+      },
+      {
+        ...minimalBase,
+        owner: { kind: "unknown", daemonId: "d1", executionId: "e1" },
+      },
+    ];
+
+    for (const input of malformedInputs) {
+      expect(() => parseStoredAgentRecord(input)).toThrow(ZodError);
+    }
   });
 });
