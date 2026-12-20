@@ -401,6 +401,8 @@ export function WorkspaceTabDragScope({
       onDragEnd={handleDragEnd}
     >
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
+      {/* Keep pointer moves and release in the document that owns the drag. */}
+      {isDraggingTab && <style>{"iframe { pointer-events: none !important; }"}</style>}
       {createPortal(
         <DragOverlay dropAnimation={null} style={DRAG_OVERLAY_STYLE}>
           {activeDragTabId ? (
