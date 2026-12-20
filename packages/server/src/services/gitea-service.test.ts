@@ -3474,6 +3474,9 @@ describe("findTeaLoginNameForHost & extractCandidateHost", () => {
     expect(extractCandidateHost("https://git.example.com:8443")).toBe("git.example.com");
     expect(extractCandidateHost("http://[::1]:3000")).toBe("::1");
     expect(extractCandidateHost("[::1]:222")).toBe("::1");
+    expect(extractCandidateHost("[::1]:2222")).toBe("::1");
+    expect(extractCandidateHost("[0:0:0:0:0:0:0:1]:2222")).toBe("::1");
+    expect(extractCandidateHost("ssh://git@[::1]:2222/o/r.git")).toBe("::1");
     expect(extractCandidateHost("plain-host")).toBe("plain-host");
     expect(extractCandidateHost(undefined)).toBeNull();
     expect(extractCandidateHost("   ")).toBeNull();
@@ -3506,6 +3509,17 @@ describe("findTeaLoginNameForHost & extractCandidateHost", () => {
     ]);
 
     expect(findTeaLoginNameForHost(stdout, "::1")).toBe("local_ipv6");
+
+    const fullFormStdout = JSON.stringify([
+      {
+        name: "full_ipv6",
+        url: "https://git.example.com",
+        ssh_host: "[0:0:0:0:0:0:0:1]:2222",
+        user: "git",
+      },
+    ]);
+
+    expect(findTeaLoginNameForHost(fullFormStdout, "::1")).toBe("full_ipv6");
   });
 });
 

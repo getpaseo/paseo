@@ -260,8 +260,7 @@ function normalizeIpv6Literal(address: string): string {
   }
 }
 
-/** Extract the bare normalized hostname from a tea login `ssh_host`, `name`, or URL candidate. */
-export function extractCandidateHost(candidate: string | undefined): string | null {
+function extractRawCandidateHost(candidate: string | undefined): string | null {
   if (!candidate) {
     return null;
   }
@@ -289,6 +288,12 @@ export function extractCandidateHost(candidate: string | undefined): string | nu
     return normalizeHost(parts[0]);
   }
   return normalizeHost(hostAndPort);
+}
+
+/** Extract the bare normalized hostname from a tea login `ssh_host`, `name`, or URL candidate. */
+export function extractCandidateHost(candidate: string | undefined): string | null {
+  const host = extractRawCandidateHost(candidate);
+  return host === null ? null : normalizeIpv6Literal(host);
 }
 
 function normalizeTeaLoginCandidate(candidate: string | undefined): string {
