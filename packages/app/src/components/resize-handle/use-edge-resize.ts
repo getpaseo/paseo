@@ -36,7 +36,7 @@ export interface EdgeResize {
  * shared value, and the settled width is reported when the drag ends.
  *
  * A drag owns the panel until the settled width changes under it or resizing is disabled; after
- * that it shows nothing and writes nothing. Limits are applied on every move and again at release,
+ * that it shows nothing and writes nothing. Disabling also lets go of a held handle. Limits are applied on every move and again at release,
  * so one that changes mid-drag binds the written width.
  */
 export function useEdgeResize({
@@ -52,7 +52,12 @@ export function useEdgeResize({
   const baseWidth = useSharedValue(width);
   const [pressed, setPressed] = useState(false);
   const [draggedFrom, setDraggedFrom] = useState<number | null>(null);
-  const dragging = enabled && draggedFrom === width;
+  // Disabling removes the handle, and with it the gesture that would have reported the release.
+  if (!enabled && (pressed || draggedFrom !== null)) {
+    setPressed(false);
+    setDraggedFrom(null);
+  }
+  const dragging = draggedFrom === width;
 
   const press = useCallback(() => setPressed(true), []);
   // Stable, so a release reads the latest limits and settled width even when the gesture's

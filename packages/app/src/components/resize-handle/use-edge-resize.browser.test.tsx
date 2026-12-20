@@ -30,20 +30,19 @@ afterEach(() => {
 const FILL = { flex: 1 };
 const POINTER_Y = 100;
 
-/** A panel whose clamp is a new function on every render, as an inline worklet would be. */
-function Panel({
-  width,
-  maximum,
-  onResize,
-}: {
+interface PanelProps {
   width: number;
   maximum: number;
   onResize: (width: number) => void;
-}) {
+  enabled?: boolean;
+}
+
+/** A panel whose clamp is a new function on every render, as an inline worklet would be. */
+function Panel({ width, maximum, onResize, enabled = true }: PanelProps) {
   const resize = useEdgeResize({
     edge: "right",
     width,
-    enabled: true,
+    enabled,
     clampWidth: (requested) => {
       "worklet";
       return Math.min(requested, maximum);
@@ -60,11 +59,7 @@ function Panel({
   );
 }
 
-async function render(props: {
-  width: number;
-  maximum: number;
-  onResize: (width: number) => void;
-}) {
+async function render(props: PanelProps) {
   await act(async () => root.render(<Panel {...props} />));
 }
 
@@ -132,4 +127,40 @@ it("writes a width inside the limit that applies at release", async () => {
   await mouse("mouseReleased", 360, POINTER_Y);
 
   await expect.poll(() => onResize.mock.calls).toEqual([[300]]);
+});
+
+/** What a held handle leaves on screen: its highlight and the page's cursor. */
+function heldFeedback() {
+  const highlight = host.querySelector('[data-testid="handle-highlight"]');
+  if (!highlight) throw new Error("Nothing rendered as highlight");
+  return { highlight: getComputedStyle(highlight).opacity, cursor: document.body.style.cursor };
+}
+
+it("lets go of a drag when resizing is disabled while the handle is held", async () => {
+  const onResize = vi.fn();
+  await render({ width: 200, maximum: 400, onResize });
+  await dragTo(300);
+  await expect.poll(heldFeedback).toEqual({ highlight: "0.25", cursor: "col-resize" });
+
+  // A shortcut hides the panel while the button is still down.
+  await render({ width: 200, maximum: 400, onResize, enabled: false });
+  await render({ width: 200, maximum: 400, onResize });
+
+  await expect.poll(heldFeedback).toEqual({ highlight: "0", cursor: "" });
+  expect(isHeld()).toBe(false);
+  expect(contentWidth()).toBe(200);
+
+  await mouse("mouseReleased", 300, POINTER_Y);
+  expect(onResize).not.toHaveBeenCalled();
+});
+
+it("gives the page its cursor back when the panel unmounts while the handle is held", async () => {
+  await render({ width: 200, maximum: 400, onResize: vi.fn() });
+  await dragTo(300);
+  await expect.poll(() => document.body.style.cursor).toBe("col-resize");
+
+  await act(async () => root.render(null));
+
+  expect(document.body.style.cursor).toBe("");
+  await mouse("mouseReleased", 300, POINTER_Y);
 });
