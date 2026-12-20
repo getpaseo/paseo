@@ -6,6 +6,9 @@ import { useTranslation } from "react-i18next";
 import { type PressableStateCallbackType, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
+  sidebarScale,
+  scaleSidebarLayout,
+  scaleSidebarMetric,
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_ITEM_GAP,
   SIDEBAR_ITEM_HIT_SLOP,
@@ -140,9 +143,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[2],
-    minHeight: density.rowHeight,
-    marginBottom: SIDEBAR_ITEM_GAP,
-    paddingVertical: SIDEBAR_ROW_PADDING,
+    minHeight: scaleSidebarLayout(density.rowHeight, sidebarScale(theme.fontSize.base)),
+    marginBottom: scaleSidebarMetric(SIDEBAR_ITEM_GAP, sidebarScale(theme.fontSize.base)),
+    paddingVertical: scaleSidebarMetric(SIDEBAR_ROW_PADDING, sidebarScale(theme.fontSize.base)),
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
@@ -156,7 +159,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   iconSlot: {
     width: densityIconBox("md"),
-    height: SIDEBAR_ROW_TITLE_LINE,
+    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
@@ -169,7 +172,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
-    lineHeight: SIDEBAR_ROW_TITLE_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     opacity: 0.76,
   },
   titleLit: {
@@ -178,6 +181,6 @@ const styles = StyleSheet.create((theme) => ({
   description: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
   },
 }));

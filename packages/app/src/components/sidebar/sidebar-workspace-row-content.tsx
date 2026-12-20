@@ -554,7 +554,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
   // anchoring to the same right edge whether or not the slot holds anything.
   trailingActionSlot: {
     position: "relative",
-    minHeight: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
+    minHeight: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
     alignItems: "flex-end",
     justifyContent: sidebarScale(theme.fontSize.base) === 1 ? "flex-start" : "center",
@@ -562,7 +562,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
   trailingActionSlotReserved: {
     position: "relative",
     minWidth: 18,
-    minHeight: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
+    minHeight: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
     alignItems: "flex-end",
     justifyContent: sidebarScale(theme.fontSize.base) === 1 ? "flex-start" : "center",
@@ -572,9 +572,8 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     top: 0,
     right: 0,
     flexDirection: "row",
-    height: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
-    // Keep the default 18px kebab at its existing top edge; centre it in taller title lines.
-    alignItems: sidebarScale(theme.fontSize.base) === 1 ? "flex-start" : "center",
+    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
+    alignItems: "center",
   },
 }));
 
@@ -785,7 +784,6 @@ export function SidebarWorkspaceTrailingActionOverlay({
 }
 
 // The status dot centres on the title's first line, so both share its line height.
-const TITLE_LINE_HEIGHT = SIDEBAR_ROW_TITLE_LINE;
 
 const styles = StyleSheet.create((theme) => ({
   workspaceRowContent: {
@@ -805,7 +803,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   archivingSpinnerSlot: {
     width: 18,
-    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
+    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     alignItems: "center",
     justifyContent: "center",
   },
@@ -828,7 +826,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // A row badge on the title line: centred on the line, so it never changes the row's height.
   titleLineBadge: {
-    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
+    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     justifyContent: "center",
   },
   shortcutBadgeOverlay: {
@@ -839,7 +837,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceStatusDot: {
     position: "relative",
     width: densityIconBox("md"),
-    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
+    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     borderRadius: theme.borderRadius.full,
     flexShrink: 0,
     alignItems: "center",
@@ -892,13 +890,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: "400",
-    lineHeight: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     opacity: 0.76,
     flex: 1,
     minWidth: 0,
   },
   workspaceTitleEditorSlot: {
-    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
+    height: scaleSidebarMetric(SIDEBAR_ROW_TITLE_LINE, sidebarScale(theme.fontSize.base)),
     flex: 1,
     minWidth: 0,
   },

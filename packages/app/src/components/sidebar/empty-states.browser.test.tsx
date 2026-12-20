@@ -11,18 +11,6 @@ import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { SidebarFilterEmptyState, SidebarProjectEmptyState } from "./empty-states";
 
-// This file measures the default desktop spacing (sidebar scale 1). The shared
-// stub theme pins fontSize.base to 16, so the sidebar scale here would be 16/14; styles are built
-// once, at module load, from that stub theme (test-stubs/react-native-unistyles.ts), so the scale
-// cannot change per case — it is pinned to 1 for the whole file at import time. The two "21pt
-// desktop lead" cases measure the default desktop spacing, which is exactly this scale-1 layout.
-// Changing the shared stub theme to 14 would move every browser test instead. Scaled layouts are
-// covered by sidebar-metrics.test.ts and e2e/browser/sidebar-interface-size.spec.ts.
-vi.mock("@/components/sidebar/sidebar-metrics", async (importOriginal: () => Promise<unknown>) => {
-  const actual = (await importOriginal()) as typeof import("@/components/sidebar/sidebar-metrics");
-  return { ...actual, sidebarScale: () => 1 };
-});
-
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
 
@@ -179,7 +167,7 @@ describe("SidebarProjectEmptyState", () => {
     },
   );
 
-  it("matches the 21pt desktop lead from Workspaces title line to first icon glyph", async () => {
+  it("matches the scaled desktop lead from Workspaces title line to first icon glyph", async () => {
     const { container, rootEl } = await mountInSidebar(
       "en",
       DEFAULT_SIDEBAR_WIDTH,
@@ -190,10 +178,11 @@ describe("SidebarProjectEmptyState", () => {
       '[data-testid="sidebar-workspaces-section-header-title"]',
     ) as HTMLElement;
     const firstIconSlot = rootEl.querySelector("[data-icon]")!.parentElement!;
-    // Icon is 16pt centered vertically inside the 20pt iconSlot -> +2pt from slot top.
-    const iconGlyphTop = firstIconSlot.getBoundingClientRect().top + 2;
+    const slot = firstIconSlot.getBoundingClientRect();
+    const iconGlyphTop = slot.top + (slot.height - 16) / 2;
     const lead = iconGlyphTop - headerTitle.getBoundingClientRect().bottom;
-    expect(lead).toBeCloseTo(21, 0);
+    // The browser theme uses 16pt on the 14pt desktop baseline.
+    expect(Math.abs(lead - 24)).toBeLessThanOrEqual(0.5);
   });
 
   it("invokes onAddProject and onImportSession on click", async () => {
@@ -236,7 +225,7 @@ describe("SidebarFilterEmptyState", () => {
     },
   );
 
-  it("matches the 21pt desktop lead from Workspaces title line to Clear filters icon glyph", async () => {
+  it("matches the scaled desktop lead from Workspaces title line to Clear filters icon glyph", async () => {
     const { container, rootEl } = await mountInSidebar(
       "en",
       DEFAULT_SIDEBAR_WIDTH,
@@ -247,9 +236,11 @@ describe("SidebarFilterEmptyState", () => {
       '[data-testid="sidebar-workspaces-section-header-title"]',
     ) as HTMLElement;
     const firstIconSlot = rootEl.querySelector("[data-icon]")!.parentElement!;
-    const iconGlyphTop = firstIconSlot.getBoundingClientRect().top + 2;
+    const slot = firstIconSlot.getBoundingClientRect();
+    const iconGlyphTop = slot.top + (slot.height - 16) / 2;
     const lead = iconGlyphTop - headerTitle.getBoundingClientRect().bottom;
-    expect(lead).toBeCloseTo(21, 0);
+    // The browser theme uses 16pt on the 14pt desktop baseline.
+    expect(Math.abs(lead - 24)).toBeLessThanOrEqual(0.5);
   });
 
   it("clears both label and project filters when clicked", async () => {
