@@ -1,7 +1,30 @@
 import { z } from "zod";
 import {
+  BrowserAutomationBackResultSchema,
   BrowserAutomationBrowserIdSchema,
+  BrowserAutomationClickResultSchema,
+  BrowserAutomationCloseTabResultSchema,
   BrowserAutomationDialogEventSchema,
+  BrowserAutomationDragResultSchema,
+  BrowserAutomationEvaluateResultSchema,
+  BrowserAutomationFillResultSchema,
+  BrowserAutomationForwardResultSchema,
+  BrowserAutomationHoverResultSchema,
+  BrowserAutomationKeypressResultSchema,
+  BrowserAutomationListTabsResultSchema,
+  BrowserAutomationLogsResultSchema,
+  BrowserAutomationNavigateResultSchema,
+  BrowserAutomationNewTabResultSchema,
+  BrowserAutomationReloadResultSchema,
+  BrowserAutomationResizeResultSchema,
+  BrowserAutomationScreenshotResultSchema,
+  BrowserAutomationScrollResultSchema,
+  BrowserAutomationSelectResultSchema,
+  BrowserAutomationSnapshotResultSchema,
+  BrowserAutomationTabInfoSchema,
+  BrowserAutomationTypeResultSchema,
+  BrowserAutomationUploadResultSchema,
+  BrowserAutomationWaitResultSchema,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
 import {
@@ -76,32 +99,47 @@ const BrowserListHostsOutputSchema = {
   browserHosts: z.array(BrowserHostTargetSchema),
 };
 
-const BrowserToolOutputSchema = {
-  ok: z.boolean(),
-  result: z.unknown().optional(),
-  error: BrowserToolsErrorSchema.optional(),
-  dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
-  context: z
-    .object({
-      agentId: z.string().optional(),
-      cwd: z.string().optional(),
-      workspaceId: z.string().optional(),
-      browserId: z.string().optional(),
-    })
-    .optional(),
-};
+const BrowserListTabsStructuredResultSchema = BrowserAutomationListTabsResultSchema.extend({
+  tabs: z.array(BrowserAutomationTabInfoSchema.extend({ browserHost: BrowserHostTargetSchema })),
+});
+
+const BrowserNewTabStructuredResultSchema = BrowserAutomationNewTabResultSchema.extend({
+  browserHost: BrowserHostTargetSchema,
+});
+
+const BrowserScreenshotStructuredResultSchema = BrowserAutomationScreenshotResultSchema.omit({
+  dataBase64: true,
+});
+
+const BrowserWorkspaceContextSchema = z.object({
+  agentId: z.string().optional(),
+  cwd: z.string().optional(),
+  workspaceId: z.string().optional(),
+  browserId: z.string().optional(),
+});
+
+function createBrowserToolOutputSchema(resultSchema: z.ZodType): PaseoToolConfig["outputSchema"] {
+  return {
+    ok: z.boolean(),
+    result: resultSchema.optional(),
+    error: BrowserToolsErrorSchema.optional(),
+    dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
+    context: BrowserWorkspaceContextSchema.optional(),
+  };
+}
 
 export function registerBrowserTools(options: RegisterBrowserToolsOptions): void {
-  const registerWorkspaceTool: RegisterBrowserToolsOptions["registerTool"] = (
-    name,
-    config,
-    handler,
+  const registerWorkspaceTool = (
+    name: BuiltInToolName,
+    config: Omit<PaseoToolConfig, "outputSchema"> & { resultSchema: z.ZodType },
+    handler: Parameters<RegisterBrowserToolsOptions["registerTool"]>[2],
   ) => {
+    const { resultSchema, ...toolConfig } = config;
     options.registerTool(
       name,
       {
-        ...config,
-        outputSchema: config.outputSchema ?? BrowserToolOutputSchema,
+        ...toolConfig,
+        outputSchema: createBrowserToolOutputSchema(resultSchema),
       },
       handler,
     );
@@ -133,6 +171,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "List open Paseo browser tabs for this agent's workspace across connected browser automation hosts. Use returned browserId values with tab-scoped tools.",
       inputSchema: {},
+      resultSchema: BrowserListTabsStructuredResultSchema,
     },
     async () =>
       executeWorkspaceBrowserTool(options, {
@@ -160,6 +199,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
           .optional()
           .describe("Destination ID from browser_list_hosts."),
       },
+      resultSchema: BrowserNewTabStructuredResultSchema,
     },
     async ({ url, browserHostId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -180,6 +220,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationSnapshotResultSchema,
     },
     async ({ browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -206,6 +247,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         doubleClick: z.boolean().optional(),
         modifiers: z.array(BrowserClickModifierInputSchema).optional(),
       },
+      resultSchema: BrowserAutomationClickResultSchema,
     },
     async ({ ref, browserId, button, doubleClick, modifiers }) =>
       executeWorkspaceBrowserTool(options, {
@@ -234,6 +276,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         value: z.string(),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationFillResultSchema,
     },
     async ({ ref, value, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -256,6 +299,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "Wait until a Paseo browser tab contains text or reaches a URL fragment. Use browserId from browser_new_tab or browser_list_tabs; waits up to 5s by default on the browser host.",
       inputSchema: BrowserWaitInputSchema,
+      resultSchema: BrowserAutomationWaitResultSchema,
     },
     async ({ text, url, timeoutMs, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -284,6 +328,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         ref: BrowserRefInputSchema.optional(),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationTypeResultSchema,
     },
     async ({ text, ref, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -310,6 +355,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         ref: BrowserRefInputSchema.optional(),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationKeypressResultSchema,
     },
     async ({ key, ref, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -332,6 +378,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "Navigate a Paseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
       inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+      resultSchema: BrowserAutomationNavigateResultSchema,
     },
     async ({ url, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -353,6 +400,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Browser back",
       description:
         "Go back in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+      resultSchema: BrowserAutomationBackResultSchema,
     },
     {
       name: "browser_forward",
@@ -360,6 +408,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Browser forward",
       description:
         "Go forward in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+      resultSchema: BrowserAutomationForwardResultSchema,
     },
     {
       name: "browser_reload",
@@ -367,6 +416,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Browser reload",
       description:
         "Reload a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+      resultSchema: BrowserAutomationReloadResultSchema,
     },
   ] as const) {
     registerWorkspaceTool(
@@ -375,6 +425,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         title: toolConfig.title,
         description: toolConfig.description,
         inputSchema: { browserId: BrowserAutomationBrowserIdSchema },
+        resultSchema: toolConfig.resultSchema,
       },
       async ({ browserId }) =>
         executeWorkspaceBrowserTool(options, {
@@ -399,6 +450,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
         fullPage: z.boolean().default(false),
       },
+      resultSchema: BrowserScreenshotStructuredResultSchema,
     },
     async ({ browserId, fullPage }) =>
       executeWorkspaceBrowserTool(options, {
@@ -424,6 +476,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         filePaths: z.array(z.string().min(1)).min(1),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationUploadResultSchema,
     },
     async ({ ref, filePaths, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -454,6 +507,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         title: toolConfig.title,
         description: toolConfig.description,
         inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+        resultSchema: BrowserAutomationHoverResultSchema,
       },
       async ({ ref, browserId }) =>
         executeWorkspaceBrowserTool(options, {
@@ -480,6 +534,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         value: z.string(),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationSelectResultSchema,
     },
     async ({ ref, value, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -506,6 +561,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         targetRef: BrowserRefInputSchema,
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationDragResultSchema,
     },
     async ({ sourceRef, targetRef, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -531,6 +587,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         maxEntries: z.number().int().positive().max(200).optional(),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationLogsResultSchema,
     },
     async ({ maxEntries, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -556,6 +613,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         ref: BrowserRefInputSchema.optional(),
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationEvaluateResultSchema,
     },
     async ({ function: functionSource, ref, browserId }) =>
       executeWorkspaceBrowserTool(options, {
@@ -583,6 +641,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         deltaX: z.number(),
         deltaY: z.number(),
       },
+      resultSchema: BrowserAutomationScrollResultSchema,
     },
     async ({ browserId, ref, deltaX, deltaY }) =>
       executeWorkspaceBrowserTool(options, {
@@ -610,6 +669,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         width: z.number().int().positive(),
         height: z.number().int().positive(),
       },
+      resultSchema: BrowserAutomationResizeResultSchema,
     },
     async ({ browserId, width, height }) =>
       executeWorkspaceBrowserTool(options, {
@@ -634,6 +694,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
       },
+      resultSchema: BrowserAutomationCloseTabResultSchema,
     },
     async ({ browserId }) =>
       executeWorkspaceBrowserTool(options, {

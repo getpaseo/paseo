@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
+import { findExecutableWithoutProbing } from "../../../../executable-resolution/executable-resolution.js";
 import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -61,26 +61,26 @@ interface PiCodemodeExecuteModule {
   }>;
 }
 
-function resolvePiCodingAgentPackageRoot(): string | null {
+async function resolvePiCodingAgentPackageRoot(): Promise<string | null> {
   const piCommand = process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
-  try {
-    const resolvedBin = path.isAbsolute(piCommand)
-      ? piCommand
-      : execFileSync("which", [piCommand], { encoding: "utf8" }).trim();
-    if (!resolvedBin) return null;
-    let dir = path.dirname(realpathSync(resolvedBin));
-    while (dir !== path.dirname(dir)) {
-      const pkgPath = path.join(dir, "package.json");
-      if (existsSync(pkgPath)) {
-        const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string };
-        if (pkg.name === "@earendil-works/pi-coding-agent") {
-          return dir;
-        }
+  let resolvedBin: string | null;
+  if (path.isAbsolute(piCommand)) {
+    resolvedBin = existsSync(piCommand) ? piCommand : null;
+  } else {
+    resolvedBin = await findExecutableWithoutProbing(piCommand, { cwd: process.cwd() });
+  }
+  if (!resolvedBin) return null;
+
+  let dir = path.dirname(realpathSync(resolvedBin));
+  while (dir !== path.dirname(dir)) {
+    const pkgPath = path.join(dir, "package.json");
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string };
+      if (pkg.name === "@earendil-works/pi-coding-agent") {
+        return dir;
       }
-      dir = path.dirname(dir);
     }
-  } catch {
-    return null;
+    dir = path.dirname(dir);
   }
   return null;
 }
@@ -137,7 +137,7 @@ const bridges: PiPaseoToolBridge[] = [];
 const cleanups: Array<() => void> = [];
 
 beforeAll(async () => {
-  const pkgRoot = resolvePiCodingAgentPackageRoot();
+  const pkgRoot = await resolvePiCodingAgentPackageRoot();
   if (!pkgRoot) return;
   const executePath = path.join(pkgRoot, "dist", "extensions", "codemode", "execute.js");
   if (!existsSync(executePath)) {
@@ -189,7 +189,7 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
     ];
 
     const callerAgent = createTypedCallerAgent(repoCwd);
-    const agentManager = Object.assign(new AgentManager({ logger }), {
+    const agentOverrides = {
       getAgent: (agentId: string) => (agentId === callerAgent.id ? callerAgent : null),
       getPluginTools: (agentId: string) => (agentId === callerAgent.id ? pluginTools : []),
       executePluginTool: async ({ toolName }: { toolName: string }) => {
@@ -198,7 +198,8 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
         }
         return { text: "Plain text result" };
       },
-    });
+    } satisfies Pick<AgentManager, "getAgent" | "getPluginTools" | "executePluginTool">;
+    const agentManager = Object.assign(new AgentManager({ logger }), agentOverrides);
 
     const agentStorage = new AgentStorage(path.join(stateDir, "agents"), logger);
     const providerSnapshotManager = new ProviderSnapshotManager({ logger });
@@ -376,6 +377,7 @@ const shot = await tools.browser_screenshot({ browserId: "11111111-1111-4111-811
 const pluginObj = await tools.plugin_structured({});
 const pluginText = await tools.plugin_text_only({});
 const apiProfiles = await api("list_profiles");
+const apiBrowserListTabs = await api("browser_list_tabs");
 const apiPlugin = await api("plugin_structured");
 
 let archiveError = null;
@@ -414,6 +416,7 @@ return {
   archiveError,
   remoteError,
   apiProfiles,
+  apiBrowserListTabs,
   apiPluginHasPromiseUnknown: apiPlugin.includes("Promise<unknown>"),
 };
 `,
@@ -466,6 +469,8 @@ return {
     const parsed = parseReturnedJsonObject(textBlocks);
     expect(typeof parsed.apiProfiles).toBe("string");
     expect(parsed.apiProfiles).toMatch(/Promise<\{[\s\S]*\bprofiles:\s*\{[\s\S]*\}\[\]/);
+    expect(typeof parsed.apiBrowserListTabs).toBe("string");
+    expect(parsed.apiBrowserListTabs).toMatch(/result\?:\s*\{[\s\S]*\btabs:\s*\{/);
 
     expect(parsed).toMatchObject({
       profilesIsObject: true,
