@@ -63,9 +63,16 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
     ...(env ?? process.env),
     PATH: absolutePathDirs.join(delimiter),
   };
-  const allowedDirs = new Set(absolutePathDirs.map(normalizeDirectory));
+  // On Windows, which prepends the process cwd even when it occurs later in PATH.
+  // Group by the first PATH occurrence and keep PATHEXT order inside each directory.
+  const byDirectory = new Map<string, string[]>(
+    absolutePathDirs.map((dir) => [normalizeDirectory(dir), []]),
+  );
   const candidates = await enumerateCandidatesViaLibrary(name, filteredEnv);
-  return candidates.filter((candidate) => allowedDirs.has(normalizeDirectory(dirname(candidate))));
+  for (const candidate of candidates) {
+    byDirectory.get(normalizeDirectory(dirname(candidate)))?.push(candidate);
+  }
+  return Array.from(byDirectory.values()).flat();
 }
 
 async function enumerateCandidatesViaLibrary(
