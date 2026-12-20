@@ -1,8 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -16,22 +15,14 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { MCP_SERVER_PERMISSION_PRESETS, type DaemonPermission } from "@getpaseo/protocol/messages";
 import { WebSocket, WebSocketServer } from "ws";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { mcpServerSchema } from "../mcp-server/index.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { connectMcp } from "../test-utils/mcp-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-
-async function connectMcp(url: string, token?: string): Promise<McpClient> {
-  const client = new McpClient({ name: "mcp-server-e2e", version: "0.0.0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
-    }),
-  );
-  return client;
-}
 
 async function listToolNames(url: string, token?: string): Promise<string[]> {
   const client = await connectMcp(url, token);
@@ -534,54 +525,51 @@ describe("MCP Server on a password-protected daemon", () => {
 
 describe("MCP Server across a restart", () => {
   test("keeps its settings, and its tokens as hashes in the private daemon database", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-restart-"));
+    const root = await createTempDir("paseo-mcp-restart-");
+    const workDir = await createTempDir("paseo-mcp-restart-work-");
     let token: string;
+    const first = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
     try {
-      const first = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
-      const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
-      try {
-        await firstOwner.connect();
-        await firstOwner.configureMcpServer({ enabled: true });
-        ({ token } = await firstOwner.createMcpServerToken({
-          label: "Survives",
-          permissions: ["daemon.read"],
-        }));
-      } finally {
-        await firstOwner.close();
-        await first.close();
-      }
-
-      const file = path.join(first.paseoHome, "paseo.db");
-      // Windows has no POSIX file modes.
-      if (process.platform !== "win32") {
-        expect((await stat(file)).mode & 0o777).toBe(0o600);
-      }
-      expect((await readFile(file)).includes(token.slice(-43))).toBe(false);
-      expect(await readdir(first.paseoHome)).not.toContain("mcp-server");
-      const database = openDaemonDatabase({
-        path: file,
-        modules: [mcpServerSchema],
-        logger: pino({ level: "silent" }),
-      });
-      try {
-        const rows = database.read((sql) =>
-          sql.all("SELECT label, permissions_json FROM mcp_server_credentials"),
-        );
-        expect(rows).toEqual([{ label: "Survives", permissions_json: '["daemon.read"]' }]);
-      } finally {
-        database.close();
-      }
-
-      const second = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
-      try {
-        expect(await listToolNames(`http://127.0.0.1:${second.port}/mcp`, token)).toContain(
-          "list_hosts",
-        );
-      } finally {
-        await second.close();
-      }
+      await firstOwner.connect();
+      await firstOwner.configureMcpServer({ enabled: true });
+      ({ token } = await firstOwner.createMcpServerToken({
+        label: "Survives",
+        permissions: ["daemon.read"],
+      }));
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await firstOwner.close();
+      await first.close();
+    }
+
+    const file = path.join(first.paseoHome, "paseo.db");
+    // Windows has no POSIX file modes.
+    if (process.platform !== "win32") {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
+    expect((await readFile(file)).includes(token.slice(-43))).toBe(false);
+    expect(await readdir(first.paseoHome)).not.toContain("mcp-server");
+    const database = openDaemonDatabase({
+      path: file,
+      modules: [mcpServerSchema],
+      logger: pino({ level: "silent" }),
+    });
+    try {
+      const rows = database.read((sql) =>
+        sql.all("SELECT label, permissions_json FROM mcp_server_credentials"),
+      );
+      expect(rows).toEqual([{ label: "Survives", permissions_json: '["daemon.read"]' }]);
+    } finally {
+      database.close();
+    }
+
+    const second = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    try {
+      expect(await listToolNames(`http://127.0.0.1:${second.port}/mcp`, token)).toContain(
+        "list_hosts",
+      );
+    } finally {
+      await second.close();
     }
   }, 90_000);
 });
@@ -861,50 +849,47 @@ describe("MCP Server sign-in", () => {
 
 describe("MCP Server sign-in across a restart", () => {
   test("keeps an app signed in with the same signing key", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-oauth-restart-"));
+    const root = await createTempDir("paseo-mcp-oauth-restart-");
+    const workDir = await createTempDir("paseo-mcp-oauth-restart-work-");
+    const first = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
+    let accessToken: string;
+    let clientId: string;
     try {
-      const first = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
-      const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
-      let accessToken: string;
-      let clientId: string;
-      try {
-        await firstOwner.connect();
-        await firstOwner.configureMcpServer({ enabled: true, auth: { oauth: true } });
-        const base = `http://127.0.0.1:${first.port}`;
-        const signIn = await startSignIn(base, "Survives");
-        clientId = signIn.clientId;
-        const { code } = await firstOwner.createMcpServerApprovalCode(["daemon.read"]);
-        accessToken = await finishSignInWithCode(base, signIn, code);
-      } finally {
-        await firstOwner.close();
-        await first.close();
-      }
-
-      const second = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
-      const secondOwner = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
-      try {
-        await secondOwner.connect();
-        const secondBase = `http://127.0.0.1:${second.port}`;
-        expect(await listToolNames(`${secondBase}/mcp`, accessToken)).toContain("list_hosts");
-        expect((await secondOwner.listMcpServerAccess()).credentials).toEqual([
-          expect.objectContaining({ label: "Survives", authKind: "oauth" }),
-        ]);
-        // A client registered before the restart is still recognised, because the key is stored.
-        const authorizeUrl = new URL(`${secondBase}/oauth/authorize`);
-        authorizeUrl.search = new URLSearchParams({
-          response_type: "code",
-          client_id: clientId,
-          redirect_uri: APP_REDIRECT,
-          code_challenge: createHash("sha256").update("verifier").digest("base64url"),
-          code_challenge_method: "S256",
-        }).toString();
-        expect((await browserGet(authorizeUrl)).status).toBe(303);
-      } finally {
-        await secondOwner.close();
-        await second.close();
-      }
+      await firstOwner.connect();
+      await firstOwner.configureMcpServer({ enabled: true, auth: { oauth: true } });
+      const base = `http://127.0.0.1:${first.port}`;
+      const signIn = await startSignIn(base, "Survives");
+      clientId = signIn.clientId;
+      const { code } = await firstOwner.createMcpServerApprovalCode(["daemon.read"]);
+      accessToken = await finishSignInWithCode(base, signIn, code);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await firstOwner.close();
+      await first.close();
+    }
+
+    const second = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
+    const secondOwner = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
+    try {
+      await secondOwner.connect();
+      const secondBase = `http://127.0.0.1:${second.port}`;
+      expect(await listToolNames(`${secondBase}/mcp`, accessToken)).toContain("list_hosts");
+      expect((await secondOwner.listMcpServerAccess()).credentials).toEqual([
+        expect.objectContaining({ label: "Survives", authKind: "oauth" }),
+      ]);
+      // A client registered before the restart is still recognised, because the key is stored.
+      const authorizeUrl = new URL(`${secondBase}/oauth/authorize`);
+      authorizeUrl.search = new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: APP_REDIRECT,
+        code_challenge: createHash("sha256").update("verifier").digest("base64url"),
+        code_challenge_method: "S256",
+      }).toString();
+      expect((await browserGet(authorizeUrl)).status).toBe(303);
+    } finally {
+      await secondOwner.close();
+      await second.close();
     }
   }, 90_000);
 });

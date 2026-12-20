@@ -42,6 +42,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
   return (
     <ExplorerFrame isWorkspaceActive={isFocused} persistenceKey={workspaceKey}>
       <ExplorerSidebarDock
+        key={workspaceKey}
         pane={pane}
         uiTabs={uiTabs}
         isWorkspaceFocused={isPaneFocused}

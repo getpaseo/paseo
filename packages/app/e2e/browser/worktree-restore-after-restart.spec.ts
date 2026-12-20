@@ -24,7 +24,9 @@ import {
 } from "../support/helpers/new-workspace";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
+import { expectDirectoryPresence } from "../support/helpers/workspace-archive-undo";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
+import { cleanupWorktreeTestResources } from "../support/helpers/worktree-cleanup";
 
 test.describe("Worktree restore after daemon restart", () => {
   const serverId = `srv_worktree_restart_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -48,18 +50,14 @@ test.describe("Worktree restore after daemon restart", () => {
   });
 
   test.afterEach(async () => {
-    for (const directory of createdWorktreeDirectories) {
-      await archiveWorkspaceFromDaemon(worktreeClient, directory).catch(() => undefined);
-    }
-    createdWorktreeDirectories.clear();
-    for (const projectId of createdProjectIds) {
-      await worktreeClient.removeProject(projectId).catch(() => undefined);
-    }
-    createdProjectIds.clear();
-    await client?.close().catch(() => undefined);
-    await worktreeClient?.close().catch(() => undefined);
-    await tempRepo?.cleanup().catch(() => undefined);
-    await daemon?.close().catch(() => undefined);
+    await cleanupWorktreeTestResources({
+      worktreeClient,
+      client,
+      createdWorktreeDirectories,
+      createdProjectIds,
+      tempRepo,
+      daemon,
+    });
   });
 
   async function seedBrowser(page: Page) {
@@ -92,12 +90,12 @@ test.describe("Worktree restore after daemon restart", () => {
     const worktreeSlug = `restart-restore-${randomUUID().slice(0, 8)}`;
 
     const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
-    createdProjectIds.add(project.projectKey);
+    createdProjectIds.add(project.projectId);
     const worktree = await createWorktreeViaDaemon(worktreeClient, {
       cwd: tempRepo.path,
       slug: worktreeSlug,
     });
-    createdProjectIds.add(worktree.projectKey);
+    createdProjectIds.add(worktree.projectId);
     createdWorktreeDirectories.add(worktree.workspaceDirectory);
 
     writeFileSync(join(worktree.workspaceDirectory, "restart-change.txt"), "persisted base\n");
@@ -113,9 +111,7 @@ test.describe("Worktree restore after daemon restart", () => {
 
     // Archive through the default production path (no scope): the worktree dir is deleted.
     await archiveWorkspaceFromDaemon(worktreeClient, worktree.workspaceDirectory);
-    await expect
-      .poll(() => existsSync(worktree.workspaceDirectory), { timeout: 30_000 })
-      .toBe(false);
+    await expectDirectoryPresence(worktree.workspaceDirectory, false);
 
     // Restart this spec's daemon on the same home and port so it rebuilds all
     // workspace/agent links from persisted state without replacing the shared

@@ -6,7 +6,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { ResizeHandle } from "@/components/resize-handle";
+import { SplitResizeHandle } from "@/components/resize-handle";
 import { RetainedPanel } from "@/components/retained-panel";
 import { splitNodeContainsPane } from "@/components/split-layout-focus";
 import { isWeb } from "@/constants/platform";
@@ -92,9 +92,11 @@ function SplitGroupChild({
   hidden: boolean;
   children: ReactNode;
 }) {
-  const resizeStyle = useAnimatedStyle(() => ({
-    flexGrow: resizeFlex.value[index] ?? 0,
-  }));
+  // The dependency list lets browser tests, which run without the Babel plugin, follow the value.
+  const resizeStyle = useAnimatedStyle(
+    () => ({ flexGrow: resizeFlex.value[index] ?? 0 }),
+    [resizeFlex, index],
+  );
   const childStyle = useMemo(
     () => [
       styles.groupChild,
@@ -268,7 +270,7 @@ function SplitGroupView({
             {index < groupChildren.length - 1 &&
             !isSplitNodeHiddenForPresentation(child, maximizedPaneId) &&
             !isSplitNodeHiddenForPresentation(groupChildren[index + 1], maximizedPaneId) ? (
-              <ResizeHandle
+              <SplitResizeHandle
                 testID="workspace-split-resize-handle"
                 direction={groupDirection}
                 groupId={group.id}

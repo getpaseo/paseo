@@ -9,7 +9,11 @@ import { WorkspaceSync } from "@/screens/workspace/sync";
 import { useWorkspaceNewTabKeyboardAction } from "@/screens/workspace/tabs";
 import { useWorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { WorkspaceActions } from "@/workspace/actions";
-import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import {
+  useWorkspaceRef,
+  WorkspaceProvider,
+  WorkspaceScreenModelProvider,
+} from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 
@@ -44,6 +48,7 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
 });
 
 function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
+  const { key: workspaceKey } = useWorkspaceRef();
   const screen = useWorkspaceScreenState(isFocused);
   const { gate, focusedPane, layoutTabs, headerFields } = screen;
   const markdownPaths = useWorkspaceMarkdownPathOpener({
@@ -73,6 +78,7 @@ function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
       </WorkspaceGate>
       {/* Last, so its effects run after the effects of everything it syncs for. */}
       <WorkspaceSync
+        key={workspaceKey}
         isFocused={isFocused}
         isPaneFocused={gate.isPaneRouteFocused}
         isContentMounted={gate.isContentMounted}

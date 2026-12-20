@@ -398,16 +398,16 @@ export function getSessionAgentBase(serverId: string, agentId: string): Agent | 
 export type ExplorerEntryKind = "file" | "directory";
 
 export interface ExplorerEntry {
-  name: string;
-  path: string;
-  kind: ExplorerEntryKind;
-  size: number;
-  modifiedAt: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: ExplorerEntryKind;
+  readonly size: number;
+  readonly modifiedAt: string;
 }
 
 export interface ExplorerDirectory {
-  path: string;
-  entries: ExplorerEntry[];
+  readonly path: string;
+  readonly entries: readonly ExplorerEntry[];
 }
 
 interface ExplorerRequestState {

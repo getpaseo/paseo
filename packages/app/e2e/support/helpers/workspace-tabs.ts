@@ -305,13 +305,27 @@ export async function expectTerminalCloseControl(
   state: "shown" | "hidden",
 ): Promise<void> {
   const close = page.getByTestId(`workspace-terminal-close-${terminalId}`);
+  // Playwright's toBeVisible counts a fully transparent control as visible; the user does not.
   await expect
-    .poll(
-      async () =>
-        close.evaluate(
-          (element) => getComputedStyle((element as HTMLElement).parentElement!).opacity,
-        ),
-      { message: `terminal close control should be ${state}` },
-    )
-    .toBe(state === "shown" ? "1" : "0");
+    .poll(() => close.evaluate((element) => element.checkVisibility({ opacityProperty: true })), {
+      message: `terminal close control should be ${state}`,
+    })
+    .toBe(state === "shown");
+}
+
+export async function dragChipTo(
+  page: Page,
+  chip: Locator,
+  target: { x: number; y: number },
+): Promise<void> {
+  const chipBox = await chip.boundingBox();
+  expect(chipBox).not.toBeNull();
+  if (!chipBox) throw new Error("Dragged chip has no bounding box");
+
+  await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
+  await page.mouse.down();
+  // Exceed the 8px PointerSensor activation distance before heading to the target.
+  await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
+  await page.mouse.move(target.x, target.y, { steps: 20 });
+  await page.mouse.up();
 }

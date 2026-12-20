@@ -751,4 +751,90 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     expect(errResult.content).toEqual([{ type: "text", text: "Plugin failed" }]);
     expect(errResult).not.toHaveProperty("structuredContent");
   });
+
+  test("serializes and projects generic inlineImageOutput tools after model-visible text generation without leaking base64", async () => {
+    const sampleBase64 = "c2FtcGxlLWltYWdlLWJ5dGVz";
+    let projectCalledForError = false;
+    const inlineImageSchema = z.object({
+      type: z.literal("image"),
+      data: z.string().min(1),
+      mimeType: z.literal("image/png"),
+    });
+    const catalog = createCatalog([
+      createTool({
+        name: "sample_inline_image_tool",
+        outputSchema: { ok: z.literal(true), label: z.string() },
+        inlineImageOutput: {
+          outputSchema: z.object({
+            ok: z.literal(true),
+            label: z.string(),
+            image: inlineImageSchema,
+          }),
+          projectStructuredContent: ({ structuredContent }) => ({
+            ...(structuredContent as Record<string, unknown>),
+            image: { type: "image", data: sampleBase64, mimeType: "image/png" },
+          }),
+        },
+        handler: async () => ({
+          content: [],
+          structuredContent: { ok: true, label: "captured" },
+        }),
+      }),
+      createTool({
+        name: "sample_inline_image_error",
+        outputSchema: { ok: z.boolean() },
+        inlineImageOutput: {
+          outputSchema: z.object({ ok: z.boolean(), image: inlineImageSchema.optional() }),
+          projectStructuredContent: ({ structuredContent }) => {
+            projectCalledForError = true;
+            return structuredContent;
+          },
+        },
+        handler: async () => ({
+          isError: true,
+          content: [{ type: "text", text: "capture failed" }],
+          structuredContent: { ok: false },
+        }),
+      }),
+    ]);
+
+    const bridge = await startPiPaseoToolBridge({ catalog, logger: createTestLogger() });
+    expect(bridge).not.toBeNull();
+    bridges.push(bridge!);
+
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig);
+    const okTool = ext.registeredTools.find((tool) => tool.name === "sample_inline_image_tool")!;
+    expect(okTool.outputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        ok: { const: true },
+        label: { type: "string" },
+        image: {
+          type: "object",
+          properties: {
+            type: { const: "image" },
+            data: { type: "string" },
+            mimeType: { const: "image/png" },
+          },
+          required: ["type", "data", "mimeType"],
+        },
+      },
+      required: ["ok", "label", "image"],
+    });
+
+    const okResult = await okTool.execute("call-img-ok", {});
+    expect(okResult.structuredContent).toEqual({
+      ok: true,
+      label: "captured",
+      image: { type: "image", data: sampleBase64, mimeType: "image/png" },
+    });
+    expect(okResult.content).toEqual([{ type: "text", text: '{"ok":true,"label":"captured"}' }]);
+    expect(JSON.stringify(okResult.content)).not.toContain(sampleBase64);
+
+    const errTool = ext.registeredTools.find((tool) => tool.name === "sample_inline_image_error")!;
+    const errResult = await errTool.execute("call-img-err", {});
+    expect(errResult.isError).toBe(true);
+    expect(errResult).not.toHaveProperty("structuredContent");
+    expect(projectCalledForError).toBe(false);
+  });
 });
