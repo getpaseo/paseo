@@ -5,33 +5,20 @@ import { useWorkspaceScreenModel } from "@/workspace/context";
 /**
  * Opens the new-tab menu in the pane that owns the keys. The pane is a scope,
  * so it goes ahead of the workspace's own handler, which opens it in whichever
- * pane has focus.
+ * pane has focus. A split pane binds this for itself; a single pane has no pane
+ * component to do it, so the screen binds it for the focused pane.
  */
 export function useWorkspaceNewTabKeyboardAction({
   ownsKeyboardShortcuts,
-  createNewTab,
+  paneId,
 }: {
   ownsKeyboardShortcuts: boolean;
-  createNewTab: () => void;
-}) {
-  const actionScope = useActionScope("paseo/workspace-pane", { active: ownsKeyboardShortcuts });
-  useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
-}
-
-/**
- * A single pane has no pane component to own the new-tab keys, so the focused screen owns them for
- * the focused pane.
- */
-export function useSinglePaneNewTabAction({
-  ownsKeyboardShortcuts,
-  focusedPaneId,
-}: {
-  ownsKeyboardShortcuts: boolean;
-  focusedPaneId: string | undefined;
+  paneId: string | undefined;
 }) {
   const { commands } = useWorkspaceScreenModel();
   const createNewTab = useCallback(() => {
-    commands.tabs.openNewTab({ paneId: focusedPaneId });
-  }, [commands, focusedPaneId]);
-  useWorkspaceNewTabKeyboardAction({ ownsKeyboardShortcuts, createNewTab });
+    commands.tabs.openNewTab({ paneId });
+  }, [commands, paneId]);
+  const actionScope = useActionScope("paseo/workspace-pane", { active: ownsKeyboardShortcuts });
+  useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
 }

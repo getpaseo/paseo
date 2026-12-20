@@ -2,7 +2,7 @@ import { useActionHandler } from "@/actions";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSettings } from "@/hooks/use-settings";
-import { useReloadAgent } from "@/screens/workspace/use-reload-agent";
+import { useReloadAgent } from "@/workspace/use-reload-agent";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";

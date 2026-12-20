@@ -9,7 +9,7 @@ import {
   type TabStripItem,
   type TabStripProps,
 } from "@/screens/workspace/tabs/tab-strip";
-import { useReloadAgent } from "@/screens/workspace/use-reload-agent";
+import { useReloadAgent } from "@/workspace/use-reload-agent";
 import { WorkspaceNewTabMenuContent } from "@/screens/workspace/workspace-new-tab-menu";
 import {
   WorkspaceTabPresentationResolver,

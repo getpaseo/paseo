@@ -11,7 +11,7 @@ import type { useWorkspaceExplorerControls } from "@/screens/workspace/explorer-
 import { WorkspaceCompactHeader, WorkspaceHeader } from "@/screens/workspace/header";
 import { WorkspaceTabs } from "@/screens/workspace/tabs";
 import { useDesktopFocusMode } from "@/screens/workspace/use-desktop-focus-mode";
-import { useReloadAgent } from "@/screens/workspace/use-reload-agent";
+import { useReloadAgent } from "@/workspace/use-reload-agent";
 import type { WorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { isWorkspaceDirectoryMissing } from "@/screens/workspace/workspace-selectors";

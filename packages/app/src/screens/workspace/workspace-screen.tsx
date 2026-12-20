@@ -6,7 +6,7 @@ import { WorkspaceGate } from "@/screens/workspace/gate";
 import { useWorkspaceMarkdownPathOpener } from "@/screens/workspace/markdown-links";
 import { WorkspaceShell } from "@/screens/workspace/shell";
 import { WorkspaceSync } from "@/screens/workspace/sync";
-import { useSinglePaneNewTabAction } from "@/screens/workspace/tabs";
+import { useWorkspaceNewTabKeyboardAction } from "@/screens/workspace/tabs";
 import { useWorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { WorkspaceActions } from "@/workspace/actions";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -50,9 +50,10 @@ function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
     isFocused,
     activeTabId: focusedPane.activeTabId,
   });
-  useSinglePaneNewTabAction({
+  // A single pane has no pane component to own the new-tab keys.
+  useWorkspaceNewTabKeyboardAction({
     ownsKeyboardShortcuts: isFocused && screen.layoutMode === "single-pane",
-    focusedPaneId: focusedPane.pane?.id,
+    paneId: focusedPane.pane?.id,
   });
   return (
     <>
