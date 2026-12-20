@@ -1,13 +1,19 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { Page } from "@playwright/test";
 import { z } from "zod";
 import appPackage from "../../../package.json";
-import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { connectDaemonClient } from "./daemon-client-loader";
 import { parseWsJsonFrame } from "./ws-frames";
 
 export const pluginRequirements = { paseo: `>=${appPackage.version}` };
+
+export interface PreparedDirectoryPlugin {
+  id: string;
+  directory: string;
+}
 
 export interface DirectoryPluginDefinition {
   id: string;
@@ -15,28 +21,28 @@ export interface DirectoryPluginDefinition {
   entryFile?: "index.client.ts" | "index.client.tsx";
 }
 
-export async function withInstalledDirectoryPlugins(
-  plugins: ReadonlyArray<DirectoryPluginDefinition>,
-  run: (controls: { removePlugin(id: string): Promise<void> }) => Promise<void>,
+export interface InstalledPluginControls {
+  client: DaemonClient;
+  removePlugin(id: string): Promise<void>;
+}
+
+export async function withInstalledPreparedPlugins(
+  plugins: ReadonlyArray<PreparedDirectoryPlugin>,
+  run: (controls: InstalledPluginControls) => Promise<void>,
 ): Promise<void> {
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const client = await connectDaemonClient<DaemonClient>({
+    clientIdPrefix: "app-e2e-plugin-fixture",
+  });
   const previousConfig = await client.getDaemonConfig();
-  const directories: string[] = [];
   const installedIds = new Set<string>();
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
     for (const plugin of plugins) {
-      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${plugin.id}-`));
-      directories.push(directory);
-      await writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: plugin.id, requirements: pluginRequirements }),
-      );
-      await writeFile(path.join(directory, plugin.entryFile ?? "index.client.tsx"), plugin.source);
-      await client.installDirectoryPlugin(directory);
+      await client.installDirectoryPlugin(plugin.directory);
       installedIds.add(plugin.id);
     }
     await run({
+      client,
       removePlugin: async (id) => {
         await client.removePlugin(id);
         installedIds.delete(id);
@@ -50,6 +56,28 @@ export async function withInstalledDirectoryPlugins(
       .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
       .catch(() => undefined);
     await client.close().catch(() => undefined);
+  }
+}
+
+export async function withInstalledDirectoryPlugins(
+  plugins: ReadonlyArray<DirectoryPluginDefinition>,
+  run: (controls: InstalledPluginControls) => Promise<void>,
+): Promise<void> {
+  const directories: string[] = [];
+  const prepared: PreparedDirectoryPlugin[] = [];
+  try {
+    for (const plugin of plugins) {
+      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${plugin.id}-`));
+      directories.push(directory);
+      await writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({ id: plugin.id, requirements: pluginRequirements }),
+      );
+      await writeFile(path.join(directory, plugin.entryFile ?? "index.client.tsx"), plugin.source);
+      prepared.push({ id: plugin.id, directory });
+    }
+    await withInstalledPreparedPlugins(prepared, run);
+  } finally {
     await Promise.all(
       directories.map((directory) => rm(directory, { recursive: true, force: true })),
     );

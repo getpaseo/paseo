@@ -1,4 +1,3 @@
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
@@ -15,7 +14,6 @@ import {
   expectComposerText,
   submitMessageWithButton,
 } from "../support/helpers/composer";
-import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
@@ -49,6 +47,7 @@ import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-ap
 import {
   copyPluginExample,
   withInstalledDirectoryPlugins,
+  withInstalledPreparedPlugins,
 } from "../support/helpers/plugin-fixture";
 import {
   ASSISTANT_TEXT,
@@ -485,12 +484,7 @@ async function scrollToEndAndExpectPinned(options: {
   bottomItemLabel: string;
 }) {
   const { page, header, footer, scroll, bottomItemLabel } = options;
-  await expect
-    .poll(() => scroll.evaluate((node) => node.scrollHeight > node.clientHeight + 1))
-    .toBe(true);
-  await scroll.evaluate((node) => {
-    node.scrollTop = node.scrollHeight;
-  });
+  await scrollToBottom(scroll);
   await expect(page.getByText(bottomItemLabel, { exact: true })).toBeInViewport();
   await expect(header).toBeInViewport();
   await expect(footer).toBeInViewport();
@@ -1209,90 +1203,92 @@ test("a plugin screen embeds an agent chat with none, full, and disabled compose
     title: AGENT_CHAT_TITLE,
     initialPrompt: AGENT_CHAT_FIRST_PROMPT,
   });
-  const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "plugin-agent-chat" });
-  const previous = await client.getDaemonConfig();
   const example = await copyPluginExample("agent-chat");
   try {
     await agent.client.waitForFinish(agent.agentId, 30_000);
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(example.directory);
-    const allowSnapshots = await startWithLoadingProvider(page, agent.cwd);
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [AGENT_CHAT_PLUGIN_ID]);
-    await page.getByRole("button", { name: "Agents", exact: true }).click();
-    await page
-      .getByTestId("example-agent-list")
-      .getByRole("button", { name: AGENT_CHAT_TITLE, exact: true })
-      .click();
+    await withInstalledPreparedPlugins(
+      [{ id: AGENT_CHAT_PLUGIN_ID, directory: example.directory }],
+      async ({ client }) => {
+        const allowSnapshots = await startWithLoadingProvider(page, agent.cwd);
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [AGENT_CHAT_PLUGIN_ID]);
+        await page.getByRole("button", { name: "Agents", exact: true }).click();
+        await page
+          .getByTestId("example-agent-list")
+          .getByRole("button", { name: AGENT_CHAT_TITLE, exact: true })
+          .click();
 
-    await test.step("controls: none renders message box and Send without toolbar", async () => {
-      await expect(exampleEmbed(page).getByTestId("user-message")).toContainText(
-        AGENT_CHAT_FIRST_PROMPT,
-      );
-      await expect(exampleEmbed(page).getByTestId("assistant-message").first()).toBeVisible();
-      await expectComposerPlaceholder(
-        exampleEmbed(page).getByRole("textbox", { name: "Message agent..." }),
-        "Message this agent",
-      );
-      await expect(exampleEmbed(page).getByTestId("agent-controls-toolbar")).toHaveCount(0);
-      await expect(exampleEmbed(page).getByTestId("message-input-attach-button")).toHaveCount(0);
-      await expect(exampleEmbed(page).getByTestId("context-window-meter")).toHaveCount(0);
-    });
+        await test.step("controls: none renders message box and Send without toolbar", async () => {
+          await expect(exampleEmbed(page).getByTestId("user-message")).toContainText(
+            AGENT_CHAT_FIRST_PROMPT,
+          );
+          await expect(exampleEmbed(page).getByTestId("assistant-message").first()).toBeVisible();
+          await expectComposerPlaceholder(
+            exampleEmbed(page).getByRole("textbox", { name: "Message agent..." }),
+            "Message this agent",
+          );
+          await expect(exampleEmbed(page).getByTestId("agent-controls-toolbar")).toHaveCount(0);
+          await expect(exampleEmbed(page).getByTestId("message-input-attach-button")).toHaveCount(
+            0,
+          );
+          await expect(exampleEmbed(page).getByTestId("context-window-meter")).toHaveCount(0);
+        });
 
-    await test.step("messages and literal slash commands sent from embed reach the agent", async () => {
-      await sendFromExampleEmbed(page, "Check the invoice PDFs next.");
-      await expect(exampleEmbed(page).getByTestId("user-message").last()).toContainText(
-        "Check the invoice PDFs next.",
-      );
-      await agent.client.waitForFinish(agent.agentId, 30_000);
+        await test.step("messages and literal slash commands sent from embed reach the agent", async () => {
+          await sendFromExampleEmbed(page, "Check the invoice PDFs next.");
+          await expect(exampleEmbed(page).getByTestId("user-message").last()).toContainText(
+            "Check the invoice PDFs next.",
+          );
+          await agent.client.waitForFinish(agent.agentId, 30_000);
 
-      await sendFromExampleEmbed(page, "/exit");
-      await expect(exampleEmbed(page).getByTestId("user-message").last()).toContainText("/exit");
-      await agent.client.waitForFinish(agent.agentId, 30_000);
-      const fetched = await agent.client.fetchAgent({ agentId: agent.agentId });
-      expect(fetched?.agent.archivedAt ?? null).toBeNull();
-    });
+          await sendFromExampleEmbed(page, "/exit");
+          await expect(exampleEmbed(page).getByTestId("user-message").last()).toContainText(
+            "/exit",
+          );
+          await agent.client.waitForFinish(agent.agentId, 30_000);
+          const fetched = await agent.client.fetchAgent({ agentId: agent.agentId });
+          expect(fetched?.agent.archivedAt ?? null).toBeNull();
+        });
 
-    await test.step("full composer renders controls and refreshes loading provider", async () => {
-      await page.getByRole("button", { name: "Full", exact: true }).click();
-      await expect(exampleEmbed(page).getByTestId("agent-controls-toolbar")).toBeVisible();
-      await expect(exampleEmbed(page).getByTestId("message-input-attach-button")).toBeVisible();
-      await expect(exampleEmbed(page).getByTestId("context-window-meter")).toBeVisible();
-      const selector = exampleEmbed(page).getByTestId("combined-model-selector");
-      await expect(selector).toContainText("Loading...");
-      allowSnapshots();
-      await client.refreshProvidersSnapshot({ cwd: agent.cwd, providers: ["mock"] });
-      await expect(selector).toContainText("e2e-fast-stream");
-    });
+        await test.step("full composer renders controls and refreshes loading provider", async () => {
+          await page.getByRole("button", { name: "Full", exact: true }).click();
+          await expect(exampleEmbed(page).getByTestId("agent-controls-toolbar")).toBeVisible();
+          await expect(exampleEmbed(page).getByTestId("message-input-attach-button")).toBeVisible();
+          await expect(exampleEmbed(page).getByTestId("context-window-meter")).toBeVisible();
+          const selector = exampleEmbed(page).getByTestId("combined-model-selector");
+          await expect(selector).toContainText("Loading...");
+          allowSnapshots();
+          await client.refreshProvidersSnapshot({ cwd: agent.cwd, providers: ["mock"] });
+          await expect(selector).toContainText("e2e-fast-stream");
+        });
 
-    await test.step("composer={false} hides the composer and tab/embed sync live", async () => {
-      await page.getByRole("button", { name: "No composer", exact: true }).click();
-      await expect(exampleEmbed(page).getByTestId("user-message").first()).toContainText(
-        AGENT_CHAT_FIRST_PROMPT,
-      );
-      await expect(
-        exampleEmbed(page).getByRole("textbox", { name: "Message agent..." }),
-      ).toHaveCount(0);
+        await test.step("composer={false} hides the composer and tab/embed sync live", async () => {
+          await page.getByRole("button", { name: "No composer", exact: true }).click();
+          await expect(exampleEmbed(page).getByTestId("user-message").first()).toContainText(
+            AGENT_CHAT_FIRST_PROMPT,
+          );
+          await expect(
+            exampleEmbed(page).getByRole("textbox", { name: "Message agent..." }),
+          ).toHaveCount(0);
 
-      await page.getByRole("button", { name: "Simple", exact: true }).click();
-      const tab = await context.newPage();
-      await openAgentRoute(tab, { workspaceId: agent.workspaceId, agentId: agent.agentId });
-      const tabBox = tab.getByRole("textbox", { name: "Message agent..." }).first();
-      await tabBox.fill("Sent from the tab.");
-      await tabBox.press("Enter");
-      await expect(exampleEmbed(page).getByTestId("user-message").last()).toContainText(
-        "Sent from the tab.",
-      );
-      await sendFromExampleEmbed(page, "Sent from the embed.");
-      await expect(tab.getByTestId("user-message").last()).toContainText("Sent from the embed.");
-      await tab.close();
-    });
+          await page.getByRole("button", { name: "Simple", exact: true }).click();
+          const tab = await context.newPage();
+          await openAgentRoute(tab, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+          const tabBox = tab.getByRole("textbox", { name: "Message agent..." }).first();
+          await tabBox.fill("Sent from the tab.");
+          await tabBox.press("Enter");
+          await expect(exampleEmbed(page).getByTestId("user-message").last()).toContainText(
+            "Sent from the tab.",
+          );
+          await sendFromExampleEmbed(page, "Sent from the embed.");
+          await expect(tab.getByTestId("user-message").last()).toContainText(
+            "Sent from the embed.",
+          );
+          await tab.close();
+        });
+      },
+    );
   } finally {
-    await client.removePlugin(AGENT_CHAT_PLUGIN_ID).catch(() => undefined);
-    await client
-      .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
     await example.cleanup();
     await agent.cleanup();
   }

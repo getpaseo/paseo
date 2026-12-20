@@ -17,7 +17,6 @@ import {
   openAgentRoute,
   seedMockAgentWorkspace,
 } from "../support/helpers/mock-agent";
-import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import {
   expectPhoneListOrder,
   expectPhonePluginsFolded,
@@ -30,6 +29,7 @@ import {
   pluginRequirements,
   trackReleasedSubscriptions,
   withInstalledDirectoryPlugins,
+  withInstalledPreparedPlugins,
 } from "../support/helpers/plugin-fixture";
 import {
   BOTS_PLUGIN_ID,
@@ -107,24 +107,6 @@ function paneTab(scope: Locator, title: string): Locator {
     .filter({ visible: true });
 }
 
-async function withPluginInstalled(
-  pluginId: string,
-  directory: string,
-  run: () => Promise<void>,
-): Promise<void> {
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previous = await client.getDaemonConfig();
-  try {
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(directory);
-    await run();
-  } finally {
-    await client.removePlugin(pluginId).catch(() => undefined);
-    await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false });
-    await client.close();
-  }
-}
-
 async function withLayoutExample(
   initialPrompt: string | undefined,
   run: (agent: { agentId: string; workspaceId: string }) => Promise<void>,
@@ -137,7 +119,10 @@ async function withLayoutExample(
     initialPrompt,
   });
   try {
-    await withPluginInstalled("workspace-layout", example.directory, () => run(workspace));
+    await withInstalledPreparedPlugins(
+      [{ id: "workspace-layout", directory: example.directory }],
+      () => run(workspace),
+    );
   } finally {
     await workspace.cleanup();
     await example.cleanup();
@@ -1104,29 +1089,32 @@ test("a file a plugin opens in another workspace waits there on a phone", async 
     repo: { files: REPO_FILES },
   });
   try {
-    await withPluginInstalled("workspace-layout", example.directory, async () => {
-      await page.setViewportSize(COMPACT);
-      await openAgentRoute(page, first);
-      await approveClientPluginsInUi(page, ["workspace-layout"]);
-      await expect(composerIn(page.locator("body"))).toBeEditable({ timeout: 30_000 });
-      await switchToCompactWorkspace(page, second.workspaceId);
+    await withInstalledPreparedPlugins(
+      [{ id: "workspace-layout", directory: example.directory }],
+      async () => {
+        await page.setViewportSize(COMPACT);
+        await openAgentRoute(page, first);
+        await approveClientPluginsInUi(page, ["workspace-layout"]);
+        await expect(composerIn(page.locator("body"))).toBeEditable({ timeout: 30_000 });
+        await switchToCompactWorkspace(page, second.workspaceId);
 
-      await test.step("only the sheet of the workspace on screen is shown", async () => {
-        await submitMessageWithButton(page, `/open-elsewhere ${first.workspaceId}`);
-        await expect(sheet(page, "notes.md")).toBeVisible();
-        await expectOneSheetOpen(page);
-        await closeSheet(page, "notes.md");
-        await expectNoSheetOpen(page);
-      });
+        await test.step("only the sheet of the workspace on screen is shown", async () => {
+          await submitMessageWithButton(page, `/open-elsewhere ${first.workspaceId}`);
+          await expect(sheet(page, "notes.md")).toBeVisible();
+          await expectOneSheetOpen(page);
+          await closeSheet(page, "notes.md");
+          await expectNoSheetOpen(page);
+        });
 
-      await test.step("the other sheet is there when the user goes to its workspace", async () => {
-        await switchToCompactWorkspace(page, first.workspaceId);
-        await expect(sheet(page, "README.md")).toBeVisible();
-        await expectOneSheetOpen(page);
-        await closeSheet(page, "README.md");
-        await expectNoSheetOpen(page);
-      });
-    });
+        await test.step("the other sheet is there when the user goes to its workspace", async () => {
+          await switchToCompactWorkspace(page, first.workspaceId);
+          await expect(sheet(page, "README.md")).toBeVisible();
+          await expectOneSheetOpen(page);
+          await closeSheet(page, "README.md");
+          await expectNoSheetOpen(page);
+        });
+      },
+    );
   } finally {
     await second.cleanup();
     await first.cleanup();
@@ -1149,125 +1137,128 @@ test("reused Explorer panels, keyed workspace panels, and minWidth panels preser
     repo: { files: REPO_FILES },
   });
   try {
-    await withPluginInstalled("workspace-layout", example.directory, async () => {
-      await page.setViewportSize(LAYOUT_WIDE);
-      await openAgentRoute(page, workspace);
-      await approveClientPluginsInUi(page, ["workspace-layout"]);
+    await withInstalledPreparedPlugins(
+      [{ id: "workspace-layout", directory: example.directory }],
+      async () => {
+        await page.setViewportSize(LAYOUT_WIDE);
+        await openAgentRoute(page, workspace);
+        await approveClientPluginsInUi(page, ["workspace-layout"]);
 
-      await test.step("parameterless launcher hides panels with required params and keeps parameterless ones", async () => {
-        await mainPanes(page).first().getByTestId("workspace-new-tab-button").click();
-        const menu = page.getByTestId("workspace-new-tab-menu").filter({ visible: true });
-        await expect(menu.getByText("Static", { exact: true })).toBeVisible();
-        for (const label of ["PR", "Decisions"]) {
-          await expect(menu.getByText(label, { exact: true })).toHaveCount(0);
-        }
-        await page.keyboard.press("Escape");
-      });
+        await test.step("parameterless launcher hides panels with required params and keeps parameterless ones", async () => {
+          await mainPanes(page).first().getByTestId("workspace-new-tab-button").click();
+          const menu = page.getByTestId("workspace-new-tab-menu").filter({ visible: true });
+          await expect(menu.getByText("Static", { exact: true })).toBeVisible();
+          for (const label of ["PR", "Decisions"]) {
+            await expect(menu.getByText(label, { exact: true })).toHaveCount(0);
+          }
+          await page.keyboard.press("Escape");
+        });
 
-      await test.step("reused Explorer panel updates params in place, bumps revision, and preserves tab.state", async () => {
-        await runCommand(page, "Open decision D1");
-        await expect(
-          explorer(page)
-            .getByTestId("workspace-tabs-row")
-            .getByRole("button", { name: "Decisions", exact: true }),
-        ).toHaveCount(1);
-        await expect(
-          explorer(page).getByText("decision:D1|rev:1|state:initial", { exact: true }),
-        ).toBeVisible();
+        await test.step("reused Explorer panel updates params in place, bumps revision, and preserves tab.state", async () => {
+          await runCommand(page, "Open decision D1");
+          await expect(
+            explorer(page)
+              .getByTestId("workspace-tabs-row")
+              .getByRole("button", { name: "Decisions", exact: true }),
+          ).toHaveCount(1);
+          await expect(
+            explorer(page).getByText("decision:D1|rev:1|state:initial", { exact: true }),
+          ).toBeVisible();
 
-        await explorer(page).getByRole("button", { name: "Pin decision state" }).click();
-        await expect(
-          explorer(page).getByText("decision:D1|rev:1|state:pinned", { exact: true }),
-        ).toBeVisible();
+          await explorer(page).getByRole("button", { name: "Pin decision state" }).click();
+          await expect(
+            explorer(page).getByText("decision:D1|rev:1|state:pinned", { exact: true }),
+          ).toBeVisible();
 
-        await runCommand(page, "Open decision D2");
-        await expect(
-          explorer(page)
-            .getByTestId("workspace-tabs-row")
-            .getByRole("button", { name: "Decisions", exact: true }),
-        ).toHaveCount(1);
-        await expect(
-          explorer(page).getByText("decision:D2|rev:2|state:pinned", { exact: true }),
-        ).toBeVisible();
-      });
+          await runCommand(page, "Open decision D2");
+          await expect(
+            explorer(page)
+              .getByTestId("workspace-tabs-row")
+              .getByRole("button", { name: "Decisions", exact: true }),
+          ).toHaveCount(1);
+          await expect(
+            explorer(page).getByText("decision:D2|rev:2|state:pinned", { exact: true }),
+          ).toBeVisible();
+        });
 
-      await test.step("keyed panel opens separate tabs per identity key and updates hint params on reveal", async () => {
-        await runCommand(page, "Open PR 1 comment a");
-        await expect(
-          mainPanes(page)
+        await test.step("keyed panel opens separate tabs per identity key and updates hint params on reveal", async () => {
+          await runCommand(page, "Open PR 1 comment a");
+          await expect(
+            mainPanes(page)
+              .first()
+              .getByTestId("workspace-tabs-row")
+              .getByRole("button", { name: "PR", exact: true }),
+          ).toHaveCount(1);
+          await expect(page.getByText("pr:1|comment:a|rev:1", { exact: true })).toBeVisible();
+
+          await runCommand(page, "Open PR 2 comment x");
+          await expect(
+            mainPanes(page)
+              .first()
+              .getByTestId("workspace-tabs-row")
+              .getByRole("button", { name: "PR", exact: true }),
+          ).toHaveCount(2);
+          await expect(page.getByText("pr:2|comment:x|rev:1", { exact: true })).toBeVisible();
+
+          await runCommand(page, "Open PR 1 comment b");
+          await expect(
+            mainPanes(page)
+              .first()
+              .getByTestId("workspace-tabs-row")
+              .getByRole("button", { name: "PR", exact: true }),
+          ).toHaveCount(2);
+          await expect(page.getByText("pr:1|comment:b|rev:2", { exact: true })).toBeVisible();
+          await expect(
+            page.getByText('readback:1:{"prNumber":1,"commentId":"b"}', { exact: true }),
+          ).toBeVisible();
+        });
+
+        await test.step("minWidth workspace, agent, and file panels open in Explorer and toggle cleanly on compact", async () => {
+          await mainPanes(page)
             .first()
-            .getByTestId("workspace-tabs-row")
-            .getByRole("button", { name: "PR", exact: true }),
-        ).toHaveCount(1);
-        await expect(page.getByText("pr:1|comment:a|rev:1", { exact: true })).toBeVisible();
+            .getByTestId(`workspace-tab-agent_${workspace.agentId}`)
+            .click();
+          await runCommand(page, "Open wide board");
+          await expect(
+            explorer(page).getByText("Wide workspace panel content", { exact: true }),
+          ).toBeVisible();
 
-        await runCommand(page, "Open PR 2 comment x");
-        await expect(
-          mainPanes(page)
+          await runCommand(page, "Open wide review");
+          await expect(
+            explorer(page).getByText(`Wide agent panel ${workspace.agentId}`, { exact: true }),
+          ).toBeVisible();
+
+          await runCommand(page, "Open wide spec");
+          await page.getByRole("button", { name: "Use", exact: true }).click();
+          await expect(
+            explorer(page).getByText("Wide spec file sample.specfile", { exact: true }),
+          ).toBeVisible();
+
+          await explorer(page)
+            .getByRole("button", { name: "Browse workspace files", exact: true })
+            .click();
+
+          await page.setViewportSize(COMPACT);
+          await expect(page.getByTestId("compact-shell")).toBeVisible();
+          await expectMobileExplorerHidden(page);
+          await page
+            .getByTestId("workspace-explorer-toggle")
+            .filter({ visible: true })
             .first()
+            .click();
+          await expectMobileExplorerVisible(page);
+          await explorer(page)
             .getByTestId("workspace-tabs-row")
-            .getByRole("button", { name: "PR", exact: true }),
-        ).toHaveCount(2);
-        await expect(page.getByText("pr:2|comment:x|rev:1", { exact: true })).toBeVisible();
-
-        await runCommand(page, "Open PR 1 comment b");
-        await expect(
-          mainPanes(page)
-            .first()
-            .getByTestId("workspace-tabs-row")
-            .getByRole("button", { name: "PR", exact: true }),
-        ).toHaveCount(2);
-        await expect(page.getByText("pr:1|comment:b|rev:2", { exact: true })).toBeVisible();
-        await expect(
-          page.getByText('readback:1:{"prNumber":1,"commentId":"b"}', { exact: true }),
-        ).toBeVisible();
-      });
-
-      await test.step("minWidth workspace, agent, and file panels open in Explorer and toggle cleanly on compact", async () => {
-        await mainPanes(page)
-          .first()
-          .getByTestId(`workspace-tab-agent_${workspace.agentId}`)
-          .click();
-        await runCommand(page, "Open wide board");
-        await expect(
-          explorer(page).getByText("Wide workspace panel content", { exact: true }),
-        ).toBeVisible();
-
-        await runCommand(page, "Open wide review");
-        await expect(
-          explorer(page).getByText(`Wide agent panel ${workspace.agentId}`, { exact: true }),
-        ).toBeVisible();
-
-        await runCommand(page, "Open wide spec");
-        await page.getByRole("button", { name: "Use", exact: true }).click();
-        await expect(
-          explorer(page).getByText("Wide spec file sample.specfile", { exact: true }),
-        ).toBeVisible();
-
-        await explorer(page)
-          .getByRole("button", { name: "Browse workspace files", exact: true })
-          .click();
-
-        await page.setViewportSize(COMPACT);
-        await expect(page.getByTestId("compact-shell")).toBeVisible();
-        await expectMobileExplorerHidden(page);
-        await page
-          .getByTestId("workspace-explorer-toggle")
-          .filter({ visible: true })
-          .first()
-          .click();
-        await expectMobileExplorerVisible(page);
-        await explorer(page)
-          .getByTestId("workspace-tabs-row")
-          .getByRole("button", { name: "Wide board", exact: true })
-          .click();
-        await expect(
-          explorer(page).getByText("Wide workspace panel content", { exact: true }),
-        ).toBeVisible();
-        await closeMobileExplorer(page);
-        await expectMobileExplorerHidden(page);
-      });
-    });
+            .getByRole("button", { name: "Wide board", exact: true })
+            .click();
+          await expect(
+            explorer(page).getByText("Wide workspace panel content", { exact: true }),
+          ).toBeVisible();
+          await closeMobileExplorer(page);
+          await expectMobileExplorerHidden(page);
+        });
+      },
+    );
   } finally {
     await workspace.cleanup();
     await example.cleanup();
@@ -1279,255 +1270,260 @@ test("workspace and agent panels, Command Center, external links, and cross-host
 }) => {
   test.setTimeout(240_000);
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-workspace-panel-e2e-"));
-  const primaryClient = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previousConfig = await primaryClient.getDaemonConfig();
   const primary = await seedWorkspace({ repoPrefix: "plugin-panel-primary-" });
   const secondaryDaemon = await startIsolatedHostDaemon("plugin-panel-secondary");
   const secondary = await seedWorkspace({
     repoPrefix: "plugin-panel-secondary-",
     port: secondaryDaemon.port,
   });
-  const secondaryAgent = await secondary.client.createAgent({
-    provider: "mock",
-    cwd: secondary.repoPath,
-    workspaceId: secondary.workspaceId,
-    title: "Remote plugin navigation agent",
-    model: "ten-second-stream",
-    modeId: "load-test",
-  });
-  await writeFile(
-    path.join(directory, "paseo-plugin.json"),
-    JSON.stringify({ id: PANELS_PLUGIN_ID, requirements: pluginRequirements }),
-  );
-  await writePanelsPluginSources(directory, {
-    workspaceId: primary.workspaceId,
-    agentId: "missing-agent",
-    remoteServerId: secondaryDaemon.serverId,
-    remoteWorkspaceId: secondary.workspaceId,
-    remoteAgentId: secondaryAgent.id,
-  });
-
   try {
-    await primaryClient.patchDaemonConfig({ pluginsEnabled: true });
-    await primaryClient.installDirectoryPlugin(directory);
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [PANELS_PLUGIN_ID]);
-    await addConnectedHostAndReload(page, {
-      serverId: secondaryDaemon.serverId,
-      label: "Secondary plugin host",
-      port: secondaryDaemon.port,
-      primaryLabel: "Primary plugin host",
-    });
-    await waitForWorkspaceInSidebar(page, {
-      serverId: getServerId(),
-      workspaceId: primary.workspaceId,
-    });
-    await waitForWorkspaceInSidebar(page, {
-      serverId: secondaryDaemon.serverId,
+    const secondaryAgent = await secondary.client.createAgent({
+      provider: "mock",
+      cwd: secondary.repoPath,
       workspaceId: secondary.workspaceId,
+      title: "Remote plugin navigation agent",
+      model: "ten-second-stream",
+      modeId: "load-test",
     });
-
-    await test.step("workspace context opens the wide panel bridge without unnecessary rerenders", async () => {
-      await switchWorkspaceViaSidebar({
-        page,
-        serverId: getServerId(),
-        workspaceId: primary.workspaceId,
-      });
-      await expectCommandAvailable(page, "Plugin global action");
-      await expectCommandAvailable(page, "Open plugin workspace");
-      await expectCommandUnavailable(page, "Open plugin agent");
-      await runCommand(page, "Open plugin workspace");
-      await expect(page.getByText(`Workspace bridge ${primary.workspaceId}`)).toBeVisible();
-      const renderCount = Number(
-        (await page.getByText(/Workspace renders \d+/).textContent())?.split(" ").at(-1),
-      );
-      await primaryClient.setWorkspaceTitle(primary.workspaceId, "Unrelated title update");
-      await expect(page.getByTestId("workspace-header-title")).toHaveText("Unrelated title update");
-      expect(
-        Number((await page.getByText(/Workspace renders \d+/).textContent())?.split(" ").at(-1)),
-      ).toBe(renderCount);
-      await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
-      await expect(page.getByText("Layout wide", { exact: true })).toBeVisible();
-      await openPluginScreenFromButton(page, {
-        buttonName: "Open screen from workspace panel",
-        screenId: "details",
-        params: { source: "workspace-panel", item: primary.workspaceId },
-        expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
-      });
-      await openPluginScreenFromButton(page, {
-        buttonName: "Open chained screen",
-        screenId: "chained",
-        params: { from: "workspace-panel" },
-        expectedText: "Chained screen from workspace-panel",
-      });
-      await closeTopPluginScreen(page, {
-        expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
-      });
-      await closeTopPluginScreen(page, {
-        expectedText: `Workspace bridge ${primary.workspaceId}`,
-      });
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: PANELS_PLUGIN_ID, requirements: pluginRequirements }),
+    );
+    await writePanelsPluginSources(directory, {
+      workspaceId: primary.workspaceId,
+      agentId: "missing-agent",
+      remoteServerId: secondaryDaemon.serverId,
+      remoteWorkspaceId: secondary.workspaceId,
+      remoteAgentId: secondaryAgent.id,
     });
+    await withInstalledPreparedPlugins(
+      [{ id: PANELS_PLUGIN_ID, directory }],
+      async ({ client: primaryClient, removePlugin }) => {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [PANELS_PLUGIN_ID]);
+        await addConnectedHostAndReload(page, {
+          serverId: secondaryDaemon.serverId,
+          label: "Secondary plugin host",
+          port: secondaryDaemon.port,
+          primaryLabel: "Primary plugin host",
+        });
+        await waitForWorkspaceInSidebar(page, {
+          serverId: getServerId(),
+          workspaceId: primary.workspaceId,
+        });
+        await waitForWorkspaceInSidebar(page, {
+          serverId: secondaryDaemon.serverId,
+          workspaceId: secondary.workspaceId,
+        });
 
-    await test.step("plugin links open browser tabs and direct/sidebar routes keep distinct kinds", async () => {
-      await runCommand(page, "Open direct collision surface");
-      await expect(page.getByText("Browser unavailable", { exact: true })).toBeVisible();
-      await openPluginExternalTab(page, "link", "Plugin documentation");
-      await openPluginExternalTab(page, "button", "Open external plugin URL");
-      await expect(page.getByText("Direct collision surface", { exact: true })).toBeVisible();
-      await expect(page.getByText("Sidebar collision surface", { exact: true })).toHaveCount(0);
-      await page.getByTestId("plugin-surface-close").click();
+        await test.step("workspace context opens the wide panel bridge without unnecessary rerenders", async () => {
+          await switchWorkspaceViaSidebar({
+            page,
+            serverId: getServerId(),
+            workspaceId: primary.workspaceId,
+          });
+          await expectCommandAvailable(page, "Plugin global action");
+          await expectCommandAvailable(page, "Open plugin workspace");
+          await expectCommandUnavailable(page, "Open plugin agent");
+          await runCommand(page, "Open plugin workspace");
+          await expect(page.getByText(`Workspace bridge ${primary.workspaceId}`)).toBeVisible();
+          const renderCount = Number(
+            (await page.getByText(/Workspace renders \d+/).textContent())?.split(" ").at(-1),
+          );
+          await primaryClient.setWorkspaceTitle(primary.workspaceId, "Unrelated title update");
+          await expect(page.getByTestId("workspace-header-title")).toHaveText(
+            "Unrelated title update",
+          );
+          expect(
+            Number(
+              (await page.getByText(/Workspace renders \d+/).textContent())?.split(" ").at(-1),
+            ),
+          ).toBe(renderCount);
+          await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
+          await expect(page.getByText("Layout wide", { exact: true })).toBeVisible();
+          await openPluginScreenFromButton(page, {
+            buttonName: "Open screen from workspace panel",
+            screenId: "details",
+            params: { source: "workspace-panel", item: primary.workspaceId },
+            expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
+          });
+          await openPluginScreenFromButton(page, {
+            buttonName: "Open chained screen",
+            screenId: "chained",
+            params: { from: "workspace-panel" },
+            expectedText: "Chained screen from workspace-panel",
+          });
+          await closeTopPluginScreen(page, {
+            expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
+          });
+          await closeTopPluginScreen(page, {
+            expectedText: `Workspace bridge ${primary.workspaceId}`,
+          });
+        });
 
-      await page.getByTestId(`plugin-sidebar-${PANELS_PLUGIN_ID}-collision`).click();
-      await expect(page.getByText("Sidebar collision surface", { exact: true })).toBeVisible();
-      await expect(page.getByText("Direct collision surface", { exact: true })).toHaveCount(0);
-      await page.getByTestId("plugin-surface-close").click();
-    });
+        await test.step("plugin links open browser tabs and direct/sidebar routes keep distinct kinds", async () => {
+          await runCommand(page, "Open direct collision surface");
+          await expect(page.getByText("Browser unavailable", { exact: true })).toBeVisible();
+          await openPluginExternalTab(page, "link", "Plugin documentation");
+          await openPluginExternalTab(page, "button", "Open external plugin URL");
+          await expect(page.getByText("Direct collision surface", { exact: true })).toBeVisible();
+          await expect(page.getByText("Sidebar collision surface", { exact: true })).toHaveCount(0);
+          await page.getByTestId("plugin-surface-close").click();
 
-    await test.step("surface navigation opens local and remote workspace and agent routes", async () => {
-      await runCommand(page, "Open direct collision surface");
-      await page.getByRole("button", { name: "Open workspace from plugin", exact: true }).click();
-      await page.waitForURL(isSettledWorkspaceUrl);
-      await expect(page.getByTestId("workspace-header-title")).toBeVisible();
+          await page.getByTestId(`plugin-sidebar-${PANELS_PLUGIN_ID}-collision`).click();
+          await expect(page.getByText("Sidebar collision surface", { exact: true })).toBeVisible();
+          await expect(page.getByText("Direct collision surface", { exact: true })).toHaveCount(0);
+          await page.getByTestId("plugin-surface-close").click();
+        });
 
-      const agent = await primary.client.createAgent({
-        provider: "mock",
-        cwd: primary.repoPath,
-        workspaceId: primary.workspaceId,
-        title: "Plugin navigation agent",
-        model: "ten-second-stream",
-        modeId: "load-test",
-      });
-      await writePanelsPluginSources(directory, {
-        workspaceId: primary.workspaceId,
-        agentId: agent.id,
-        remoteServerId: secondaryDaemon.serverId,
-        remoteWorkspaceId: secondary.workspaceId,
-        remoteAgentId: secondaryAgent.id,
-      });
-      await primaryClient.reloadPlugin(PANELS_PLUGIN_ID);
+        await test.step("surface navigation opens local and remote workspace and agent routes", async () => {
+          await runCommand(page, "Open direct collision surface");
+          await page
+            .getByRole("button", { name: "Open workspace from plugin", exact: true })
+            .click();
+          await page.waitForURL(isSettledWorkspaceUrl);
+          await expect(page.getByTestId("workspace-header-title")).toBeVisible();
 
-      await runCommand(page, "Open direct collision surface");
-      await page.getByRole("button", { name: "Open agent from plugin", exact: true }).click();
-      await page.waitForURL(isSettledWorkspaceUrl);
-      await expect(
-        page.getByTestId(`workspace-tab-agent_${agent.id}`).filter({ visible: true }).first(),
-      ).toBeVisible();
+          const agent = await primary.client.createAgent({
+            provider: "mock",
+            cwd: primary.repoPath,
+            workspaceId: primary.workspaceId,
+            title: "Plugin navigation agent",
+            model: "ten-second-stream",
+            modeId: "load-test",
+          });
+          await writePanelsPluginSources(directory, {
+            workspaceId: primary.workspaceId,
+            agentId: agent.id,
+            remoteServerId: secondaryDaemon.serverId,
+            remoteWorkspaceId: secondary.workspaceId,
+            remoteAgentId: secondaryAgent.id,
+          });
+          await primaryClient.reloadPlugin(PANELS_PLUGIN_ID);
 
-      const remoteTarget = {
-        serverId: secondaryDaemon.serverId,
-        workspaceId: secondary.workspaceId,
-        agentId: secondaryAgent.id,
-      };
-      await runCommand(page, "Open direct collision surface");
-      await page
-        .getByRole("button", { name: "Open remote workspace from plugin", exact: true })
-        .click();
-      await page.waitForURL(remoteWorkspaceRoute(remoteTarget));
-      await expect(
-        page
-          .getByTestId(`workspace-deck-entry-${remoteTarget.serverId}:${remoteTarget.workspaceId}`)
-          .getByTestId("workspace-header-title"),
-      ).toBeVisible();
+          await runCommand(page, "Open direct collision surface");
+          await page.getByRole("button", { name: "Open agent from plugin", exact: true }).click();
+          await page.waitForURL(isSettledWorkspaceUrl);
+          await expect(
+            page.getByTestId(`workspace-tab-agent_${agent.id}`).filter({ visible: true }).first(),
+          ).toBeVisible();
 
-      await switchWorkspaceViaSidebar({
-        page,
-        serverId: getServerId(),
-        workspaceId: primary.workspaceId,
-      });
-      await runCommand(page, "Open direct collision surface");
-      await page
-        .getByRole("button", { name: "Open remote agent from plugin", exact: true })
-        .click();
-      await page.waitForURL(remoteWorkspaceRoute(remoteTarget));
-      await expect(
-        page
-          .getByTestId(`workspace-tab-agent_${remoteTarget.agentId}`)
-          .filter({ visible: true })
-          .first(),
-      ).toBeVisible();
-    });
+          const remoteTarget = {
+            serverId: secondaryDaemon.serverId,
+            workspaceId: secondary.workspaceId,
+            agentId: secondaryAgent.id,
+          };
+          await runCommand(page, "Open direct collision surface");
+          await page
+            .getByRole("button", { name: "Open remote workspace from plugin", exact: true })
+            .click();
+          await page.waitForURL(remoteWorkspaceRoute(remoteTarget));
+          await expect(
+            page
+              .getByTestId(
+                `workspace-deck-entry-${remoteTarget.serverId}:${remoteTarget.workspaceId}`,
+              )
+              .getByTestId("workspace-header-title"),
+          ).toBeVisible();
 
-    await test.step("switching hosts removes commands from an uninstalled host and legacy sidebar URLs resolve", async () => {
-      await switchWorkspaceViaSidebar({
-        page,
-        serverId: secondaryDaemon.serverId,
-        workspaceId: secondary.workspaceId,
-      });
-      await expectCommandUnavailable(page, "Plugin global action");
-      await expectCommandUnavailable(page, "Open plugin workspace");
+          await switchWorkspaceViaSidebar({
+            page,
+            serverId: getServerId(),
+            workspaceId: primary.workspaceId,
+          });
+          await runCommand(page, "Open direct collision surface");
+          await page
+            .getByRole("button", { name: "Open remote agent from plugin", exact: true })
+            .click();
+          await page.waitForURL(remoteWorkspaceRoute(remoteTarget));
+          await expect(
+            page
+              .getByTestId(`workspace-tab-agent_${remoteTarget.agentId}`)
+              .filter({ visible: true })
+              .first(),
+          ).toBeVisible();
+        });
 
-      await page.goto(
-        `/h/${encodeURIComponent(getServerId())}/plugin/${PANELS_PLUGIN_ID}/collision`,
-      );
-      await page.waitForURL(new RegExp(`/plugin/${PANELS_PLUGIN_ID}/sidebar/collision(?:\\?.*)?$`));
-      await expect(page.getByText("Sidebar collision surface", { exact: true })).toBeVisible();
-    });
+        await test.step("switching hosts removes commands from an uninstalled host and legacy sidebar URLs resolve", async () => {
+          await switchWorkspaceViaSidebar({
+            page,
+            serverId: secondaryDaemon.serverId,
+            workspaceId: secondary.workspaceId,
+          });
+          await expectCommandUnavailable(page, "Plugin global action");
+          await expectCommandUnavailable(page, "Open plugin workspace");
 
-    await test.step("composer pill opens compact agent panel via RPC and plugin removal shows unavailable state", async () => {
-      const agent = await primary.client.createAgent({
-        provider: "mock",
-        cwd: primary.repoPath,
-        workspaceId: primary.workspaceId,
-        title: "Plugin panel context agent",
-        model: "ten-second-stream",
-        modeId: "load-test",
-      });
-      await page.goto(buildAgentRoute(primary.workspaceId, agent.id));
-      await page.waitForURL(isSettledWorkspaceUrl, { timeout: 60_000 });
-      await submitMessage(page, "emit 1 agent stream updates");
-      await expect(page.getByRole("button", { name: "1/1 tasks" })).toBeVisible({
-        timeout: 30_000,
-      });
-      const composerPill = page.getByRole("button", { name: "Open composer review" });
-      await expect(composerPill).toContainText("Review");
-      await page.setViewportSize(COMPACT);
-      await expect(composerPill).toBeVisible();
-      await composerPill.click();
-      await expect(page.getByTestId("workspace-header-title")).toHaveText(
-        "Opened from composer pill",
-      );
-      await expect(page.getByText(`Agent bridge ${agent.id}`)).toBeVisible();
-      await expect(page.getByText("Layout compact", { exact: true })).toBeVisible();
+          await page.goto(
+            `/h/${encodeURIComponent(getServerId())}/plugin/${PANELS_PLUGIN_ID}/collision`,
+          );
+          await page.waitForURL(
+            new RegExp(`/plugin/${PANELS_PLUGIN_ID}/sidebar/collision(?:\\?.*)?$`),
+          );
+          await expect(page.getByText("Sidebar collision surface", { exact: true })).toBeVisible();
+        });
 
-      await page.goto(buildAgentRoute(primary.workspaceId, agent.id));
-      await page.waitForURL(isSettledWorkspaceUrl, { timeout: 60_000 });
-      await expect(page.getByRole("button", { name: "Open composer review" })).toBeVisible();
-      await page.getByRole("button", { name: "Open menu", exact: true }).click();
-      await expect(page.getByTestId("sidebar-search")).toBeVisible();
-      await runCommand(page, "Open plugin agent");
-      await expectMobileAgentSidebarHidden(page);
-      await expect(page.getByText(`Agent bridge ${agent.id}`)).toBeVisible();
-      await expect(
-        page.getByText(`Workspace ${primary.workspaceId}`, { exact: true }),
-      ).toBeVisible();
-      await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
-      await expect(page.getByText("Layout compact", { exact: true })).toBeVisible();
-      await openPluginScreenFromButton(page, {
-        buttonName: "Open screen from agent panel",
-        screenId: "details",
-        params: { source: "agent-panel", item: agent.id },
-        expectedText: `Details screen: agent-panel / ${agent.id}`,
-      });
-      await closeTopPluginScreen(page, {
-        compact: true,
-        expectedText: `Agent bridge ${agent.id}`,
-      });
+        await test.step("composer pill opens compact agent panel via RPC and plugin removal shows unavailable state", async () => {
+          const agent = await primary.client.createAgent({
+            provider: "mock",
+            cwd: primary.repoPath,
+            workspaceId: primary.workspaceId,
+            title: "Plugin panel context agent",
+            model: "ten-second-stream",
+            modeId: "load-test",
+          });
+          await page.goto(buildAgentRoute(primary.workspaceId, agent.id));
+          await page.waitForURL(isSettledWorkspaceUrl, { timeout: 60_000 });
+          await submitMessage(page, "emit 1 agent stream updates");
+          await expect(page.getByRole("button", { name: "1/1 tasks" })).toBeVisible({
+            timeout: 30_000,
+          });
+          const composerPill = page.getByRole("button", { name: "Open composer review" });
+          await expect(composerPill).toContainText("Review");
+          await page.setViewportSize(COMPACT);
+          await expect(composerPill).toBeVisible();
+          await composerPill.click();
+          await expect(page.getByTestId("workspace-header-title")).toHaveText(
+            "Opened from composer pill",
+          );
+          await expect(page.getByText(`Agent bridge ${agent.id}`)).toBeVisible();
+          await expect(page.getByText("Layout compact", { exact: true })).toBeVisible();
 
-      await primaryClient.removePlugin(PANELS_PLUGIN_ID);
-      await expect(
-        page.getByText("This plugin panel is unavailable.", { exact: true }),
-      ).toBeVisible({ timeout: 30_000 });
-      await page.getByRole("button", { name: "Open menu", exact: true }).click();
-      await expect(page.getByTestId("sidebar-search")).toBeVisible();
-      await expectCommandUnavailable(page, "Open plugin agent");
-    });
+          await page.goto(buildAgentRoute(primary.workspaceId, agent.id));
+          await page.waitForURL(isSettledWorkspaceUrl, { timeout: 60_000 });
+          await expect(page.getByRole("button", { name: "Open composer review" })).toBeVisible();
+          await page.getByRole("button", { name: "Open menu", exact: true }).click();
+          await expect(page.getByTestId("sidebar-search")).toBeVisible();
+          await runCommand(page, "Open plugin agent");
+          await expectMobileAgentSidebarHidden(page);
+          await expect(page.getByText(`Agent bridge ${agent.id}`)).toBeVisible();
+          await expect(
+            page.getByText(`Workspace ${primary.workspaceId}`, { exact: true }),
+          ).toBeVisible();
+          await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
+          await expect(page.getByText("Layout compact", { exact: true })).toBeVisible();
+          await openPluginScreenFromButton(page, {
+            buttonName: "Open screen from agent panel",
+            screenId: "details",
+            params: { source: "agent-panel", item: agent.id },
+            expectedText: `Details screen: agent-panel / ${agent.id}`,
+          });
+          await closeTopPluginScreen(page, {
+            compact: true,
+            expectedText: `Agent bridge ${agent.id}`,
+          });
+
+          await removePlugin(PANELS_PLUGIN_ID);
+          await expect(
+            page.getByText("This plugin panel is unavailable.", { exact: true }),
+          ).toBeVisible({ timeout: 30_000 });
+          await page.getByRole("button", { name: "Open menu", exact: true }).click();
+          await expect(page.getByTestId("sidebar-search")).toBeVisible();
+          await expectCommandUnavailable(page, "Open plugin agent");
+        });
+      },
+    );
   } finally {
-    await primaryClient.removePlugin(PANELS_PLUGIN_ID).catch(() => undefined);
-    await primaryClient
-      .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await primaryClient.close().catch(() => undefined);
     await primary.cleanup().catch(() => undefined);
     await secondary.cleanup().catch(() => undefined);
     await secondaryDaemon.close().catch(() => undefined);

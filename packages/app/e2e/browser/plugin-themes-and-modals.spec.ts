@@ -3,11 +3,11 @@ import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
   copyPluginExample,
   withInstalledDirectoryPlugins,
+  withInstalledPreparedPlugins,
 } from "../support/helpers/plugin-fixture";
 import { getServerId } from "../support/helpers/server-id";
 import {
@@ -377,32 +377,29 @@ test("plugin modal bodies support padding, scroll ownership, horizontal tabs, an
   context,
 }) => {
   test.setTimeout(180_000);
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previous = await client.getDaemonConfig();
   const example = await copyPluginExample("modal-ui");
   try {
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(example.directory);
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await withInstalledPreparedPlugins(
+      [{ id: "modal-ui-example", directory: example.directory }],
+      async () => {
+        await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 
-    await page.setViewportSize({ width: 1100, height: 800 });
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, ["modal-ui-example"]);
-    await page.getByRole("button", { name: "Modal examples", exact: true }).click();
+        await page.setViewportSize({ width: 1100, height: 800 });
+        await gotoAppShell(page);
+        await approveClientPluginsInUi(page, ["modal-ui-example"]);
+        await page.getByRole("button", { name: "Modal examples", exact: true }).click();
 
-    await test.step("wide dialogs", () => exerciseModalBodies(page));
+        await test.step("wide dialogs", () => exerciseModalBodies(page));
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole("button", { name: "Open Form", exact: true })).toBeVisible();
-    await test.step("compact sheets", () => exerciseModalBodies(page));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(page.getByRole("button", { name: "Open Form", exact: true })).toBeVisible();
+        await test.step("compact sheets", () => exerciseModalBodies(page));
 
-    await test.step("denied clipboard writes report failure", () => expectDeniedCopyFeedback(page));
+        await test.step("denied clipboard writes report failure", () =>
+          expectDeniedCopyFeedback(page));
+      },
+    );
   } finally {
-    await client.removePlugin("modal-ui-example").catch(() => undefined);
-    await client
-      .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
     await example.cleanup();
   }
 });
