@@ -177,36 +177,38 @@ function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
   );
-  const pendingPresentations = useRef<Map<string, WorkspaceTabPresentation> | null>(null);
-  const flushPresentations = useCallback(() => {
-    const batch = pendingPresentations.current;
-    if (!batch) return;
-    pendingPresentations.current = null;
-    setPresentations((current) => {
-      let next = current;
-      for (const [key, value] of batch) {
-        if (current.get(key) === value) continue;
-        if (next === current) next = new Map(current);
-        next.set(key, value);
-      }
-      return next;
-    });
+  // Child layout effects run before the strip's. Collect their descriptions until
+  // the strip commits. Between strip commits a child must publish synchronously.
+  const pending = useRef<Map<string, WorkspaceTabPresentation> | null>(new Map());
+  const handlePresentation = useCallback((key: string, value: WorkspaceTabPresentation) => {
+    if (pending.current) {
+      pending.current.set(key, value);
+      return;
+    }
+    setPresentations((current) =>
+      current.get(key) === value ? current : new Map(current).set(key, value),
+    );
   }, []);
-  const handlePresentation = useCallback(
-    (tabKey: string, presentation: WorkspaceTabPresentation) => {
-      if (pendingPresentations.current) {
-        pendingPresentations.current.set(tabKey, presentation);
-        return;
-      }
-      const batch = new Map([[tabKey, presentation]]);
-      pendingPresentations.current = batch;
-      // A presentation can change without a commit of the parent tab strip.
-      queueMicrotask(() => {
-        if (pendingPresentations.current === batch) flushPresentations();
+
+  function flushPresentations() {
+    const batch = pending.current;
+    pending.current = null;
+    if (batch?.size) {
+      setPresentations((current) => {
+        let next = current;
+        for (const [key, value] of batch) {
+          if (current.get(key) === value) continue;
+          if (next === current) next = new Map(current);
+          next.set(key, value);
+        }
+        return next;
       });
-    },
-    [flushPresentations],
-  );
+    }
+    return () => {
+      // Layout cleanup precedes the next commit's child layout effects.
+      pending.current = new Map();
+    };
+  }
   useLayoutEffect(flushPresentations);
   useEffect(() => {
     const currentTabKeys = new Set(tabs.map((tab) => tab.key));
