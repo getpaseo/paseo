@@ -783,6 +783,7 @@ function useTabLabelMeasurements(
   expectedTabKeys: ReadonlySet<string>,
 ) {
   const [labelMeasurements, setLabelMeasurements] = useState(() => tabMeasurements.read());
+  const pendingLabelMeasurements = useRef<Map<string, TabLabelMeasurement> | null>(null);
 
   useEffect(() => {
     setLabelMeasurements((current) => {
@@ -805,14 +806,27 @@ function useTabLabelMeasurements(
         return;
       }
       tabMeasurements.record(key, { label, width });
-      setLabelMeasurements((current) => {
-        const measurement = current.get(key);
-        if (measurement?.label === label && measurement.width === width) {
-          return current;
-        }
-        const next = new Map(current);
-        next.set(key, { label, width });
-        return next;
+      if (pendingLabelMeasurements.current) {
+        pendingLabelMeasurements.current.set(key, { label, width });
+        return;
+      }
+      const batch = new Map([[key, { label, width }]]);
+      pendingLabelMeasurements.current = batch;
+      // ResizeObserver delivers many tab labels together. Copy the previous snapshot once.
+      queueMicrotask(() => {
+        pendingLabelMeasurements.current = null;
+        setLabelMeasurements((current) => {
+          let next: Map<string, TabLabelMeasurement> | undefined;
+          for (const [tabKey, measurement] of batch) {
+            const previous = current.get(tabKey);
+            if (previous?.label === measurement.label && previous.width === measurement.width) {
+              continue;
+            }
+            next ??= new Map(current);
+            next.set(tabKey, measurement);
+          }
+          return next ?? current;
+        });
       });
     },
     [tabMeasurements],
