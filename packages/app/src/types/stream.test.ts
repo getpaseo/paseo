@@ -7,6 +7,7 @@ import {
   createUserMessage,
   handoffCreatedAgentUserMessageToStream,
   hydrateStreamState,
+  finalizeActiveThoughts,
   mergeToolCallDetail,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
@@ -21,7 +22,7 @@ import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
-type CanonicalToolStatus = "running" | "completed" | "failed" | "canceled";
+import { canonicalToolTimeline } from "./stream.fixtures";
 
 it("updates a resolved Claude plan at its proposal position across a follow-up", () => {
   const proposal = {
@@ -487,55 +488,6 @@ function reasoningTimeline(
     type: "timeline",
     provider,
     item: { type: "reasoning", text },
-  };
-}
-
-function canonicalToolTimeline(params: {
-  provider: AgentProvider;
-  callId: string;
-  turnId?: string;
-  name: string;
-  status: CanonicalToolStatus;
-  input?: unknown;
-  output?: unknown;
-  error?: unknown;
-  metadata?: Record<string, unknown>;
-  detail?: ToolCallDetail;
-  mcp?: { server: string; tool: string };
-}): AgentStreamEventPayload {
-  const detail: ToolCallDetail = params.detail ?? {
-    type: "unknown",
-    input: params.input ?? null,
-    output: params.output ?? null,
-  };
-
-  const baseItem = {
-    type: "tool_call" as const,
-    callId: params.callId,
-    name: params.name,
-    status: params.status,
-    detail,
-    metadata: params.metadata,
-    ...(params.mcp ? { mcp: params.mcp } : {}),
-  };
-
-  const item =
-    params.status === "failed"
-      ? {
-          ...baseItem,
-          status: "failed" as const,
-          error: params.error ?? { message: "failed" },
-        }
-      : {
-          ...baseItem,
-          error: null,
-        };
-
-  return {
-    type: "timeline",
-    provider: params.provider,
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    item,
   };
 }
 
@@ -3095,19 +3047,14 @@ it("live canonical user_message ack keeps prompt in place past late same-turn ou
 
 describe("batched tool-call history hydration", () => {
   function tool(turnId: string, callId: string, status: "running" | "completed") {
-    return {
-      type: "timeline",
+    return canonicalToolTimeline({
       provider: "claude",
       turnId,
-      item: {
-        type: "tool_call",
-        callId,
-        name: "shell",
-        status,
-        error: null,
-        detail: { type: "shell", command: `echo ${callId}` },
-      },
-    } satisfies AgentStreamEventPayload;
+      callId,
+      name: "shell",
+      status,
+      detail: { type: "shell", command: `echo ${callId}` },
+    });
   }
 
   it("matches immutable reduction across updates, reused IDs and non-tool boundaries", () => {
@@ -3173,25 +3120,7 @@ describe("batched tool-call history hydration", () => {
         item: { type: "reasoning", text: "Done" },
       },
     ];
-    const updates = events.map((event, index) => ({
-      event,
-      timestamp: new Date(1700000000000 + index),
-      timelineCursor: { epoch: "epoch", seq: index + 1, anchorSeq: index + 1 },
-    }));
-    const original = structuredClone(updates);
-    const expected = updates.reduce<StreamItem[]>(
-      (state, update) =>
-        reduceStreamUpdate(state, update.event, update.timestamp, {
-          source: "canonical",
-          timelineCursor: update.timelineCursor,
-        }),
-      [],
-    );
-    for (const item of expected) {
-      if (item.kind === "thought") item.status = "ready";
-    }
-    expect(hydrateStreamState(updates, { source: "canonical" })).toEqual(expected);
-    expect(updates).toEqual(original);
+    expectReplayParity(events);
   });
 
   it("matches text replay across user inserts, collisions and interrupted replies", () => {
@@ -3243,14 +3172,7 @@ describe("batched tool-call history hydration", () => {
         },
       },
     ];
-    const updates = events.map((event, i) => ({ event, timestamp: new Date(1000 + i) }));
-    for (const source of ["live", "canonical"] as const) {
-      const expected = updates.reduce<StreamItem[]>(
-        (items, { event, timestamp }) => reduceStreamUpdate(items, event, timestamp, { source }),
-        [],
-      );
-      expect(hydrateStreamState(updates, { source })).toEqual(expected);
-    }
+    expectReplayParity(events, { withCursor: false });
   });
 
   function timeline(
@@ -3267,22 +3189,21 @@ describe("batched tool-call history hydration", () => {
     };
   }
 
-  function expectReplayParity(events: AgentStreamEventPayload[]) {
+  function expectReplayParity(events: AgentStreamEventPayload[], { withCursor = true } = {}) {
     const updates = events.map((event, i) => ({
       event,
       timestamp: new Date(1000 + i),
-      timelineCursor: { epoch: "epoch", seq: i + 1, anchorSeq: i + 1 },
+      timelineCursor: withCursor ? { epoch: "epoch", seq: i + 1, anchorSeq: i + 1 } : undefined,
     }));
+    const original = structuredClone(updates);
     for (const source of ["live", "canonical"] as const) {
       const expected = updates.reduce<StreamItem[]>(
         (items, { event, timestamp, timelineCursor }) =>
           reduceStreamUpdate(items, event, timestamp, { source, timelineCursor }),
         [],
       );
-      for (const item of expected) {
-        if (item.kind === "thought") item.status = "ready";
-      }
-      expect(hydrateStreamState(updates, { source })).toEqual(expected);
+      expect(hydrateStreamState(updates, { source })).toEqual(finalizeActiveThoughts(expected));
+      expect(updates).toEqual(original);
     }
   }
 

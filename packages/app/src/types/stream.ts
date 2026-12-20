@@ -1228,7 +1228,7 @@ function appendAssistantMessage(
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
   turnId?: string,
-  hydratedIds?: Set<string>,
+  history?: HistoryIndex,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
@@ -1243,11 +1243,8 @@ function appendAssistantMessage(
       text: `${previous.text}${chunk}`,
       timestamp,
       ...advanceTimelinePosition(previous.timelineCursor, timelineCursor),
-      ...(turnId ? { turnId } : {}),
     };
-    const next = hydratedIds ? state : [...state];
-    next[index] = updated;
-    return next;
+    return writeTimelineRow(state, updated, turnId, history, index);
   }
 
   if (!hasContent) {
@@ -1261,7 +1258,7 @@ function appendAssistantMessage(
     idSeed,
     timestamp,
     reservedItemIds,
-    hydratedIds,
+    history?.ids,
   );
   const item: AssistantMessageItem = {
     kind: "assistant_message",
@@ -1270,14 +1267,8 @@ function appendAssistantMessage(
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
-    ...(turnId ? { turnId } : {}),
   };
-  if (hydratedIds) {
-    hydratedIds.add(item.id);
-    state.push(item);
-    return state;
-  }
-  return [...state, item];
+  return writeTimelineRow(state, item, turnId, history);
 }
 
 function continuesThoughtChunk(
@@ -1580,16 +1571,14 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
       return state;
     }
 
-    const next = hydrationIndex ? state : [...state];
-    next[existingIndex] = merged;
-    return next;
+    return writeTimelineRow(state, merged, turnId, hydrationIndex, existingIndex);
   }
 
   const item: ToolCallItem = {
     kind: "tool_call",
     id: `agent_tool_${identity}`,
     ...(timelineCursor ? { timelineCursor } : {}),
-    ...(turnId ? { turnId } : {}),
+
     timestamp,
     payload: {
       source: "agent",
@@ -1600,13 +1589,26 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
     },
   };
 
-  if (hydrationIndex) {
-    hydrationIndex.toolPositions.set(identity, state.length);
-    hydrationIndex.ids?.add(item.id);
-    state.push(item);
-    return state;
+  return writeTimelineRow(state, item, turnId, hydrationIndex);
+}
+
+// Only a hydration batch owns its array. Replacements retain the row ID and identity.
+function writeTimelineRow(
+  state: StreamItem[],
+  row: AssistantMessageItem | ToolCallItem,
+  turnId: string | undefined,
+  history: HistoryIndex | undefined,
+  position = state.length,
+): StreamItem[] {
+  const next = history ? state : [...state];
+  const item = turnId && row.turnId !== turnId ? { ...row, turnId } : row;
+  if (history && position === state.length) {
+    history.ids?.add(item.id);
+    const identity = streamTimelineItemIdentity(item);
+    if (identity !== null) history.toolPositions.set(identity, position);
   }
-  return [...state, item];
+  next[position] = item;
+  return next;
 }
 
 function appendNotification(state: StreamItem[], entry: NotificationItem): StreamItem[] {
@@ -1991,7 +1993,7 @@ function reduceTimelineEvent(
         reservedItemIds,
         timelineCursor,
         event.turnId,
-        index?.ids,
+        index,
       );
     case "reasoning":
       return appendThought(state, item.text, timestamp, timelineCursor, event.turnId);
