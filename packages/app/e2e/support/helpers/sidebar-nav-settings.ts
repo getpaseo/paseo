@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { openSettings } from "./app";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
 import { expectFooterActionsInline } from "./sidebar-footer-overflow";
+import { expectDomTestIdOrder } from "./sidebar";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 
@@ -151,24 +152,7 @@ export async function expectStoredSidebarNav(
 
 async function expectTestIdOrder(page: Page, testIDs: string[], subject: string): Promise<void> {
   const selector = testIDs.map((testID) => `[data-testid="${testID}"]:visible`).join(",");
-  await expect
-    .poll(
-      () =>
-        page.locator(selector).evaluateAll((elements) => {
-          const seen = new Set<string>();
-          const ordered: string[] = [];
-          for (const element of elements) {
-            const testID = element.getAttribute("data-testid");
-            if (testID && !seen.has(testID)) {
-              seen.add(testID);
-              ordered.push(testID);
-            }
-          }
-          return ordered;
-        }),
-      { message: `Expected ${subject} in order`, timeout: 15_000 },
-    )
-    .toEqual(testIDs);
+  await expectDomTestIdOrder(page, selector, testIDs, { subject, dedupe: true });
 }
 
 /** Persisted footer row key -> the testID the app shell renders that row with. */

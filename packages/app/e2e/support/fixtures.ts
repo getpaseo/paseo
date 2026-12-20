@@ -1,10 +1,12 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { test as base, expect, type Page, type TestInfo } from "@playwright/test";
 import { hideDeveloperToasts } from "./developer-ui.mjs";
 import { DEV_METRO_SETUP_TIMEOUT_MS, startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
 import { startE2EWorker } from "./helpers/e2e-worker";
 import { getE2EDaemonPort } from "./helpers/daemon-port";
 import { buildCreateAgentPreferences, buildSeededHost } from "./helpers/daemon-registry";
+import { startIsolatedHostDaemon, type IsolatedHostDaemon } from "./helpers/isolated-host-daemon";
 import {
   createProjectPickerFixture,
   removeProjectPickerFixture,
@@ -107,6 +109,115 @@ const daemonTest = metroTest.extend<
   ],
 });
 
+async function installPaseoBrowserSetup(
+  page: Page,
+  testInfo: TestInfo,
+  options: {
+    daemonPort: string;
+    serverId: string | undefined;
+    onboardingCompleted: boolean;
+    seedDefaultHost: boolean;
+  },
+  provide: () => Promise<void>,
+): Promise<void> {
+  const metroPort = process.env.E2E_METRO_PORT;
+  if (!metroPort) {
+    throw new Error(
+      "E2E_METRO_PORT is not set. Ensure Playwright `globalSetup` starts Metro and exports E2E_METRO_PORT.",
+    );
+  }
+
+  // Hard guardrail: never allow tests to hit the developer's default daemon.
+  // This blocks both HTTP and WS attempts to :6767 (before any navigation).
+  await page.route(/:(6767)\b/, (route) => route.abort());
+  await page.routeWebSocket(/:(6767)\b/, async (ws) => {
+    await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
+  });
+
+  await hideDeveloperToasts(page);
+
+  const entries: string[] = [];
+
+  page.on("console", (message) => {
+    entries.push(`[console:${message.type()}] ${message.text()}`);
+  });
+
+  page.on("pageerror", (error) => {
+    entries.push(`[pageerror] ${error.message}`);
+  });
+
+  if (options.seedDefaultHost) {
+    const nowIso = new Date().toISOString();
+    const seedNonce = Math.random().toString(36).slice(2);
+    if (!options.serverId) {
+      throw new Error(
+        "E2E_SERVER_ID is not set - expected from the Playwright worker or isolated host fixture.",
+      );
+    }
+    const testDaemon = buildSeededHost({
+      serverId: options.serverId,
+      endpoint: `127.0.0.1:${options.daemonPort}`,
+      nowIso,
+    });
+    const createAgentPreferences = buildCreateAgentPreferences();
+
+    await page.addInitScript(
+      ({ daemon, preferences, seedNonce: nonce, extraHostsKey, onboardingCompleted }) => {
+        // `addInitScript` runs on every navigation (including reloads). Some tests intentionally
+        // override storage and reload; they can opt out of seeding for the *next* navigation by
+        // setting this flag before the reload.
+        const disableOnceKey = "@paseo:e2e-disable-default-seed-once";
+        const disableValue = localStorage.getItem(disableOnceKey);
+        if (disableValue) {
+          localStorage.removeItem(disableOnceKey);
+          if (disableValue === nonce) {
+            return;
+          }
+        }
+
+        localStorage.setItem("@paseo:e2e", "1");
+        localStorage.setItem("@paseo:e2e-seed-nonce", nonce);
+
+        const rawExtraHosts = localStorage.getItem(extraHostsKey);
+        const extraHosts = rawExtraHosts ? JSON.parse(rawExtraHosts) : [];
+
+        // Hard-reset anything that could point to a developer's real daemon.
+        localStorage.setItem("@paseo:daemon-registry", JSON.stringify([daemon, ...extraHosts]));
+        localStorage.removeItem("@paseo:settings");
+        localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
+        // New installs collapse finished turns; specs assert on the rows inside them, so they
+        // start from the full chat unless they seed their own settings.
+        if (!localStorage.getItem("@paseo:app-settings")) {
+          localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatDisplay: "full" }));
+        }
+        // The shared daemon often has no projects, which would open first-run setup over the app.
+        if (onboardingCompleted && !localStorage.getItem("@paseo:onboarding")) {
+          localStorage.setItem(
+            "@paseo:onboarding",
+            JSON.stringify({ completedAt: new Date(0).toISOString() }),
+          );
+        }
+      },
+      {
+        daemon: testDaemon,
+        preferences: createAgentPreferences,
+        seedNonce,
+        extraHostsKey: EXTRA_HOSTS_KEY,
+        onboardingCompleted: options.onboardingCompleted,
+      },
+    );
+  }
+
+  await provide();
+
+  if (entries.length > 0 && testInfo.status !== testInfo.expectedStatus) {
+    await testInfo.attach("browser-console", {
+      body: entries.join("\n"),
+      contentType: "text/plain",
+    });
+  }
+}
+
 const test = daemonTest.extend<{
   /** Specs start past first-run setup; onboarding specs opt out to see a fresh install. */
   e2eOnboardingCompleted: boolean;
@@ -123,104 +234,17 @@ const test = daemonTest.extend<{
   e2eSeedDefaultHost: [true, { option: true }],
   paseoE2ESetup: [
     async ({ page, e2eOnboardingCompleted, e2eSeedDefaultHost }, provide, testInfo) => {
-      const daemonPort = getE2EDaemonPort();
-      const metroPort = process.env.E2E_METRO_PORT;
-      if (!metroPort) {
-        throw new Error(
-          "E2E_METRO_PORT is not set. Ensure Playwright `globalSetup` starts Metro and exports E2E_METRO_PORT.",
-        );
-      }
-
-      // Hard guardrail: never allow tests to hit the developer's default daemon.
-      // This blocks both HTTP and WS attempts to :6767 (before any navigation).
-      await page.route(/:(6767)\b/, (route) => route.abort());
-      await page.routeWebSocket(/:(6767)\b/, async (ws) => {
-        await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-      });
-
-      await hideDeveloperToasts(page);
-
-      const entries: string[] = [];
-
-      page.on("console", (message) => {
-        entries.push(`[console:${message.type()}] ${message.text()}`);
-      });
-
-      page.on("pageerror", (error) => {
-        entries.push(`[pageerror] ${error.message}`);
-      });
-
-      if (e2eSeedDefaultHost) {
-        const nowIso = new Date().toISOString();
-        const seedNonce = Math.random().toString(36).slice(2);
-        const serverId = process.env.E2E_SERVER_ID;
-        if (!serverId) {
-          throw new Error(
-            "E2E_SERVER_ID is not set - expected from the Playwright worker fixture.",
-          );
-        }
-        const testDaemon = buildSeededHost({
-          serverId,
-          endpoint: `127.0.0.1:${daemonPort}`,
-          nowIso,
-        });
-        const createAgentPreferences = buildCreateAgentPreferences();
-
-        await page.addInitScript(
-          ({ daemon, preferences, seedNonce: nonce, extraHostsKey, onboardingCompleted }) => {
-            // `addInitScript` runs on every navigation (including reloads). Some tests intentionally
-            // override storage and reload; they can opt out of seeding for the *next* navigation by
-            // setting this flag before the reload.
-            const disableOnceKey = "@paseo:e2e-disable-default-seed-once";
-            const disableValue = localStorage.getItem(disableOnceKey);
-            if (disableValue) {
-              localStorage.removeItem(disableOnceKey);
-              if (disableValue === nonce) {
-                return;
-              }
-            }
-
-            localStorage.setItem("@paseo:e2e", "1");
-            localStorage.setItem("@paseo:e2e-seed-nonce", nonce);
-
-            const rawExtraHosts = localStorage.getItem(extraHostsKey);
-            const extraHosts = rawExtraHosts ? JSON.parse(rawExtraHosts) : [];
-
-            // Hard-reset anything that could point to a developer's real daemon.
-            localStorage.setItem("@paseo:daemon-registry", JSON.stringify([daemon, ...extraHosts]));
-            localStorage.removeItem("@paseo:settings");
-            localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
-            // New installs collapse finished turns; specs assert on the rows inside them, so they
-            // start from the full chat unless they seed their own settings.
-            if (!localStorage.getItem("@paseo:app-settings")) {
-              localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatDisplay: "full" }));
-            }
-            // The shared daemon often has no projects, which would open first-run setup over the app.
-            if (onboardingCompleted && !localStorage.getItem("@paseo:onboarding")) {
-              localStorage.setItem(
-                "@paseo:onboarding",
-                JSON.stringify({ completedAt: new Date(0).toISOString() }),
-              );
-            }
-          },
-          {
-            daemon: testDaemon,
-            preferences: createAgentPreferences,
-            seedNonce,
-            extraHostsKey: EXTRA_HOSTS_KEY,
-            onboardingCompleted: e2eOnboardingCompleted,
-          },
-        );
-      }
-
-      await provide();
-
-      if (entries.length > 0 && testInfo.status !== testInfo.expectedStatus) {
-        await testInfo.attach("browser-console", {
-          body: entries.join("\n"),
-          contentType: "text/plain",
-        });
-      }
+      await installPaseoBrowserSetup(
+        page,
+        testInfo,
+        {
+          daemonPort: String(getE2EDaemonPort()),
+          serverId: process.env.E2E_SERVER_ID,
+          onboardingCompleted: e2eOnboardingCompleted,
+          seedDefaultHost: e2eSeedDefaultHost,
+        },
+        provide,
+      );
     },
     { auto: true },
   ],
@@ -338,4 +362,64 @@ const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
   },
 });
 
-export { acquireDevMetroPort, daemonTest, devBundleTest, test, metroTest, expect, type Page };
+/** Variant of `test` that owns a clean per-test isolated daemon instead of sharing the worker daemon. */
+const isolatedHostTest = metroTest.extend<{
+  e2eOnboardingCompleted: boolean;
+  e2eSeedDefaultHost: boolean;
+  isolatedHost: IsolatedHostDaemon;
+  paseoE2ESetup: void;
+}>({
+  e2eOnboardingCompleted: [true, { option: true }],
+  e2eSeedDefaultHost: [true, { option: true }],
+  isolatedHost: async ({}, provide) => {
+    const previousPort = process.env.E2E_DAEMON_PORT;
+    const previousServerId = process.env.E2E_SERVER_ID;
+    const previousHome = process.env.E2E_PASEO_HOME;
+    const daemon = await startIsolatedHostDaemon(`srv_isolated_${randomUUID()}`);
+    process.env.E2E_DAEMON_PORT = String(daemon.port);
+    process.env.E2E_SERVER_ID = daemon.serverId;
+    process.env.E2E_PASEO_HOME = daemon.paseoHome;
+    try {
+      await provide(daemon);
+    } finally {
+      if (previousPort === undefined) delete process.env.E2E_DAEMON_PORT;
+      else process.env.E2E_DAEMON_PORT = previousPort;
+      if (previousServerId === undefined) delete process.env.E2E_SERVER_ID;
+      else process.env.E2E_SERVER_ID = previousServerId;
+      if (previousHome === undefined) delete process.env.E2E_PASEO_HOME;
+      else process.env.E2E_PASEO_HOME = previousHome;
+      await daemon.close();
+    }
+  },
+  paseoE2ESetup: [
+    async (
+      { page, isolatedHost, e2eOnboardingCompleted, e2eSeedDefaultHost },
+      provide,
+      testInfo,
+    ) => {
+      await installPaseoBrowserSetup(
+        page,
+        testInfo,
+        {
+          daemonPort: String(isolatedHost.port),
+          serverId: isolatedHost.serverId,
+          onboardingCompleted: e2eOnboardingCompleted,
+          seedDefaultHost: e2eSeedDefaultHost,
+        },
+        provide,
+      );
+    },
+    { auto: true },
+  ],
+});
+
+export {
+  acquireDevMetroPort,
+  daemonTest,
+  devBundleTest,
+  isolatedHostTest,
+  test,
+  metroTest,
+  expect,
+  type Page,
+};
