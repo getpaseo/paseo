@@ -8,12 +8,14 @@ import {
   findPaneById,
   findPaneContainingTab,
   paneLocalPlacement,
+  selectExplorerSidebarPaneId,
   selectFocusedPaneId,
   type WorkspaceLayout,
   type WorkspaceLayoutStore,
   type WorkspaceTabPlacement,
 } from "@/stores/workspace-layout-store";
 import { findAdjacentPane } from "@/utils/split-navigation";
+import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCopyCommands, type WorkspaceCopyCommands } from "./copy-commands";
@@ -24,6 +26,7 @@ import {
 } from "./explorer-commands";
 import { createWorkspaceFileCommands, type WorkspaceFileCommands } from "./files-commands";
 import type { WorkspaceHostPort, WorkspaceLayoutStoreSnapshot, WorkspaceScreenLive } from "./host";
+import type { MainPaneHistory } from "./main-pane-history";
 import { createTerminalCreateQueue, type TerminalCreateQueue } from "./terminal-create-queue";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
@@ -46,6 +49,10 @@ export interface CreateTabOptions {
 export interface WorkspaceTabCommands {
   open(target: WorkspaceTabTarget, options?: OpenTabOptions): string | null;
   openInBackground(target: WorkspaceTabTarget, placement?: WorkspaceTabPlacement): string | null;
+  /** Opens a target a list or tree points at, reusing the destination pane's preview tab. */
+  openPreview(target: WorkspaceTabTarget, source: OpenInSidePaneSource): void;
+  /** Opens a target in the side pane, as a child of the tab that asked. */
+  openBeside(target: WorkspaceTabTarget, parentTabId: string): void;
   create(target: WorkspaceTabTarget, options?: CreateTabOptions): string | null;
   openNewTab(input?: { paneId?: string }): string | null;
   replace(tabId: string, target: WorkspaceTabTarget, state?: JsonValue): string | null;
@@ -85,6 +92,7 @@ export function createWorkspaceCommands(
   host: WorkspaceHostPort,
   /** What the mounted screen last published, or null when none is bound. */
   live: () => WorkspaceScreenLive | null,
+  mainPanes: Pick<MainPaneHistory, "lastPaneId">,
 ): {
   commands: WorkspaceCommands;
   terminals: TerminalCreateQueue;
@@ -158,6 +166,23 @@ export function createWorkspaceCommands(
         intent: "background",
         ...(placement ? { placement } : {}),
       });
+    },
+    openPreview(target, source) {
+      const screen = live();
+      if (!screen) {
+        return;
+      }
+      host.openTarget.preview({
+        workspaceKey,
+        target,
+        source,
+        preferences: screen.openInSidePane,
+        lastMainPaneId: mainPanes.lastPaneId(),
+        explorerSidebarPaneId: selectExplorerSidebarPaneId(host.layout.getState(), workspaceKey),
+      });
+    },
+    openBeside(target, parentTabId) {
+      host.openTarget.beside({ workspaceKey, target, parentTabId });
     },
     create(target, options) {
       return host.layout.getState().openTab({

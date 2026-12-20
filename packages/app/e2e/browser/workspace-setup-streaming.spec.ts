@@ -324,6 +324,7 @@ test.describe("Workspace setup streaming", () => {
         },
         scripts: {
           web: {
+            type: "service",
             command:
               "node -e \"const http = require('http'); const s = http.createServer((q,r) => r.end('ok')); s.listen(process.env.PORT || 3000, () => console.log('listening on ' + s.address().port))\"",
           },
@@ -354,6 +355,9 @@ test.describe("Workspace setup streaming", () => {
       await expectNoTerminalTabs(page);
       await openWorkspaceScriptsMenu(page);
       await startWorkspaceScriptFromMenu(page, "web");
+      await expect(page.getByTestId("workspace-scripts-menu")).toContainText("localhost:", {
+        timeout: 15_000,
+      });
       await closeWorkspaceScriptsMenu(page);
       await clickFirstTerminalTab(page);
       await expectTerminalSurfaceVisible(page, { timeout: 10_000 });

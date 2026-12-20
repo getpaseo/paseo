@@ -66,9 +66,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const WORKSPACE_REF = workspaceRef("host", "workspace");
 const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,
-  buildContent: () => {
-    throw new Error("The environment probe builds no pane content");
-  },
 };
 let root: Root;
 let container: HTMLDivElement;

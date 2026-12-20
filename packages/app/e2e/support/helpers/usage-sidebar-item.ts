@@ -704,7 +704,7 @@ export async function openUsageFromEntryRow(page: Page): Promise<void> {
  * sits inside the sidebar. Returns the pointer position to move from, and releases with
  * `page.mouse.up()`.
  */
-export async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
+async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
   const handle = page.getByTestId("left-sidebar-resize-handle");
   await expect(handle).toBeVisible();
   const box = await handle.boundingBox();

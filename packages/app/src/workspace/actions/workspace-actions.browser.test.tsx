@@ -29,8 +29,6 @@ const opened: string[] = [];
 const openSetupTab = () => {
   opened.push("setup");
 };
-const noop = () => {};
-const resolved = async () => {};
 const queryClient = new QueryClient();
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -65,10 +63,6 @@ function mount(core: CoreRegistries, props: Partial<WorkspaceActionsProps> = {})
                   isGitCheckout
                   showWorkspaceSetup={false}
                   openSetupTab={openSetupTab}
-                  renameTab={noop}
-                  reloadAgent={resolved}
-                  copyFilePath={resolved}
-                  revealFileInFiles={resolved}
                   {...treeProps}
                 />
               </WorkspaceScreenModelProvider>

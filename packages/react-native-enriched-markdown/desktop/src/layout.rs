@@ -82,6 +82,14 @@ pub enum BulletKind {
     },
 }
 
+/// An inline image inside a paragraph's text: the placeholder characters that
+/// reserve its room, and what stands in for it when the text is copied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageAtom {
+    pub byte_range: Range<usize>,
+    pub label: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct LaidOutParagraph {
@@ -92,6 +100,7 @@ pub struct LaidOutParagraph {
     pub paragraph: RichParagraph,
     pub plain_text: String,
     pub links: Vec<LinkSpan>,
+    pub image_atoms: Vec<ImageAtom>,
 }
 
 #[allow(dead_code)]
@@ -118,8 +127,40 @@ pub struct LaidOutCodeBlock {
     pub divider_color: u32,
 }
 
+/// Where a code block shows its code, relative to its card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodeViewport {
+    pub x: f32,
+    pub y: f32,
+    /// The width on screen.
+    pub width: f32,
+    /// The size the code is shaped at, wider than `width` when it scrolls.
+    pub text_width: f32,
+    pub text_height: f32,
+    pub scrolls: bool,
+}
+
+impl LaidOutCodeBlock {
+    /// Painting and selecting both read this, so the pointer maps to the text
+    /// the reader sees.
+    pub fn viewport(&self) -> CodeViewport {
+        let width = (self.width - self.inset * 2.0).max(1.0);
+        CodeViewport {
+            x: self.inset,
+            y: self.header_height + self.inset,
+            width,
+            text_width: self.content_width.max(width),
+            text_height: self.content_height.max(1.0),
+            scrolls: self.content_width > width + 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LaidOutTableCell {
+    /// The first cell of its row. Cells are stored flat, so copy reads the row
+    /// breaks from here.
+    pub starts_row: bool,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -144,6 +185,20 @@ pub struct LaidOutTable {
     pub border_radius: f32,
     pub cells: Vec<LaidOutTableCell>,
     pub links: Vec<InteractiveLinkRect>,
+}
+
+impl LaidOutTableCell {
+    /// The width and height the cell's text is shaped at.
+    pub fn text_size(&self) -> (f32, f32) {
+        (self.text_width.max(1.0), self.text_height.max(1.0))
+    }
+}
+
+impl LaidOutTable {
+    /// Whether the table is wider than its box and scrolls sideways.
+    pub fn scrolls(&self) -> bool {
+        self.content_width > self.width + 1.0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +244,12 @@ pub enum LaidOutItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct LaidOutDocument {
+    /// Identifies the Markdown this was laid out from, whatever the width, so a
+    /// selection survives a relayout and is dropped when the text changes.
+    pub content_hash: u64,
+    pub selectable: bool,
+    /// ARGB, `0` when the app did not choose one.
+    pub selection_color: u32,
     pub width: f32,
     pub height: f32,
     pub items: Vec<LaidOutItem>,
@@ -770,7 +831,15 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
-        let label = want_label.then(|| text_with_image_alts(&plain_text, &inline_images));
+        let image_atoms: Vec<ImageAtom> = inline_images
+            .iter()
+            .map(|image| ImageAtom {
+                byte_range: image.byte_range.clone(),
+                label: image_label(&image.alt_text).to_string(),
+            })
+            .collect();
+        let label = want_label
+            .then(|| text_with_image_alts(&plain_text, &image_atoms, 0..plain_text.len()));
         for image in inline_images {
             let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
             let Some(&(rx, ry, rw, rh)) = rects.first() else {
@@ -801,6 +870,7 @@ impl<'a> LayoutEngine<'a> {
                     paragraph,
                     plain_text,
                     links,
+                    image_atoms,
                 }));
         }
         (w, h, label)
@@ -1217,6 +1287,7 @@ impl<'a> LayoutEngine<'a> {
                             paragraph: title_para,
                             plain_text: title.to_string(),
                             links: Vec::new(),
+                            image_atoms: Vec::new(),
                         }));
                     inner_max_w = inner_max_w.max(tw);
                     y += th + 4.0;
@@ -1630,7 +1701,7 @@ impl<'a> LayoutEngine<'a> {
                     }
 
                     let mut cur_x = x;
-                    for (cell, cw, tw, th) in measured_cells {
+                    for (col_idx, (cell, cw, tw, th)) in measured_cells.into_iter().enumerate() {
                         let text_w = match cell.align {
                             RichTextAlign::Center | RichTextAlign::Right => {
                                 (cw - pad_x * 2.0).max(tw)
@@ -1654,6 +1725,7 @@ impl<'a> LayoutEngine<'a> {
                             }
                         }
                         laid_cells.push(LaidOutTableCell {
+                            starts_row: col_idx == 0,
                             x: cur_x,
                             y: cur_y,
                             width: cw,
@@ -1781,6 +1853,9 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn run(mut self, max_width: Option<f32>) -> LaidOutDocument {
+        self.doc.content_hash = self.snapshot.content_hash;
+        self.doc.selectable = self.snapshot.selectable;
+        self.doc.selection_color = self.snapshot.selection_color;
         let children = self.snapshot.ast.children_slice();
         let (content_w, total_h) = self.layout_children(
             children,
@@ -1805,18 +1880,27 @@ fn collect_node_text(node: &AstNode, out: &mut String) {
     }
 }
 
-/// The paragraph's text as a reader would say it: each inline image's reserved
-/// room is replaced by its alt text, for events that report the text.
-fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String {
-    let mut label = String::with_capacity(plain_text.len());
-    let mut cursor = 0;
+/// A range of a paragraph's text as a reader would say it: each inline image's
+/// reserved room is replaced by its label. Events that report text and copying
+/// both go through here. An image only partly inside `range` is left as it is.
+pub(crate) fn text_with_image_alts(
+    text: &str,
+    images: &[ImageAtom],
+    range: Range<usize>,
+) -> String {
+    let mut out = String::with_capacity(range.len());
+    let mut cursor = range.start;
     for image in images {
-        label.push_str(&plain_text[cursor..image.byte_range.start]);
-        label.push_str(image_label(&image.alt_text));
-        cursor = image.byte_range.end;
+        let room = &image.byte_range;
+        if room.start < cursor || room.end > range.end {
+            continue;
+        }
+        out.push_str(&text[cursor..room.start]);
+        out.push_str(&image.label);
+        cursor = room.end;
     }
-    label.push_str(&plain_text[cursor..]);
-    label
+    out.push_str(&text[cursor..range.end]);
+    out
 }
 
 /// What an image is called where its text stands in for it. The raw alt text

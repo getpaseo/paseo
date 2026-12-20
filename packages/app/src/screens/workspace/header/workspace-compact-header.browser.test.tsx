@@ -1,0 +1,173 @@
+import { PortalProvider } from "@gorhom/portal";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { ToastProvider } from "@/contexts/toast-context";
+import { createCoreRegistries } from "@/core-actions";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { i18n } from "@/i18n/i18next";
+import { ensurePanelsRegistered } from "@/panels/register-panels";
+import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
+import { usePanelStore } from "@/stores/panel-store";
+import { WindowLayoutActionsHost, type WindowLayout } from "@/window-layout";
+import { WindowLayoutContext } from "@/window-layout/context";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { WorkspaceHeaderFields } from "./header-fields";
+import { WorkspaceCompactHeader } from ".";
+
+void i18n;
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+const WORKSPACE = workspaceRef("srv-header", "ws-header");
+let headerRenders = 0;
+const FIELDS: WorkspaceHeaderFields = {
+  isLoading: false,
+  // The header reads its title on every render, so this counts the header's own renders.
+  get title() {
+    headerRenders++;
+    return "Fix login";
+  },
+  subtitle: "Project",
+  isSubtitleDistinct: true,
+  isGitCheckout: false,
+  currentBranchName: null,
+};
+const PANE_TABS: WorkspaceCompactHeaderTabs = {
+  tabs: [{ key: "draft-1", tabId: "draft-1", kind: "draft", target: draftTarget() }],
+  activeTabKey: "draft-1",
+  actions: { closeAbove: noop, closeBelow: noop, closeOthers: noop },
+};
+const NO_TERMINAL_IDS: string[] = [];
+const PHONE = { width: 390, height: 844 };
+const WIDE = { width: 1280, height: 800 };
+
+/** A window with a trailing bar. Its bounds have to match the viewport, or it reads as stale. */
+function windowWithBar(size: typeof PHONE): WindowLayout {
+  return {
+    bounds: { x: 0, y: 0, ...size },
+    verticalBarEdge: "trailing",
+    verticalBar: { x: 20, y: 20, width: 44, height: 400 },
+    divisions: [],
+  };
+}
+const PHONE_WINDOW = windowWithBar(PHONE);
+const WIDE_WINDOW = windowWithBar(WIDE);
+
+function draftTarget() {
+  return { kind: "draft" as const, draftId: "draft-1" };
+}
+
+function noop() {}
+
+const queryClient = new QueryClient();
+const core = createCoreRegistries();
+const model = createTestWorkspaceScreenModel(WORKSPACE);
+const container = document.createElement("div");
+document.body.appendChild(container);
+const root = createRoot(container);
+const initialPanel = usePanelStore.getState();
+
+// Panel presentation only hides window actions on a phone-sized window.
+beforeEach(() => page.viewport(PHONE.width, PHONE.height));
+
+afterEach(async () => {
+  await act(async () => root.render(null));
+  usePanelStore.setState(initialPanel, true);
+});
+
+/** Mirrors the app: the window action host sits above the workspace providers. */
+function App({ layout, children }: { layout: WindowLayout; children: ReactNode }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <CoreRegistriesProvider registries={core}>
+        <ToastProvider>
+          <PortalProvider>
+            <WindowLayoutContext.Provider value={layout}>
+              <WindowLayoutActionsHost />
+              <Workspace>{children}</Workspace>
+            </WindowLayoutContext.Provider>
+          </PortalProvider>
+        </ToastProvider>
+      </CoreRegistriesProvider>
+    </QueryClientProvider>
+  );
+}
+
+function Workspace({ children }: { children: ReactNode }) {
+  return (
+    <WorkspaceProvider workspace={WORKSPACE}>
+      <WorkspaceScreenModelProvider model={model}>{children}</WorkspaceScreenModelProvider>
+    </WorkspaceProvider>
+  );
+}
+
+async function renderHeader({
+  isFocused = true,
+  headerVariant = "compact" as "compact" | "full",
+  paneTabs = null as WorkspaceCompactHeaderTabs | null,
+  layout = PHONE_WINDOW,
+} = {}) {
+  ensurePanelsRegistered();
+  await act(async () =>
+    root.render(
+      <App layout={layout}>
+        <WorkspaceCompactHeader
+          headerVariant={headerVariant}
+          isFocused={isFocused}
+          fields={FIELDS}
+          paneTabs={paneTabs}
+          liveTerminalIds={NO_TERMINAL_IDS}
+          createTerminalDisabled={false}
+          explorerAction={null}
+          inDesktopTitlebar={false}
+          showWorkspaceSetup={false}
+          onOpenSetupTab={noop}
+          onReloadAgent={noop}
+        />
+      </App>,
+    ),
+  );
+}
+
+type PanelCommand = "showMobileAgent" | "showMobileAgentList" | "showMobileFileExplorer";
+
+async function showPanel(command: PanelCommand) {
+  await act(async () => usePanelStore.getState()[command]());
+}
+
+it("draws the tab switcher in the window bar, outside the workspace providers", async () => {
+  await showPanel("showMobileAgent");
+  await renderHeader({ paneTabs: PANE_TABS });
+
+  const bar = page.getByTestId("workspace-vertical-actions");
+  await expect.element(bar.getByTestId("workspace-tab-switcher-trigger")).toBeVisible();
+});
+
+it("updates window actions on panel changes without rendering the header", async () => {
+  const menu = page.getByTestId("workspace-header-menu-trigger");
+  await showPanel("showMobileAgent");
+  await renderHeader({ headerVariant: "full" });
+  await expect.element(menu).toBeVisible();
+  const rendersBeforePanelChanges = headerRenders;
+  await showPanel("showMobileAgentList");
+  await expect.element(menu).not.toBeVisible();
+  await showPanel("showMobileAgent");
+  await expect.element(menu).toBeVisible();
+  await showPanel("showMobileFileExplorer");
+  await expect.element(menu).not.toBeVisible();
+  expect(headerRenders).toBe(rendersBeforePanelChanges);
+
+  // A wide window draws the actions whichever panel the phone layout last had open.
+  await page.viewport(WIDE.width, WIDE.height);
+  await renderHeader({ headerVariant: "full", layout: WIDE_WINDOW });
+  await expect.element(menu).toBeVisible();
+  const rendersBeforeFocusChange = headerRenders;
+  await renderHeader({ headerVariant: "full", layout: WIDE_WINDOW, isFocused: false });
+  await expect.element(menu).not.toBeVisible();
+  // The counter moves when the header does render, so the equality above measured something.
+  expect(headerRenders).toBeGreaterThan(rendersBeforeFocusChange);
+});

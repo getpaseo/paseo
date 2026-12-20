@@ -71,16 +71,15 @@ describe("resolveWorkspaceName", () => {
 
 describe("workspace registries", () => {
   let tmpDir: string;
+  let projectFilePath: string;
   let projectRegistry: FileBackedProjectRegistry;
   let workspaceRegistry: FileBackedWorkspaceRegistry;
   const logger = createTestLogger();
 
   beforeEach(() => {
     tmpDir = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-"));
-    projectRegistry = new FileBackedProjectRegistry(
-      path.join(tmpDir, "projects", "projects.json"),
-      logger,
-    );
+    projectFilePath = path.join(tmpDir, "projects", "projects.json");
+    projectRegistry = new FileBackedProjectRegistry(projectFilePath, logger);
     workspaceRegistry = new FileBackedWorkspaceRegistry(
       path.join(tmpDir, "projects", "workspaces.v2.json"),
       logger,
@@ -123,6 +122,63 @@ describe("workspace registries", () => {
     await projectRegistry.remove("remote:github.com/acme/repo");
     expect(await projectRegistry.get("remote:github.com/acme/repo")).toBeNull();
     expect(await projectRegistry.list()).toEqual([]);
+  });
+
+  test.each([
+    ["is not JSON", "{not json"],
+    ["fails validation", JSON.stringify([{ projectId: "proj-1" }])],
+  ])(
+    "a corrupt projects file that %s fails loudly and is never overwritten",
+    async (_name, content) => {
+      const filePath = projectFilePath;
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      writeFileSync(filePath, content);
+      // projectRegistry was constructed in beforeEach for this path but has
+      // not loaded yet: its first read happens on initialize(), so the bad
+      // file written above is what it will see.
+      const registry = projectRegistry;
+
+      await expect(registry.initialize()).rejects.toMatchObject({
+        name: "WorkspaceRegistryStorageError",
+        problem: "unreadable",
+      });
+      await expect(
+        registry.upsert(
+          createPersistedProjectRecord({
+            projectId: "proj-new",
+            rootPath: "/tmp/new",
+            kind: "non_git",
+            displayName: "new",
+            createdAt: "2026-03-01T00:00:00.000Z",
+            updatedAt: "2026-03-01T00:00:00.000Z",
+          }),
+        ),
+      ).rejects.toBeInstanceOf(WorkspaceRegistryStorageError);
+
+      expect(readFileSync(filePath, "utf8")).toBe(content);
+    },
+  );
+
+  test("a missing projects file still loads empty and persists the first mutation", async () => {
+    const filePath = projectFilePath;
+    expect(existsSync(filePath)).toBe(false);
+
+    await projectRegistry.initialize();
+    expect(await projectRegistry.list()).toEqual([]);
+
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "proj-first",
+        rootPath: "/tmp/first",
+        kind: "non_git",
+        displayName: "first",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+    );
+
+    const persisted = JSON.parse(readFileSync(filePath, "utf8")) as Array<Record<string, unknown>>;
+    expect(persisted.map((record) => record.projectId)).toEqual(["proj-first"]);
   });
 
   test("writes once per mutation and skips missing-record mutations", async () => {

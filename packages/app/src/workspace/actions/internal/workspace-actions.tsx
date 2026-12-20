@@ -2,8 +2,8 @@ import { useActionHandler } from "@/actions";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSettings } from "@/hooks/use-settings";
+import { useReloadAgent } from "@/workspace/use-reload-agent";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -11,7 +11,9 @@ import { isExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 import { canReopenClosedWorkspaceTabNow } from "@/workspace-tabs/close";
 import { openWorkspaceTargetBeside } from "@/workspace-tabs/open-beside";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
+import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import {
   dispatchWorkspaceAction,
   WORKSPACE_ACTION_GROUPS,
@@ -20,7 +22,7 @@ import {
   type WorkspaceActionHost,
 } from "./dispatch";
 
-/** `focusedPane` and the callbacks are what only the screen has until Phase 3 moves its dialogs into the model. */
+/** The props are what the screen reads once and shares with its other parts. */
 export interface WorkspaceActionsProps {
   /** These actions only exist on a focused workspace route. */
   enabled: boolean;
@@ -28,10 +30,6 @@ export interface WorkspaceActionsProps {
   isGitCheckout: boolean;
   showWorkspaceSetup: boolean;
   openSetupTab(): void;
-  renameTab(descriptor: WorkspaceTabDescriptor): void;
-  reloadAgent(agentId: string): Promise<void>;
-  copyFilePath(path: string): Promise<unknown>;
-  revealFileInFiles(path: string): Promise<unknown>;
 }
 
 function readFocusedTabIdNow(workspaceKey: string): string | null {
@@ -71,13 +69,14 @@ export function WorkspaceActions({
   isGitCheckout,
   showWorkspaceSetup,
   openSetupTab,
-  renameTab,
-  reloadAgent,
-  copyFilePath,
-  revealFileInFiles,
 }: WorkspaceActionsProps) {
   const workspace = useWorkspaceRef();
-  const { commands } = useWorkspaceScreenModel();
+  const { commands, dialogs } = useWorkspaceScreenModel();
+  const reloadAgent = useReloadAgent(workspace.serverId);
+  const fileActions = useWorkspaceFileActions({
+    workspace,
+    workspaceRoot: useWorkspaceDirectory(workspace.serverId, workspace.workspaceId) ?? "",
+  });
   const isCompact = useIsCompactFormFactor();
   const pullRequestOpenLocation = useSettings((settings) => settings.pullRequestOpenLocation);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
@@ -100,10 +99,10 @@ export function WorkspaceActions({
       closeAgentList: () => usePanelStore.getState().closeAgentListForLayout({ isCompact }),
     },
     openSetupTab,
-    renameTab,
+    renameTab: dialogs.openRenameTab,
     reloadAgent,
-    copyFilePath,
-    revealFileInFiles,
+    copyFilePath: fileActions.copyPath,
+    revealFileInFiles: fileActions.revealInFiles,
   };
 
   const readContext = useStableEvent(

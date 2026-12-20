@@ -91,6 +91,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     (
       | ({ kind: "preferred" } & Parameters<WorkspaceHostPort["openTarget"]["preferred"]>[0])
       | ({ kind: "beside" } & Parameters<WorkspaceHostPort["openTarget"]["beside"]>[0])
+      | ({ kind: "preview" } & Parameters<WorkspaceHostPort["openTarget"]["preview"]>[0])
     ) & { focusedPaneId: string | null }
   > = [];
   // Terminal creates are held until the test settles them, in request order.
@@ -282,6 +283,15 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       beside(input) {
         openTargetCalls.push({
           kind: "beside",
+          ...input,
+          focusedPaneId:
+            layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
+        });
+        return null;
+      },
+      preview(input) {
+        openTargetCalls.push({
+          kind: "preview",
           ...input,
           focusedPaneId:
             layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
@@ -961,6 +971,70 @@ describe("WorkspaceScreenModel files commands", () => {
     const openedTabId = fake.revealCalls.at(-1)!.tabId;
     expect(fake.openTargetCalls).toEqual([]);
     expect(layout().parentTabIdByTabId?.[openedTabId]).toBe(parentTabId);
+  });
+});
+
+describe("WorkspaceScreenModel open target commands", () => {
+  it("sends a preview back to the pane focused before the Explorer", () => {
+    const { ws, fake, model, live, rightPaneId } = createTwoPaneModel();
+    const explorerSidebarPaneId = fake.layout.getState().ensureExplorerSidebar(ws.key)!;
+    const target = { kind: "file", path: "a.ts" } as const;
+
+    model.commands.panes.focus(rightPaneId);
+    model.commands.panes.focus(explorerSidebarPaneId);
+    model.commands.tabs.openPreview(target, "explorerFiles");
+
+    expect(fake.openTargetCalls).toEqual([
+      expect.objectContaining({
+        kind: "preview",
+        workspaceKey: ws.key,
+        target,
+        source: "explorerFiles",
+        preferences: live.openInSidePane,
+        lastMainPaneId: rightPaneId,
+        explorerSidebarPaneId,
+      }),
+    ]);
+  });
+
+  it("keeps the last main pane while the screen rebinds", () => {
+    const { ws, fake, model, live, unbind, rightPaneId } = createTwoPaneModel();
+    const explorerSidebarPaneId = fake.layout.getState().ensureExplorerSidebar(ws.key)!;
+    model.commands.panes.focus(rightPaneId);
+    model.commands.panes.focus(explorerSidebarPaneId);
+
+    unbind();
+    model.bindScreen({ ...live });
+    model.commands.tabs.openPreview({ kind: "file", path: "a.ts" }, "explorerFiles");
+
+    expect(fake.openTargetCalls).toEqual([
+      expect.objectContaining({ lastMainPaneId: rightPaneId }),
+    ]);
+  });
+
+  it("opens no preview before the screen binds", () => {
+    const fake = createFakeWorkspaceHost();
+    const model = createWorkspaceScreenModel(workspaceRef("srv-1", "wks-unbound"), fake.host);
+
+    model.commands.tabs.openPreview({ kind: "file", path: "a.ts" }, "explorerFiles");
+
+    expect(fake.openTargetCalls).toEqual([]);
+  });
+
+  it("opens to the side as a child of the requesting tab", () => {
+    const { ws, fake, model } = createBoundModel();
+    const target = { kind: "file", path: "a.ts" } as const;
+
+    model.commands.tabs.openBeside(target, "tab-parent");
+
+    expect(fake.openTargetCalls).toEqual([
+      expect.objectContaining({
+        kind: "beside",
+        workspaceKey: ws.key,
+        target,
+        parentTabId: "tab-parent",
+      }),
+    ]);
   });
 });
 
