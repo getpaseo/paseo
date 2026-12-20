@@ -33,12 +33,23 @@ describe("sidebar view store", () => {
   beforeEach(() => {
     useSidebarViewStore.setState({
       workspaceSort: "created",
+      showActivity: false,
       showBackground: false,
       groupMode: "project",
       hostFilters: [],
       projectFilters: [],
       labelFilter: { labels: [] },
     });
+  });
+
+  it("opts in to activity independently of the grouping mode", () => {
+    expect(migrateSidebarViewState({ groupMode: "project" }).showActivity).toBe(false);
+    const store = useSidebarViewStore.getState();
+    store.toggleActivity();
+    store.setGroupMode("status");
+    expect(migrateSidebarViewState(useSidebarViewStore.getState()).showActivity).toBe(true);
+    store.toggleActivity();
+    expect(useSidebarViewStore.getState().showActivity).toBe(false);
   });
 
   it("toggles multiple hosts into and out of the filter", () => {
@@ -87,6 +98,7 @@ describe("sidebar view store", () => {
       }),
     ).toEqual({
       workspaceSort: "created",
+      showActivity: false,
       showBackground: false,
       groupMode: "status",
       hostFilters: [],
@@ -103,6 +115,7 @@ describe("sidebar view store", () => {
       }),
     ).toEqual({
       workspaceSort: "created",
+      showActivity: false,
       showBackground: false,
       groupMode: "status",
       hostFilters: ["host-a"],
@@ -119,6 +132,7 @@ describe("sidebar view store", () => {
       }),
     ).toEqual({
       workspaceSort: "created",
+      showActivity: false,
       showBackground: false,
       groupMode: "status",
       hostFilters: ["host-a", "host-b"],
@@ -219,6 +233,7 @@ describe("sidebar view store", () => {
       }),
     ).toEqual({
       workspaceSort: "created",
+      showActivity: false,
       showBackground: false,
       groupMode: "project",
       hostFilters: ["host-a"],
@@ -230,6 +245,7 @@ describe("sidebar view store", () => {
   it("never keeps project filters from state the schema rejects", () => {
     expect(migrateSidebarViewState({ projectFilters: "project-a" })).toEqual({
       workspaceSort: "created",
+      showActivity: false,
       showBackground: false,
       groupMode: "project",
       hostFilters: [],

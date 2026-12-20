@@ -1432,6 +1432,8 @@ export const ja: TranslationResources = {
       done: "完了",
     },
     display: {
+      activityTitle: "アクティビティ",
+      showActivity: "アクティビティを表示",
       showBackground: "バックグラウンドを表示",
       trigger: "表示設定",
       heading: "表示",

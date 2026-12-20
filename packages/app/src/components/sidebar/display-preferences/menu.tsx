@@ -460,6 +460,16 @@ export function SidebarDisplayPreferencesMenu({
             </>
           ) : null}
           <MenuSeparator />
+          {preferences.grouping === "project" ? (
+            <MenuItem
+              selected={preferences.showActivity}
+              closeOnSelect={false}
+              onSelect={preferences.toggleActivity}
+              testID="sidebar-show-activity"
+            >
+              {t("sidebar.display.showActivity")}
+            </MenuItem>
+          ) : null}
           <MenuItem
             selected={preferences.showBackground}
             closeOnSelect={false}

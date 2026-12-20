@@ -120,6 +120,11 @@ export interface SidebarSection {
 
 export interface SidebarProjection {
   sections: readonly SidebarSection[];
+  /**
+   * The optional Activity section. Kept out of `sections` so it never takes a keyboard shortcut
+   * or a place in the visible-row order: its rows also appear in their usual place.
+   */
+  activity: SidebarSection | null;
   shortcuts: SidebarShortcutModel;
   scrollTestID: string;
 }
@@ -159,4 +164,6 @@ export type ProjectionInput = SidebarProjectionInput & {
   hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
   isInitialLoad: boolean;
+  /** Show Activity above the project list; Project grouping only. */
+  showActivity?: boolean;
 };

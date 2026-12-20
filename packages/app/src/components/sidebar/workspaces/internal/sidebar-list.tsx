@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, type MutableRefObject, type ReactNode } from "react";
-import { View } from "react-native";
+import { ScrollView, View } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SidebarListScroll,
   useSidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
+import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
@@ -102,12 +104,38 @@ export function SidebarWorkspaceList({
     ],
   );
 
+  // Docked on wide layouts so it stays in view; on a phone the top of the list sits under the
+  // floating controls, so Activity scrolls with the projects.
+  const docked = !useIsCompactFormFactor();
+  const activity = projection.activity ? (
+    <View style={styles.activity}>
+      <SidebarSectionView section={projection.activity} callbacks={callbacks} />
+      <View style={styles.activityRule}>
+        <SidebarSectionRule testID="sidebar-activity-rule" />
+      </View>
+    </View>
+  ) : null;
+
   return (
     <SidebarWorkspaceSwitchProvider>
       <View style={styles.container}>
+        {docked && activity ? (
+          <ScrollView style={styles.activityDock} testID="sidebar-activity-dock">
+            {activity}
+          </ScrollView>
+        ) : null}
         <View style={styles.listArea}>
           <SidebarListScroll
-            leading={leading}
+            leading={
+              docked ? (
+                leading
+              ) : (
+                <>
+                  {leading}
+                  {activity}
+                </>
+              )
+            }
             testID={projection.scrollTestID}
             scrollResetKey={scrollResetVersion}
           >
@@ -124,7 +152,7 @@ export function SidebarWorkspaceList({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
   },
@@ -132,10 +160,24 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
   },
+  // Never taller than this share of the sidebar; the projects keep the rest.
+  activityDock: {
+    flexGrow: 0,
+    flexShrink: 0,
+    maxHeight: "40%",
+  },
+  // The list's own row inset, so Activity lines up with the project rows.
+  activity: {
+    paddingHorizontal: theme.spacing[2],
+  },
+  // Edge to edge like the other section rules, out through the row inset.
+  activityRule: {
+    marginHorizontal: -theme.spacing[2],
+  },
   toastArea: {
     position: "absolute",
     top: 0,
     left: 0,
     right: 0,
   },
-});
+}));

@@ -81,6 +81,7 @@ const EMPTY_SHORTCUT_MODEL: SidebarShortcutModel = {
 
 const EMPTY_PROJECTION: SidebarProjection = {
   sections: [],
+  activity: null,
   shortcuts: EMPTY_SHORTCUT_MODEL,
   scrollTestID: "sidebar-project-workspace-list-scroll",
 };
@@ -709,6 +710,7 @@ function SidebarVisualProducerCore({
   icons: ReadonlyMap<string, string | null>;
 }): null {
   const { t } = useTranslation();
+  const showActivity = useSidebarViewStore((state) => state.showActivity);
 
   const hosts = useHosts();
   const expandedState = useSyncExternalStore(
@@ -813,6 +815,7 @@ function SidebarVisualProducerCore({
           hasActiveFilter,
           sidebarFilterEmpty,
           isInitialLoad: data.list.isInitialLoad,
+          showActivity,
         },
         stores.visualStore.getSnapshot().projection,
       ),
@@ -839,6 +842,7 @@ function SidebarVisualProducerCore({
       hasActiveFilter,
       icons,
       pinning,
+      showActivity,
       sidebarFilterEmpty,
       stores.visualStore,
       t,

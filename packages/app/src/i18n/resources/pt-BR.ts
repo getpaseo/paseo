@@ -1445,6 +1445,8 @@ export const ptBR: TranslationResources = {
       done: "Concluído",
     },
     display: {
+      activityTitle: "Atividade",
+      showActivity: "Mostrar atividade",
       showBackground: "Mostrar espaços em segundo plano",
       trigger: "Preferências de exibição",
       heading: "Exibição",
