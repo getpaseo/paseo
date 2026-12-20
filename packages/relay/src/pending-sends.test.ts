@@ -7,7 +7,7 @@ import {
   openDaemonSecureChannel,
 } from "./e2ee.js";
 import { enqueuePendingSend } from "./pending-sends.js";
-import { createLink, type TestLink } from "./test-support/test-links.js";
+import { createLink, deferred, type TestLink } from "./test-support/test-links.js";
 import { exportPublicKey, generateKeyPair } from "./crypto.js";
 
 /**
@@ -16,16 +16,19 @@ import { exportPublicKey, generateKeyPair } from "./crypto.js";
  * frame contents inspected), the overflow is asserted while the handshake
  * cannot complete, then resume() replays the buffer.
  *
- * The held queue is proven directly through the shared admission helper
- * `enqueuePendingSend`, and the end-to-end boundary after resume() is a
- * completion signal from the daemon side (`allDelivered`, resolved by the
- * push of the 200th frame) — never a timer or a quiescence heuristic. Each
- * factory only opens its pair and returns the client, the daemon promise,
- * the completion signals, and the post-open retry frame; the scenario owns
- * the pause/resume sequence and the assertions on the link's close spies.
- * The factories register `events.onopen` in `onOpened` before `resume()`:
- * secure fires it in `becomeOpen` before the sequential flush, legacy in
- * `handleMessage` before `flushPendingSends`.
+ * The scenario owns the receipt tracker, the open signal, and the post-open
+ * retry frame; each adapter only wires the scenario's hooks into its daemon
+ * and client and returns the client and the daemon promise. The
+ * `events.onopen` hook fires before the queued flush in both channels
+ * (secure in `becomeOpen`, legacy in `handleMessage` before
+ * `flushPendingSends`), but completion is awaited through the tracker's
+ * `allDelivered` signal — never a timer or a quiescence heuristic.
+ *
+ * The guarantee that no extra frame is queued on overflow is proven by the
+ * standalone `enqueuePendingSend` test below (pure helper, compared after
+ * the throwing call). This scenario proves the public rejection, the
+ * ordered receipt of the admitted batch, and the post-open retry — not
+ * queue non-mutation.
  */
 interface OverflowClient {
   send(frame: string): Promise<void>;
@@ -33,25 +36,10 @@ interface OverflowClient {
   close(): void;
 }
 
-interface OpenedPair {
-  client: OverflowClient;
-  daemon: Promise<unknown>;
-  received: Array<string | ArrayBuffer>;
-  onOpened: Promise<void>;
-  allDelivered: Promise<void>;
-  retryDelivered: Promise<void>;
-  retryFrame: string;
-}
-
-type OpenPair = (link: TestLink) => Promise<OpenedPair>;
-
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
+type OpenPair = (
+  link: TestLink,
+  hooks: { onmessage: (data: string | ArrayBuffer) => void; onopen: () => void },
+) => Promise<{ client: OverflowClient; daemon: Promise<unknown> }>;
 
 /**
  * Daemon-side receipt log plus the two deterministic completion signals:
@@ -65,8 +53,6 @@ function createReceivedTracker() {
   const retryDelivered = deferred();
   return {
     received,
-    allDelivered: allDelivered.promise,
-    retryDelivered: retryDelivered.promise,
     onmessage(data: string | ArrayBuffer): void {
       received.push(data);
       if (received.length === 200) {
@@ -75,19 +61,26 @@ function createReceivedTracker() {
         retryDelivered.resolve();
       }
     },
+    allDelivered: allDelivered.promise,
+    retryDelivered: retryDelivered.promise,
   };
 }
 
 async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
   const link = createLink();
   link.pause();
+  const tracker = createReceivedTracker();
+  const onOpened = deferred();
+  const retryFrame = "frame-200-retry";
 
   let client: OverflowClient | undefined;
   try {
-    const opened = await openPair(link);
-    const openedClient = opened.client;
+    const { client: openedClient, daemon } = await openPair(link, {
+      onmessage: tracker.onmessage,
+      onopen: () => onOpened.resolve(),
+    });
     client = openedClient;
-    const { daemon, received, onOpened, allDelivered, retryDelivered, retryFrame } = opened;
+    const { received, allDelivered, retryDelivered } = tracker;
 
     const expected = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
     for (const frame of expected) {
@@ -98,24 +91,11 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
     expect(link.daemon.close).not.toHaveBeenCalled();
     expect(link.client.close).not.toHaveBeenCalled();
 
-    // Direct proof of the held queue through the shared admission helper:
-    // pure and synchronous, no delivery involved.
-    const held: Array<string | ArrayBuffer> = [];
-    for (const frame of expected) {
-      enqueuePendingSend(held, frame);
-    }
-    expect(held).toHaveLength(200);
-    expect(held).toEqual(expected);
-    expect(() => enqueuePendingSend(held, "frame-200")).toThrow(/queue full/i);
-
     link.resume();
-    await Promise.all([daemon, onOpened]);
+    await Promise.all([daemon, onOpened.promise]);
     await allDelivered;
     // The flush is sequential (await per frame): the 200th push means the
-    // whole batch was issued in order. A wrongly queued 201st frame would
-    // have been issued during that same flush, ahead of the 200th push and
-    // ahead of any post-open retry — and the distinct retry frame below
-    // makes any such frame visible at received[200].
+    // whole batch was issued in order.
     expect(received).toEqual(expected);
     expect(openedClient.isOpen()).toBe(true);
 
@@ -137,28 +117,43 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
   }
 }
 
-const openSecurePair: OpenPair = async (link) => {
+const openSecurePair: OpenPair = async (link, hooks) => {
   const daemonKeyPair = generateKeyPair();
-  const tracker = createReceivedTracker();
-  const onOpened = deferred();
   const daemon = openDaemonSecureChannel(link.daemon, {
     daemonKeyPair,
-    events: { onmessage: tracker.onmessage },
+    events: { onmessage: hooks.onmessage },
   });
   const client = await openClientSecureChannel(link.client, {
     daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
-    events: { onopen: () => onOpened.resolve() },
+    events: { onopen: hooks.onopen },
   });
-  return {
-    client,
-    daemon,
-    received: tracker.received,
-    onOpened: onOpened.promise,
-    allDelivered: tracker.allDelivered,
-    retryDelivered: tracker.retryDelivered,
-    retryFrame: "frame-200-retry",
-  };
+  return { client, daemon };
 };
+
+describe("enqueuePendingSend admission (standalone)", () => {
+  it("admits the 200th frame and leaves the queue unchanged after a throwing 201st call", () => {
+    // Below-cap edge: the 200th frame is admitted.
+    const belowCap: Array<string | ArrayBuffer> = [];
+    for (let i = 0; i < 199; i += 1) {
+      enqueuePendingSend(belowCap, `frame-${i}`);
+    }
+    enqueuePendingSend(belowCap, "frame-199");
+    expect(belowCap).toHaveLength(200);
+    expect(belowCap[199]).toBe("frame-199");
+
+    // At cap: the throwing call must leave the queue untouched — the
+    // comparison happens AFTER the throw, so an append-then-throw helper
+    // would fail here.
+    const held: Array<string | ArrayBuffer> = [];
+    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
+    for (const frame of expected) {
+      enqueuePendingSend(held, frame);
+    }
+    expect(held).toEqual(expected);
+    expect(() => enqueuePendingSend(held, "frame-200")).toThrow(/queue full/i);
+    expect(held).toEqual(expected);
+  });
+});
 
 describe("pre-open send queue overflow (shared scenario)", () => {
   it("secure channel rejects beyond the cap and delivers queued frames in order", async () => {
@@ -166,27 +161,17 @@ describe("pre-open send queue overflow (shared scenario)", () => {
   });
 
   it("legacy encrypted channel rejects beyond the cap and delivers queued frames in order", async () => {
-    await runPreOpenOverflowScenario(async (link) => {
+    await runPreOpenOverflowScenario(async (link, hooks) => {
       const daemonKeyPair = generateKeyPair();
-      const tracker = createReceivedTracker();
-      const onOpened = deferred();
       const daemon = createDaemonChannel(link.daemon, daemonKeyPair, {
-        onmessage: tracker.onmessage,
+        onmessage: hooks.onmessage,
       });
       const client = await createClientChannel(
         link.client,
         exportPublicKey(daemonKeyPair.publicKey),
-        { onopen: () => onOpened.resolve() },
+        { onopen: hooks.onopen },
       );
-      return {
-        client,
-        daemon,
-        received: tracker.received,
-        onOpened: onOpened.promise,
-        allDelivered: tracker.allDelivered,
-        retryDelivered: tracker.retryDelivered,
-        retryFrame: "frame-200-retry",
-      };
+      return { client, daemon };
     });
   });
 });

@@ -19,7 +19,7 @@ import {
   MAX_CHUNK_DATA_BYTES,
   protectedRecordByteLength,
 } from "./protected-records.js";
-import { createLink, type TestLink } from "./test-support/test-links.js";
+import { createLink, deferred, type TestLink } from "./test-support/test-links.js";
 
 /** Delivers a frame to a transport a few milliseconds later, like a relay retry. */
 function deliverLater(transport: Transport, frame: TransportMessage, ms = 5): void {
@@ -28,14 +28,6 @@ function deliverLater(transport: Transport, frame: TransportMessage, ms = 5): vo
 
 async function settle(ms = 30): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
 }
 
 interface Pair {

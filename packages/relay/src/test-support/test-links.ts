@@ -13,6 +13,14 @@ interface BufferedFrame {
   frame: TransportMessage;
 }
 
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 /**
  * Two transports wired back to back through an optional interceptor per
  * direction, standing in for a relay that may record, drop, reorder, or
