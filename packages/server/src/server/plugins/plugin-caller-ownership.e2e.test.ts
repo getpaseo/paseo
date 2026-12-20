@@ -564,6 +564,18 @@ export default function contribute(server) {
     const childTurnOne = firstChildRows.find(
       (row) => row.hook === "agent.turn.before" && row.agentId === childId,
     )!;
+    const childCreate = firstChildRows.find(
+      (row) => row.hook === "agent.create.after" && row.agentId === childId,
+    );
+    const childOpen = firstChildRows.find(
+      (row) => row.hook === "agent.open.before" && row.agentId === childId,
+    );
+    expect(childCreate?.account.id).toBe(aliceId);
+    expect(childCreate?.origin.agentId).toBe(agent.id);
+    expect(childOpen?.account.id).toBe(aliceId);
+    expect(childOpen?.origin.agentId).toBe(agent.id);
+    expect(childTurnOne.account.id).toBe(aliceId);
+    expect(childTurnOne.origin.agentId).toBe(agent.id);
     const delegatedSend = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: {
@@ -576,31 +588,21 @@ export default function contribute(server) {
     gateC.release();
     await owner.waitForFinish(agent.id, 10_000);
     await owner.waitForFinish(childId, 10_000);
-    await waitForHookRecords(owner, "caller-guard", (rows) => {
-      const childCreate = rows.find(
-        (row) => row.hook === "agent.create.after" && row.agentId === childId,
-      );
-      const childOpen = rows.find(
-        (row) => row.hook === "agent.open.before" && row.agentId === childId,
-      );
-      const boundedTurn = rows.find(
-        (row) =>
-          row.hook === "agent.turn.before" &&
-          row.agentId === childId &&
-          row.turnId &&
-          row.turnId !== childTurnOne.turnId,
-      );
-      return Boolean(
-        childCreate?.account.id === aliceId &&
-        childCreate.origin.agentId === agent.id &&
-        childOpen?.account.id === aliceId &&
-        childOpen.origin.agentId === agent.id &&
-        childTurnOne.account.id === aliceId &&
-        childTurnOne.origin.agentId === agent.id &&
-        boundedTurn?.account.id === aliceId &&
-        !boundedTurn.account.permissions.includes("daemon.read"),
-      );
-    });
+    await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.hook === "agent.turn.before" &&
+            row.agentId === childId &&
+            row.turnId &&
+            row.turnId !== childTurnOne.turnId &&
+            row.account.id === aliceId &&
+            !row.account.permissions.includes("daemon.read"),
+        ),
+      "bounded delegated turn.before without daemon.read",
+    );
 
     // 5b. Resuming an unloaded agent preserves the initiating prompt sender on agent.open.before.
     await daemon.daemon.agentManager.closeAgent(childId);

@@ -63,6 +63,19 @@ export function toQueuedSender(
   };
 }
 
+/** Converts a `PromptCallerIdentity` to the persisted `QueuedMessageSender` shape. */
+export function toQueuedSenderFromIdentity(
+  identity: PromptCallerIdentity | undefined,
+): QueuedMessageSender | undefined {
+  if (!identity) return undefined;
+  return identity.caller
+    ? toQueuedSender(identity.caller, {
+        author: identity.author,
+        permissionCeiling: identity.permissionCeiling,
+      })
+    : identity.author;
+}
+
 /** Extracts human chat attribution from a queued sender, skipping service accounts. */
 export function toUserMessageAuthor(
   sender: QueuedMessageSender | undefined,

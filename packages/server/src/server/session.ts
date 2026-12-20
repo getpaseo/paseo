@@ -380,9 +380,8 @@ import type { PluginRpcCaller } from "./plugins/index.js";
 import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { EMPTY_PLUGIN_ORIGIN, type DaemonCaller } from "./authorization/index.js";
 import {
-  toQueuedSender,
+  toQueuedSenderFromIdentity,
   type PromptCallerIdentity,
-  type QueuedMessageSender,
 } from "./agent/agent-messages/index.js";
 
 function resolveWorkspaceSetupRuntime(
@@ -3293,13 +3292,6 @@ export class Session {
       author,
       permissionCeiling: rpcCaller.scopedSession.permissionCeiling,
     };
-  }
-
-  private queuedSenderOf(
-    identity: PromptCallerIdentity | undefined,
-  ): QueuedMessageSender | undefined {
-    if (!identity) return undefined;
-    return identity.caller ? toQueuedSender(identity.caller, identity) : identity.author;
   }
 
   public emitAccessDenied(event: {
@@ -11589,7 +11581,7 @@ export class Session {
     attachments: AgentAttachment[],
   ): Promise<void> {
     const identity = this.promptIdentity(this.accessSession?.promptAuthor());
-    const sender = this.queuedSenderOf(identity);
+    const sender = toQueuedSenderFromIdentity(identity);
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
@@ -11667,7 +11659,7 @@ export class Session {
       // An agent's message never reads as a person's, and no client names its own author.
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       const identity = this.promptIdentity(author, msg.sourceAgentId);
-      const sender = this.queuedSenderOf(identity);
+      const sender = toQueuedSenderFromIdentity(identity);
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;

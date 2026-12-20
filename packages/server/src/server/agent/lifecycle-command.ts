@@ -110,7 +110,11 @@ export async function archiveAgentCommand(
   agentId: string,
   options?: { actorAgentId?: string; caller?: DaemonCaller },
 ): Promise<ArchiveAgentResult> {
-  const { archivedAt } = await dependencies.agentManager.archiveAgentForClient(agentId, options);
+  const archiveOptions =
+    options?.actorAgentId !== undefined || options?.caller !== undefined ? options : undefined;
+  const { archivedAt } = archiveOptions
+    ? await dependencies.agentManager.archiveAgentForClient(agentId, archiveOptions)
+    : await dependencies.agentManager.archiveAgentForClient(agentId);
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }

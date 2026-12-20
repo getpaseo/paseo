@@ -2,9 +2,7 @@ import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import type { PluginAccount } from "@getpaseo/plugin/server";
-import type { DaemonCaller } from "../authorization/index.js";
+import { SCHEDULE_PLUGIN_ACCOUNT, type DaemonCaller } from "../authorization/index.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -291,14 +289,6 @@ interface ScheduleWorkspaceCreateInput {
 }
 
 import type { Logger } from "pino";
-
-const SCHEDULE_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
-  id: "schedule",
-  service: true,
-  label: "Schedule",
-  permissions: Object.freeze([] as DaemonPermission[]),
-  metadata: Object.freeze({}),
-});
 
 function defaultScheduleCaller(scheduleId: string): DaemonCaller {
   return { account: SCHEDULE_PLUGIN_ACCOUNT, origin: { scheduleId } };

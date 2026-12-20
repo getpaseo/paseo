@@ -63,6 +63,22 @@ export const SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
   metadata: Object.freeze({}),
 });
 
+/** Synthetic service account for daemon-owned schedule executions (no access-store row). */
+export const SCHEDULE_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
+  id: "schedule",
+  service: true,
+  label: "Schedule",
+  permissions: Object.freeze([] as DaemonPermission[]),
+  metadata: Object.freeze({}),
+});
+
+/** Resolves built-in service accounts that intentionally have no row in the access store. */
+export function resolveBuiltinServiceAccount(accountId: string): PluginAccount | null {
+  if (accountId === SYSTEM_PLUGIN_ACCOUNT.id) return SYSTEM_PLUGIN_ACCOUNT;
+  if (accountId === SCHEDULE_PLUGIN_ACCOUNT.id) return SCHEDULE_PLUGIN_ACCOUNT;
+  return null;
+}
+
 export const EMPTY_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});
 
 /** Concrete caller identity carried through daemon operations to plugin hooks and managers. */

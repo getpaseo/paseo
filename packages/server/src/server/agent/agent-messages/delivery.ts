@@ -9,6 +9,7 @@ import type { PluginAccount } from "@getpaseo/plugin/server";
 import {
   EMPTY_PLUGIN_ORIGIN,
   intersectDaemonCallers,
+  resolveBuiltinServiceAccount,
   SYSTEM_PLUGIN_CALLER,
   type DaemonCaller,
 } from "../../authorization/index.js";
@@ -34,7 +35,7 @@ import {
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
 import {
-  toQueuedSender,
+  toQueuedSenderFromIdentity,
   toUserMessageAuthor,
   type AgentMessageQueueStore,
   type EnqueueStoreInput,
@@ -689,14 +690,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   function resolveBatchCaller(senders: readonly (QueuedMessageSender | undefined)[]): DaemonCaller {
     const resolveSenderAccount = dependencies.resolveSenderAccount;
-    if (!resolveSenderAccount || senders.length === 0) {
+    if (senders.length === 0) {
       return SYSTEM_PLUGIN_CALLER;
     }
     const resolveOne = (sender: QueuedMessageSender | undefined): DaemonCaller => {
       if (!sender) {
         return SYSTEM_PLUGIN_CALLER;
       }
-      const account = resolveSenderAccount(sender);
+      const account =
+        (sender.service ? resolveBuiltinServiceAccount(sender.accountId) : null) ??
+        resolveSenderAccount?.(sender) ??
+        null;
       if (!account) {
         return SYSTEM_PLUGIN_CALLER;
       }
@@ -1317,24 +1321,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
   }
 
-  function directSender(direct: DirectPrompt): QueuedMessageSender | undefined {
-    const identity = direct.identity;
-    if (!identity) return undefined;
-    if (identity.caller) {
-      return toQueuedSender(identity.caller, {
-        author: identity.author,
-        permissionCeiling: identity.permissionCeiling,
-      });
-    }
-    return identity.author;
-  }
-
   function prepareDirectPrompt(direct: DirectPrompt): JoinedPrompt {
     const own = prepareAuthoredMessage({
       prompt: direct.prompt,
       source: direct.source,
       id: direct.messageId,
-      author: toUserMessageAuthor(directSender(direct)),
+      author: toUserMessageAuthor(toQueuedSenderFromIdentity(direct.identity)),
     });
     return {
       prompt: own.prompt,
@@ -1531,7 +1523,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         recipientId: direct.recipientId,
         messageId: direct.messageId,
         source: direct.source,
-        author: directSender(direct),
+        author: toQueuedSenderFromIdentity(direct.identity),
         text,
         attachments,
         sessionMode: direct.sessionMode,

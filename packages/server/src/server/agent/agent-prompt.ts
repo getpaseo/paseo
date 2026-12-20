@@ -390,7 +390,7 @@ export interface SendPromptToAgentParams {
 }
 
 /** A prompt that does not wait its turn. */
-export interface SendDirectPromptParams extends SendPromptToAgentParams {
+export interface SendDirectPromptParams extends Omit<SendPromptToAgentParams, "caller"> {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
   /** Single caller identity; delivery derives the persisted sender if the prompt queues. */
   identity?: PromptCallerIdentity;
