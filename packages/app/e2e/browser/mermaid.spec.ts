@@ -119,8 +119,6 @@ test.describe("Mermaid diagrams", () => {
   }) => {
     test.setTimeout(120_000);
     const gate = await installDaemonWebSocketGate(page);
-    gate.holdNextAgentStreamText("Release");
-
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "mermaid-streaming-",
       title: "Streaming Mermaid",
@@ -129,6 +127,7 @@ test.describe("Mermaid diagrams", () => {
         mockStreamingAssistantIntervalMs: 50,
       },
     });
+    gate.holdNextAgentStreamText(agent.agentId, "Release");
     try {
       await test.step("Open the conversation and request a diagram", async () => {
         await openAgentRoute(page, agent);
@@ -137,7 +136,7 @@ test.describe("Mermaid diagrams", () => {
       });
 
       await test.step("Intermediate streamed content renders while the final token is held", async () => {
-        await gate.waitForHeldAgentStreamText("Release");
+        await gate.waitForHeldAgentStreamText(agent.agentId, "Release");
         await expectDiagramRemainsRenderedWhileStreaming(
           page,
           ["Start", "Middle", "Ship"],
@@ -146,7 +145,7 @@ test.describe("Mermaid diagrams", () => {
       });
 
       await test.step("Releasing the final token completes the diagram", async () => {
-        gate.releaseHeldAgentStreamText("Release");
+        gate.releaseHeldAgentStreamText(agent.agentId, "Release");
         await waitForDiagramTurnToComplete(agent);
         await expectCompletedDiagram(page, ["Start", "Done", "Release"]);
       });

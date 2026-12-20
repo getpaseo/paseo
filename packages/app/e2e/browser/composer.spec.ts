@@ -1669,76 +1669,79 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
     }
   });
 
-  test("shows loading and error states for slow or failing command hosts and retries", async ({
+  test("shows loading until a slow command host responds", async ({ page }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    installCommandsTransformer(gate, () => TEST_COMMANDS_REPLY);
+
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "autocomplete-slow-host-",
+      title: "Autocomplete slow host",
+    });
+    try {
+      gate.holdNextServerMessage("list_commands_response");
+      await openAgentRoute(page, session);
+      await expectWorkspaceTabVisible(page, session.agentId);
+      const input = composerLocator(page);
+      await expect(input).toBeEditable({ timeout: 30_000 });
+      await input.fill("/");
+
+      const popover = page.getByTestId("composer-autocomplete-popover");
+      await expect(popover.getByTestId("composer-autocomplete-loading")).toBeVisible({
+        timeout: 30_000,
+      });
+      await gate.waitForHeldServerMessage("list_commands_response");
+      gate.releaseHeldServerMessage("list_commands_response");
+      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(popover.getByTestId("composer-autocomplete-loading")).toHaveCount(0);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("shows command autocomplete error, sends literal slash on Enter, and recovers on retry", async ({
     page,
   }) => {
     const gate = await installDaemonWebSocketGate(page);
-    let reply: ListCommandsReply = TEST_COMMANDS_REPLY;
+    let reply: ListCommandsReply = {
+      commands: [],
+      error: "Timed out waiting for the agent session",
+    };
     installCommandsTransformer(gate, () => reply);
 
     const session = await seedMockAgentWorkspace({
-      repoPrefix: "autocomplete-slow-failing-host-",
-      title: "Autocomplete slow and failing host",
+      repoPrefix: "autocomplete-failing-host-",
+      title: "Autocomplete failing host",
     });
     try {
-      await test.step("shows loading until slow host answers, then displays commands", async () => {
-        gate.holdNextServerMessage("list_commands_response");
-        await openAgentRoute(page, session);
-        await expectWorkspaceTabVisible(page, session.agentId);
-        const input = composerLocator(page);
-        await expect(input).toBeEditable({ timeout: 30_000 });
-        await input.fill("/");
+      await openAgentRoute(page, session);
+      await expectWorkspaceTabVisible(page, session.agentId);
+      const input = composerLocator(page);
+      await expect(input).toBeEditable({ timeout: 30_000 });
+      await input.fill("/");
 
-        const popover = page.getByTestId("composer-autocomplete-popover");
-        await expect(popover.getByTestId("composer-autocomplete-loading")).toBeVisible({
-          timeout: 30_000,
-        });
-        await gate.waitForHeldServerMessage("list_commands_response");
-        gate.releaseHeldServerMessage("list_commands_response");
-        await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
-          timeout: 30_000,
-        });
-        await expect(popover.getByTestId("composer-autocomplete-loading")).toHaveCount(0);
+      const popover = page.getByTestId("composer-autocomplete-popover");
+      const errorRow = popover.getByTestId("composer-autocomplete-error");
+      await expect(errorRow).toContainText("Timed out waiting for the agent session", {
+        timeout: 30_000,
       });
 
-      await test.step("shows error on failing host, sends literal slash on Enter without picking a hidden command, and recovers on Retry", async () => {
-        const errorSession = await seedMockAgentWorkspace({
-          repoPrefix: "autocomplete-failing-host-",
-          title: "Autocomplete failing host",
-        });
-        try {
-          reply = { commands: [], error: "Timed out waiting for the agent session" };
-          await openAgentRoute(page, errorSession);
-          await expectWorkspaceTabVisible(page, errorSession.agentId);
-          const input = composerLocator(page);
-          await expect(input).toBeEditable({ timeout: 30_000 });
-          await input.fill("/");
+      await input.press("Enter");
+      await expect(page.getByTestId("user-message").filter({ hasText: "/" })).toHaveCount(1);
+      await expectWorkspaceTabVisible(page, session.agentId);
 
-          const popover = page.getByTestId("composer-autocomplete-popover");
-          const errorRow = popover.getByTestId("composer-autocomplete-error");
-          await expect(errorRow).toContainText("Timed out waiting for the agent session", {
-            timeout: 30_000,
-          });
+      await input.fill("/");
+      await expect(errorRow).toBeVisible({ timeout: 30_000 });
 
-          await input.press("Enter");
-          await expect(page.getByTestId("user-message").filter({ hasText: "/" })).toHaveCount(1);
-          await expectWorkspaceTabVisible(page, errorSession.agentId);
-
-          await input.fill("/");
-          await expect(errorRow).toBeVisible({ timeout: 30_000 });
-
-          reply = TEST_COMMANDS_REPLY;
-          gate.holdNextServerMessage("list_commands_response");
-          await errorRow.getByRole("button", { name: "Retry" }).click();
-          await expect(popover.getByTestId("composer-autocomplete-loading")).toBeVisible();
-          await gate.waitForHeldServerMessage("list_commands_response");
-          gate.releaseHeldServerMessage("list_commands_response");
-          await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
-            timeout: 30_000,
-          });
-        } finally {
-          await errorSession.cleanup();
-        }
+      reply = TEST_COMMANDS_REPLY;
+      gate.holdNextServerMessage("list_commands_response");
+      await errorRow.getByRole("button", { name: "Retry" }).click();
+      await expect(popover.getByTestId("composer-autocomplete-loading")).toBeVisible();
+      await gate.waitForHeldServerMessage("list_commands_response");
+      gate.releaseHeldServerMessage("list_commands_response");
+      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
       });
     } finally {
       await session.cleanup();

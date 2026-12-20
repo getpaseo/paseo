@@ -30,12 +30,8 @@ export async function expectDiagramRemainsRenderedWhileStreaming(
   presentLabels: readonly string[],
   absentLabels: readonly string[] = [],
 ): Promise<void> {
-  const { diagram, svg } = renderedDiagram(page);
-  await expect(diagram).toBeVisible({ timeout: 30_000 });
-  await expect(svg).toBeVisible({ timeout: 30_000 });
-  for (const label of presentLabels) {
-    await expect(svg).toContainText(label);
-  }
+  await expectDiagramWithLabels(page, presentLabels);
+  const { svg } = renderedDiagram(page);
   for (const label of absentLabels) {
     await expect(svg.getByText(label, { exact: true })).toHaveCount(0);
   }
