@@ -199,11 +199,11 @@ test.describe("Markdown and image previews", () => {
   }) => {
     test.setTimeout(90_000);
     const gate = await installDaemonWebSocketGate(page);
-    const workspace = await withWorkspace({ prefix: "file-editing-preview-" });
-    const markdownPath = path.join(workspace.repoPath, "notes.md");
-    await writeFile(markdownPath, "# First heading\n", "utf8");
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "notes.md");
+    const markdownPath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-preview-",
+      relativePath: "notes.md",
+      content: "# First heading\n",
+    });
 
     const filePane = visibleFilePane(page);
     const toolbar = page.getByTestId("file-panel-bar").filter({ visible: true });
@@ -242,11 +242,11 @@ test.describe("Markdown and image previews", () => {
 
   test("zooms, pans, and refreshes raster images", async ({ page, withWorkspace }) => {
     test.setTimeout(90_000);
-    const workspace = await withWorkspace({ prefix: "file-image-preview-" });
-    const imagePath = path.join(workspace.repoPath, "pixel.png");
-    await writeFile(imagePath, RED_PIXEL);
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "pixel.png");
+    const imagePath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-image-preview-",
+      relativePath: "pixel.png",
+      content: RED_PIXEL,
+    });
 
     const filePane = visibleFilePane(page);
     const image = filePane.locator("img");
@@ -276,13 +276,11 @@ test.describe("Markdown and image previews", () => {
   });
 
   test("renders an SVG preview at its intrinsic width", async ({ page, withWorkspace }) => {
-    const workspace = await withWorkspace({ prefix: "file-svg-preview-" });
-    await writeFile(
-      path.join(workspace.repoPath, "shape.svg"),
-      await readFile(path.resolve(__dirname, "../mobile/fixtures/native-preview.svg")),
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "shape.svg");
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "file-svg-preview-",
+      relativePath: "shape.svg",
+      content: await readFile(path.resolve(__dirname, "../mobile/fixtures/native-preview.svg")),
+    });
 
     const image = visibleFilePane(page).locator("img");
     await expect(page.getByTestId("image-file-preview-canvas")).toBeVisible();
@@ -326,13 +324,11 @@ test.describe("HTML previews", () => {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "html-preview-split-" });
-    await writeFile(
-      path.join(workspace.repoPath, "plan.html"),
-      '<button onclick="this.textContent=123">Run</button>',
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "plan.html");
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "html-preview-split-",
+      relativePath: "plan.html",
+      content: '<button onclick="this.textContent=123">Run</button>',
+    });
 
     const preview = htmlPreview(page);
     const button = preview.document.getByRole("button");
@@ -357,15 +353,11 @@ test.describe("HTML previews", () => {
     withWorkspace,
   }) => {
     test.setTimeout(90_000);
-    const workspace = await withWorkspace({ prefix: "file-editing-html-preview-" });
-    const htmlPath = path.join(workspace.repoPath, "plan.html");
-    await writeFile(
-      htmlPath,
-      "<!doctype html><html><body><h1>Visual plan</h1></body></html>",
-      "utf8",
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "plan.html");
+    const htmlPath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-html-preview-",
+      relativePath: "plan.html",
+      content: "<!doctype html><html><body><h1>Visual plan</h1></body></html>",
+    });
 
     const preview = htmlPreview(page);
     await expect(preview.host).toBeVisible();
@@ -391,11 +383,11 @@ test.describe("HTML previews", () => {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "file-editing-html-hidden-change-" });
-    const htmlPath = path.join(workspace.repoPath, "plan.html");
-    await writeFile(htmlPath, "<!doctype html><html><body><h1>First plan</h1></body></html>");
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "plan.html");
+    const htmlPath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-html-hidden-change-",
+      relativePath: "plan.html",
+      content: "<!doctype html><html><body><h1>First plan</h1></body></html>",
+    });
     const preview = htmlPreview(page);
     await expect(preview.document.getByRole("heading", { name: "First plan" })).toBeVisible();
 
@@ -411,13 +403,11 @@ test.describe("HTML previews", () => {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "file-editing-html-hidden-edit-" });
-    await writeFile(
-      path.join(workspace.repoPath, "plan.html"),
-      "<!doctype html><html><body><h1>First plan</h1></body></html>",
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "plan.html");
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-html-hidden-edit-",
+      relativePath: "plan.html",
+      content: "<!doctype html><html><body><h1>First plan</h1></body></html>",
+    });
     const preview = htmlPreview(page);
     await expect(preview.document.getByRole("heading", { name: "First plan" })).toBeVisible();
 
@@ -435,18 +425,15 @@ test.describe("HTML previews", () => {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "html-fragments-" });
-    await writeFile(
-      path.join(workspace.repoPath, "fragments.html"),
-      `<!doctype html><html><body>
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "html-fragments-",
+      relativePath: "fragments.html",
+      content: `<!doctype html><html><body>
 <a href="#section">Jump to section</a>
 <div style="height: 1200px"></div>
 <h2 id="section">Target section</h2>
 </body></html>`,
-      "utf8",
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "fragments.html");
+    });
 
     const preview = htmlPreview(page);
     await expect(preview.document.getByRole("link", { name: "Jump to section" })).toBeVisible();
@@ -462,18 +449,15 @@ test.describe("HTML previews", () => {
   });
 
   test("lets an HTML page prevent fragment navigation", async ({ page, withWorkspace }) => {
-    const workspace = await withWorkspace({ prefix: "html-fragment-handler-" });
-    await writeFile(
-      path.join(workspace.repoPath, "handled.html"),
-      `<!doctype html><html><body>
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "html-fragment-handler-",
+      relativePath: "handled.html",
+      content: `<!doctype html><html><body>
 <a href="#section" onclick="event.preventDefault(); document.querySelector('output').textContent = 'Page handled click'">Handled jump</a>
 <output>Waiting for click</output>
 <div style="height: 1200px"></div><h2 id="section">Target section</h2>
 </body></html>`,
-      "utf8",
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "handled.html");
+    });
 
     const preview = htmlPreview(page);
     await preview.document.getByRole("link", { name: "Handled jump" }).click();
@@ -489,10 +473,10 @@ test.describe("HTML previews", () => {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "html-fragment-defaults-" });
-    await writeFile(
-      path.join(workspace.repoPath, "defaults.html"),
-      `<!doctype html><html><body>
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "html-fragment-defaults-",
+      relativePath: "defaults.html",
+      content: `<!doctype html><html><body>
 <nav style="position: fixed; top: 0; background: white">
 <a href="#section" id="document-handler">Document handled jump</a>
 <a href="#section" id="window-handler">Window handled jump</a>
@@ -515,10 +499,7 @@ window.addEventListener('click', function(event) {
   }
 });
 </script></body></html>`,
-      "utf8",
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "defaults.html");
+    });
 
     const preview = htmlPreview(page);
     await expectPageHandlesFragment(page, "Document");
@@ -538,10 +519,10 @@ window.addEventListener('click', function(event) {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "html-fragment-targets-" });
-    await writeFile(
-      path.join(workspace.repoPath, "targets.html"),
-      `<!doctype html><html><head><style>:target { color: rgb(255, 0, 0); }</style></head><body>
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "html-fragment-targets-",
+      relativePath: "targets.html",
+      content: `<!doctype html><html><head><style>:target { color: rgb(255, 0, 0); }</style></head><body>
 <nav style="position: fixed; top: 0; background: white">
 <a href="#section"><span>Nested jump</span></a>
 <a href="#legacy">Named jump</a>
@@ -575,10 +556,7 @@ window.addEventListener('click', modifiedClick);
 window.addEventListener('auxclick', modifiedClick);
 window.addEventListener('contextmenu', modifiedClick);
 </script></body></html>`,
-      "utf8",
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "targets.html");
+    });
 
     const preview = htmlPreview(page);
     const body = preview.document.locator("body");
@@ -633,10 +611,11 @@ window.addEventListener('contextmenu', modifiedClick);
 
   test("runs inline scripts without allowing fetch egress", async ({ page, withWorkspace }) => {
     test.setTimeout(90_000);
-    const workspace = await withWorkspace({ prefix: "file-editing-html-csp-" });
-    await writeFile(
-      path.join(workspace.repoPath, "probe.html"),
-      `<!doctype html><html><head><title>probe</title></head><body>
+    const blockedRequests = watchRequestsTo(page, BLOCKED_PREVIEW_URL);
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-html-csp-",
+      relativePath: "probe.html",
+      content: `<!doctype html><html><head><title>probe</title></head><body>
 <h1 id="script-result">Inline script did not run</h1>
 <p id="network-result">Network request not attempted</p>
 <p id="document-mode">Standards mode not detected</p>
@@ -651,13 +630,7 @@ window.addEventListener('contextmenu', modifiedClick);
     .catch(function () { networkResult.textContent = "Network request blocked"; });
 </script>
 </body></html>`,
-      "utf8",
-    );
-    await workspace.navigateTo();
-
-    const blockedRequests = watchRequestsTo(page, BLOCKED_PREVIEW_URL);
-
-    await openWorkspaceFile(page, "probe.html");
+    });
 
     const preview = htmlPreview(page);
     await expect(

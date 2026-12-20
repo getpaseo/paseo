@@ -12,7 +12,7 @@ import {
 } from "../support/helpers/file-explorer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { getServerId } from "../support/helpers/server-id";
+import { selectWorkspaceInSidebar } from "../support/helpers/sidebar";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 const CONTEXT_MENU_REPLY = [
@@ -161,10 +161,9 @@ test.describe("Assistant file links", () => {
       title: "Korean file link",
       initialPrompt: "요약 파일을 알려 주세요.",
       featureValues: { mockAssistantResponse: "결과는 docs/요약.md에 있습니다." },
+      repo: { files: [{ path: "docs/요약.md", content: "# 작업 요약\n" }] },
     });
     try {
-      await mkdir(path.join(session.cwd, "docs"), { recursive: true });
-      await writeFile(path.join(session.cwd, "docs/요약.md"), "# 작업 요약\n");
       await openAgentRoute(page, session);
       const link = page.getByRole("link", { name: "docs/요약.md", exact: true });
       await expect(link).toBeVisible();
@@ -182,10 +181,9 @@ test.describe("Assistant file links", () => {
       title: "Non-ASCII file link",
       initialPrompt: "Show the report link",
       featureValues: { mockAssistantResponse: "[报告](docs/reports/开户赠金.md)" },
+      repo: { files: [{ path: "docs/reports/开户赠金.md", content: "# Report opened\n" }] },
     });
     try {
-      await mkdir(path.join(session.cwd, "docs/reports"), { recursive: true });
-      await writeFile(path.join(session.cwd, "docs/reports/开户赠金.md"), "# Report opened\n");
       await openAgentRoute(page, session);
       await openAssistantMarkdownLink(page, "报告");
       await expectFileTabOpen(page, "docs/reports/开户赠金.md");
@@ -204,10 +202,14 @@ test.describe("Assistant file links", () => {
         featureValues: {
           mockAssistantResponse: "Raw `literal%20.md`. [Decoded](literal%20.md).",
         },
+        repo: {
+          files: [
+            { path: "literal%20.md", content: "# Literal filename\n" },
+            { path: "literal .md", content: "# Decoded filename\n" },
+          ],
+        },
       });
       try {
-        await writeFile(path.join(session.cwd, "literal%20.md"), "# Literal filename\n");
-        await writeFile(path.join(session.cwd, "literal .md"), "# Decoded filename\n");
         await openAgentRoute(page, session);
         const links = order === "raw-first" ? ["raw", "href"] : ["href", "raw"];
         for (const link of links) {
@@ -236,13 +238,16 @@ test.describe("Assistant file links", () => {
       featureValues: {
         mockAssistantResponse: "First `src/router.go:46`. Then `src/router.go:403`.",
       },
+      repo: {
+        files: [
+          {
+            path: "src/router.go",
+            content: Array.from({ length: 450 }, (_, n) => `// line ${n + 1}`).join("\n"),
+          },
+        ],
+      },
     });
     try {
-      await mkdir(path.join(session.cwd, "src"));
-      await writeFile(
-        path.join(session.cwd, "src/router.go"),
-        Array.from({ length: 450 }, (_, n) => `// line ${n + 1}`).join("\n"),
-      );
       await openAgentRoute(page, session);
       for (const line of [46, 403, 46]) {
         await returnToAssistant(page, session.agentId);
@@ -272,11 +277,7 @@ test.describe("Assistant file links", () => {
       });
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
-      const workspaceRow = page.getByTestId(
-        `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
-      );
-      await expect(workspaceRow).toBeVisible({ timeout: 30_000 });
-      await workspaceRow.click();
+      await selectWorkspaceInSidebar(page, workspace.workspaceId);
       await returnToAssistant(page, agent.id);
 
       const fileLink = page.getByRole("link", { name: "Open target" }).first();

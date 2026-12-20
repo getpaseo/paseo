@@ -425,10 +425,12 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     recordResponseRequestId(serverMessage);
     const subscribedPath = readFileSubscriptionPath(serverMessage as ServerMessage | null);
     if (subscribedPath) {
-      deliveredFileSubscriptionCounts.set(
-        subscribedPath,
-        (deliveredFileSubscriptionCounts.get(subscribedPath) ?? 0) + 1,
-      );
+      forwardedFileSubscriptions.add(subscribedPath);
+      const waiters = forwardedFileSubscriptionWaiters.get(subscribedPath);
+      if (waiters) {
+        forwardedFileSubscriptionWaiters.delete(subscribedPath);
+        for (const resolve of waiters) resolve();
+      }
     }
     const listingPath = readDirectoryListingPath(serverMessage);
     if (!listingPath) return;
@@ -644,9 +646,17 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const agentStreamEventCounts = new Map<string, number>();
   const agentStreamItemCounts = new Map<string, number>();
   const serverMessageWaiters = new Set<() => void>();
-  const subscribedFilePaths = new Set<string>();
-  const deliveredFileSubscriptionCounts = new Map<string, number>();
-  const fileSubscriptionWaiters = new Map<string, () => void>();
+  const forwardedFileSubscriptions = new Set<string>();
+  const forwardedFileSubscriptionWaiters = new Map<string, Set<() => void>>();
+  const waitForNextFileSubscription = (path: string): Promise<void> =>
+    new Promise((resolve) => {
+      let waiters = forwardedFileSubscriptionWaiters.get(path);
+      if (!waiters) {
+        waiters = new Set();
+        forwardedFileSubscriptionWaiters.set(path, waiters);
+      }
+      waiters.add(resolve);
+    });
   const observedFileUpdates = new Set<string>();
   const fileUpdateWaiters = new Map<string, () => void>();
   let fileReadPathToHold: string | null = null;
@@ -687,12 +697,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
 
   const observeFileMessage = (message: ServerMessage | null): void => {
-    const subscribedPath = readFileSubscriptionPath(message);
-    if (subscribedPath) {
-      subscribedFilePaths.add(subscribedPath);
-      fileSubscriptionWaiters.get(subscribedPath)?.();
-      fileSubscriptionWaiters.delete(subscribedPath);
-    }
     if (message) recordFileUpdate(message);
   };
 
@@ -923,11 +927,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
 
   return {
     waitForFileSubscription(path: string): Promise<void> {
-      if (subscribedFilePaths.has(path)) return Promise.resolve();
-      return new Promise((resolve) => fileSubscriptionWaiters.set(path, resolve));
+      if (forwardedFileSubscriptions.has(path)) return Promise.resolve();
+      return waitForNextFileSubscription(path);
     },
-    getFileSubscriptionCount(path: string): number {
-      return deliveredFileSubscriptionCounts.get(path) ?? 0;
+    waitForNextFileSubscription(path: string): Promise<void> {
+      return waitForNextFileSubscription(path);
     },
     waitForFileUpdate(path: string, status: "ready" | "missing" | "error"): Promise<void> {
       const key = `${path}:${status}`;

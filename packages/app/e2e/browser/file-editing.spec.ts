@@ -33,16 +33,6 @@ function fileCallout(page: Page) {
   return visibleFilePane(page).getByRole("alert");
 }
 
-async function expectResubscribed(
-  gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
-  relativePath: string,
-  previousCount: number,
-): Promise<void> {
-  await expect
-    .poll(() => gate.getFileSubscriptionCount(relativePath), { timeout: 30_000 })
-    .toBeGreaterThan(previousCount);
-}
-
 async function recordFileCallouts(page: Page): Promise<void> {
   await page.evaluate(() => {
     const callouts: string[] = [];
@@ -312,15 +302,18 @@ test.describe("CodeMirror workspace file editing", () => {
       repoPrefix: "file-editing-pane-focus-",
       title: "Editor pane focus e2e",
       initialPrompt: "Generate a title and a git branch name. Return JSON only.",
+      repo: {
+        files: [
+          {
+            path: "target.ts",
+            content: Array.from(
+              { length: 80 },
+              (_, index) => `export const line${index + 1} = ${index + 1};`,
+            ).join("\n"),
+          },
+        ],
+      },
     });
-    await writeFile(
-      path.join(session.cwd, "target.ts"),
-      Array.from(
-        { length: 80 },
-        (_, index) => `export const line${index + 1} = ${index + 1};`,
-      ).join("\n"),
-      "utf8",
-    );
 
     try {
       // Keep both tab rails available alongside the docked Explorer.
@@ -397,11 +390,12 @@ test.describe("CodeMirror workspace file editing", () => {
     await page.addInitScript(() => {
       localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiFontFamily: "monospace" }));
     });
-    const workspace = await withWorkspace({ prefix: "file-tooltip-font-" });
     const relativePath = "tooltip-font.txt";
-    await writeFile(path.join(workspace.repoPath, relativePath), "tooltip font\n", "utf8");
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, relativePath);
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "file-tooltip-font-",
+      relativePath,
+      content: "tooltip font\n",
+    });
 
     await page.getByTestId(`workspace-tab-file_${relativePath}`).first().hover();
 
@@ -498,11 +492,11 @@ test.describe("CodeMirror workspace file editing", () => {
 
   test("saves immediately on Control+s before autosave fires", async ({ page, withWorkspace }) => {
     await page.clock.install({ time: Date.now() });
-    const workspace = await withWorkspace({ prefix: "file-editing-save-shortcut-" });
-    const sourcePath = path.join(workspace.repoPath, "shortcut.ts");
-    await writeFile(sourcePath, "const initial = 1;\n", "utf8");
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "shortcut.ts");
+    const sourcePath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-save-shortcut-",
+      relativePath: "shortcut.ts",
+      content: "const initial = 1;\n",
+    });
     await expect(visibleFileEditor(page)).toContainText("const initial = 1;");
 
     const pausedAt = await page.evaluate(() => Date.now());
@@ -528,12 +522,10 @@ test.describe("CodeMirror workspace file editing", () => {
     });
     await expect(visibleFileEditor(page)).toContainText("const beforeReconnect = 1;");
     await gate.waitForFileSubscription(relativePath);
-
-    const subscriptionCount = gate.getFileSubscriptionCount(relativePath);
-    expect(subscriptionCount).toBeGreaterThan(0);
+    const resubscribed = gate.waitForNextFileSubscription(relativePath);
     await gate.drop();
     gate.restore();
-    await expectResubscribed(gate, relativePath, subscriptionCount);
+    await resubscribed;
     await writeFile(filePath, "const afterReconnect = 2;\n", "utf8");
     await expect(visibleFileEditor(page)).toContainText("const afterReconnect = 2;");
   });
@@ -542,14 +534,11 @@ test.describe("CodeMirror workspace file editing", () => {
     page,
     withWorkspace,
   }) => {
-    const workspace = await withWorkspace({ prefix: "file-editing-encoding-" });
-    const sourcePath = path.join(workspace.repoPath, "windows.ts");
-    await writeFile(
-      sourcePath,
-      Buffer.from("\uFEFFconst initial = true;\r\nconst mixed = true;\n", "utf8"),
-    );
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "windows.ts");
+    const sourcePath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-encoding-",
+      relativePath: "windows.ts",
+      content: Buffer.from("\uFEFFconst initial = true;\r\nconst mixed = true;\n", "utf8"),
+    });
 
     await replaceFileEditorText(page, "const saved = true;\nconst normalized = true;\n");
     await visibleFileEditor(page).press("Control+s");
@@ -563,11 +552,11 @@ test.describe("CodeMirror workspace file editing", () => {
 
   test("warns before closing a panel with an unsaved draft", async ({ page, withWorkspace }) => {
     await page.clock.install({ time: Date.now() });
-    const workspace = await withWorkspace({ prefix: "file-editing-draft-" });
-    const sourcePath = path.join(workspace.repoPath, "draft.ts");
-    await writeFile(sourcePath, "const initial = 1;\n", "utf8");
-    await workspace.navigateTo();
-    await openWorkspaceFile(page, "draft.ts");
+    const sourcePath = await openTrackedFile(page, withWorkspace, {
+      prefix: "file-editing-draft-",
+      relativePath: "draft.ts",
+      content: "const initial = 1;\n",
+    });
     await expect(visibleFileEditor(page)).toContainText("const initial = 1;");
 
     await writeExternalConflictWhileDirty(page, sourcePath, {
