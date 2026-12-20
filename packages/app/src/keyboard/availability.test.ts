@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHardwareKeyboardPresence } from "./internal/hardware-presence";
+import * as androidConventions from "./internal/conventions.android";
 import * as gpuiConventions from "./internal/conventions.gpui";
 import * as webConventions from "./internal/conventions.web";
 import { hardwareKeyboardPresence as gpuiPresence } from "./internal/presence.gpui";
@@ -90,6 +91,17 @@ describe("hardware keyboard availability", () => {
     }).toEqual({
       usesDesktopBindings: true,
       supportsConfigurableComposerSendKeys: false,
+      hasSoftwareKeyboard: true,
+    });
+
+    // Type checking resolves only conventions.ts, so a value missing here would be undefined on Android.
+    expect({
+      usesDesktopBindings: androidConventions.usesDesktopBindings,
+      supportsConfigurableComposerSendKeys: androidConventions.supportsConfigurableComposerSendKeys,
+      hasSoftwareKeyboard: androidConventions.hasSoftwareKeyboard,
+    }).toEqual({
+      usesDesktopBindings: true,
+      supportsConfigurableComposerSendKeys: true,
       hasSoftwareKeyboard: true,
     });
 
