@@ -120,8 +120,10 @@ export function FileEditorView({
     const lineEnd = Math.min(location.lineEnd ?? lineStart, view.state.doc.lines);
     const from = view.state.doc.line(lineStart).from;
     const to = view.state.doc.line(Math.max(lineStart, lineEnd)).to;
+    // Keep the cursor at the first column for a single-line citation.
+    const selection = lineEnd > lineStart ? { anchor: from, head: to } : { anchor: to, head: from };
     view.dispatch({
-      selection: { anchor: from, head: lineEnd > lineStart ? to : from },
+      selection,
       effects: EditorView.scrollIntoView(from, { y: "center" }),
     });
   }, [location.lineEnd, location.lineStart, navigationRevision]);
