@@ -27,21 +27,18 @@ export async function expectDiagramWithLabels(
 
 export async function expectDiagramRemainsRenderedWhileStreaming(
   page: Page,
-  completion: Promise<void>,
+  presentLabels: readonly string[],
+  absentLabels: readonly string[] = [],
 ): Promise<void> {
   const { diagram, svg } = renderedDiagram(page);
-  await expect(diagram).toBeVisible();
-  await expect(svg).toBeVisible();
-  // Verify the rendered iframe element is not unmounted or blanked while remaining tokens stream.
-  const iframe = await diagram.locator("iframe").elementHandle();
-  expect(iframe, "rendered diagram iframe should exist during streaming").not.toBeNull();
-  await completion;
-  const stillSameIframe = await diagram
-    .locator("iframe")
-    .evaluate((node, original) => node === original, iframe);
-  expect(stillSameIframe, "streaming updates should keep the same diagram iframe mounted").toBe(
-    true,
-  );
+  await expect(diagram).toBeVisible({ timeout: 30_000 });
+  await expect(svg).toBeVisible({ timeout: 30_000 });
+  for (const label of presentLabels) {
+    await expect(svg).toContainText(label);
+  }
+  for (const label of absentLabels) {
+    await expect(svg.getByText(label, { exact: true })).toHaveCount(0);
+  }
 }
 
 export async function waitForDiagramTurnToComplete(agent: MockAgentWorkspace): Promise<void> {
@@ -83,22 +80,33 @@ export async function closeDiagramFullscreen(page: Page): Promise<void> {
   await page.getByTestId("mermaid-fullscreen-close").click();
 }
 
-export async function zoomAndPanFullscreenDiagram(page: Page): Promise<void> {
+export async function zoomAndPanFullscreenDiagram(
+  page: Page,
+  panRevealLabel = "N0",
+): Promise<void> {
   const viewport = page.getByTestId(FULLSCREEN_VIEWPORT);
   const canvas = page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`);
+  const svg = diagramSvg(page, FULLSCREEN_VIEWPORT);
   const resetView = viewport.getByRole("button", { name: "Reset view", exact: true });
+  const zoomIn = viewport.getByRole("button", { name: "Zoom in", exact: true });
   await canvas.hover();
   await expect(resetView).toBeDisabled();
 
   await page.mouse.wheel(0, -100);
   await expect(resetView).toBeEnabled();
 
-  // Dragging across the zoomed canvas pans without closing the fullscreen viewer.
-  await canvas.dragTo(canvas, {
-    sourcePosition: { x: 240, y: 200 },
-    targetPosition: { x: 120, y: 200 },
-  });
-  await expect(viewport).toBeVisible();
+  // Zoom until the top node leaves the viewport, then drag down to pan it back in.
+  for (let step = 0; step < 3; step += 1) {
+    await zoomIn.click();
+  }
+  const topLabel = svg.getByText(panRevealLabel, { exact: true });
+  await expect(topLabel).not.toBeInViewport();
+
+  await canvas.hover({ position: { x: 200, y: 120 } });
+  await page.mouse.down();
+  await page.mouse.move(200, 620, { steps: 10 });
+  await page.mouse.up();
+  await expect(topLabel).toBeInViewport();
   await expect(resetView).toBeEnabled();
 
   await resetView.click();

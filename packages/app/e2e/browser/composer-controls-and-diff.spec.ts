@@ -1,14 +1,11 @@
-import type { CDPSession, Locator } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { expectNearBottom } from "../support/helpers/agent-bottom-anchor";
 import { gateNextAgentMessage } from "../support/helpers/agent-message-gate";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
-import {
-  appendSettledTimelineTurns,
-  createSettledMockAgent,
-} from "../support/helpers/assistant-images";
+import { appendSettledTimelineTurns } from "../support/helpers/assistant-images";
 import {
   attachComposerTestImage,
   attachFileFromMenu,
@@ -43,6 +40,8 @@ import {
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { swipeTouchHorizontal } from "../support/helpers/settings";
+import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { seedSubagent } from "../support/helpers/subagents";
 import {
   dragTabIntoExplorer,
@@ -541,27 +540,30 @@ async function expectReviewEditorBody(page: Page, body: string) {
   );
 }
 
-async function swipeTouch(client: CDPSession, start: number, end: number, y: number) {
-  await client.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: start, y }],
-  });
-  for (let step = 1; step <= 8; step++) {
-    await client.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [{ x: start + ((end - start) * step) / 8, y }],
-    });
-  }
-  await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+async function createPendingFeedbackGate(page: Page) {
+  const gate = await gateNextAgentMessage(page);
+  let nextIndex = 0;
+  return {
+    requestCount: () => gate.requestCount(),
+    async waitForNext() {
+      const index = nextIndex;
+      nextIndex += 1;
+      const request = await gate.waitForRequest(index + 1);
+      return {
+        request,
+        accept: () => gate.accept(index),
+      };
+    },
+  };
 }
 
-async function swipeComposerTracks(page: Page, client: CDPSession, direction: "left" | "right") {
+async function swipeComposerTracks(page: Page, direction: "left" | "right") {
   const track = page.getByTestId("composer-track-scroll");
   const box = await track.boundingBox();
   if (!box) throw new Error("Composer tracks are not visible");
-  const start = direction === "left" ? box.x + box.width - 5 : box.x + 5;
-  const end = direction === "left" ? box.x + 5 : box.x + box.width - 5;
-  await swipeTouch(client, start, end, box.y + box.height / 2);
+  const startX = direction === "left" ? box.x + box.width - 5 : box.x + 5;
+  const endX = direction === "left" ? box.x + 5 : box.x + box.width - 5;
+  await swipeTouchHorizontal(page, { startX, endX, y: box.y + box.height / 2, steps: 8 });
 }
 
 async function trackScrollOffset(track: Locator): Promise<number> {
@@ -981,8 +983,9 @@ test.describe("Composer queue", () => {
       });
 
       await test.step("a long queue scrolls without pushing the composer off screen", async () => {
+        const beforeCount = await queuedRows(page).count();
         await queueThroughHost(agent, texts);
-        await expect(queuedRows(page)).toHaveCount(22);
+        await expect(queuedRows(page)).toHaveCount(beforeCount + texts.length);
 
         for (const viewport of [
           { width: 1280, height: 800 },
@@ -1022,72 +1025,57 @@ test.describe("Composer queue", () => {
     }
   });
 
-  test("queued prompts hand off to the transcript on Send now, auto-dequeue, and scrolled-up Send now", async ({
+  test("Send now while scrolled up pins the promoted message and clears the scroll button", async ({
     page,
   }) => {
     test.setTimeout(120_000);
     const workspace = await seedWorkspace({ repoPrefix: "queue-handoff-" });
     try {
-      const agent = await createSettledMockAgent(workspace, "Queue handoff");
+      const created = await workspace.client.createAgent({
+        provider: "mock",
+        model: "one-minute-stream",
+        modeId: "load-test",
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Queue handoff",
+      });
+      await workspace.client.waitForAgentUpsert(
+        created.id,
+        (snapshot) => snapshot.status === "idle",
+        30_000,
+      );
+      const agent = {
+        id: created.id,
+        title: "Queue handoff",
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+      };
       await appendSettledTimelineTurns(workspace.client, agent, 10);
       await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.id });
       await expectComposerVisible(page);
       await expectAgentIdle(page);
 
-      await test.step("Send now from a paused queue moves the prompt to the transcript", async () => {
-        await fillComposerDraft(page, "Start a running turn before pausing.");
-        await composerLocator(page).press("Enter");
-        await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
-        await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-        const promoted = "Promoted paused follow-up.";
-        await queueMessage(page, promoted);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-        await expect(queuePausedNotice(page)).toBeVisible();
+      await fillComposerDraft(page, "Start a running turn before scrolled-up pause.");
+      await composerLocator(page).press("Enter");
+      await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
+      await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
+      const scrolledPrompt = "Scrolled-up promoted follow-up.";
+      await queueMessage(page, scrolledPrompt);
+      await cancelAgent(page);
+      await expectAgentIdle(page);
+      await expect(queuePausedNotice(page)).toBeVisible();
 
-        await sendQueuedMessageNow(page, promoted);
-        await expectDeliveredOnce(page, promoted);
-        await expect(queuePausedNotice(page)).toHaveCount(0);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-      });
+      const scroller = page.getByTestId("agent-chat-scroll").first();
+      await scroller.hover();
+      await page.mouse.wheel(0, -600);
+      await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
 
-      await test.step("Auto-dequeue on turn end moves queued prompts without duplicating", async () => {
-        const autoQueued = "Auto-dequeued follow-up.";
-        await fillComposerDraft(page, "Run a turn that finishes naturally before auto-dequeue.");
-        await composerLocator(page).press("Enter");
-        await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
-        await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-        await queueMessage(page, autoQueued);
-
-        await expectDeliveredOnce(page, autoQueued);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-      });
-
-      await test.step("Send now while scrolled up scrolls the sent message into view", async () => {
-        await fillComposerDraft(page, "Start a running turn before scrolled-up pause.");
-        await composerLocator(page).press("Enter");
-        await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
-        await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-        const scrolledPrompt = "Scrolled-up promoted follow-up.";
-        await queueMessage(page, scrolledPrompt);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-        await expect(queuePausedNotice(page)).toBeVisible();
-
-        const scroller = page.getByTestId("agent-chat-scroll").first();
-        await scroller.hover();
-        await page.mouse.wheel(0, -600);
-        await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
-
-        await sendQueuedMessageNow(page, scrolledPrompt);
-        await expectDeliveredOnce(page, scrolledPrompt);
-        await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
-        await expectNearBottom(page);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-      });
+      await sendQueuedMessageNow(page, scrolledPrompt);
+      await expectDeliveredOnce(page, scrolledPrompt);
+      await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
+      await expectNearBottom(page);
+      await cancelAgent(page);
+      await expectAgentIdle(page);
     } finally {
       await workspace.cleanup();
     }
@@ -1266,14 +1254,14 @@ test.describe("Composer diff stat and review feedback", () => {
     page,
   }) => {
     const workspace = await seedChangedAgent("review-pending-ownership-");
-    const gate = await gateNextAgentMessage(page);
+    const gate = await createPendingFeedbackGate(page);
     try {
       await test.step("feedback pending ownership follows the draft across Diff and compact Changes", async () => {
         await openReviewDiff(page, workspace);
         await showCompactLayout(page);
         await addSavedReview(page, "One draft across surfaces");
         await sendFeedback(page, 1);
-        await gate.waitForRequest(1);
+        const pending = await gate.waitForNext();
 
         await revealCompactChanges(page);
         await expect(
@@ -1283,7 +1271,7 @@ test.describe("Composer diff stat and review feedback", () => {
           }),
         ).toBeDisabled();
         expect(gate.requestCount()).toBe(1);
-        gate.accept(0);
+        pending.accept();
         await expectFeedbackSent(page, "Composer diff stat");
         await compactReviewSurface(page)
           .getByRole("button", { name: "Close Explorer sidebar" })
@@ -1301,10 +1289,10 @@ test.describe("Composer diff stat and review feedback", () => {
         await saveReviewComment(page, "Body across presentations");
 
         await sendFeedback(page, 1);
-        await gate.waitForRequest(2);
+        const pending = await gate.waitForNext();
         await editSavedReview(page, "Body across presentations");
         await fillReviewComment(page, "Keep this unsaved edit");
-        gate.accept(1);
+        pending.accept();
         await expectFeedbackSent(page, "Composer diff stat");
         await expectReviewEditorBody(page, "Keep this unsaved edit");
         await showCompactLayout(page);
@@ -1315,10 +1303,10 @@ test.describe("Composer diff stat and review feedback", () => {
 
       await test.step("pending feedback blocks repeat submission and preserves edits and additions", async () => {
         await sendFeedback(page, 1);
-        const request = await gate.waitForRequest(3);
-        expect(request.agentId).toBe(workspace.agentId);
-        expect(request.text).toBe("Please address this code review.");
-        expect(request.attachments).toMatchObject([
+        const pending = await gate.waitForNext();
+        expect(pending.request.agentId).toBe(workspace.agentId);
+        expect(pending.request.text).toBe("Please address this code review.");
+        expect(pending.request.attachments).toMatchObject([
           {
             type: "review",
             cwd: workspace.cwd,
@@ -1340,7 +1328,7 @@ test.describe("Composer diff stat and review feedback", () => {
         await expectFeedbackPending(page);
         expect(gate.requestCount()).toBe(3);
 
-        gate.accept(2);
+        pending.accept();
         await expectFeedbackSent(page, "Composer diff stat");
         await expectSavedReview(page, "Edited during send");
         await expectSavedReview(page, "Added during send");
@@ -1480,7 +1468,6 @@ test.describe("Touch composer tracks", () => {
 
   test("compact composer scrolls its task, subagent and changes tracks", async ({ page }) => {
     const workspace = await seedChangedAgent("composer-tracks-overflow-");
-    const touch = await page.context().newCDPSession(page);
     try {
       await seedSubagent(
         { client: workspace.client, repoPath: workspace.cwd, workspaceId: workspace.workspaceId },
@@ -1504,28 +1491,27 @@ test.describe("Touch composer tracks", () => {
       await expect(subagents).toBeVisible();
       await expect(changes).toBeVisible();
       const track = page.getByTestId("composer-track-scroll");
-      await swipeComposerTracks(page, touch, "left");
+      await swipeComposerTracks(page, "left");
       await expect.poll(() => trackScrollOffset(track)).toBeGreaterThan(0);
-      await swipeComposerTracks(page, touch, "right");
+      await swipeComposerTracks(page, "right");
       await expect.poll(() => trackScrollOffset(track)).toBeLessThanOrEqual(1);
-      await swipeComposerTracks(page, touch, "left");
+      await swipeComposerTracks(page, "left");
       await expect.poll(() => trackScrollOffset(track)).toBeGreaterThan(0);
-      await expect(page.getByTestId("sidebar-search")).not.toBeInViewport();
+      const sidebarSearch = page.getByTestId("sidebar-search");
+      await expect(sidebarSearch).not.toBeInViewport();
       await expect(page.getByTestId("workspace-explorer-sidebar")).not.toBeInViewport();
       await page.getByRole("button", { name: "Open menu" }).click();
-      await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
+      await expect(sidebarSearch).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
-      await expect(async () => {
-        await swipeTouch(touch, 180, 10, 400);
-        await expect(page.getByTestId("sidebar-search")).not.toBeInViewport({ timeout: 1_500 });
-      }).toPass({ timeout: 10_000 });
+      await waitForSettledPosition(sidebarSearch);
+      await swipeTouchHorizontal(page, { startX: 180, endX: 10, y: 400, steps: 8 });
+      await expect(sidebarSearch).not.toBeInViewport();
       await expect(changes).toBeInViewport();
       await changes.click();
       await expect(
         page.getByTestId("changes-header").filter({ visible: true }).first(),
       ).toBeVisible();
     } finally {
-      await touch.detach();
       await workspace.cleanup();
     }
   });

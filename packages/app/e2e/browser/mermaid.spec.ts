@@ -1,10 +1,11 @@
 import { expect, test } from "../support/fixtures";
+import { expectComposerVisible } from "../support/helpers/composer";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   closeDiagramFullscreen,
   closeDiagramFullscreenFromOutside,
   expectCompletedDiagram,
   expectDiagramRemainsRenderedWhileStreaming,
-  expectDiagramWithLabels,
   expectFullscreenDiagram,
   expectFullscreenDiagramClosed,
   expectInlineDiagramFitsViewport,
@@ -117,30 +118,36 @@ test.describe("Mermaid diagrams", () => {
     page,
   }) => {
     test.setTimeout(120_000);
-    let diagramTurnCompleted!: Promise<void>;
+    const gate = await installDaemonWebSocketGate(page);
+    gate.holdNextAgentStreamText("Release");
 
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "mermaid-streaming-",
       title: "Streaming Mermaid",
       featureValues: {
         mockStreamingAssistantResponse: STREAMED_MERMAID,
-        mockStreamingAssistantIntervalMs: 150,
+        mockStreamingAssistantIntervalMs: 50,
       },
     });
     try {
       await test.step("Open the conversation and request a diagram", async () => {
         await openAgentRoute(page, agent);
+        await expectComposerVisible(page, { timeout: 30_000 });
         await requestDiagram(agent);
-        diagramTurnCompleted = waitForDiagramTurnToComplete(agent);
       });
 
-      await test.step("The diagram renders and stays rendered while tokens arrive", async () => {
-        await expectDiagramWithLabels(page, ["Start", "Middle"]);
-        await expectDiagramRemainsRenderedWhileStreaming(page, diagramTurnCompleted);
+      await test.step("Intermediate streamed content renders while the final token is held", async () => {
+        await gate.waitForHeldAgentStreamText("Release");
+        await expectDiagramRemainsRenderedWhileStreaming(
+          page,
+          ["Start", "Middle", "Ship"],
+          ["Release"],
+        );
       });
 
-      await test.step("The completed diagram shows the final streamed content", async () => {
-        await diagramTurnCompleted;
+      await test.step("Releasing the final token completes the diagram", async () => {
+        gate.releaseHeldAgentStreamText("Release");
+        await waitForDiagramTurnToComplete(agent);
         await expectCompletedDiagram(page, ["Start", "Done", "Release"]);
       });
 

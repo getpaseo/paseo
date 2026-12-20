@@ -120,8 +120,10 @@ import {
   ensureWorkspaceAgentPaneVisible,
 } from "../support/helpers/workspace-tabs";
 import {
+  expectWorkspaceDeckEntryCount,
   switchWorkspaceViaSidebar,
   waitForSidebarHydration,
+  workspaceDeckEntryLocator,
 } from "../support/helpers/workspace-ui";
 
 const MINIMAL_PNG = Buffer.from(
@@ -219,19 +221,16 @@ async function selectReadmeMention(page: Page): Promise<void> {
   await expectComposerText(page, '@"README.md" ');
 }
 
-async function sendAndExpectUserMessage(
+async function expectSentUserMessage(
   page: Page,
   text: string,
   expectedCount: number,
   method: "enter" | "button" = "enter",
 ) {
-  await fillComposerDraft(page, text);
-  const sendButton = page.getByRole("button", { name: "Send message", exact: true });
-  await expect(sendButton).toBeEnabled();
   if (method === "button") {
-    await sendButton.click();
+    await submitMessageWithButton(page, text);
   } else {
-    await composerLocator(page).press("Enter");
+    await submitMessage(page, text);
   }
   await expect(page.getByTestId("user-message")).toHaveCount(expectedCount, { timeout: 30_000 });
   await expectComposerText(page, "");
@@ -304,11 +303,8 @@ async function expectSingleCurrentWorkspaceDeckEntry(
   page: Page,
   input: { expectedDeckEntryCount: number; serverId: string; workspaceId: string },
 ): Promise<void> {
-  const allEntries = page.locator('[data-testid^="workspace-deck-entry-"]');
-  const currentEntries = page.getByTestId(
-    `workspace-deck-entry-${input.serverId}:${input.workspaceId}`,
-  );
-  await expect(allEntries).toHaveCount(input.expectedDeckEntryCount);
+  await expectWorkspaceDeckEntryCount(page, input.expectedDeckEntryCount);
+  const currentEntries = workspaceDeckEntryLocator(page, input.serverId, input.workspaceId);
   await expect(currentEntries).toHaveCount(1);
   await expect(currentEntries.filter({ visible: true })).toHaveCount(1);
 }
@@ -1416,8 +1412,8 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
 
       await test.step("recall walks sent history, edits, supports undo/redo, and delays slash picker until edited", async () => {
         const baseCount = await page.getByTestId("user-message").count();
-        await sendAndExpectUserMessage(page, "fix the auth bug", baseCount + 1);
-        await sendAndExpectUserMessage(page, "add tests", baseCount + 2);
+        await expectSentUserMessage(page, "fix the auth bug", baseCount + 1);
+        await expectSentUserMessage(page, "add tests", baseCount + 2);
 
         await composerLocator(page).press("ArrowUp");
         await expectComposerText(page, "add tests");
@@ -1453,7 +1449,7 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
         const reply = await session.client.waitForFinish(session.agentId, 15_000);
         expect(reply.status).toBe("idle");
         await expectVisibleAgentSurfacesIdle(page);
-        await sendAndExpectUserMessage(page, "/tdd", baseCount + 4, "button");
+        await expectSentUserMessage(page, "/tdd", baseCount + 4, "button");
 
         await composerLocator(page).press("ArrowUp");
         await expectComposerText(page, "/tdd");
@@ -1705,7 +1701,7 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
         await expect(popover.getByTestId("composer-autocomplete-loading")).toHaveCount(0);
       });
 
-      await test.step("shows error on failing host, prevents Enter submission, and recovers on Retry", async () => {
+      await test.step("shows error on failing host, sends literal slash on Enter without picking a hidden command, and recovers on Retry", async () => {
         const errorSession = await seedMockAgentWorkspace({
           repoPrefix: "autocomplete-failing-host-",
           title: "Autocomplete failing host",

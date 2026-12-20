@@ -285,6 +285,19 @@ function agentStreamItemKey(type: string): string {
   return `agent-stream-item:${type}`;
 }
 
+function agentStreamTextKey(substring: string): string {
+  return `agent-stream-text:${substring}`;
+}
+
+function readAgentStreamAssistantText(message: ClientRequest | null): string {
+  if (message?.type !== "agent_stream") return "";
+  const event = (
+    message.payload as { event?: { type?: unknown; item?: { type?: unknown; text?: unknown } } }
+  )?.event;
+  if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return "";
+  return typeof event.item.text === "string" ? event.item.text : "";
+}
+
 function agentUpdateKey(agentId: string, status: string): string {
   return `agent-update:${agentId}:${status}`;
 }
@@ -907,6 +920,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         matches: (message) => readAgentStreamEventType(message) === type,
       });
     },
+    holdNextAgentStreamText(substring: string): void {
+      let accumulatedText = "";
+      pendingServerMessageHolds.set(agentStreamTextKey(substring), {
+        matches: (message) => {
+          if (message?.type !== "agent_stream") return false;
+          // Mock streaming chunks split arbitrarily across word boundaries.
+          accumulatedText += readAgentStreamAssistantText(message);
+          return (
+            accumulatedText.includes(substring) ||
+            JSON.stringify(message.payload ?? {}).includes(substring)
+          );
+        },
+        blockAgentStreamFollowers: true,
+      });
+    },
     holdNextAgentStreamItem(type: string): void {
       pendingServerMessageHolds.set(agentStreamItemKey(type), {
         matches: (message) => readAgentStreamItemType(message) === type,
@@ -965,6 +993,19 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       while (!heldServerMessages.some((message) => message.key === key)) {
         await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
       }
+    },
+    async waitForHeldAgentStreamText(substring: string): Promise<void> {
+      const key = agentStreamTextKey(substring);
+      while (!heldServerMessages.some((message) => message.key === key)) {
+        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
+      }
+    },
+    releaseHeldAgentStreamText(substring: string): void {
+      const key = agentStreamTextKey(substring);
+      releaseFirstHeldMessage(
+        (message) => message.key === key,
+        `No held agent stream text matching "${substring}" to release`,
+      );
     },
     releaseHeldAgentStreamEvent(type: string): void {
       const key = agentStreamEventKey(type);
