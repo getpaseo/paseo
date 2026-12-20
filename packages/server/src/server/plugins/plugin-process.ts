@@ -20,7 +20,6 @@ import type {
 } from "@getpaseo/plugin";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
-  PluginAccount,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -33,7 +32,7 @@ import type {
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
-import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./access-audit.js";
+import { toDaemonCaller } from "./access-audit.js";
 import { randomUUID } from "node:crypto";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
@@ -1220,8 +1219,7 @@ export function createPluginWorker(options: {
       });
       return;
     }
-    const account: PluginAccount = message.account ?? SYSTEM_PLUGIN_ACCOUNT;
-    const origin = message.origin ?? EMPTY_PLUGIN_ORIGIN;
+    const { account, origin } = toDaemonCaller(message);
     void registered.contract.input
       .parseAsync(message.input)
       .then(async (input) => {
@@ -1337,8 +1335,7 @@ export function createPluginWorker(options: {
     const context = {
       paseo,
       signal: controller.signal,
-      account: message.account ?? SYSTEM_PLUGIN_ACCOUNT,
-      origin: message.origin ?? EMPTY_PLUGIN_ORIGIN,
+      ...toDaemonCaller(message),
     };
     void (async () => {
       if (message.type === "worktree.create") {

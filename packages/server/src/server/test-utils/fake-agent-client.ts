@@ -130,6 +130,12 @@ export interface TestAgentClientOptions {
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
   supportsMcpServers?: boolean;
+  supportsLaunchWrap?: boolean;
+  onLaunch?: (launch: {
+    provider: string;
+    config: AgentSessionConfig;
+    context?: AgentLaunchContext;
+  }) => void;
   historyEvents?: readonly AgentStreamEvent[];
 }
 
@@ -1326,6 +1332,8 @@ class FakeAgentSession implements AgentSession {
 
 class FakeAgentClient implements AgentClient {
   readonly capabilities: AgentCapabilityFlags;
+  readonly supportsLaunchWrap?: boolean;
+
   constructor(
     public readonly provider: string,
     private readonly options: TestAgentClientOptions,
@@ -1334,12 +1342,14 @@ class FakeAgentClient implements AgentClient {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
     };
+    this.supportsLaunchWrap = options.supportsLaunchWrap;
   }
 
   async createSession(
     config: AgentSessionConfig,
-    _launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    this.options.onLaunch?.({ provider: this.provider, config, context: launchContext });
     await this.options.beforeCreateSession?.(config);
     return new FakeAgentSession({
       providerName: this.provider,
@@ -1358,7 +1368,7 @@ class FakeAgentClient implements AgentClient {
   async resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
-    _launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     await this.options.beforeResumeSession?.(handle);
     const cfg: AgentSessionConfig = {
@@ -1366,6 +1376,7 @@ class FakeAgentClient implements AgentClient {
       cwd: overrides?.cwd ?? process.cwd(),
       ...overrides,
     };
+    this.options.onLaunch?.({ provider: this.provider, config: cfg, context: launchContext });
     const marker =
       (handle.metadata as Record<string, unknown> | undefined)?.marker ??
       (handle.metadata as Record<string, unknown> | undefined)?.conversationId ??

@@ -380,10 +380,9 @@ import type { PluginRpcCaller } from "./plugins/index.js";
 import {
   EMPTY_PLUGIN_ORIGIN,
   resolvePluginActorAccount,
-  toQueuedSender,
   type DaemonCaller,
 } from "./plugins/access-audit.js";
-import type { QueuedMessageSender } from "./agent/agent-messages/index.js";
+import { toQueuedSender, type QueuedMessageSender } from "./agent/agent-messages/index.js";
 
 function resolveWorkspaceSetupRuntime(
   runtime: WorkspaceSetupRuntime | undefined,
@@ -3277,21 +3276,23 @@ export class Session {
     };
   }
 
-  private promptSender(
+  private promptIdentity(
     author: UserMessageAuthor | undefined,
     originAgentId?: string,
-  ): QueuedMessageSender | undefined {
+  ): { caller: DaemonCaller | undefined; sender: QueuedMessageSender | undefined } {
     const rpcCaller = this.getPluginRpcCaller?.();
     if (!rpcCaller) {
-      return author;
+      return { caller: undefined, sender: author };
     }
-    const origin = originAgentId
-      ? { ...rpcCaller.origin, agentId: originAgentId }
-      : rpcCaller.origin;
-    return toQueuedSender(
-      { account: rpcCaller.account, origin },
-      { author, permissionCeiling: rpcCaller.scopedSession.permissionCeiling },
-    );
+    const caller: DaemonCaller = {
+      account: rpcCaller.account,
+      origin: originAgentId ? { ...rpcCaller.origin, agentId: originAgentId } : rpcCaller.origin,
+    };
+    const sender = toQueuedSender(caller, {
+      author,
+      permissionCeiling: rpcCaller.scopedSession.permissionCeiling,
+    });
+    return { caller, sender };
   }
 
   public emitAccessDenied(event: {
@@ -5756,14 +5757,15 @@ export class Session {
     const prompt = buildAgentPrompt(promptText, images, attachments);
 
     try {
+      const { caller, sender } = this.promptIdentity(this.accessSession?.promptAuthor());
       await sendPromptToAgent({
         agentMessages: this.agentMessages,
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
         agentId,
         prompt,
-        author: this.promptSender(this.accessSession?.promptAuthor()),
-        caller: this.currentCaller(),
+        author: sender,
+        caller,
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -11350,11 +11352,16 @@ export class Session {
     }
   }
 
-  private async prepareAgentMessage(agentId: string, text: string): Promise<void> {
+  private async prepareAgentMessage(
+    agentId: string,
+    text: string,
+    caller?: DaemonCaller,
+  ): Promise<void> {
     await ensureAgentLoaded(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       logger: this.sessionLogger,
+      ...(caller ? { caller } : {}),
     });
     const stored = await this.agentStorage.get(agentId);
     if (stored && !stored.title && !stored.lastUserMessageAt) {
@@ -11445,6 +11452,7 @@ export class Session {
         return;
       }
       let switchQueued = false;
+      const { caller, sender } = this.promptIdentity(this.accessSession?.promptAuthor());
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
@@ -11455,7 +11463,7 @@ export class Session {
             text: msg.text,
             attachments,
             uploadedImages,
-            author: this.promptSender(this.accessSession?.promptAuthor()),
+            author: sender,
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
@@ -11470,7 +11478,7 @@ export class Session {
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
               authorsByMessageId: joined.authorsByMessageId,
-              caller: this.currentCaller(),
+              caller,
               messageId: msg.messageId,
               beforeDispatch,
             }),
@@ -11574,13 +11582,13 @@ export class Session {
     request: Record<string, unknown>,
     attachments: AgentAttachment[],
   ): Promise<void> {
-    const sender = this.promptSender(this.accessSession?.promptAuthor());
+    const { caller, sender } = this.promptIdentity(this.accessSession?.promptAuthor());
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
       request,
       admit: async () => {
-        await this.prepareAgentMessage(agentId, msg.text);
+        await this.prepareAgentMessage(agentId, msg.text, caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId: msg.messageId,
@@ -11651,13 +11659,12 @@ export class Session {
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
       // An agent's message never reads as a person's, and no client names its own author.
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
-      const sender = this.promptSender(author, msg.sourceAgentId);
-      const caller = this.currentCaller(msg.sourceAgentId);
+      const { caller, sender } = this.promptIdentity(author, msg.sourceAgentId);
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId,
@@ -11688,7 +11695,7 @@ export class Session {
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, caller);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,

@@ -586,6 +586,7 @@ export async function sendPreparedPromptToAgent(
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
+      caller: params.caller,
       logger: params.logger,
     });
   } catch (error) {

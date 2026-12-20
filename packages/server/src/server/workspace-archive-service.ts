@@ -151,7 +151,7 @@ export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
   archivedAt = new Date().toISOString(),
-  options?: { actorAgentId?: string },
+  options?: { actorAgentId?: string; caller?: DaemonCaller },
 ): Promise<Set<string>> {
   const archivedAgents = new Set<string>();
 
@@ -185,9 +185,13 @@ export async function archiveWorkspaceContents(
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
       agentIdsToArchive.map((agentId) => {
-        const archiveOptions = options?.actorAgentId
-          ? { actorAgentId: options.actorAgentId }
-          : undefined;
+        const archiveOptions =
+          options?.actorAgentId || options?.caller
+            ? {
+                ...(options.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
+                ...(options.caller ? { caller: options.caller } : {}),
+              }
+            : undefined;
         if (dependencies.agentManager.getAgent(agentId)) {
           return archiveOptions
             ? dependencies.agentManager.archiveAgent(agentId, archivedAt, archiveOptions)

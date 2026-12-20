@@ -23,6 +23,7 @@ import {
 } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./plugins/access-audit.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants } from "fs";
@@ -1637,11 +1638,7 @@ async function assemblePaseoDaemon({
   const createScheduleLocalWorkspaceExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
-    caller?: Parameters<typeof workspaceProvisioning.createWorkspaceForDirectory>[3] extends
-      | { caller?: infer C }
-      | undefined
-      ? C
-      : never;
+    caller?: DaemonCaller;
   }) => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       input.cwd,
@@ -1660,7 +1657,7 @@ async function assemblePaseoDaemon({
   const createSchedulePaseoWorktreeExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
-    caller?: Parameters<typeof createPaseoWorktreeForTools>[0]["caller"];
+    caller?: DaemonCaller;
   }) => {
     const result = await createPaseoWorktreeForTools({
       cwd: input.cwd,

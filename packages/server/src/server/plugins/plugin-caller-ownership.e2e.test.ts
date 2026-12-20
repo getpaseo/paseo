@@ -7,7 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
-import type { AgentClient, AgentLaunchContext } from "../agent/agent-sdk-types.js";
+import type { AgentLaunchContext } from "../agent/agent-sdk-types.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
@@ -17,6 +17,7 @@ interface HookRecord {
   hook: string;
   agentId?: string;
   provider?: string;
+  turnId?: string | null;
   name?: string | null;
   account: {
     id: string;
@@ -45,29 +46,6 @@ function createTurnGate(): TurnGate {
     release = res;
   });
   return { reached, release, signalReached, promise };
-}
-
-function wrapFakeClient(
-  base: AgentClient,
-  options: {
-    launches: Array<{ provider: string; context?: AgentLaunchContext }>;
-  },
-): AgentClient {
-  return {
-    provider: base.provider,
-    supportsLaunchWrap: true,
-    capabilities: base.capabilities,
-    fetchCatalog: (opts) => base.fetchCatalog(opts),
-    isAvailable: () => base.isAvailable(),
-    createSession: async (config, launchContext, createOptions) => {
-      options.launches.push({ provider: base.provider, context: launchContext });
-      return base.createSession(config, launchContext, createOptions);
-    },
-    resumeSession: async (handle, overrides, launchContext, resumeOptions) => {
-      options.launches.push({ provider: base.provider, context: launchContext });
-      return base.resumeSession(handle, overrides, launchContext, resumeOptions);
-    },
-  };
 }
 
 async function waitForHookRecords(
@@ -168,8 +146,8 @@ export default function contribute(server) {
       wrap: wrapFor(ctx.account),
     };
   });
-  server.addHook("agent.turn.before", ({ agent }, ctx) => {
-    record("agent.turn.before", { agentId: agent.id, provider: agent.provider }, ctx);
+  server.addHook("agent.turn.before", ({ agent, turnId }, ctx) => {
+    record("agent.turn.before", { agentId: agent.id, provider: agent.provider, turnId }, ctx);
   });
   server.addHook("agent.turn.after", ({ agent }, ctx) => {
     record("agent.turn.after", { agentId: agent.id, provider: agent.provider }, ctx);
@@ -194,6 +172,10 @@ export default function contribute(server) {
   );
 
   const clientOptions = {
+    supportsLaunchWrap: true,
+    onLaunch: (launch: { provider: string; context?: AgentLaunchContext }) => {
+      launches.push({ provider: launch.provider, context: launch.context });
+    },
     beforeTurnComplete: async (prompt: unknown) => {
       const text = typeof prompt === "string" ? prompt : "";
       for (const [marker, gate] of gatesByPrompt) {
@@ -213,9 +195,9 @@ export default function contribute(server) {
   const daemon = await createTestPaseoDaemon({
     daemonVersion: version,
     agentClients: {
-      claude: wrapFakeClient(createTestAgentClient("claude", clientOptions), { launches }),
-      codex: wrapFakeClient(createTestAgentClient("codex", clientOptions), { launches }),
-      opencode: wrapFakeClient(createTestAgentClient("opencode", clientOptions), { launches }),
+      claude: createTestAgentClient("claude", clientOptions),
+      codex: createTestAgentClient("codex", clientOptions),
+      opencode: createTestAgentClient("opencode", clientOptions),
     },
   });
 
@@ -444,8 +426,19 @@ export default function contribute(server) {
     expect(childResult.isError).not.toBe(true);
     const childId = (childResult.structuredContent as { agentId: string }).agentId;
     await owner.waitForFinish(childId, 10_000);
-    const beforeDelegatedSendCount = (await waitForHookRecords(owner, "caller-guard", () => true))
-      .length;
+    const firstChildRows = await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some((row) => row.hook === "agent.create.after" && row.agentId === childId) &&
+        rows.some((row) => row.hook === "agent.open.before" && row.agentId === childId) &&
+        rows.some(
+          (row) => row.hook === "agent.turn.before" && row.agentId === childId && row.turnId,
+        ),
+    );
+    const childTurnOne = firstChildRows.find(
+      (row) => row.hook === "agent.turn.before" && row.agentId === childId,
+    )!;
     const delegatedSend = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: {
@@ -465,25 +458,40 @@ export default function contribute(server) {
       const childOpen = rows.find(
         (row) => row.hook === "agent.open.before" && row.agentId === childId,
       );
-      const childTurn = rows.find(
-        (row) => row.hook === "agent.turn.before" && row.agentId === childId,
+      const boundedTurn = rows.find(
+        (row) =>
+          row.hook === "agent.turn.before" &&
+          row.agentId === childId &&
+          row.turnId &&
+          row.turnId !== childTurnOne.turnId,
       );
-      const boundedTurn = rows
-        .slice(beforeDelegatedSendCount)
-        .find((row) => row.hook === "agent.turn.before" && row.agentId === childId);
       return Boolean(
         childCreate?.account.id === aliceId &&
         childCreate.origin.agentId === agent.id &&
         childOpen?.account.id === aliceId &&
         childOpen.origin.agentId === agent.id &&
-        childTurn?.account.id === aliceId &&
-        childTurn.origin.agentId === agent.id &&
+        childTurnOne.account.id === aliceId &&
+        childTurnOne.origin.agentId === agent.id &&
         boundedTurn?.account.id === aliceId &&
         !boundedTurn.account.permissions.includes("daemon.read"),
       );
     });
 
-    // 5b. providerSwitch preserves the initiating caller on target open and turn 1.
+    // 5b. Resuming an unloaded agent preserves the initiating prompt sender on agent.open.before.
+    const beforeResumeCount = (await waitForHookRecords(owner, "caller-guard", () => true)).length;
+    await daemon.daemon.agentManager.closeAgent(childId);
+    await bob.sendAgentMessage(childId, "Bob resumes closed child");
+    await owner.waitForFinish(childId, 10_000);
+    await waitForHookRecords(owner, "caller-guard", (rows) =>
+      rows
+        .slice(beforeResumeCount)
+        .some(
+          (row) =>
+            row.hook === "agent.open.before" && row.agentId === childId && row.account.id === bobId,
+        ),
+    );
+
+    // 5c. providerSwitch preserves the initiating caller on target open and turn 1.
     const switched = await alice.switchAgentProvider(agent.id, {
       provider: "codex",
       model: "gpt-5.4-mini",

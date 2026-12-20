@@ -1,8 +1,7 @@
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import type { JsonValue, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginAccount, PluginCallOrigin, PluginHookEvents } from "@getpaseo/plugin/server";
 import type { AccessChangeEvent, AccessService } from "../access/index.js";
-import type { QueuedMessageSender } from "../agent/agent-messages/store.js";
 
 /** Derived directly from `@getpaseo/plugin/server` so daemon audit payloads never drift. */
 export type AccessAuditHookName =
@@ -69,28 +68,6 @@ export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller):
   return {
     account: { ...SYSTEM_PLUGIN_ACCOUNT, permissions },
     origin: EMPTY_PLUGIN_ORIGIN,
-  };
-}
-
-/** Builds a persisted queue sender from a complete caller and optional display/ceiling bounds. */
-export function toQueuedSender(
-  caller: DaemonCaller,
-  options?: {
-    author?: UserMessageAuthor;
-    origin?: PluginCallOrigin;
-    permissionCeiling?: readonly DaemonPermission[];
-  },
-): QueuedMessageSender {
-  const origin = options?.origin ?? caller.origin;
-  const author = caller.account.service ? undefined : options?.author;
-  return {
-    accountId: caller.account.id,
-    ...(caller.account.service ? { service: true } : {}),
-    ...(author ? { label: author.label, avatarRevision: author.avatarRevision } : {}),
-    ...(Object.keys(origin).length > 0 ? { origin } : {}),
-    ...(options?.permissionCeiling !== undefined
-      ? { permissionCeiling: [...options.permissionCeiling] }
-      : {}),
   };
 }
 

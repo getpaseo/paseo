@@ -1,7 +1,7 @@
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
-import type { PluginCallOrigin } from "@getpaseo/plugin/server";
+import type { PluginAccount, PluginCallOrigin } from "@getpaseo/plugin/server";
 import type { AgentPromptSource } from "./envelope.js";
 
 /** Maximum number of persisted queued/dispatching messages allowed per recipient. */
@@ -25,6 +25,28 @@ export interface QueuedMessageSender {
   origin?: PluginCallOrigin;
   /** Session permission ceiling captured at enqueue so live resolution can never widen. */
   permissionCeiling?: DaemonPermission[];
+}
+
+/** Builds a persisted queue sender from a complete caller and optional display/ceiling bounds. */
+export function toQueuedSender(
+  caller: { account: PluginAccount; origin: PluginCallOrigin },
+  options?: {
+    author?: UserMessageAuthor;
+    origin?: PluginCallOrigin;
+    permissionCeiling?: readonly DaemonPermission[];
+  },
+): QueuedMessageSender {
+  const origin = options?.origin ?? caller.origin;
+  const author = caller.account.service ? undefined : options?.author;
+  return {
+    accountId: caller.account.id,
+    ...(caller.account.service ? { service: true } : {}),
+    ...(author ? { label: author.label, avatarRevision: author.avatarRevision } : {}),
+    ...(Object.keys(origin).length > 0 ? { origin } : {}),
+    ...(options?.permissionCeiling !== undefined
+      ? { permissionCeiling: [...options.permissionCeiling] }
+      : {}),
+  };
 }
 
 /** Extracts human chat attribution from a queued sender, skipping service accounts. */

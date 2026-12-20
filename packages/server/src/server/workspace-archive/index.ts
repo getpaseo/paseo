@@ -743,7 +743,12 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
-        options.actorAgentId ? { actorAgentId: options.actorAgentId } : undefined,
+        options.actorAgentId || options.caller
+          ? {
+              ...(options.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
+              ...(options.caller ? { caller: options.caller } : {}),
+            }
+          : undefined,
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.

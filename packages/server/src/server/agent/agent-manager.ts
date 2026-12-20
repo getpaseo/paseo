@@ -2620,7 +2620,11 @@ export class AgentManager {
    * from the record as it is when the lane reaches it. A write queued ahead (`setMetadata`,
    * `setLabels`) is in that record; one queued behind applies to the live agent.
    */
-  createAgentFromRecord(agentId: string, purpose?: AgentResumePurpose): Promise<ManagedAgent> {
+  createAgentFromRecord(
+    agentId: string,
+    purpose?: AgentResumePurpose,
+    options?: { caller?: DaemonCaller },
+  ): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(agentId, "createAgentFromRecord");
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(resolvedAgentId, async () => {
@@ -2645,6 +2649,7 @@ export class AgentManager {
             owner: record.owner,
             background: record.background,
             env: record.launchEnv,
+            ...(options?.caller ? { caller: options.caller } : {}),
           },
           // The stored agent's history is still its own; registration keeps it.
           { history: "keep", publishWhenReady: purpose === "history" },
@@ -5903,7 +5908,10 @@ export class AgentManager {
       this.dispatchStream(
         agent.id,
         { type: "turn_started", provider: agent.provider, turnId },
-        { timestamp: turnStartedAt.toISOString() },
+        {
+          timestamp: turnStartedAt.toISOString(),
+          caller: this.getTurnCaller(agent, turnId) ?? SYSTEM_PLUGIN_CALLER,
+        },
       );
     }
     this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
@@ -5965,7 +5973,10 @@ export class AgentManager {
         this.dispatchStream(
           agent.id,
           { type: "turn_started", provider: agent.provider, turnId },
-          { timestamp: turnStartedAt.toISOString() },
+          {
+            timestamp: turnStartedAt.toISOString(),
+            caller: this.getTurnCaller(agent, turnId) ?? SYSTEM_PLUGIN_CALLER,
+          },
         );
         this.emitState(agent);
         return undefined;
@@ -6517,6 +6528,34 @@ export class AgentManager {
     });
   }
 
+  private consumePermissionCaller(
+    agent: ActiveManagedAgent,
+    requestId: string,
+    fallback?: DaemonCaller | null,
+  ): DaemonCaller {
+    const permissionCaller = agent.permissionCallers.get(requestId);
+    agent.permissionCallers.delete(requestId);
+    return permissionCaller ?? fallback ?? SYSTEM_PLUGIN_CALLER;
+  }
+
+  private swapPermissionCaller(
+    agent: ActiveManagedAgent,
+    requestId: string,
+    nextCaller?: DaemonCaller,
+  ): () => void {
+    const previousCaller = agent.permissionCallers.get(requestId);
+    if (nextCaller !== undefined) {
+      agent.permissionCallers.set(requestId, nextCaller);
+    }
+    return () => {
+      if (previousCaller !== undefined) {
+        agent.permissionCallers.set(requestId, previousCaller);
+      } else {
+        agent.permissionCallers.delete(requestId);
+      }
+    };
+  }
+
   async respondToPermission(
     agentId: string,
     requestId: string,
@@ -6528,10 +6567,7 @@ export class AgentManager {
       throw new Error("A response to this permission request is already being submitted");
     }
     agent.inFlightPermissionResponses.add(requestId);
-    const previousCaller = agent.permissionCallers.get(requestId);
-    if (options?.caller !== undefined) {
-      agent.permissionCallers.set(requestId, options.caller);
-    }
+    const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
 
     try {
       const result = await agent.session.respondToPermission(requestId, response);
@@ -6551,21 +6587,15 @@ export class AgentManager {
       const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
       if (bufferedResolution) {
         agent.bufferedPermissionResolutions.delete(requestId);
-        const caller = agent.permissionCallers.get(requestId);
-        agent.permissionCallers.delete(requestId);
         this.dispatchStream(agent.id, bufferedResolution, {
           timestamp: new Date().toISOString(),
-          caller,
+          caller: this.consumePermissionCaller(agent, requestId),
         });
       }
 
       return result;
     } catch (error) {
-      if (previousCaller !== undefined) {
-        agent.permissionCallers.set(requestId, previousCaller);
-      } else {
-        agent.permissionCallers.delete(requestId);
-      }
+      restoreCaller();
       throw error;
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
@@ -8946,11 +8976,14 @@ export class AgentManager {
       return turnCaller;
     }
     if (event.type === "permission_resolved") {
-      const permissionCaller = agent.permissionCallers.get(event.requestId);
-      if (!agent.inFlightPermissionResponses.has(event.requestId)) {
-        agent.permissionCallers.delete(event.requestId);
+      if (agent.inFlightPermissionResponses.has(event.requestId)) {
+        return undefined;
       }
-      return permissionCaller ?? this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;
+      return this.consumePermissionCaller(
+        agent,
+        event.requestId,
+        this.getTurnCaller(agent, eventTurnId),
+      );
     }
     if (event.type === "turn_started" || isTurnTerminalEvent(event)) {
       return this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;
@@ -8966,8 +8999,7 @@ export class AgentManager {
   ): void {
     for (const [requestId] of agent.pendingPermissions) {
       agent.pendingPermissions.delete(requestId);
-      const caller = agent.permissionCallers.get(requestId);
-      agent.permissionCallers.delete(requestId);
+      const caller = this.consumePermissionCaller(agent, requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(
           agent.id,
@@ -9491,21 +9523,11 @@ export class AgentManager {
     );
     this.dispatch({ type: "agent_stream", agentId, event, ...eventMetadata });
     if (this.pluginLifecycle && agent && !agent.internal && event.type !== "timeline") {
-      const isAttributedEvent =
-        event.type === "turn_started" ||
-        isTurnTerminalEvent(event) ||
-        event.type === "permission_requested" ||
-        event.type === "permission_resolved";
-      const resolvedCaller =
-        caller ??
-        (isAttributedEvent
-          ? (this.getTurnCaller(agent, getAgentStreamEventTurnId(event)) ?? SYSTEM_PLUGIN_CALLER)
-          : undefined);
       publishAgentStream(
         this.pluginLifecycle,
         describeHookAgent({ ...agent, title: agent.config.title }),
         event,
-        resolvedCaller,
+        caller,
       );
     }
   }
