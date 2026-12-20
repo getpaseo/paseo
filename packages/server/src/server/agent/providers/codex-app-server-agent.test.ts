@@ -1038,11 +1038,7 @@ async function interruptBeforeIdentification(
     settled = true;
   });
   void interrupt.catch(() => undefined);
-  await appServer.waitForRequest("turn/interrupt");
-  // Round-trip on the same connection after the legacy server rejected the empty ID.
-  const before = requests("skills/list").length;
-  await session.listCommands();
-  expect(requests("skills/list")).toHaveLength(before + 1);
+  await appServer.waitForInterruptRejection();
   expect(settled).toBe(false);
   appServer.startsTurn({ threadId: "thread-1", turnId: "native-late" });
   await expect
