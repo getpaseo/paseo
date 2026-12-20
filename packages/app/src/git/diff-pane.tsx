@@ -1542,8 +1542,7 @@ function useDiffDocumentFocusState(input: {
 }
 
 function useChangesWorkingMode({
-  serverId,
-  workspaceId,
+  workspace,
   cwd,
   status,
   diffMode,
@@ -1554,8 +1553,7 @@ function useChangesWorkingMode({
   onOpenToSide,
   onAddToChat,
 }: {
-  serverId: string;
-  workspaceId?: string | null;
+  workspace: WorkspaceRef;
   cwd: string;
   status: CheckoutStatusPayload | null;
   diffMode: "uncommitted" | "base" | "all";
@@ -1566,6 +1564,7 @@ function useChangesWorkingMode({
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;
 }) {
+  const { serverId, workspaceId } = workspace;
   const { t } = useTranslation();
   const toast = useToast();
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
@@ -1578,8 +1577,7 @@ function useChangesWorkingMode({
     [cwd, status],
   );
   const changesFileActions = useWorkspaceFileActions({
-    serverId,
-    workspaceId,
+    workspace,
     workspaceRoot: worktreeScope.fileRoot,
   });
   const resolveFileTargetPath = useCallback(
@@ -1603,7 +1601,7 @@ function useChangesWorkingMode({
     [changesFileActions, worktreeScope],
   );
   const workspaceFileDragScope = useMemo(
-    () => (workspaceId ? { serverId, workspaceId, resolvePath: resolveFileTargetPath } : undefined),
+    () => ({ serverId, workspaceId, resolvePath: resolveFileTargetPath }),
     [resolveFileTargetPath, serverId, workspaceId],
   );
   const handleDuplicatePath = useCallback(
@@ -1848,8 +1846,7 @@ export function ChangesSurface({
     `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
   );
   const workingMode = useChangesWorkingMode({
-    serverId,
-    workspaceId,
+    workspace,
     cwd,
     status,
     diffMode,

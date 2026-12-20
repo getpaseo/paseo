@@ -3,7 +3,7 @@ import type { View, ViewProps } from "react-native";
 
 /**
  * Web: a pointer press or focus move in the embed's DOM claims it, as one claims a workspace pane
- * (`split-container`). Pickers and menus the embed opens draw outside its DOM, so pressing them
+ * (`split-pane-host`). Pickers and menus the embed opens draw outside its DOM, so pressing them
  * leaves the claim where it is.
  */
 export function useClaimFocusProps(

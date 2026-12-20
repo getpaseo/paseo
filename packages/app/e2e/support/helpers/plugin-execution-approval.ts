@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -275,10 +275,4 @@ export async function reloadKeepingPersistedState(page: Page): Promise<void> {
     localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
   });
   await page.reload();
-}
-
-export async function ensureArtifactsDir(repoRoot: string): Promise<string> {
-  const dir = path.join(repoRoot, ".artifacts");
-  await mkdir(dir, { recursive: true });
-  return dir;
 }

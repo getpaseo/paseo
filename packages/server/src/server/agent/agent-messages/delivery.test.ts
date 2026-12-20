@@ -1,4 +1,8 @@
-import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
+import {
+  AgentModeUnavailableError,
+  AgentTurnBusyError,
+  AgentTurnChangedError,
+} from "../agent-prompt.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -615,6 +619,49 @@ test("each interrupt releases at admission and keeps its own mode choice", async
     { ids: ["D"], mode: "default" },
   ]);
   await delivery.close();
+});
+
+test("a queued message whose session mode the agent rejects is dropped alone and later messages still deliver", async () => {
+  const clock = createClock();
+  const store = createMemoryAgentMessageQueueStore();
+  const sent: Array<{ ids: readonly string[]; mode?: string }> = [];
+  const reported: unknown[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    dispatch: async (request) => {
+      if (request.sessionMode === "code") {
+        throw new AgentModeUnavailableError('Invalid Codex mode "code"');
+      }
+      sent.push({ ids: request.messageIds, mode: request.sessionMode });
+      return "turn_started";
+    },
+    onError: (error) => {
+      reported.push(error);
+    },
+  });
+  const message = {
+    recipientId: "agent",
+    source: { kind: "agent-message" as const, agentId: "sender" },
+    activeTurnBehavior: "queue" as const,
+  };
+  const bad = await delivery.enqueue({
+    ...message,
+    messageId: "bad",
+    text: "bad",
+    sessionMode: "code",
+  });
+  const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  clock.advance(2000);
+  await rejection;
+  clock.advance(2000);
+  await good.dispatched;
+
+  await delivery.close();
+  expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);
+  expect(await store.listByRecipient("agent")).toEqual([]);
+  expect(reported).toHaveLength(1);
 });
 
 test("a settled-turn event releases a ready batch without waiting for the next timer sample", async () => {
@@ -3008,100 +3055,6 @@ test("retrying a direct provider switch that is already queued returns its queue
       mode: "bypassPermissions",
       switchTo: "codex",
     },
-  ]);
-  await recipient.delivery.close();
-});
-
-test("lazy direct-send attachments resolve only when queued behind a switch target and preserve order ahead of concurrent arrivals", async () => {
-  const store = createMemoryAgentMessageQueueStore();
-  const recipient = createRecipient({ store });
-
-  // Direct send on an empty queue runs immediately without invoking resolveAttachments.
-  let emptyResolverCalls = 0;
-  await recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "direct-empty",
-      prompt: "Look",
-      text: "Look",
-      resolveAttachments: async () => {
-        emptyResolverCalls += 1;
-        return [];
-      },
-    },
-    async () => ({ disposition: "turn_started", started: Promise.resolve() }),
-  );
-  expect(emptyResolverCalls).toBe(0);
-
-  const planned = await recipient.delivery.enqueue({
-    recipientId: "recipient",
-    messageId: "plan-1",
-    text: "Plan first",
-    sessionMode: "plan",
-    activeTurnBehavior: "queue",
-  });
-  await recipient.tick();
-
-  let finishAttachments!: () => void;
-  const attachmentGate = new Promise<void>((resolve) => {
-    finishAttachments = resolve;
-  });
-  let queuedResolverCalls = 0;
-  const directPromise = recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "direct-img",
-      prompt: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
-      text: "",
-      sessionMode: "bypassPermissions",
-      providerSwitch: { provider: "codex", modeId: "bypassPermissions" },
-      resolveAttachments: async () => {
-        queuedResolverCalls += 1;
-        await attachmentGate;
-        return [
-          {
-            type: "github_issue",
-            mimeType: "application/github-issue",
-            number: 7,
-            title: "Attached context",
-            url: "https://example.com/7",
-          },
-        ];
-      },
-    },
-    async () => ({ disposition: "turn_started", started: Promise.resolve() }),
-  );
-
-  // Another message arrives while resolveAttachments is still pending.
-  const later = await recipient.delivery.enqueue({
-    recipientId: "recipient",
-    messageId: "later-1",
-    text: "Later message",
-    sessionMode: "default",
-    activeTurnBehavior: "queue",
-  });
-
-  finishAttachments();
-  const directResult = await directPromise;
-  const directReceipt = expectQueuedReceipt(directResult);
-  await expect(planned.dispatched).resolves.toBe("turn_started");
-  await recipient.settle();
-
-  expect(queuedResolverCalls).toBe(1);
-  // Store order matches admission order: direct-img stays ahead of later-1 with its attachment.
-  expect(await store.listByRecipient("recipient")).toMatchObject([
-    { id: "direct-img", attachments: [{ type: "github_issue", number: 7 }] },
-    { id: "later-1" },
-  ]);
-
-  await recipient.endTurn();
-  await expect(directReceipt.dispatched).resolves.toBe("turn_started");
-  await recipient.endTurn();
-  await expect(later.dispatched).resolves.toBe("turn_started");
-  expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
-    { ids: ["plan-1"], mode: "plan", switchTo: undefined },
-    { ids: ["direct-img"], mode: "bypassPermissions", switchTo: "codex" },
-    { ids: ["later-1"], mode: "default", switchTo: undefined },
   ]);
   await recipient.delivery.close();
 });

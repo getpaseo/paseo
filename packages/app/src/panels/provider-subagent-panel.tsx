@@ -1,3 +1,4 @@
+import { getProviderSubagentDescriptor } from "@/subagents/provider-index";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -12,7 +13,7 @@ import {
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { providerSubagentTabLabel } from "@/panels/tab-labels";
@@ -35,10 +36,15 @@ import {
 import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
-import { deriveSubagentStatusBucket } from "@/subagents";
+import {
+  deriveSubagentStatusBucket,
+  useArchiveFinishedSubagents,
+  useArchiveProviderSubagent,
+} from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 
 const EMPTY_PERMISSIONS = new Map<string, PendingPermission>();
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -55,16 +61,27 @@ function resolveChildTrackClearance(childCount: number, isCompact: boolean) {
 function ProviderSubagentChildTrack({
   serverId,
   workspaceId,
+  parentAgentId,
+  parentSubagentId,
   rows,
   onOpenProviderSubagent,
   sheetTabFor,
 }: {
   serverId: string;
   workspaceId: string;
+  parentAgentId: string;
+  parentSubagentId: string;
   rows: ReturnType<typeof useSubagentsForParent>;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
   sheetTabFor: (row: SubagentRow) => SheetTab | null;
 }) {
+  const archiveFinishedSubagents = useArchiveFinishedSubagents({
+    serverId,
+    parentAgentId,
+    parentSubagentId,
+    rows,
+  });
+  const archiveProviderSubagent = useArchiveProviderSubagent(serverId);
   if (rows.length === 0) return null;
   return (
     <ComposerTrackBar>
@@ -76,6 +93,9 @@ function ProviderSubagentChildTrack({
         onOpenProviderSubagent={onOpenProviderSubagent}
         sheetTabFor={sheetTabFor}
         onArchiveSubagent={NOOP_SUBAGENT}
+        onArchiveProviderSubagent={archiveProviderSubagent}
+        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+        archiveFinishedStatus={archiveFinishedSubagents.status}
       />
     </ComposerTrackBar>
   );
@@ -94,7 +114,8 @@ function useProviderSubagentDescriptor(
   context: { serverId: string },
 ): PanelDescriptor {
   const descriptor = useProviderSubagentStore((state) =>
-    state.descriptors.get(
+    getProviderSubagentDescriptor(
+      state.descriptors,
       providerSubagentKey(context.serverId, target.parentAgentId, target.subagentId),
     ),
   );
@@ -191,14 +212,16 @@ function useProviderSubagentTimelineState(input: {
 
 function ProviderSubagentPanel() {
   const { t } = useTranslation();
-  const { workspace, tabId, target, openFileInWorkspace, openTab } = usePaneContext();
+  const { workspace, tabId, commands } = usePaneContext();
+  const { openFileInWorkspace, openTab } = commands;
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
   const key = providerSubagentKey(serverId, target.parentAgentId, target.subagentId);
   const streamId = `provider:${encodeURIComponent(target.parentAgentId)}:${encodeURIComponent(target.subagentId)}`;
   const { descriptor, timeline } = useProviderSubagentStore(
     useShallow((state) => ({
-      descriptor: state.descriptors.get(key) ?? null,
+      descriptor: getProviderSubagentDescriptor(state.descriptors, key) ?? null,
       timeline: state.timelines.get(key) ?? null,
     })),
   );
@@ -221,13 +244,18 @@ function ProviderSubagentPanel() {
   });
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
   const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
-  const openWorkspaceDirectory = useCallback(() => {
-    openExplorerSidebarView({
-      isCompact,
-      workspaceKey: workspace.key,
-      view: "files",
-    });
-  }, [isCompact, workspace.key]);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
+  const openWorkspaceDirectory = useCallback(
+    (directoryPath: string) => {
+      openWorkspaceExplorerDirectory({
+        workspace,
+        directoryPath,
+        isCompact,
+        onOutsideDirectory: openOutsideDirectory,
+      });
+    },
+    [isCompact, openOutsideDirectory, workspace],
+  );
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {
       openTab({ kind: "provider_subagent", parentAgentId, subagentId });
@@ -282,6 +310,7 @@ function ProviderSubagentPanel() {
         <AgentStreamView
           agentId={streamId}
           serverId={serverId}
+          workspace={workspace}
           context={streamContext}
           streamItems={timeline?.tail ?? EMPTY_STREAM_ITEMS}
           streamHead={timeline?.head ?? EMPTY_STREAM_ITEMS}
@@ -298,6 +327,8 @@ function ProviderSubagentPanel() {
         <ProviderSubagentChildTrack
           serverId={serverId}
           workspaceId={workspaceId}
+          parentAgentId={target.parentAgentId}
+          parentSubagentId={target.subagentId}
           rows={childRows}
           onOpenProviderSubagent={openProviderChild}
           sheetTabFor={sheetTabFor}

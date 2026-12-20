@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "0.21.5",
+  "version": "0.22.1",
   "description": "Paseo shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "repository": {
@@ -53,6 +53,6 @@
     "@types/semver": "7.8.0",
     "typescript": "5.9.3",
     "vitest": "4.1.12",
-    "zod-aot": "0.20.4"
+    "zod-aot": "https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz"
   }
 }

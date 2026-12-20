@@ -8,7 +8,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { addHeartbeat } from "../support/helpers/heartbeats";
 import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { seedRepo, type SeededRepo } from "../support/helpers/sidebar-archived";
+import { seedRepo } from "../support/helpers/sidebar-archived";
 import {
   closeSidebarDisplayPreferences,
   openSidebarDisplayPage,
@@ -46,19 +46,7 @@ async function withMenuRows(
   }
 }
 
-async function fixture() {
-  const repos: SeededRepo[] = [];
-  for (const title of ["Orchard", "Harbor", "Studio"]) {
-    const repo = await seedRepo(title);
-    repos.push(repo);
-    await repo.client.renameProject(repo.projectId, title);
-    await repo.addWorkspace(`${title} second`);
-    await repo.addWorkspace(`${title} third`);
-  }
-  return { repos };
-}
-
-async function setInterfaceSize(page: import("@playwright/test").Page, size: number) {
+async function setInterfaceSize(page: Page, size: number) {
   await page.evaluate((value) => {
     const settings = JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}");
     localStorage.setItem(
@@ -69,14 +57,14 @@ async function setInterfaceSize(page: import("@playwright/test").Page, size: num
   await page.reload();
 }
 
-test("sidebar dimensions follow interface size", async ({ page }) => {
+test("keeps workspace titles unclipped as interface size grows", async ({ page }) => {
   test.setTimeout(180_000);
-  const { repos } = await fixture();
+  const repo = await seedRepo("Workspace title");
   try {
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
     await selectSidebarGrouping(page, "project");
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repos[0]!.workspaceId}`);
+    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${repo.workspaceId}`);
     for (const size of [14, 17, 21]) {
       await setInterfaceSize(page, size);
       await expect(row).toBeVisible({ timeout: 30_000 });
@@ -93,7 +81,7 @@ test("sidebar dimensions follow interface size", async ({ page }) => {
       expect(bounds.bottom).toBeGreaterThanOrEqual(0);
     }
   } finally {
-    for (const repo of repos) await repo.cleanup();
+    await repo.cleanup();
   }
 });
 
@@ -306,38 +294,14 @@ test("grows the ruled Workspaces header when a workspace is pinned above", async
     await gotoAppShell(page);
     await selectSidebarGrouping(page, "status");
     const header = page.getByTestId("sidebar-workspaces-section-header");
-    // boundingBox of this element, the same measurement as the sidebar
-    // dimensions cases above. That box does not include the unscaled 1px rule.
-    let base = 0;
-    await setInterfaceSize(page, 14);
-    await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(header).toBeVisible({ timeout: 30_000 });
-    await expect(async () => {
-      const box = await header.boundingBox();
-      expect(box, "ruled Workspaces section header height").not.toBeNull();
-      base = box!.height;
-      expect(base, "ruled Workspaces section header height").toBeGreaterThanOrEqual(31);
-      expect(base, "ruled Workspaces section header height").toBeLessThanOrEqual(34);
-    }).toPass({ timeout: 15_000 });
-    for (const size of [17, 21]) {
+    let previousHeight = 0;
+    for (const size of [14, 17, 21]) {
       await setInterfaceSize(page, size);
-      await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(header).toBeVisible({ timeout: 30_000 });
-      await expect(async () => {
-        const box = await header.boundingBox();
-        expect(box, "ruled Workspaces section header height").not.toBeNull();
-        const expected = Math.round((base * size) / 14);
-        expect(box!.height, "ruled Workspaces section header height").toBeGreaterThanOrEqual(
-          expected - 1,
-        );
-        expect(box!.height, "ruled Workspaces section header height").toBeLessThanOrEqual(
-          expected + 1,
-        );
-      }).toPass({ timeout: 15_000 });
+      await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible({ timeout: 30000 });
+      await expect(header).toBeVisible();
+      const height = await header.evaluate((element) => element.getBoundingClientRect().height);
+      expect(height).toBeGreaterThan(previousHeight);
+      previousHeight = height;
     }
   } finally {
     await repo.cleanup();

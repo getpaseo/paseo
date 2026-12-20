@@ -1,13 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { expect, type Page } from "../fixtures";
 import { gotoAppShell } from "./app";
 import { addConnectedHostAndReload } from "./hosts";
 import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { pluginRequirements } from "./plugin-fixture";
+import { withInstalledDirectoryPlugins } from "./plugin-fixture";
 import { parseWsJsonFrame } from "./ws-frames";
 
 const id = "host-clients";
@@ -79,86 +76,84 @@ export async function readHost(page: Page, label: string, result: string) {
   await expect(page.getByText(result, { exact: true }).filter({ visible: true })).toBeVisible();
 }
 
-export async function installHostClientsScenario(page: Page) {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-hosts-"));
-  const primary = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const secondary = await startIsolatedHostDaemon("plugin-hosts-secondary");
-  const remote = await connectNewWorkspaceDaemonClient({
-    port: secondary.port,
-    ownProjects: false,
-  });
-  const previous = await primary.getDaemonConfig();
-  const releases = observeSubscriptionReleases(page, secondary.port);
-  async function close() {
-    await remote.close().catch(() => undefined);
-    await secondary.close();
-    await primary.removePlugin(id).catch(() => undefined);
-    await primary.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false });
-    await primary.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-  try {
-    await remote.patchDaemonConfig({ pluginsEnabled: false });
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id, requirements: pluginRequirements }),
-    );
-    await writeFile(path.join(directory, "index.client.tsx"), source);
-    await primary.patchDaemonConfig({ pluginsEnabled: true });
-    await primary.installDirectoryPlugin(directory);
-    await gotoAppShell(page);
-    await approveClientPluginsInUi(page, [id]);
-    await openHostClients(page);
-    await addConnectedHostAndReload(page, {
-      serverId: secondary.serverId,
-      label: "Secondary",
+export async function withHostClientsScenario(
+  page: Page,
+  run: (hosts: {
+    serverId: string;
+    expectOnline: () => Promise<void>;
+    reloadAndExpectObservationReleased: () => Promise<void>;
+    disposeSecondaryAndExpectObservationReleased: () => Promise<void>;
+    restartSecondary: () => Promise<void>;
+    disconnectSecondary: () => Promise<void>;
+    useCompactLayout: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  await withInstalledDirectoryPlugins([{ id, source }], async ({ client: primary }) => {
+    const secondary = await startIsolatedHostDaemon("plugin-hosts-secondary");
+    const remote = await connectNewWorkspaceDaemonClient({
       port: secondary.port,
-      primaryLabel: "Primary",
+      ownProjects: false,
     });
-    await openHostClients(page);
-  } catch (error) {
-    await close();
-    throw error;
-  }
-  async function expectObservationReleased(action: () => Promise<unknown>) {
-    const text = await page
-      .getByText(/^Agents subscription:/)
-      .filter({ visible: true })
-      .innerText();
-    const subscriptionId = text.slice("Agents subscription:".length);
-    expect(subscriptionId).not.toBe("");
-    expect(releases.has(subscriptionId)).toBe(false);
-    await action();
-    await expect.poll(() => releases.has(subscriptionId)).toBe(true);
-  }
-  return {
-    serverId: secondary.serverId,
-    close,
-    async expectOnline() {
-      await expect(
-        page.getByText("Primary:online", { exact: true }).filter({ visible: true }),
-      ).toBeVisible();
-      await expect(
-        page.getByText("Secondary:online", { exact: true }).filter({ visible: true }),
-      ).toBeVisible({ timeout: 30_000 });
-    },
-    reloadAndExpectObservationReleased: () =>
-      expectObservationReleased(() => primary.reloadPlugin(id)),
-    async disposeSecondaryAndExpectObservationReleased() {
-      await expectObservationReleased(() =>
-        page.getByRole("button", { name: "Dispose Secondary", exact: true }).click(),
-      );
-      await expect(
-        page.getByText(`Disposed:${secondary.serverId}`, { exact: true }).filter({ visible: true }),
-      ).toBeVisible();
-    },
-    restartSecondary: () => secondary.restart(),
-    async disconnectSecondary() {
+    const releases = observeSubscriptionReleases(page, secondary.port);
+    try {
+      await remote.patchDaemonConfig({ pluginsEnabled: false });
+      await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [id]);
+      await openHostClients(page);
+      await addConnectedHostAndReload(page, {
+        serverId: secondary.serverId,
+        label: "Secondary",
+        port: secondary.port,
+        primaryLabel: "Primary",
+      });
+      await openHostClients(page);
+
+      async function expectObservationReleased(action: () => Promise<unknown>) {
+        const text = await page
+          .getByText(/^Agents subscription:/)
+          .filter({ visible: true })
+          .innerText();
+        const subscriptionId = text.slice("Agents subscription:".length);
+        expect(subscriptionId).not.toBe("");
+        expect(releases.has(subscriptionId)).toBe(false);
+        await action();
+        await expect.poll(() => releases.has(subscriptionId)).toBe(true);
+      }
+
+      await run({
+        serverId: secondary.serverId,
+        async expectOnline() {
+          await expect(
+            page.getByText("Primary:online", { exact: true }).filter({ visible: true }),
+          ).toBeVisible();
+          await expect(
+            page.getByText("Secondary:online", { exact: true }).filter({ visible: true }),
+          ).toBeVisible({ timeout: 30_000 });
+        },
+        reloadAndExpectObservationReleased: () =>
+          expectObservationReleased(() => primary.reloadPlugin(id)),
+        async disposeSecondaryAndExpectObservationReleased() {
+          await expectObservationReleased(() =>
+            page.getByRole("button", { name: "Dispose Secondary", exact: true }).click(),
+          );
+          await expect(
+            page
+              .getByText(`Disposed:${secondary.serverId}`, { exact: true })
+              .filter({ visible: true }),
+          ).toBeVisible();
+        },
+        restartSecondary: () => secondary.restart(),
+        async disconnectSecondary() {
+          await secondary.close();
+          await expect(
+            page.getByText(/^Secondary:(offline|error|connecting)$/).filter({ visible: true }),
+          ).toBeVisible();
+        },
+        useCompactLayout: () => page.setViewportSize({ width: 390, height: 844 }),
+      });
+    } finally {
+      await remote.close().catch(() => undefined);
       await secondary.close();
-      await expect(
-        page.getByText(/^Secondary:(offline|error|connecting)$/).filter({ visible: true }),
-      ).toBeVisible();
-    },
-    useCompactLayout: () => page.setViewportSize({ width: 390, height: 844 }),
-  };
+    }
+  });
 }

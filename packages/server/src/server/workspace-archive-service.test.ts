@@ -1,17 +1,8 @@
 import { execFileSync } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import pino, { type Logger } from "pino";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 
 import type { ForgeService } from "../services/forge-service.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
@@ -25,6 +16,7 @@ import { createWorktree, listPaseoWorktrees, type WorktreeConfig } from "../util
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
   archiveByScope,
@@ -45,14 +37,7 @@ import {
   createPersistedWorkspaceRecord,
   FileBackedWorkspaceRegistry,
 } from "./workspace-registry.js";
-
-const cleanupPaths: string[] = [];
-
-afterEach(() => {
-  for (const target of cleanupPaths.splice(0)) {
-    rmSync(target, { recursive: true, force: true });
-  }
-});
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 
 function createLogger(): Logger {
   const logger = pino({ level: "silent" });
@@ -105,7 +90,7 @@ function createGitHubServiceStub(): ForgeService {
 let templateRepoDir: string;
 
 beforeAll(() => {
-  templateRepoDir = mkdtempSync(path.join(tmpdir(), "workspace-archive-template-"));
+  templateRepoDir = createTempDirSync("workspace-archive-template-", { cleanup: "manual" });
   execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir, stdio: "pipe" });
   execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
     cwd: templateRepoDir,
@@ -130,13 +115,11 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  rmSync(templateRepoDir, { recursive: true, force: true });
+  removeTempDirSync(templateRepoDir);
 });
 
 function createFixtureDirectory(): string {
-  const tempDir = mkdtempSync(path.join(tmpdir(), "workspace-archive-service-"));
-  cleanupPaths.push(tempDir);
-  return tempDir;
+  return createTempDirSync("workspace-archive-service-");
 }
 
 function createGitRepo(): { tempDir: string; repoDir: string } {
@@ -188,9 +171,10 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
     paseoWorktreesBaseRoot: input.paseoWorktreesBaseRoot,
     github: createGitHubServiceStub(),
     workspaceGitService: {
-      getSnapshot: vi.fn(async () => null),
       invalidateWorktrees: () => {},
-    } as unknown as Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">,
+      scheduleRefreshForCwd: () => {},
+    } as Pick<WorkspaceGitService, "invalidateWorktrees" | "scheduleRefreshForCwd">,
+    projectConfigStore: createTestProjectConfigStore(),
     agentManager: {
       listAgents: () => [],
       getAgent: () => null,
@@ -1138,7 +1122,8 @@ describe("archiveByScope", () => {
 
   test("workspace scope never removes a non-Paseo-owned directory", async () => {
     const tempDir = createFixtureDirectory();
-    const localCheckoutDir = mkdtempSync(path.join(tempDir, "local-checkout-"));
+    const localCheckoutDir = path.join(tempDir, "local-checkout");
+    mkdirSync(localCheckoutDir);
     const workspaceId = "ws-local-checkout";
 
     const result = await archiveByScope(
@@ -1251,7 +1236,7 @@ describe("archiveByScope", () => {
     })
       .toString()
       .trim();
-    rmSync(gitDir, { recursive: true, force: true });
+    removeTempDirSync(gitDir);
     const dependencies = createArchiveDeps({ paseoHome, activeWorkspaces: [] });
     const invalidateWorktrees = vi.fn();
     dependencies.workspaceGitService.invalidateWorktrees = invalidateWorktrees;
@@ -1284,7 +1269,7 @@ describe("archiveByScope", () => {
     })
       .toString()
       .trim();
-    rmSync(gitDir, { recursive: true, force: true });
+    removeTempDirSync(gitDir);
     const dependencies = createArchiveDeps({ paseoHome, activeWorkspaces: [] });
     const invalidateWorktrees = vi.fn();
     dependencies.workspaceGitService.invalidateWorktrees = invalidateWorktrees;
@@ -1318,7 +1303,7 @@ describe("archiveByScope", () => {
     })
       .toString()
       .trim();
-    rmSync(gitDir, { recursive: true, force: true });
+    removeTempDirSync(gitDir);
     const dependencies = createArchiveDeps({ paseoHome, activeWorkspaces: [] });
     const invalidateWorktrees = vi.fn();
     dependencies.workspaceGitService.invalidateWorktrees = invalidateWorktrees;

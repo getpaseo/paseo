@@ -355,7 +355,7 @@ Stable tag pushes like `v0.1.0` trigger:
 
 iOS distributes the same build to external TestFlight testers and App Store review; see [Mobile builds (EAS)](release.md#mobile-builds-eas) for the review paths. Android auto-submits to the Play Store via EAS-managed credentials.
 
-Nightly builds run via `.github/workflows/nightly.yml`, which dispatches `.github/workflows/android-apk-release.yml` in Nightly mode (`nightly-apk` profile, `sh.paseo.nightly`) and publishes `Paseo-<version>-android.apk` with `SHA256SUMS-<version>-android.txt` to the rolling `0.0.0-nightly` GitHub prerelease.
+Nightly builds run via `.github/workflows/nightly.yml`, which dispatches `.github/workflows/android-apk-release.yml` in Nightly mode (`nightly-apk` profile, `sh.paseo.nightly`) and attaches `Paseo-<version>-android.apk` with `SHA256SUMS-<version>-android.txt` to that Nightly's `v<version>` GitHub prerelease.
 
 Beta tags like `v0.1.1-beta.1` trigger the GitHub APK workflow and publish a GitHub prerelease APK without submitting to production stores. Manual `Release iOS Beta` is retired; iOS early builds ship through [Nightly](release.md#nightly).
 

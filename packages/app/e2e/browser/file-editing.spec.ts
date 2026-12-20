@@ -9,6 +9,7 @@ import {
   openFileFromExplorer,
   expectFileTabOpen,
 } from "../support/helpers/file-explorer";
+import { dragChipTo } from "../support/helpers/workspace-tabs";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { gotoAppShell } from "../support/helpers/app";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -143,6 +144,37 @@ async function seedAgentWithFileLink(input: LinkedFile) {
 }
 
 test.describe("CodeMirror workspace file editing", () => {
+  test("toggles comments using each file language's tokens", async ({ page, withWorkspace }) => {
+    const workspace = await withWorkspace({ prefix: "file-comment-shortcut-" });
+    const sources = [
+      { filename: "comment.ts", content: "const value = 1;", commented: "// const value = 1;" },
+      { filename: "comment.py", content: "value = 1", commented: "# value = 1" },
+      { filename: "comment.css", content: "body {}", commented: "/* body {} */" },
+    ];
+    for (const source of sources) {
+      await writeFile(path.join(workspace.repoPath, source.filename), source.content, "utf8");
+    }
+    await workspace.navigateTo();
+    for (const source of sources) {
+      await openWorkspaceFile(page, source.filename);
+      await editor(page).click();
+      await editor(page).press("ControlOrMeta+/");
+      await expect(editor(page)).toHaveText(source.commented);
+      await expect
+        .poll(() => readFile(path.join(workspace.repoPath, source.filename), "utf8"))
+        .toBe(source.commented);
+      await editor(page).press("ControlOrMeta+/");
+      await expect(editor(page)).toHaveText(source.content);
+      await expect
+        .poll(() => readFile(path.join(workspace.repoPath, source.filename), "utf8"))
+        .toBe(source.content);
+    }
+    await test.info().attach("comment-shortcut", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+  });
+
   test("downloads an assistant-linked binary outside the workspace", async ({ page }, testInfo) => {
     const filePath = testInfo.outputPath("outside.bin");
     const source = Buffer.from([0, 1, 128, 255]);
@@ -192,6 +224,27 @@ test.describe("CodeMirror workspace file editing", () => {
         await expect(page.getByText("File not found", { exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
       });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("opens a file followed by a Korean particle in assistant prose", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "korean-prose-",
+      title: "Korean file link",
+      initialPrompt: "요약 파일을 알려 주세요.",
+      featureValues: { mockAssistantResponse: "결과는 docs/요약.md에 있습니다." },
+    });
+    try {
+      await mkdir(path.join(session.cwd, "docs"), { recursive: true });
+      await writeFile(path.join(session.cwd, "docs/요약.md"), "# 작업 요약\n");
+      await openAgentRoute(page, session);
+      const link = page.getByRole("link", { name: "docs/요약.md", exact: true });
+      await expect(link).toBeVisible();
+      await link.click();
+      await expectFileTabOpen(page, "docs/요약.md");
+      await expectPreviewText(page, "작업 요약");
     } finally {
       await session.cleanup();
     }
@@ -859,6 +912,36 @@ test.describe("CodeMirror workspace file editing", () => {
     });
   });
 
+  test("splits a pane over an HTML preview and keeps the preview interactive", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "html-preview-split-" });
+    await writeFile(
+      path.join(workspace.repoPath, "plan.html"),
+      '<button onclick="this.textContent=123">Run</button>',
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "plan.html");
+
+    const preview = htmlPreview(page);
+    const button = preview.document.getByRole("button");
+    await expect(button).toBeVisible();
+    const tab = page.getByTestId("workspace-tab-file_plan.html");
+    const target = await preview.host.boundingBox();
+    if (!target) throw new Error("Missing HTML preview");
+    await dragChipTo(page, tab, {
+      x: target.x + target.width * 0.95,
+      y: target.y + target.height / 2,
+    });
+
+    await expect(
+      page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+    ).toHaveCount(2);
+    await button.click();
+    await expect(button).toHaveText("123");
+  });
+
   test("previews and refreshes an HTML plan while preserving source access", async ({
     page,
     withWorkspace,
@@ -1175,19 +1258,26 @@ window.addEventListener('contextmenu', modifiedClick);
     catch (error) { document.getElementById(id).textContent = label + " blocked"; }
   }
   report("parent", "Parent DOM", function () { return parent.document.body; });
-  report("storage", "Storage", function () { return localStorage.length; });
   report("cookie", "Cookies", function () { return document.cookie; });
+  // The page gets an in-memory stand-in: it must not see the app's storage, and its writes must not reach it.
+  var seen = localStorage.getItem("app-storage-probe");
+  localStorage.setItem("preview-storage-probe", "written");
+  document.getElementById("storage").textContent = seen === null ? "Storage isolated" : "Storage shared";
 </script>
 </body></html>`,
       "utf8",
     );
     await workspace.navigateTo();
+    await page.evaluate(() => window.localStorage.setItem("app-storage-probe", "app"));
     await openWorkspaceFile(page, "origin.html");
 
     const preview = htmlPreview(page);
     await expect(preview.document.getByText("Parent DOM blocked", { exact: true })).toBeVisible();
-    await expect(preview.document.getByText("Storage blocked", { exact: true })).toBeVisible();
+    await expect(preview.document.getByText("Storage isolated", { exact: true })).toBeVisible();
     await expect(preview.document.getByText("Cookies blocked", { exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => window.localStorage.getItem("preview-storage-probe")),
+    ).toBeNull();
   });
 
   test("persists Vim keybindings and reports Vim mode with cursor position", async ({

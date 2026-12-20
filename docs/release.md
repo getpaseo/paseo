@@ -110,8 +110,7 @@ npm dist-tags are independent pointers:
 - A stable release publishes to `latest`.
 - A Nightly publishes to `nightly`.
 - `beta` stays at the last beta it pointed to. `NPM Release` skips beta tags, and stable releases
-  no longer move it. `public-docs/updates.md` tells `beta` users to reinstall with `@latest` or
-  `@nightly`.
+  no longer move it. `public-docs/installation.md` documents the Stable and Nightly release tracks.
 
 ## Release base and source
 
@@ -333,7 +332,7 @@ npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts releas
 
 ## Nightly
 
-`.github/workflows/nightly.yml` builds `main` at 05:00 UTC and publishes it for desktop, npm,
+`.github/workflows/nightly.yml` builds `main` at 22:00 UTC (05:00 `Asia/Ho_Chi_Minh`) and publishes it for desktop, npm,
 Android APK, and iOS TestFlight. `scripts/nightly-release.mjs` makes every decision (version, notes,
 which build is newest, what to delete); the workflow only moves files.
 
@@ -348,41 +347,53 @@ which build is newest, what to delete); the workflow only moves files.
 - **Version.** The next Stable patch plus `-nightly.YYYYMMDD.N`, for example
   `0.21.5-nightly.20261215.1`. It sorts after the Stable it follows and before the next Stable.
   `N` increases when a second build runs on the same UTC day.
-- **One rolling release.** Every Nightly lives on the GitHub prerelease `0.0.0-nightly`. No `v*`
-  tag is pushed, so the tag-triggered release workflows and `Release Mobile` never start.
+- **One prerelease per Nightly.** Each Nightly publishes to its own GitHub prerelease tagged
+  `v<version>` (for example `v0.21.5-nightly.20261215.1`), pointing at the exact Nightly commit.
+  Every `v*` tag-triggered release workflow excludes `!v*-nightly.*` (matching `Release Mobile`),
+  so creating the Nightly tag starts no production release workflows.
   Web and desktop Nightly exports declare the Nightly version with no native build numbers.
   Mobile Nightlies derive their native build numbers from the Nightly version; see
   [Version codes](android.md#version-codes).
-  Desktop builds from before Nightly ignore `0.0.0-nightly` because electron-updater skips
-  prerelease channels other than `alpha` and `beta`. Current desktop builds read the `nightly*.yml`
-  manifests on that release through a generic feed.
-- **Record.** `nightly.json` on the release lists every Nightly with its commit, the Stable it
-  follows, its notes, and when each platform published. The run saves a planned Nightly before it
-  builds and uploads the record again after each platform publishes, so the record matches the
-  update feeds. The download page and the release notes read it.
-- **Notes.** Each Nightly lists the pull requests since the previous Nightly that reached a
-  platform and since the Stable it follows. A pull request cherry-picked onto the Stable line
-  matches by PR number, so it is not listed as new. "First in Nightly" is the first time a
-  platform offered a Nightly with that pull request. The notes link the exact source commit,
-  because GitHub's "Source code" archives on the rolling release follow its tag.
-- **Platforms publish on their own.** `nightly.yml` dispatches `Desktop Release`, `NPM Release`
-  (npm trusted publishing is bound to `npm-release.yml`), `Android APK Release` (Nightly mode),
-  and EAS `Nightly iOS` (`packages/app/.eas/workflows/nightly-ios.yml`). A platform whose build or
-  upload fails keeps offering its previous Nightly, and the other platforms still publish. npm
-  publishes under the `nightly` dist-tag.
+  Desktop builds from before Nightly ignore `v*-nightly.*` because `electron-updater` skips
+  prerelease channels other than `alpha` and `beta`. Current desktop builds read per-Nightly
+  `nightly*.yml` manifests through `electron-updater`'s standard GitHub provider.
+- **Record.** `nightly.json` on each Nightly release carries forward the history of Nightlies with
+  each build's commit, the Stable it follows, its notes, `publishedAt`, and per-platform
+  availability (including npm and iOS TestFlight state that lives outside GitHub Releases).
+- **Notes.** Each Nightly lists the pull requests since the previous published Nightly and since
+  the Stable it follows. A pull request cherry-picked onto the Stable line matches by PR number, so
+  it is not listed as new. "First in Nightly" is the first time a platform offered a Nightly with
+  that pull request.
+- **Atomic Electron / non-blocking extras.** `nightly.yml` stages each Nightly as a draft release
+  and runs `Desktop Release` (macOS, Windows, Linux), `gpui-macos`, `gpui-linux`, `NPM Release`,
+  `Android APK Release` (Nightly mode), and EAS `Nightly iOS` (`packages/app/.eas/workflows/nightly-ios.yml`)
+  in parallel. The draft promotes to a published prerelease only when all three Electron desktop
+  platforms (`macos`, `windows`, `linux`) and their `nightly*.yml` manifests are present — so
+  `electron-updater` never hits a 404 on a partial release. If an Electron platform fails, the
+  release stays a draft and existing testers stay on the previous Nightly. Failures in GPUI,
+  Android, iOS, or npm never block Electron publication. npm publishes under the `nightly` dist-tag.
 - **Android Nightly.** `android-apk-release.yml` runs in Nightly mode when `nightly_version` is
   set: it skips `ensure-release`, stamps `PASEO_NIGHTLY_VERSION` and `PASEO_NIGHTLY_COMMIT` into
   the `nightly-apk` EAS profile (`PASEO_ANDROID_NIGHTLY=1`, package ID `sh.paseo.nightly`, app name
   **Paseo Nightly**, Firebase config secret `GOOGLE_SERVICES_FILE_NIGHTLY`), attests the APK, and
-  uploads it as a workflow artifact. `scripts/nightly-publish.mjs` publishes
-  `Paseo-<version>-android.apk` and `SHA256SUMS-<version>-android.txt` to `0.0.0-nightly`. Because
-  the package ID is `sh.paseo.nightly`, Android testers run it side-by-side with Stable `sh.paseo`.
+  uploads it as a workflow artifact. `scripts/nightly-publish.mjs` attaches
+  `Paseo-<version>-android.apk` and `SHA256SUMS-<version>-android.txt` to that Nightly's
+  `v<version>` release. Because the package ID is `sh.paseo.nightly`, Android testers run it
+  side-by-side with Stable `sh.paseo`.
 - **iOS Nightly.** `packages/app/.eas/workflows/nightly-ios.yml` triggers on `workflow_dispatch`
   only and never submits to App Store review. It builds under `nightly-ios` (`PASEO_IOS_NIGHTLY=1`,
   bundle ID `sh.paseo`) with pinned marketing version `0.999.0` and build number `YYYYMMDDNN`, and
   distributes to the existing `Paseo Beta` external TestFlight group with deterministic "What to
   Test" notes (`renderTestFlightChangelog`). `packages/app/fastlane/ios_review.rb` inspects review
-  state before and after submission (`check_nightly_review` and `verify_nightly_beta_state`):
+  state before and after submission (`check_nightly_review`, `distribute_existing_nightly_build`,
+  and `verify_nightly_beta_state`):
+  - If a retry targets a build number already uploaded to App Store Connect as `PROCESSING` or
+    `VALID` (not yet submitted), `nightly-ios.yml` skips rebuilding, waits for processing (up to
+    60 minutes), and distributes that existing build to `Paseo Beta` instead of hitting
+    `ITMS-90189`. Because `retry_version` checks out the Nightly's recorded commit, builds uploaded
+    from commits predating `distribute_existing_nightly_build` still run the old preflight and
+    should recover by planning a new Nightly (or running `distribute_existing_nightly_build` from
+    `main`).
   - Builds approved immediately are recorded under `platforms.ios`.
   - Builds queued for Beta App Review are recorded under `pendingPlatforms.ios`, which counts as
     zero exposure on the website, notes, and retries until a later run backfills approval (or clears
@@ -399,25 +410,34 @@ which build is newest, what to delete); the workflow only moves files.
   commit is not the Nightly's commit. The run plans from `main`'s head, not the older commit a
   scheduled run was queued at, so only a merge in the minute or two between planning and dispatch
   fails that night's builds. The next run includes the commit.
-- **Retry.** Run the workflow with `retry_version` to publish a recorded Nightly on the platforms
-  that never got it. Platforms that already offer it keep their files. A retry reuses the desktop
-  and Android builds of the Nightly's first run while GitHub keeps its artifacts (7 days). Otherwise
-  it rebuilds, which works only while `main` is still at the Nightly's commit. A retried or late
-  build never replaces the files of a newer Nightly.
-- **Linux download.** The download page links `Paseo-nightly-x86_64.AppImage`, a copy of the
-  newest Linux Nightly. electron-updater keeps an installed AppImage's path only when its name
-  has no version, so desktop shortcuts and the CLI link survive updates. The copy uploads after
-  the Linux feed. If it fails, the download serves the previous Nightly, which updates on first
-  launch, and `SHA256SUMS-nightly-linux.txt` is missing until the next Linux Nightly.
-- **Rotation.** The release keeps the files of the newest 7 Nightlies.
+- **Retry.** Run the workflow with `retry_version` to finish missing platforms for a recorded
+  Nightly (either completing a draft or attaching missing optional platforms to an already-published
+  Nightly). Already-staged or published platforms are skipped. A retry reuses desktop and Android
+  artifacts while GitHub retains them (7 days); otherwise it rebuilds while `main` is still at the
+  Nightly's commit.
+- **Linux AppImage.** Because each Nightly has its own GitHub release, Nightly Linux builds the
+  same unversioned `Paseo-x86_64.AppImage` as Stable so `electron-updater` replaces it in place and
+  preserves desktop shortcuts and `~/.local/bin/paseo` symlinks.
+- **Pruning.** After publishing a new Nightly, `scripts/nightly-publish.mjs` deletes stale older
+  Nightly drafts and prunes published Nightly releases beyond the newest **5** using
+  `gh release delete <tag> --yes --cleanup-tag` (removing both the release and the git tag). This
+  keeps at least 5 of the 10 slots in GitHub's `releases.atom` feed open for Stable and legacy Beta
+  updaters.
 - **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
   Automatic updates setting still decides whether it downloads and installs.
+- **GPUI Native (experimental).** `gpui-macos` (macOS arm64, Developer ID signed and notarized) and
+  `gpui-linux` (Ubuntu 24.04 x64) build in parallel inside `.github/workflows/nightly.yml` from the
+  exact Nightly commit. Successful builds are staged and uploaded into the same `v<version>` Nightly
+  prerelease as `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-<version>.dmg`,
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-<version>.tar.gz`, and
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-<version>.txt`. An unsigned macOS build or failed GPUI
+  job never blocks Electron publication.
 
 ### Morning Stable decision
 
 The morning Stable release pass weighs Nightly exposure and verification before proposing a release candidate:
 
-- **Evidence per change.** Read `nightly.json` on `0.0.0-nightly` to see when testers on each affected platform first received a user-facing change (`platforms.<platform>.availableAt`). Pair that timeline with significant follow-up changes since then, relevant user reports, QA, and dogfooding, and mark missing evidence `unknown`.
+- **Evidence per change.** Read `nightly.json` on the newest published `v*-nightly.*` release to see when testers on each affected platform first received a user-facing change (`platforms.<platform>.availableAt`). Pair that timeline with significant follow-up changes since then, relevant user reports, QA, and dogfooding, and mark missing evidence `unknown`.
 - **Exposure window.** Treat roughly two to three days of Nightly exposure on affected platforms as useful evidence for a product change, and explain any reason to ship earlier or wait longer. Reassess a behavior whenever a significant follow-up change lands.
 - **Availability limits.** A pending TestFlight build (`pendingPlatforms.ios`) counts as zero iOS exposure, and build availability alone does not prove anyone used the change.
 - **Bug fixes.** Judge bug fixes by risk and test coverage. A fix can ship to Stable without waiting for a Nightly soak.
@@ -452,7 +472,7 @@ npm run release:push
 
 - Beta tags are published GitHub prereleases like `v0.1.41-beta.1`
 - Betas publish no npm packages. `NPM Release` skips beta tags.
-- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/updates.md` and its `zh-CN` pair. Update them when a release track is added or removed.
+- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/installation.md` and its `zh-CN` pair. Update them when a release track is added or removed.
 - Betas publish desktop assets and APKs for testing without submitting mobile builds to production stores. Manual `Release iOS Beta` (`release-ios-beta.yml`) is retired, so beta tags no longer launch EAS iOS builds.
 - `release:prep:promote` + `release:ship` creates a fresh stable tag like `v0.1.41`; the final release never reuses the beta tag
 - Desktop assets now come from the Electron package at `packages/desktop`
@@ -766,8 +786,8 @@ The GitHub Release body is populated automatically by the `Release Notes Sync` w
 ## Website behavior
 
 - The website download page defaults to GitHub's latest published **stable** release.
-- Nightly builds are offered behind the Stable/Nightly switch on `/download` (`?channel=nightly`), never as the default. The switch appears once `nightly.json` on the `0.0.0-nightly` release has at least one published platform.
-- Each Nightly platform reads only `platforms.<name>` from `nightly.json` (`pendingPlatforms.ios` counts as unavailable until approved). Desktop links installers on `0.0.0-nightly`, Android links `Paseo-<version>-android.apk` through `/download/thanks`, iOS links the public `Paseo Beta` TestFlight group (`testFlightBetaUrl` in `packages/website/src/downloads.tsx`), and Server shows the `npm install -g @getpaseo/cli@nightly` command. Homebrew, Play Store, App Store, Nix, and the Web section stay Stable-only.
+- Nightly builds are offered behind the Stable/Nightly switch on `/download` (`?channel=nightly`), never as the default. The switch appears once a published `v*-nightly.*` GitHub prerelease has desktop or Android assets.
+- Desktop and Android Nightly links resolve directly from the published `v*-nightly.*` GitHub prereleases (`Paseo-x86_64.AppImage` on Linux, versioned installers on macOS/Windows/Android), while `npm` and `ios` status is enriched from `nightly.json` on the newest published Nightly release (`pendingPlatforms.ios` counts as unavailable until approved). "View changes" links directly to `https://github.com/getpaseo/paseo/releases/tag/v<newest>`. Homebrew, Play Store, App Store, Nix, and the Web section stay Stable-only.
 - The default download target only moves when you publish the final stable release tag like `v0.1.41`.
 - The public `/changelog` page renders `CHANGELOG.md` as-is, so the in-flight `-beta.N` entry shows there once it lands on `main` — that's intended, it's where beta users check what's coming. Only the **default download target** stays pinned to the latest stable; the download links read GitHub's releases API, not the changelog, so a `-beta.N` heading on top never affects them.
 - The download page's "What's new" link deep-links the **minor group** anchor (`/changelog#release-0.3`), not the exact entry: the beta entry is renamed on each beta and on promotion, so the minor group remains the durable target. A version with no entry in the bundled changelog — a tag whose changelog commit hasn't redeployed the site yet — links the plain `/changelog` instead of a dead anchor.

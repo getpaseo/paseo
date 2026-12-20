@@ -51,6 +51,7 @@ import { getActiveMessageSubmissions } from "@/composer/submission/model";
 import {
   RewindCommandCenterRegistration,
   RewindComposerRestoreProvider,
+  useIsRewinding,
 } from "@/components/rewind";
 import { useAgentDescriptor } from "@/agent-presentation";
 import {
@@ -66,6 +67,7 @@ import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
+import type { DraftInput } from "@/stores/draft-store";
 import {
   type AgentScreenAgent,
   type AgentScreenContinuity,
@@ -80,7 +82,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
-import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
@@ -118,7 +120,8 @@ import {
 } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
@@ -409,16 +412,23 @@ function surfaceShowsComposer(surface: ConversationSurface): boolean {
  * first prompt creates the agent and the tab retargets. The agent gates are idle for a draft.
  */
 export function AgentConversationPanel() {
-  const { workspace, target, openFileInWorkspace, tabId, host } = usePaneContext();
+  const { workspace, commands, tabId, host } = usePaneContext();
+  const { openFileInWorkspace } = commands;
+  const target = usePaneTarget();
   const { isInteractive } = usePaneFocus();
   const isCompact = useIsCompactFormFactor();
-  const openWorkspaceDirectory = useCallback(() => {
-    openExplorerSidebarView({
-      isCompact,
-      workspaceKey: workspace.key,
-      view: "files",
-    });
-  }, [isCompact, workspace.key]);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
+  const openWorkspaceDirectory = useCallback(
+    (directoryPath: string) => {
+      openWorkspaceExplorerDirectory({
+        workspace,
+        directoryPath,
+        isCompact,
+        onOutsideDirectory: openOutsideDirectory,
+      });
+    },
+    [isCompact, openOutsideDirectory, workspace],
+  );
   const surface = useMemo<ConversationSurface>(
     () => ({ kind: "pane", id: tabId, host }),
     [host, tabId],
@@ -1151,7 +1161,7 @@ function ChatAgentContent({
   return (
     <ChatAgentReadyContent
       serverId={serverId}
-      workspaceId={workspace?.workspaceId ?? null}
+      workspace={workspace}
       agentId={agentId ?? tabId}
       draft={draft}
       surface={surface}
@@ -1184,7 +1194,7 @@ function ChatAgentContent({
 
 const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   serverId,
-  workspaceId,
+  workspace,
   agentId,
   draft,
   surface,
@@ -1213,7 +1223,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onOpenWorkspaceDirectory,
 }: {
   serverId: string;
-  workspaceId: string | null;
+  workspace: WorkspaceRef | null;
   /** The agent's id, or the tab id while a draft has no agent yet. */
   agentId: string;
   draft: DraftConversation | null;
@@ -1248,8 +1258,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const composerEditingSession = useComposerEditingSession("chat");
   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
   const isWorkspaceRestoring = useWorkspaceArchiveUndoRestoringAgent({
-    serverId,
-    workspaceId,
+    workspace,
     agentId,
   });
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
@@ -1285,6 +1294,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     textSource,
     editText,
     replaceText,
+    restoreIfEmpty,
     textReplacement,
     attachments,
     setAttachments,
@@ -1299,6 +1309,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       textSource,
       editText,
       replaceText,
+      restoreIfEmpty,
       textReplacement,
       attachments,
       setAttachments,
@@ -1312,6 +1323,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       textSource,
       editText,
       replaceText,
+      restoreIfEmpty,
       textReplacement,
       attachments,
       setAttachments,
@@ -1389,6 +1401,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         <AgentStreamSection
           streamViewRef={streamViewRef}
           serverId={serverId}
+          workspace={workspace}
           agentId={agentId}
           agent={effectiveAgent}
           draft={draft}
@@ -1446,10 +1459,13 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     </ChatSurface>
   );
 
+  const restoreRewoundDraft = useStableEvent((rewoundDraft: DraftInput) => {
+    if (composerEditingSession.hasAttachments()) return false;
+    return agentInputDraft.restoreIfEmpty(rewoundDraft);
+  });
   const content = (
     <RewindComposerRestoreProvider
-      textSource={agentInputDraft.textSource}
-      setText={agentInputDraft.replaceText}
+      restoreIfEmpty={restoreRewoundDraft}
       onRewindComplete={handleRewindComplete}
     >
       {hasAgentComposer ? (
@@ -1643,6 +1659,7 @@ function SheetAgentFacts({ serverId, agentId }: { serverId: string; agentId: str
 const AgentStreamSection = memo(function AgentStreamSection({
   streamViewRef,
   serverId,
+  workspace,
   agentId,
   agent,
   draft,
@@ -1658,6 +1675,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
   serverId: string;
+  workspace: WorkspaceRef | null;
   agentId?: string;
   agent: AgentScreenAgent | null;
   draft: DraftConversation | null;
@@ -1733,6 +1751,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
         ref={streamViewRef}
         agentId={draftTimeline.agent.id}
         serverId={serverId}
+        workspace={workspace ?? undefined}
         context={draftTimeline.agent}
         streamItems={draftTimeline.streamItems}
         pendingPermissions={EMPTY_PENDING_PERMISSIONS}
@@ -1754,6 +1773,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       ref={streamViewRef}
       agentId={agent.id}
       serverId={serverId}
+      workspace={workspace ?? undefined}
       context={agent}
       streamItems={streamItems}
       pendingPermissions={pendingPermissions}
@@ -1785,7 +1805,8 @@ function DraftComposerSection({
   isPaneFocused: boolean;
   editingSession: ComposerEditingSession;
 }) {
-  const { workspace, openImportSheet, retargetCurrentTab } = usePaneContext();
+  const { workspace, commands } = usePaneContext();
+  const { openImportSheet, retargetCurrentTab } = commands;
   const handleCreated = useCallback(
     (agentSnapshot: Parameters<typeof normalizeAgentSnapshot>[0]) => {
       const normalized = normalizeAgentSnapshot(agentSnapshot, serverId);
@@ -1925,6 +1946,7 @@ function AgentComposer({
   inputMode,
   placeholder,
 }: AgentComposerProps & AgentComposerSurfaceProps) {
+  const isRewinding = useIsRewinding(serverId, agentId);
   const isCompactFormFactor = useIsCompactFormFactor();
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_CONTENT_WIDTH,
@@ -1952,6 +1974,7 @@ function AgentComposer({
         autoFocus={autoFocus}
         autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}
         isSubmitLoading={isSubmitLoading}
+        isSubmitBlocked={isRewinding}
         onAttentionInputFocus={onAttentionInputFocus}
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={onComposerHeightChange}
@@ -1969,11 +1992,11 @@ function AgentComposer({
 function PaneAgentComposer(props: AgentComposerProps) {
   const { agentId, serverId, cwd } = props;
   const isCompactFormFactor = useIsCompactFormFactor();
-  const { workspace, tabId, retargetCurrentTab } = usePaneContext();
+  const { workspace, tabId, commands } = usePaneContext();
+  const { retargetCurrentTab } = commands;
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const { archiveAgent } = useArchiveAgent();
   const closeWorkspaceTab = useWorkspaceLayoutStore((state) => state.closeTab);
-  const hideWorkspaceAgent = useWorkspaceLayoutStore((state) => state.hideAgent);
   const unpinWorkspaceAgent = useWorkspaceLayoutStore((state) => state.unpinAgent);
   const workspaceAttachmentScopeKey = useWorkspaceAttachmentScopeKey({
     serverId,
@@ -2006,7 +2029,6 @@ function PaneAgentComposer(props: AgentComposerProps) {
       }
 
       unpinWorkspaceAgent(workspace.key, agentId);
-      hideWorkspaceAgent(workspace.key, agentId);
 
       if (command.kind === "replace-agent-with-draft") {
         retargetCurrentTab({
@@ -2024,7 +2046,6 @@ function PaneAgentComposer(props: AgentComposerProps) {
       agentId,
       archiveAgent,
       closeWorkspaceTab,
-      hideWorkspaceAgent,
       retargetCurrentTab,
       serverId,
       tabId,

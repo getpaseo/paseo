@@ -233,10 +233,14 @@ export type ForgeReadOptions =
   | {
       force?: false;
       reason?: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     }
   | {
       force: true;
       reason: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     };
 
 export type ListPullRequestsOptions = {
@@ -453,6 +457,35 @@ export function isOnDefaultBranch(
   defaultBranch: string | null | undefined,
 ): boolean {
   return (lookup.currentBranch ?? lookup.headRef) === defaultBranch;
+}
+
+/**
+ * Resolves the caller-supplied origin remote URL across `ForgeReadOptions.remoteUrl`
+ * and `CurrentPullRequestLookup.pollRemoteUrl`, preferring `remoteUrl` whenever set.
+ */
+export function resolveForgeRemoteUrl(
+  options: Pick<ForgeReadOptions, "remoteUrl"> &
+    Partial<Pick<CurrentPullRequestLookup, "pollRemoteUrl">>,
+): string | null | undefined {
+  if (options.remoteUrl !== undefined) {
+    return options.remoteUrl;
+  }
+  return options.pollRemoteUrl;
+}
+
+/**
+ * Returns the caller-supplied origin remote URL when present (including explicit
+ * `null`), or loads it via `loadRemoteUrl` when omitted.
+ */
+export async function resolveForgeRemoteUrlOrLoad(input: {
+  cwd: string;
+  remoteUrl: string | null | undefined;
+  loadRemoteUrl: (cwd: string) => Promise<string | null>;
+}): Promise<string | null> {
+  if (input.remoteUrl !== undefined) {
+    return input.remoteUrl;
+  }
+  return input.loadRemoteUrl(input.cwd);
 }
 
 export interface ForgeService {

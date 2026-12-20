@@ -11,20 +11,14 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { EventEmitter, once } from "node:events";
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { z } from "zod";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
-
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 
 test.each(["React Native", "native"])(
   "provider readiness works with %s AbortController",
@@ -80,9 +74,8 @@ test.each(["React Native", "native"])(
 );
 
 test("plugin handlers create workspaces and agents through their Paseo API", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-api-plugin-"));
-  const workspaceDirectory = await mkdtemp(path.join(tmpdir(), "paseo-api-workspace-"));
-  roots.push(pluginDirectory, workspaceDirectory);
+  const pluginDirectory = await createTempDir("paseo-api-plugin-");
+  const workspaceDirectory = await createTempDir("paseo-api-workspace-");
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({
@@ -258,8 +251,7 @@ export default function contribute(server: PluginServerContext) {
 }, 60_000);
 
 test("password-protected config reload preserves startup auth and session construction does not read config", async () => {
-  const home = await mkdtemp(path.join(tmpdir(), "paseo-protected-config-reload-"));
-  roots.push(home);
+  const home = await createTempDir("paseo-protected-config-reload-");
   const password = "synthetic-audit-password";
   const config = loadConfig(home, { env: { PASEO_PASSWORD: password, PASEO_RELAY_ENABLED: "0" } });
   const daemon = await createPaseoDaemon(
@@ -306,10 +298,9 @@ test("password-protected config reload preserves startup auth and session constr
 }, 60_000);
 
 test("daemon config reload enables and disables configured plugins without restarting", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-reload-plugin-"));
-  const paseoHomeRoot = await mkdtemp(path.join(tmpdir(), "paseo-reload-home-"));
+  const pluginDirectory = await createTempDir("paseo-reload-plugin-");
+  const paseoHomeRoot = await createTempDir("paseo-reload-home-");
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
-  roots.push(pluginDirectory, paseoHomeRoot);
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({
@@ -419,9 +410,8 @@ async function readReconnectingPluginState(client: DaemonClient) {
 }
 
 test("plugin host APIs and observations recover after repeated daemon-side socket closes", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-reconnecting-plugin-"));
-  const workspaceDirectory = await mkdtemp(path.join(tmpdir(), "paseo-reconnecting-workspace-"));
-  roots.push(pluginDirectory, workspaceDirectory);
+  const pluginDirectory = await createTempDir("paseo-reconnecting-plugin-");
+  const workspaceDirectory = await createTempDir("paseo-reconnecting-workspace-");
   await writeFile(
     path.join(pluginDirectory, "paseo-plugin.json"),
     JSON.stringify({ id: "reconnecting", requirements: { paseo: ">=0.8.0" } }),
@@ -574,8 +564,7 @@ export default function contribute(server: PluginServerContext) {
 }, 60_000);
 
 test("keeps reload and enable responsive while compiling a real plugin", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-responsive-plugin-"));
-  roots.push(directory);
+  const directory = await createTempDir("paseo-responsive-plugin-");
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
     [

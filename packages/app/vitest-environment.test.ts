@@ -49,12 +49,12 @@ it.each([
   {
     name: "root",
     cwd: rootDir,
-    args: ["packages/app/src/screens/workspace/use-mounted-tab-set.test.ts"],
+    args: ["packages/app/src/hooks/use-latched-boolean.test.tsx"],
   },
   {
     name: "app",
     cwd: appDir,
-    args: ["--project", "unit", "src/screens/workspace/use-mounted-tab-set.test.ts"],
+    args: ["--project", "unit", "src/hooks/use-latched-boolean.test.tsx"],
   },
 ])(
   "$name tests can render React when the shell exports NODE_ENV=production",

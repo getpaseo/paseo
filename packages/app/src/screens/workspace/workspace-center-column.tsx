@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
+import { WorkspacePaneSurface } from "@/components/workspace-pane-surface";
 import { StreamTopOverlayProvider } from "@/agent-stream/top-overlay";
 import { FloatingHeaderLayout } from "@/components/floating-header";
-import { WorkspaceTabMeasurementScope } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { WindowChromeRegion, type WindowChromeCorners } from "@/utils/desktop-window";
 
 export interface WorkspaceCenterColumnProps {
@@ -16,15 +16,18 @@ export interface WorkspaceCenterColumnProps {
   headerHeight?: number;
   /** Optional compact sheet stack mounted beside the content host without changing body ancestry. */
   sheets?: ReactNode;
-  /** Persistent workspace body (chat timeline, composer, terminal, or split container). */
+  /**
+   * True when no split pane paints the pane page, so the column paints it. Tab chips in the
+   * header assume that page behind them.
+   */
+  shouldPaintPaneSurface: boolean;
+  /** Persistent workspace body (chat timeline, composer, terminal, or split layout). */
   children: ReactNode;
 }
 
 /**
  * Single stable mount topology for the workspace center column across floating, compact, and full
  * chrome transitions so crossing 600pt or rotating 1280 <-> 800pt never unmounts the workspace body.
- * Also hosts the persistent `WorkspaceTabMeasurementScope` so measured tab chip widths stay cached
- * across compact/full header transitions (Frame-1 tab chips).
  */
 export function WorkspaceCenterColumn({
   corners,
@@ -32,25 +35,24 @@ export function WorkspaceCenterColumn({
   floating,
   headerHeight,
   sheets,
+  shouldPaintPaneSurface,
   children,
 }: WorkspaceCenterColumnProps) {
   return (
-    <WorkspaceTabMeasurementScope>
-      <WindowChromeRegion corners={corners}>
-        <View style={styles.centerColumn}>
-          <FloatingHeaderLayout header={header} floating={floating} headerHeight={headerHeight}>
-            {(topOverlayInset) => (
-              <StreamTopOverlayProvider value={topOverlayInset}>
-                <View style={styles.centerContent}>
-                  <View style={styles.content}>{children}</View>
-                </View>
-              </StreamTopOverlayProvider>
-            )}
-          </FloatingHeaderLayout>
-          {sheets ?? null}
-        </View>
-      </WindowChromeRegion>
-    </WorkspaceTabMeasurementScope>
+    <WindowChromeRegion corners={corners}>
+      <WorkspacePaneSurface painted={shouldPaintPaneSurface} style={styles.centerColumn}>
+        <FloatingHeaderLayout header={header} floating={floating} headerHeight={headerHeight}>
+          {(topOverlayInset) => (
+            <StreamTopOverlayProvider value={topOverlayInset}>
+              <View style={styles.centerContent}>
+                <View style={styles.content}>{children}</View>
+              </View>
+            </StreamTopOverlayProvider>
+          )}
+        </FloatingHeaderLayout>
+        {sheets ?? null}
+      </WorkspacePaneSurface>
+    </WindowChromeRegion>
   );
 }
 

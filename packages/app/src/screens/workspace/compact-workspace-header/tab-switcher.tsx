@@ -288,8 +288,7 @@ function MobileWorkspaceTabOption({
   const fallbackLabel = getFallbackTabOptionLabel(tab, fallbackLabels);
   const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, menuTestIDBase);
   const fileMenu = useFileTabMenu({
-    serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
+    workspace,
     tab,
     testIDBase: menuTestIDBase,
     onRevealInFiles: onDismissSwitcher,
@@ -536,8 +535,9 @@ const styles = StyleSheet.create((theme) => ({
   // Sized like the header glyphs beside it; its outline width comes from their stroke.
   tabCountBadge: {
     minWidth: 16,
-    height: 16,
+    minHeight: 16,
     paddingHorizontal: 2,
+    paddingVertical: 1,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.sm,
