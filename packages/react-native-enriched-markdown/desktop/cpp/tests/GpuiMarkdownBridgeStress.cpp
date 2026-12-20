@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <thread>
@@ -34,6 +35,7 @@ std::atomic<long> mismatches{0};
 // even when the bridge would agree with itself.
 thread_local std::string expectedUrl;
 thread_local std::string lastSnapshot;
+thread_local uint64_t lastContentHash = 0;
 
 std::string urlFor(int seed) {
   return "https://example.com/" + std::to_string(seed) + "\"";
@@ -54,9 +56,15 @@ bool snapshotHasUrl(const char* snapshotJson, const std::string& url) {
   return unescaped.find(url) != std::string::npos;
 }
 
+uint64_t snapshotContentHash(const char* snapshotJson) {
+  const std::string key = "\"contentHash\":";
+  const char* at = std::strstr(snapshotJson, key.c_str());
+  return at == nullptr ? 0 : std::strtoull(at + key.size(), nullptr, 10);
+}
+
 void measureFn(
     const char* snapshotJson,
-    uint64_t /*contentHash*/,
+    uint64_t contentHash,
     float /*minWidth*/,
     float /*minHeight*/,
     float maxWidth,
@@ -65,6 +73,12 @@ void measureFn(
     float* outHeight) {
   measurements.fetch_add(1, std::memory_order_relaxed);
   lastSnapshot = snapshotJson;
+  lastContentHash = contentHash;
+  // The renderer finds the parsed snapshot by this hash before it reads the JSON, so it has to be
+  // the hash the snapshot carries.
+  if (snapshotContentHash(snapshotJson) != contentHash) {
+    mismatches.fetch_add(1, std::memory_order_relaxed);
+  }
   if (!snapshotHasUrl(snapshotJson, expectedUrl)) {
     mismatches.fetch_add(1, std::memory_order_relaxed);
   }
@@ -115,6 +129,19 @@ int main() {
     measure(message, 400);
     if (measurements.load() != 1 || mismatches.load() != 0) {
       std::fprintf(stderr, "measure() did not reach the callback with this message's snapshot\n");
+      return 1;
+    }
+  }
+
+  // Two different messages must not share the key the renderer caches their layout under.
+  {
+    auto first = fixture.makeMessage(1);
+    measure(first, 400);
+    const uint64_t firstHash = lastContentHash;
+    auto second = fixture.makeMessage(2);
+    measure(second, 400);
+    if (firstHash == 0 || firstHash == lastContentHash) {
+      std::fprintf(stderr, "two different messages measured under the same content hash\n");
       return 1;
     }
   }
@@ -183,8 +210,8 @@ int main() {
   stop.store(true);
   mounter.join();
 
-  // Every worker iteration measures twice, after the single measure above and the container's.
-  const long expectedMeasurements = 2 + static_cast<long>(layoutThreads) * rounds * 2;
+  // Every worker iteration measures twice, after the measures above and the container's.
+  const long expectedMeasurements = 4 + static_cast<long>(layoutThreads) * rounds * 2;
   std::printf(
       "measurements=%ld mounts=%ld mismatches=%ld\n",
       measurements.load(),
