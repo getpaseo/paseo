@@ -32,11 +32,19 @@ export interface PaseoToolResult {
 
 export type PaseoToolOutputSchema = z.ZodRawShape | z.ZodType<Record<string, unknown>>;
 
+export interface PaseoToolInlineImageOutput {
+  /** Schema advertised to hosts whose script runtime reads only structuredContent. */
+  outputSchema: PaseoToolOutputSchema;
+  /** Projects image content block(s) onto structuredContent without modifying content. */
+  projectResult(result: PaseoToolResult): PaseoToolResult;
+}
+
 export interface PaseoToolConfig {
   title?: string;
   description?: string;
   inputSchema?: z.ZodRawShape | z.ZodType;
   outputSchema?: PaseoToolOutputSchema;
+  inlineImageOutput?: PaseoToolInlineImageOutput;
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

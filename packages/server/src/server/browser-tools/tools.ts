@@ -38,6 +38,7 @@ import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type {
   PaseoToolConfig,
   PaseoToolExecutionContext,
+  PaseoToolInlineImageOutput,
   PaseoToolResult,
 } from "../agent/tools/types.js";
 
@@ -118,16 +119,68 @@ const BrowserToolFailureOutputSchema = z.object({
   context: BrowserToolContextSchema,
 });
 
-function createBrowserToolOutputSchema<C extends BrowserAutomationCommandName>(command: C) {
+const BrowserScreenshotImageBlockSchema = z.object({
+  type: z.literal("image"),
+  data: z.string().min(1),
+  mimeType: z.literal("image/png"),
+});
+
+function createBrowserToolOutputSchema<C extends BrowserAutomationCommandName>(
+  command: C,
+  extraOkFields?: z.ZodRawShape,
+) {
   return z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
       result: BROWSER_TOOL_RESULT_SCHEMAS[command],
       dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
       context: BrowserToolContextSchema,
+      ...extraOkFields,
     }),
     BrowserToolFailureOutputSchema,
   ]);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function findInlineImageBlock(
+  content: PaseoToolResult["content"],
+): { type: "image"; data: string; mimeType: string } | null {
+  for (const block of content) {
+    if (
+      block.type === "image" &&
+      typeof block.data === "string" &&
+      block.data.length > 0 &&
+      typeof block.mimeType === "string" &&
+      block.mimeType.length > 0
+    ) {
+      return {
+        type: "image",
+        data: block.data,
+        mimeType: block.mimeType,
+      };
+    }
+  }
+  return null;
+}
+
+function projectBrowserScreenshotInlineImage(result: PaseoToolResult): PaseoToolResult {
+  if (!isRecord(result.structuredContent) || result.structuredContent.ok !== true) {
+    return result;
+  }
+  const image = findInlineImageBlock(result.content);
+  if (!image) {
+    return result;
+  }
+  return {
+    ...result,
+    structuredContent: {
+      ...result.structuredContent,
+      image,
+    },
+  };
 }
 
 type BrowserCommandArgs<C extends BrowserAutomationCommandName> = Extract<
@@ -152,6 +205,7 @@ function registerWorkspaceBrowserTool<
     title: string;
     description: string;
     inputSchema: S;
+    inlineImageOutput?: PaseoToolInlineImageOutput;
     prepare: (input: InferBrowserToolInput<S>) => {
       browserHostId?: string;
       timeoutMs?: number;
@@ -167,6 +221,7 @@ function registerWorkspaceBrowserTool<
       description: spec.description,
       inputSchema: spec.inputSchema,
       outputSchema: createBrowserToolOutputSchema(spec.command),
+      ...(spec.inlineImageOutput ? { inlineImageOutput: spec.inlineImageOutput } : {}),
     },
     async (input) => {
       const prepared = spec.prepare(input as InferBrowserToolInput<S>);
@@ -424,6 +479,12 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     inputSchema: {
       browserId: BrowserAutomationBrowserIdSchema,
       fullPage: z.boolean().default(false),
+    },
+    inlineImageOutput: {
+      outputSchema: createBrowserToolOutputSchema("screenshot", {
+        image: BrowserScreenshotImageBlockSchema,
+      }),
+      projectResult: projectBrowserScreenshotInlineImage,
     },
     prepare: ({ browserId, fullPage }) => ({
       args: {

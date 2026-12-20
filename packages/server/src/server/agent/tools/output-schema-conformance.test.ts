@@ -975,6 +975,92 @@ describe("Paseo built-in tool output schema conformance", () => {
     expect(shotValidate(mixedBranch).valid).toBe(false);
   });
 
+  test("browser_screenshot inlineImageOutput conforms under Zod and AJV without leaking dataBase64", async () => {
+    const okCatalog = createPaseoToolCatalog(createConformanceDeps());
+    const okTool = okCatalog.getTool("browser_screenshot")!;
+    expect(okTool.inlineImageOutput).toBeDefined();
+
+    const okRaw = await okCatalog.executeTool("browser_screenshot", TOOL_INPUTS.browser_screenshot);
+    expect(okRaw.structuredContent).not.toHaveProperty("image");
+    const okProjected = okTool.inlineImageOutput!.projectResult(okRaw);
+    expect(okProjected.content).toBe(okRaw.content);
+    expect(okProjected.structuredContent).toMatchObject({
+      ok: true,
+      result: { command: "screenshot", browserId: BROWSER_ID, mimeType: "image/png" },
+      image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    });
+    expect(
+      JSON.stringify((okProjected.structuredContent as { result: unknown }).result),
+    ).not.toContain("dataBase64");
+
+    const inlineSchemaTool: PaseoToolDefinition = {
+      ...okTool,
+      outputSchema: okTool.inlineImageOutput!.outputSchema,
+    };
+    assertOutputSchemaConforms(
+      "browser_screenshot.inlineImageOutput(ok)",
+      inlineSchemaTool,
+      okProjected.structuredContent,
+    );
+
+    const inlineValidate = conformanceAjv.getValidator(
+      serializePaseoToolOutputSchema(inlineSchemaTool) as Parameters<
+        AjvJsonSchemaValidator["getValidator"]
+      >[0],
+    );
+    const leakedResultBase64 = {
+      ...(okProjected.structuredContent as Record<string, unknown>),
+      result: {
+        ...(okProjected.structuredContent as { result: Record<string, unknown> }).result,
+        dataBase64: "iVBORw0KGgo=",
+      },
+    };
+    expect(
+      toPaseoToolOutputZodSchema(okTool.inlineImageOutput!.outputSchema).safeParse(
+        leakedResultBase64,
+      ).success,
+    ).toBe(false);
+    expect(inlineValidate(leakedResultBase64).valid).toBe(false);
+
+    const noImageResult = okTool.inlineImageOutput!.projectResult({
+      content: [{ type: "text", text: "metadata only" }],
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(noImageResult.structuredContent).toEqual(okRaw.structuredContent);
+    expect(noImageResult.structuredContent).not.toHaveProperty("image");
+
+    const errorCatalog = createPaseoToolCatalog(
+      createConformanceDeps({
+        browser: {
+          hostError: {
+            code: "browser_timeout",
+            message: "Timed out waiting for browser host.",
+            retryable: true,
+          },
+          dialogs: SAMPLE_DIALOGS,
+        },
+      }),
+    );
+    const errorTool = errorCatalog.getTool("browser_screenshot")!;
+    const errorRaw = await errorCatalog.executeTool(
+      "browser_screenshot",
+      TOOL_INPUTS.browser_screenshot,
+    );
+    const errorProjected = errorTool.inlineImageOutput!.projectResult(errorRaw);
+    expect(errorProjected).toBe(errorRaw);
+    assertOutputSchemaConforms(
+      "browser_screenshot.inlineImageOutput(error)",
+      { ...errorTool, outputSchema: errorTool.inlineImageOutput!.outputSchema },
+      errorProjected.structuredContent,
+    );
+
+    const errorWithImage = {
+      ...(errorProjected.structuredContent as Record<string, unknown>),
+      image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    };
+    expect(inlineValidate(errorWithImage).valid).toBe(false);
+  });
+
   test("list_providers explicitly declares status and error in its serialized outputSchema", async () => {
     const catalog = createPaseoToolCatalog(createConformanceDeps());
     const tool = catalog.getTool("list_providers");
