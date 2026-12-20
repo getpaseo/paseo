@@ -216,15 +216,23 @@ function readAgentStreamAgentId(message: ClientRequest | null): string | null {
   return typeof agentId === "string" ? agentId : null;
 }
 
-function readAgentStreamItemType(message: ClientRequest | null): string | null {
+function readAgentStreamTimelineItem(
+  message: ClientRequest | null,
+): { type?: unknown; text?: unknown } | null {
   if (message?.type !== "agent_stream" || !message.payload || typeof message.payload !== "object") {
     return null;
   }
-  const event = (message.payload as { event?: { type?: unknown; item?: { type?: unknown } } })
-    .event;
-  return event?.type === "timeline" && typeof event.item?.type === "string"
-    ? event.item.type
+  const event = (
+    message.payload as { event?: { type?: unknown; item?: { type?: unknown; text?: unknown } } }
+  ).event;
+  return event?.type === "timeline" && event.item && typeof event.item === "object"
+    ? event.item
     : null;
+}
+
+function readAgentStreamItemType(message: ClientRequest | null): string | null {
+  const item = readAgentStreamTimelineItem(message);
+  return typeof item?.type === "string" ? item.type : null;
 }
 
 function matchesToolCall(
@@ -290,12 +298,9 @@ function agentStreamTextKey(agentId: string, substring: string): string {
 }
 
 function readAgentStreamAssistantText(message: ClientRequest | null): string {
-  if (message?.type !== "agent_stream") return "";
-  const event = (
-    message.payload as { event?: { type?: unknown; item?: { type?: unknown; text?: unknown } } }
-  )?.event;
-  if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return "";
-  return typeof event.item.text === "string" ? event.item.text : "";
+  const item = readAgentStreamTimelineItem(message);
+  if (item?.type !== "assistant_message") return "";
+  return typeof item.text === "string" ? item.text : "";
 }
 
 function agentUpdateKey(agentId: string, status: string): string {
@@ -791,6 +796,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     if (!heldServerMessage) throw new Error(errorMessage);
     sendHeldServerMessage(heldServerMessage);
   };
+  const waitForHeldKey = async (key: string | null): Promise<void> => {
+    while (!heldServerMessages.some((message) => key === null || message.key === key)) {
+      await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
+    }
+  };
 
   return {
     waitForFileSubscription(path: string): Promise<void> {
@@ -948,11 +958,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         blockAgentStreamFollowers: true,
       });
     },
-    async waitForHeldServerMessage(type?: string): Promise<void> {
-      const key = type ? serverMessageKey(type) : null;
-      while (!heldServerMessages.some((message) => key === null || message.key === key)) {
-        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
-      }
+    waitForHeldServerMessage(type?: string): Promise<void> {
+      return waitForHeldKey(type ? serverMessageKey(type) : null);
     },
     releaseHeldServerMessage(type?: string): void {
       const key = type ? serverMessageKey(type) : null;
@@ -961,11 +968,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         "No held server message to release",
       );
     },
-    async waitForHeldAgentUpdate(agentId: string, status: string): Promise<void> {
-      const key = agentUpdateKey(agentId, status);
-      while (!heldServerMessages.some((message) => message.key === key)) {
-        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
-      }
+    waitForHeldAgentUpdate(agentId: string, status: string): Promise<void> {
+      return waitForHeldKey(agentUpdateKey(agentId, status));
     },
     releaseHeldAgentUpdate(agentId: string, status: string): void {
       const key = agentUpdateKey(agentId, status);
@@ -985,17 +989,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         sendHeldServerMessage(heldServerMessage);
       }
     },
-    async waitForHeldAgentStreamEvent(type: string): Promise<void> {
-      const key = agentStreamEventKey(type);
-      while (!heldServerMessages.some((message) => message.key === key)) {
-        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
-      }
+    waitForHeldAgentStreamEvent(type: string): Promise<void> {
+      return waitForHeldKey(agentStreamEventKey(type));
     },
-    async waitForHeldAgentStreamText(agentId: string, substring: string): Promise<void> {
-      const key = agentStreamTextKey(agentId, substring);
-      while (!heldServerMessages.some((message) => message.key === key)) {
-        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
-      }
+    waitForHeldAgentStreamText(agentId: string, substring: string): Promise<void> {
+      return waitForHeldKey(agentStreamTextKey(agentId, substring));
     },
     releaseHeldAgentStreamText(agentId: string, substring: string): void {
       const key = agentStreamTextKey(agentId, substring);
@@ -1011,11 +1009,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         "No held agent stream event to release",
       );
     },
-    async waitForHeldAgentStreamItem(type: string): Promise<void> {
-      const key = agentStreamItemKey(type);
-      while (!heldServerMessages.some((message) => message.key === key)) {
-        await new Promise<void>((resolve) => heldServerMessageWaiters.add(resolve));
-      }
+    waitForHeldAgentStreamItem(type: string): Promise<void> {
+      return waitForHeldKey(agentStreamItemKey(type));
     },
     releaseHeldAgentStreamItem(type: string): void {
       const key = agentStreamItemKey(type);

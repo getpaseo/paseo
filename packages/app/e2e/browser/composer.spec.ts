@@ -74,6 +74,7 @@ import {
   redoComposerEdit,
   type ComposerSelection,
 } from "../support/helpers/composer";
+import { editQueuedMessage } from "../support/helpers/composer-queue";
 import {
   installDaemonWebSocketGate,
   type DaemonWebSocketGate,
@@ -936,7 +937,7 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
         await expectComposerText(page, "");
         await blurComposerInput(page);
         await expect(page.getByText(/ to focus$/)).toBeVisible();
-        await page.getByRole("button", { name: "Edit queued message", exact: true }).last().click();
+        await editQueuedMessage(page, draft);
         await expectComposerText(page, draft);
         await expectComposerFocused(page);
       });

@@ -37,6 +37,10 @@ import {
   seedAgentWithOpenTurn,
   sendQueuedMessageNow,
 } from "../support/helpers/composer-queue";
+import {
+  installDaemonWebSocketGate,
+  type DaemonWebSocketGate,
+} from "../support/helpers/daemon-websocket-gate";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -123,7 +127,7 @@ async function startRunningWorkspaceAgent(
     workspaceId: workspace.workspaceId,
     title,
     modeId: "load-test",
-    model: "one-minute-stream",
+    model: "five-minute-stream",
     initialPrompt: `Keep running ${title}.`,
   });
   await workspace.client.waitForAgentUpsert(
@@ -149,7 +153,16 @@ async function agentStatus(workspace: SeededWorkspace, agentId: string): Promise
   return fetched?.agent.status ?? null;
 }
 
-async function expectAgentInterrupted(workspace: SeededWorkspace, agentId: string) {
+async function expectAgentInterrupted(
+  workspace: SeededWorkspace,
+  agentId: string,
+  gate: DaemonWebSocketGate,
+) {
+  await expect
+    .poll(() =>
+      gate.getClientRequests("cancel_agent_request").some((request) => request.agentId === agentId),
+    )
+    .toBe(true);
   await expect.poll(() => agentStatus(workspace, agentId), { timeout: 15_000 }).toBe("idle");
 }
 
@@ -540,23 +553,6 @@ async function expectReviewEditorBody(page: Page, body: string) {
   );
 }
 
-async function createPendingFeedbackGate(page: Page) {
-  const gate = await gateNextAgentMessage(page);
-  let nextIndex = 0;
-  return {
-    requestCount: () => gate.requestCount(),
-    async waitForNext() {
-      const index = nextIndex;
-      nextIndex += 1;
-      const request = await gate.waitForRequest(index + 1);
-      return {
-        request,
-        accept: () => gate.accept(index),
-      };
-    },
-  };
-}
-
 async function swipeComposerTracks(page: Page, direction: "left" | "right") {
   const track = page.getByTestId("composer-track-scroll");
   const box = await track.boundingBox();
@@ -747,6 +743,7 @@ test.describe("Composer Escape target routing", () => {
     page,
   }) => {
     test.setTimeout(180_000);
+    const gate = await installDaemonWebSocketGate(page);
     const workspace = await seedWorkspace({ repoPrefix: "composer-escape-target-" });
     try {
       await gotoWorkspace(page, workspace.workspaceId);
@@ -759,23 +756,26 @@ test.describe("Composer Escape target routing", () => {
         await page.keyboard.press("Escape");
         await expect(page).toHaveURL(new RegExp(`/workspace/${workspace.workspaceId}`));
         await expectAgentRunning(workspace, mainAgentId);
+        expect(gate.getClientRequests("cancel_agent_request")).toEqual([]);
       });
 
       const dockAgentId = await startRunningWorkspaceAgent(page, workspace, "dock agent");
       await dockAgentBesideMain(page, dockAgentId, mainAgentId);
 
       await test.step("Escape after main composer blurs interrupts only the main agent", async () => {
+        await expectAgentRunning(workspace, mainAgentId);
         await paneComposerInput(page, "main").click();
         await paneComposerInput(page, "main").blur();
         await page.keyboard.press("Escape");
-        await expectAgentInterrupted(workspace, mainAgentId);
+        await expectAgentInterrupted(workspace, mainAgentId, gate);
         await expectAgentRunning(workspace, dockAgentId);
       });
 
       await test.step("Escape in the dock composer interrupts the dock agent", async () => {
+        await expectAgentRunning(workspace, dockAgentId);
         await paneComposerInput(page, "dock").click();
         await page.keyboard.press("Escape");
-        await expectAgentInterrupted(workspace, dockAgentId);
+        await expectAgentInterrupted(workspace, dockAgentId, gate);
       });
     } finally {
       await workspace.cleanup();
@@ -1254,7 +1254,7 @@ test.describe("Composer diff stat and review feedback", () => {
     page,
   }) => {
     const workspace = await seedChangedAgent("review-pending-ownership-");
-    const gate = await createPendingFeedbackGate(page);
+    const gate = await gateNextAgentMessage(page);
     try {
       await test.step("feedback pending ownership follows the draft across Diff and compact Changes", async () => {
         await openReviewDiff(page, workspace);
