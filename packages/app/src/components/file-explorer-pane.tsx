@@ -1,4 +1,9 @@
 import {
+  buildListRows,
+  type ExplorerListRow,
+  type ExplorerPendingEdit,
+} from "@/file-explorer/list-rows";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -192,20 +197,6 @@ function sortTriggerStyle({
   pressed,
 }: PressableStateCallbackType & { hovered?: boolean }) {
   return [styles.sortTrigger, (Boolean(hovered) || pressed) && styles.sortTriggerHovered];
-}
-
-type ExplorerListRow =
-  | { type: "entry"; row: ExplorerTreeRow }
-  | { type: "draft"; parentPath: string; kind: "file" | "directory"; depth: number }
-  | { type: "rename"; entry: ExplorerEntryRef; depth: number };
-
-type ExplorerPendingEdit =
-  | { type: "create"; parentPath: string; kind: "file" | "directory" }
-  | { type: "rename"; entry: ExplorerEntryRef };
-
-function listRowPath(row: ExplorerListRow): string | null {
-  if (row.type === "entry") return row.row.entry.path;
-  return row.type === "rename" ? row.entry.path : null;
 }
 
 function listRowKeyExtractor(row: ExplorerListRow) {
@@ -970,37 +961,12 @@ export function FileExplorerPane({
     [directories, expandedPaths, showHiddenFiles, sortOption],
   );
 
-  const listRows = useMemo<ExplorerListRow[]>(() => {
-    const rows: ExplorerListRow[] = treeRows.map((row) =>
-      pendingEdit?.type === "rename" && pendingEdit.entry.path === row.entry.path
-        ? { type: "rename", entry: row.entry, depth: row.depth }
-        : { type: "entry", row },
-    );
-    if (pendingEdit?.type !== "create") {
-      return rows;
-    }
-    let insertionIndex = 0;
-    let depth = 0;
-    if (pendingEdit.parentPath !== ".") {
-      const parentIndex = treeRows.findIndex((row) => row.entry.path === pendingEdit.parentPath);
-      if (parentIndex >= 0) {
-        insertionIndex = parentIndex + 1;
-        depth = treeRows[parentIndex].depth + 1;
-      }
-    }
-    rows.splice(insertionIndex, 0, {
-      type: "draft",
-      parentPath: pendingEdit.parentPath,
-      kind: pendingEdit.kind,
-      depth,
-    });
-    return rows;
-  }, [pendingEdit, treeRows]);
+  const listRows = useMemo(() => buildListRows(treeRows, pendingEdit), [pendingEdit, treeRows]);
 
   const revealScroll = useScrollToRevealedEntry({
     workspace,
     listRef: treeListRef,
-    rowPaths: useMemo(() => listRows.map(listRowPath), [listRows]),
+    rows: listRows,
     onLayout: scrollbar.onLayout,
   });
 
