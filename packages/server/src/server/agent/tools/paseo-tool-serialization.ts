@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { PaseoToolDefinition, PaseoToolResult } from "./types.js";
+import type { PaseoToolDefinition, PaseoToolOutputSchema, PaseoToolResult } from "./types.js";
 
 const EMPTY_OBJECT_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -60,4 +60,23 @@ export function serializePaseoToolInputParameters(
     type: "object",
     ...z.toJSONSchema(schema, { target: "draft-2020-12", io: "input" }),
   };
+}
+
+export function toPaseoToolOutputZodSchema(
+  outputSchema: PaseoToolOutputSchema,
+): z.ZodType<Record<string, unknown>> {
+  return outputSchema instanceof z.ZodType ? outputSchema : z.object(outputSchema);
+}
+
+export function serializePaseoToolOutputSchema(
+  tool: PaseoToolDefinition,
+): Record<string, unknown> | undefined {
+  if (tool.outputSchema === undefined) {
+    return undefined;
+  }
+  const json = z.toJSONSchema(toPaseoToolOutputZodSchema(tool.outputSchema), {
+    target: "draft-2020-12",
+    io: "output",
+  });
+  return json.type === undefined ? { type: "object", ...json } : json;
 }

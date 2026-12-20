@@ -585,6 +585,10 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 export interface SessionOptions {
   accessService?: AccessService;
   getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
+  onAccessSessionEvict?: (
+    caller: AccessCallerContext,
+    target: import("./access/index.js").AccessSessionEvictTarget,
+  ) => Promise<number> | number;
   onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
@@ -4371,6 +4375,8 @@ export class Session {
         return this.providerCatalogSession.handleCheckProviderUpdatesRequest(msg);
       case "provider.installation.update.request":
         return this.providerCatalogSession.handleUpdateProviderRequest(msg);
+      case "provider.instance.secrets.set.request":
+        return this.providerCatalogSession.handleProviderInstanceSecretsSetRequest(msg);
       case "provider.usage.list.request":
         return this.usageSession.handleLegacyList(msg);
       case "usage.list_reports.request":
@@ -12304,6 +12310,7 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
     }),
     logger: options.logger,
     onPolicyApplied: options.onAccessPolicyApplied,
+    onSessionEvict: options.onAccessSessionEvict,
   });
 }
 

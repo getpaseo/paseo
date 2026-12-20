@@ -36,6 +36,8 @@ export const ProviderSummarySchema = z
     description: z.string().nullish(),
     enabled: z.boolean().optional().default(true),
     modes: z.array(ProviderModeSchema).nullish(),
+    status: z.string(),
+    error: z.string().optional(),
   })
   .passthrough();
 

@@ -30,11 +30,13 @@ export interface PaseoToolResult {
   isError?: boolean;
 }
 
+export type PaseoToolOutputSchema = z.ZodRawShape | z.ZodType<Record<string, unknown>>;
+
 export interface PaseoToolConfig {
   title?: string;
   description?: string;
   inputSchema?: z.ZodRawShape | z.ZodType;
-  outputSchema?: z.ZodRawShape;
+  outputSchema?: PaseoToolOutputSchema;
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

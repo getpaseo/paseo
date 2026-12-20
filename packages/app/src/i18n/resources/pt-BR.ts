@@ -2143,6 +2143,19 @@ export const ptBR: TranslationResources = {
       hostDisconnected: "Host não está conectado",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Editar",
+      title: "Editar perfil",
+      name: "Nome",
+      avatar: "Avatar",
+      chooseImage: "Escolher imagem",
+      useInitials: "Usar iniciais",
+      save: "Salvar alterações",
+      saved: "Perfil atualizado",
+      imageTooLarge: "A imagem é muito grande",
+    },
+  },
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conexão",
@@ -2173,8 +2186,41 @@ export const ptBR: TranslationResources = {
         "Este dispositivo está conectado pelo Tailscale e perderá a conexão com o host.",
       confirmAction: "Desativar",
     },
+    invite: {
+      title: "Parear ou convidar",
+      addDeviceTitle: "Adicionar dispositivo para {{name}}",
+      shareTitle: "Convidar {{name}}",
+      myDevice: "Meu dispositivo",
+      someoneElse: "Outra pessoa",
+      name: "Nome",
+      role: "Função",
+      roleHint: "Proprietários podem convidar pessoas e gerenciar o acesso",
+      openRouteWarning:
+        "O controle de acesso está desativado. Qualquer pessoa com este endereço pode se conectar como proprietária até você ativá-lo.",
+      connection: "Conexão",
+      direct: "Direta",
+      create: "Criar convite",
+      creating: "Criando...",
+      done: "Concluir",
+      nameRequired: "Digite um nome",
+      nameTooLong: "Use {{max}} caracteres ou menos",
+      relayOff: "O relay está desativado neste host",
+      noAddress: "Este host não tem endereço para compartilhar",
+      connectionLost: "{{connection}} não está mais disponível. Escolha outra conexão.",
+      shareHint: "Escaneie com o Paseo ou abra o link",
+      shareHintNamed: "{{name}} pode escanear com o Paseo ou abrir o link",
+      shareHintAddress: "Escaneie com o Paseo ou cole o link em Adicionar host",
+      shareHintAddressNamed: "{{name}} pode escanear com o Paseo ou colar o link em Adicionar host",
+      expiresMinutes: "Uso único · Expira em {{count}} min",
+      expiresHours: "Uso único · Expira em {{count}} h",
+      expiresDays: "Uso único · Expira em {{count}} d",
+      expired: "Convite expirado",
+      createNew: "Criar novo convite",
+      createFailed: "Não foi possível criar o convite",
+      noLink: "O endereço do host mudou enquanto o convite era criado. Tente novamente.",
+    },
     access: {
-      title: "Acesso",
+      title: "Controle de acesso",
       passwordLabel: "Senha",
       passwordNotSetSummary: "Não definida",
       passwordNotSetHint: "Qualquer pessoa com um link de pareamento pode conectar",
@@ -2182,6 +2228,66 @@ export const ptBR: TranslationResources = {
       passwordSetHint: "Obrigatória para conexões remotas",
       passwordEnvSummary: "Definida pelo ambiente",
       passwordEnvHint: "Controlada por PASEO_PASSWORD neste host",
+      yourAccountTitle: "Sua conta",
+      sharedTitle: "Acesso compartilhado",
+      enableLabel: "Ativar o controle de acesso",
+      enableHint: "Somente contas convidadas podem se conectar",
+      enableHintPassword: "Contas convidadas e quem tem a senha podem se conectar",
+      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      relayUpgradeLabel: "Links de relay antigos ainda conectam sem convite.",
+      relayUpgradeAction: "Exigir convites pelo relay",
+      relayLatchWarning:
+        "Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+      roleOwner: "Proprietário",
+      roleCollaborator: "Colaborador",
+      deviceCountNone: "Nenhum dispositivo",
+      deviceCount_one: "{{count}} dispositivo",
+      deviceCount_other: "{{count}} dispositivos",
+      online: "Online",
+      revoke: "Revogar",
+      revokeAccess: "Revogar acesso",
+      addDevice: "Adicionar dispositivo",
+      inviteExpiresMinutes: "O convite expira em {{count}} min",
+      inviteExpiresHours: "O convite expira em {{count}} h",
+      inviteExpiresDays: "O convite expira em {{count}} d",
+      inviteeUnnamed: "Conta convidada",
+      loading: "Carregando acesso...",
+      loadError: "Não foi possível carregar o acesso",
+      disableTitle: "Desativar o controle de acesso?",
+      disableMessage: "Qualquer pessoa na sua rede poderá se conectar sem convite.",
+      disableRelayNote: "Conexões pelo relay continuam exigindo convite.",
+      disableConfirm: "Desativar",
+      disableRemovePasswordMessage:
+        "Qualquer pessoa na sua rede poderá se conectar sem convite, e a senha do host será removida.",
+      disabling: "Desativando...",
+      otherConnectionsTitle: "Outras conexões",
+      revokeDeviceTitle: "Revogar {{name}}?",
+      revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
+      revokeAccountTitle: "Revogar o acesso de {{name}}?",
+      revokeAccountMessage:
+        "Todos os dispositivos dessa conta são desconectados e perdem o acesso.",
+      revokeInviteTitle: "Revogar o convite de {{name}}?",
+      revokeInviteMessage: "O link do convite deixa de funcionar.",
+      revokePasswordNote: "Quem tiver a senha do host ainda pode se conectar.",
+      changeError: "Não foi possível alterar o controle de acesso",
+      revokeError: "Não foi possível revogar",
+    },
+    accessImpact: {
+      enableTitle: "Ativar o controle de acesso",
+      enableIntro:
+        "Somente contas convidadas podem se conectar. As demais podem se reconectar com um convite.",
+      enableConfirm: "Ativar o controle de acesso",
+      enabling: "Ativando...",
+      relayTitle: "Exigir convites pelo relay",
+      relayIntro:
+        "Conexões pelo relay vão precisar de um convite. Conexões por LAN e Tailscale continuam abertas. Isso não pode ser desfeito.",
+      relayConfirm: "Exigir convites",
+      relayConfirming: "Atualizando...",
+      staysConnected: "Continuam conectados",
+      disconnects: "São desconectados",
+      clientsLoading: "Verificando quem está conectado...",
+      clientsUnavailable:
+        "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
     },
     password: {
       setTitle: "Definir senha",
@@ -2197,10 +2303,14 @@ export const ptBR: TranslationResources = {
       hide: "Ocultar senha",
       setInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
+      setInfoAccessControl:
+        "Uma senha mantém o controle de acesso ativado. Outros dispositivos remotos desconectam imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
+      removeWarningKeepsAccessControl:
+        "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
       fields: {
         current: "Senha atual",
         new: "Nova senha",
@@ -2929,6 +3039,11 @@ export const ptBR: TranslationResources = {
         pausedDescription:
           "Todas as notificações, incluindo as de plugins, estão pausadas neste dispositivo",
       },
+      hidePreviews: {
+        label: "Ocultar prévias de notificações",
+        description: "Enviar alertas push genéricos sem texto de mensagens ou comandos",
+        info: "Notificações push móveis passam sem criptografia pelos servidores da Expo e do Google ou da Apple. Ative esta opção para manter código, prompts, caminhos e detalhes de plugins no seu dispositivo.",
+      },
       events: {
         title: "Eventos",
         agentPermission: {
@@ -2964,6 +3079,9 @@ export const ptBR: TranslationResources = {
       legacyHostTitle: "Atualize o host para preferências de push",
       legacyHostHint:
         "Atualize os hosts conectados para sincronizar as preferências de notificações push deste dispositivo",
+      legacyHidePreviewsHostTitle: "Atualize o host para ocultar prévias",
+      legacyHidePreviewsHostHint:
+        "Atualize os hosts conectados para remover as prévias das notificações push antes que saiam da sua máquina",
       desktop: {
         title: "Sistema",
       },

@@ -1,7 +1,39 @@
 import { z } from "zod";
-import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import {
+  BrowserAutomationBackResultSchema,
+  BrowserAutomationBrowserIdSchema,
+  BrowserAutomationClickResultSchema,
+  BrowserAutomationCloseTabResultSchema,
+  BrowserAutomationDialogEventSchema,
+  BrowserAutomationDragResultSchema,
+  BrowserAutomationEvaluateResultSchema,
+  BrowserAutomationFillResultSchema,
+  BrowserAutomationForwardResultSchema,
+  BrowserAutomationHoverResultSchema,
+  BrowserAutomationKeypressResultSchema,
+  BrowserAutomationLogsResultSchema,
+  BrowserAutomationNavigateResultSchema,
+  BrowserAutomationReloadResultSchema,
+  BrowserAutomationResizeResultSchema,
+  BrowserAutomationScreenshotResultSchema,
+  BrowserAutomationScrollResultSchema,
+  BrowserAutomationSelectResultSchema,
+  BrowserAutomationSnapshotResultSchema,
+  BrowserAutomationTypeResultSchema,
+  BrowserAutomationUploadResultSchema,
+  BrowserAutomationWaitResultSchema,
+  type BrowserAutomationCommandName,
+} from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
-import type { BrowserHostTarget, BrowserToolsResponsePayload } from "./errors.js";
+import {
+  BrowserHostTargetSchema,
+  BrowserToolsErrorSchema,
+  BrowserToolsListTabsResultSchema,
+  BrowserToolsNewTabResultSchema,
+  type BrowserHostTarget,
+  type BrowserToolsResponsePayload,
+  type BrowserToolsResult,
+} from "./errors.js";
 import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type {
   PaseoToolConfig,
@@ -35,6 +67,125 @@ const WORKSPACE_CONTEXT_MESSAGE =
   "This browser tool needs a workspace. Start the agent from a Paseo workspace before calling browser_new_tab or browser_list_tabs.";
 const URL_WHITESPACE_PATTERN = /\s/;
 const NON_HTTP_EXPLICIT_SCHEME_PATTERN = /^(?!https?:\/\/)[a-z][a-z0-9+.-]*:\/\//i;
+
+// browserToolStructuredResult strips base64 pixels from structuredContent and emits them as an image content block.
+const BrowserToolsScreenshotResultSchema = BrowserAutomationScreenshotResultSchema.omit({
+  dataBase64: true,
+}).strict();
+
+type BrowserToolStructuredResult<C extends BrowserAutomationCommandName> = C extends "screenshot"
+  ? Omit<Extract<BrowserToolsResult, { command: "screenshot" }>, "dataBase64">
+  : Extract<BrowserToolsResult, { command: C }>;
+
+const BROWSER_TOOL_RESULT_SCHEMAS = {
+  list_tabs: BrowserToolsListTabsResultSchema,
+  new_tab: BrowserToolsNewTabResultSchema,
+  snapshot: BrowserAutomationSnapshotResultSchema,
+  click: BrowserAutomationClickResultSchema,
+  fill: BrowserAutomationFillResultSchema,
+  wait: BrowserAutomationWaitResultSchema,
+  type: BrowserAutomationTypeResultSchema,
+  keypress: BrowserAutomationKeypressResultSchema,
+  navigate: BrowserAutomationNavigateResultSchema,
+  back: BrowserAutomationBackResultSchema,
+  forward: BrowserAutomationForwardResultSchema,
+  reload: BrowserAutomationReloadResultSchema,
+  screenshot: BrowserToolsScreenshotResultSchema,
+  upload: BrowserAutomationUploadResultSchema,
+  select: BrowserAutomationSelectResultSchema,
+  hover: BrowserAutomationHoverResultSchema,
+  drag: BrowserAutomationDragResultSchema,
+  logs: BrowserAutomationLogsResultSchema,
+  evaluate: BrowserAutomationEvaluateResultSchema,
+  scroll: BrowserAutomationScrollResultSchema,
+  resize: BrowserAutomationResizeResultSchema,
+  close_tab: BrowserAutomationCloseTabResultSchema,
+} satisfies {
+  [C in BrowserAutomationCommandName]: z.ZodType<BrowserToolStructuredResult<C>>;
+};
+
+const BrowserToolContextSchema = z.object({
+  agentId: z.string().optional(),
+  cwd: z.string().optional(),
+  workspaceId: z.string().optional(),
+  browserId: z.string().optional(),
+});
+
+const BrowserToolFailureOutputSchema = z.object({
+  ok: z.literal(false),
+  error: BrowserToolsErrorSchema,
+  dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
+  context: BrowserToolContextSchema,
+});
+
+function createBrowserToolOutputSchema<C extends BrowserAutomationCommandName>(command: C) {
+  return z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      result: BROWSER_TOOL_RESULT_SCHEMAS[command],
+      dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
+      context: BrowserToolContextSchema,
+    }),
+    BrowserToolFailureOutputSchema,
+  ]);
+}
+
+type BrowserCommandArgs<C extends BrowserAutomationCommandName> = Extract<
+  BrowserToolsExecuteInput["command"],
+  { command: C }
+>["args"];
+
+type BrowserToolInputSchema = z.ZodRawShape | z.ZodType;
+type InferBrowserToolInput<S extends BrowserToolInputSchema> = S extends z.ZodType
+  ? z.output<S>
+  : S extends z.ZodRawShape
+    ? z.output<z.ZodObject<S>>
+    : never;
+
+function registerWorkspaceBrowserTool<
+  C extends BrowserAutomationCommandName,
+  S extends BrowserToolInputSchema,
+>(
+  options: RegisterBrowserToolsOptions,
+  spec: {
+    command: C;
+    title: string;
+    description: string;
+    inputSchema: S;
+    prepare: (input: InferBrowserToolInput<S>) => {
+      browserHostId?: string;
+      timeoutMs?: number;
+      args: BrowserCommandArgs<C>;
+    };
+  },
+): void {
+  const name: BuiltInToolName = `browser_${spec.command}`;
+  options.registerTool(
+    name,
+    {
+      title: spec.title,
+      description: spec.description,
+      inputSchema: spec.inputSchema,
+      outputSchema: createBrowserToolOutputSchema(spec.command),
+    },
+    async (input) => {
+      const prepared = spec.prepare(input as InferBrowserToolInput<S>);
+      const browserId =
+        "browserId" in prepared.args && typeof prepared.args.browserId === "string"
+          ? prepared.args.browserId
+          : undefined;
+      return executeWorkspaceBrowserTool(options, {
+        ...(browserId ? { browserId } : {}),
+        ...(prepared.browserHostId ? { browserHostId: prepared.browserHostId } : {}),
+        ...(prepared.timeoutMs ? { timeoutMs: prepared.timeoutMs } : {}),
+        command: {
+          command: spec.command,
+          args: prepared.args,
+        } as Extract<BrowserToolsExecuteInput["command"], { command: C }>,
+      });
+    },
+  );
+}
 
 const BrowserHttpUrlInputSchema = z
   .string()
@@ -72,6 +223,9 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "List connected Paseo browser hosts, including hosts with no tabs. Use a browserHostId from this list to choose where browser_new_tab opens.",
       inputSchema: {},
+      outputSchema: {
+        browserHosts: z.array(BrowserHostTargetSchema),
+      },
     },
     async () => {
       const browserHosts = options.broker.listBrowserHosts();
@@ -83,526 +237,342 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     },
   );
 
-  options.registerTool(
-    "browser_list_tabs",
-    {
-      title: "List browser tabs",
-      description:
-        "List open Paseo browser tabs for this agent's workspace across connected browser automation hosts. Use returned browserId values with tab-scoped tools.",
-      inputSchema: {},
-    },
-    async () =>
-      executeWorkspaceBrowserTool(options, {
-        command: {
-          command: "list_tabs",
-          args: {},
-        },
-      }),
-  );
+  registerWorkspaceBrowserTool(options, {
+    command: "list_tabs",
+    title: "List browser tabs",
+    description:
+      "List open Paseo browser tabs for this agent's workspace across connected browser automation hosts. Use returned browserId values with tab-scoped tools.",
+    inputSchema: {},
+    prepare: () => ({ args: {} }),
+  });
 
-  options.registerTool(
-    "browser_new_tab",
-    {
-      title: "Create browser tab",
-      description:
-        "Open a background browser tab in this agent's workspace. Choose a browserHostId when multiple browser hosts can open tabs. Use the returned browserId for tab commands.",
-      inputSchema: {
-        url: BrowserHttpUrlInputSchema.optional().describe(
-          "An HTTP or HTTPS URL. A URL without a scheme uses HTTP.",
-        ),
-        browserHostId: z
-          .string()
-          .min(1)
-          .max(128)
-          .optional()
-          .describe("Destination ID from browser_list_hosts."),
+  registerWorkspaceBrowserTool(options, {
+    command: "new_tab",
+    title: "Create browser tab",
+    description:
+      "Open a background browser tab in this agent's workspace. Choose a browserHostId when multiple browser hosts can open tabs. Use the returned browserId for tab commands.",
+    inputSchema: {
+      url: BrowserHttpUrlInputSchema.optional().describe(
+        "An HTTP or HTTPS URL. A URL without a scheme uses HTTP.",
+      ),
+      browserHostId: z
+        .string()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe("Destination ID from browser_list_hosts."),
+    },
+    prepare: ({ url, browserHostId }) => ({
+      ...(browserHostId ? { browserHostId } : {}),
+      args: url ? { url } : {},
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "snapshot",
+    title: "Snapshot browser page",
+    description:
+      "Return a model-readable snapshot of a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ browserId }) => ({
+      args: { browserId },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "click",
+    title: "Click browser element",
+    description:
+      "Click an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      ref: BrowserRefInputSchema,
+      browserId: BrowserAutomationBrowserIdSchema,
+      button: BrowserClickButtonInputSchema.optional(),
+      doubleClick: z.boolean().optional(),
+      modifiers: z.array(BrowserClickModifierInputSchema).optional(),
+    },
+    prepare: ({ ref, browserId, button, doubleClick, modifiers }) => ({
+      args: {
+        browserId,
+        ref,
+        button: button ?? "left",
+        doubleClick: doubleClick ?? false,
+        modifiers: modifiers ?? [],
       },
-    },
-    async ({ url, browserHostId }) =>
-      executeWorkspaceBrowserTool(options, {
-        ...(browserHostId ? { browserHostId } : {}),
-        command: {
-          command: "new_tab",
-          args: url ? { url } : {},
-        },
-      }),
-  );
+    }),
+  });
 
-  options.registerTool(
-    "browser_snapshot",
-    {
-      title: "Snapshot browser page",
-      description:
-        "Return a model-readable snapshot of a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
+  registerWorkspaceBrowserTool(options, {
+    command: "fill",
+    title: "Fill browser element",
+    description:
+      "Fill an input-like element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      ref: BrowserRefInputSchema,
+      value: z.string(),
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ ref, value, browserId }) => ({
+      args: { browserId, ref, value },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "wait",
+    title: "Wait for browser condition",
+    description:
+      "Wait until a Paseo browser tab contains text or reaches a URL fragment. Use browserId from browser_new_tab or browser_list_tabs; waits up to 5s by default on the browser host.",
+    inputSchema: BrowserWaitInputSchema,
+    prepare: ({ text, url, timeoutMs, browserId }) => ({
+      ...(timeoutMs ? { timeoutMs: timeoutMs + 1_000 } : {}),
+      args: {
+        browserId,
+        ...(text ? { text } : {}),
+        ...(url ? { url } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
       },
-    },
-    async ({ browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "snapshot",
-          args: {
-            browserId,
-          },
-        },
-      }),
-  );
+    }),
+  });
 
-  options.registerTool(
-    "browser_click",
-    {
-      title: "Click browser element",
-      description:
-        "Click an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        ref: BrowserRefInputSchema,
-        browserId: BrowserAutomationBrowserIdSchema,
-        button: BrowserClickButtonInputSchema.optional(),
-        doubleClick: z.boolean().optional(),
-        modifiers: z.array(BrowserClickModifierInputSchema).optional(),
+  registerWorkspaceBrowserTool(options, {
+    command: "type",
+    title: "Type into browser",
+    description:
+      "Type text into an element, or into the focused element when ref is omitted. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      text: z.string(),
+      ref: BrowserRefInputSchema.optional(),
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ text, ref, browserId }) => ({
+      args: {
+        browserId,
+        ...(ref ? { ref } : {}),
+        text,
       },
-    },
-    async ({ ref, browserId, button, doubleClick, modifiers }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "click",
-          args: {
-            browserId,
-            ref,
-            button: button ?? "left",
-            doubleClick: doubleClick ?? false,
-            modifiers: modifiers ?? [],
-          },
-        },
-      }),
-  );
+    }),
+  });
 
-  options.registerTool(
-    "browser_fill",
-    {
-      title: "Fill browser element",
-      description:
-        "Fill an input-like element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        ref: BrowserRefInputSchema,
-        value: z.string(),
-        browserId: BrowserAutomationBrowserIdSchema,
+  registerWorkspaceBrowserTool(options, {
+    command: "keypress",
+    title: "Press browser key",
+    description:
+      "Dispatch a keypress to an element, or to the focused element when ref is omitted. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      key: z.string().min(1),
+      ref: BrowserRefInputSchema.optional(),
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ key, ref, browserId }) => ({
+      args: {
+        browserId,
+        ...(ref ? { ref } : {}),
+        key,
       },
-    },
-    async ({ ref, value, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "fill",
-          args: {
-            browserId,
-            ref,
-            value,
-          },
-        },
-      }),
-  );
+    }),
+  });
 
-  options.registerTool(
-    "browser_wait",
-    {
-      title: "Wait for browser condition",
-      description:
-        "Wait until a Paseo browser tab contains text or reaches a URL fragment. Use browserId from browser_new_tab or browser_list_tabs; waits up to 5s by default on the browser host.",
-      inputSchema: BrowserWaitInputSchema,
-    },
-    async ({ text, url, timeoutMs, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        ...(timeoutMs ? { timeoutMs: timeoutMs + 1_000 } : {}),
-        command: {
-          command: "wait",
-          args: {
-            browserId,
-            ...(text ? { text } : {}),
-            ...(url ? { url } : {}),
-            ...(timeoutMs ? { timeoutMs } : {}),
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_type",
-    {
-      title: "Type into browser",
-      description:
-        "Type text into an element, or into the focused element when ref is omitted. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        text: z.string(),
-        ref: BrowserRefInputSchema.optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
-      },
-    },
-    async ({ text, ref, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "type",
-          args: {
-            browserId,
-            ...(ref ? { ref } : {}),
-            text,
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_keypress",
-    {
-      title: "Press browser key",
-      description:
-        "Dispatch a keypress to an element, or to the focused element when ref is omitted. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        key: z.string().min(1),
-        ref: BrowserRefInputSchema.optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
-      },
-    },
-    async ({ key, ref, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "keypress",
-          args: {
-            browserId,
-            ...(ref ? { ref } : {}),
-            key,
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_navigate",
-    {
-      title: "Navigate browser",
-      description:
-        "Navigate a Paseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
-      inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
-    },
-    async ({ url, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "navigate",
-          args: {
-            browserId,
-            url,
-          },
-        },
-      }),
-  );
+  registerWorkspaceBrowserTool(options, {
+    command: "navigate",
+    title: "Navigate browser",
+    description:
+      "Navigate a Paseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
+    inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+    prepare: ({ url, browserId }) => ({
+      args: { browserId, url },
+    }),
+  });
 
   for (const toolConfig of [
     {
-      name: "browser_back",
       command: "back",
       title: "Browser back",
       description:
         "Go back in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
     {
-      name: "browser_forward",
       command: "forward",
       title: "Browser forward",
       description:
         "Go forward in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
     {
-      name: "browser_reload",
       command: "reload",
       title: "Browser reload",
       description:
         "Reload a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
   ] as const) {
-    options.registerTool(
-      toolConfig.name,
-      {
-        title: toolConfig.title,
-        description: toolConfig.description,
-        inputSchema: { browserId: BrowserAutomationBrowserIdSchema },
-      },
-      async ({ browserId }) =>
-        executeWorkspaceBrowserTool(options, {
-          browserId,
-          command: {
-            command: toolConfig.command,
-            args: {
-              browserId,
-            },
-          },
-        }),
-    );
+    registerWorkspaceBrowserTool(options, {
+      command: toolConfig.command,
+      title: toolConfig.title,
+      description: toolConfig.description,
+      inputSchema: { browserId: BrowserAutomationBrowserIdSchema },
+      prepare: ({ browserId }) => ({
+        args: { browserId },
+      }),
+    });
   }
 
-  options.registerTool(
-    "browser_screenshot",
-    {
-      title: "Capture browser screenshot",
-      description:
-        "Capture a PNG screenshot of a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs. Set fullPage to true to capture the full page.",
-      inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
-        fullPage: z.boolean().default(false),
-      },
+  registerWorkspaceBrowserTool(options, {
+    command: "screenshot",
+    title: "Capture browser screenshot",
+    description:
+      "Capture a PNG screenshot of a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs. Set fullPage to true to capture the full page.",
+    inputSchema: {
+      browserId: BrowserAutomationBrowserIdSchema,
+      fullPage: z.boolean().default(false),
     },
-    async ({ browserId, fullPage }) =>
-      executeWorkspaceBrowserTool(options, {
+    prepare: ({ browserId, fullPage }) => ({
+      args: {
         browserId,
-        command: {
-          command: "screenshot",
-          args: {
-            browserId,
-            fullPage: fullPage ?? false,
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_upload",
-    {
-      title: "Upload files in browser",
-      description:
-        "Set workspace files on a file input in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        ref: BrowserRefInputSchema,
-        filePaths: z.array(z.string().min(1)).min(1),
-        browserId: BrowserAutomationBrowserIdSchema,
+        fullPage: fullPage ?? false,
       },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "upload",
+    title: "Upload files in browser",
+    description:
+      "Set workspace files on a file input in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      ref: BrowserRefInputSchema,
+      filePaths: z.array(z.string().min(1)).min(1),
+      browserId: BrowserAutomationBrowserIdSchema,
     },
-    async ({ ref, filePaths, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
+    prepare: ({ ref, filePaths, browserId }) => ({
+      args: { browserId, ref, filePaths },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "hover",
+    title: "Hover browser element",
+    description:
+      "Hover an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+    prepare: ({ ref, browserId }) => ({
+      args: { browserId, ref },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "select",
+    title: "Select browser option",
+    description:
+      "Set a select element in a Paseo browser tab to a value. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      ref: BrowserRefInputSchema,
+      value: z.string(),
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ ref, value, browserId }) => ({
+      args: { browserId, ref, value },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "drag",
+    title: "Drag browser element",
+    description:
+      "Drag one element onto another in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+    inputSchema: {
+      sourceRef: BrowserRefInputSchema,
+      targetRef: BrowserRefInputSchema,
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ sourceRef, targetRef, browserId }) => ({
+      args: { browserId, sourceRef, targetRef },
+    }),
+  });
+
+  registerWorkspaceBrowserTool(options, {
+    command: "logs",
+    title: "Read browser logs",
+    description:
+      "Read recent console messages and browser performance network entries for a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; maxEntries defaults to 50.",
+    inputSchema: {
+      maxEntries: z.number().int().positive().max(200).optional(),
+      browserId: BrowserAutomationBrowserIdSchema,
+    },
+    prepare: ({ maxEntries, browserId }) => ({
+      args: {
         browserId,
-        command: {
-          command: "upload",
-          args: {
-            browserId,
-            ref,
-            filePaths,
-          },
-        },
-      }),
-  );
-
-  for (const toolConfig of [
-    {
-      name: "browser_hover",
-      command: "hover",
-      title: "Hover browser element",
-      description:
-        "Hover an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-    },
-  ] as const) {
-    options.registerTool(
-      toolConfig.name,
-      {
-        title: toolConfig.title,
-        description: toolConfig.description,
-        inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+        maxEntries: maxEntries ?? 50,
       },
-      async ({ ref, browserId }) =>
-        executeWorkspaceBrowserTool(options, {
-          browserId,
-          command: {
-            command: toolConfig.command,
-            args: {
-              browserId,
-              ref,
-            },
-          },
-        }),
-    );
-  }
+    }),
+  });
 
-  options.registerTool(
-    "browser_select",
-    {
-      title: "Select browser option",
-      description:
-        "Set a select element in a Paseo browser tab to a value. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        ref: BrowserRefInputSchema,
-        value: z.string(),
-        browserId: BrowserAutomationBrowserIdSchema,
-      },
+  registerWorkspaceBrowserTool(options, {
+    command: "evaluate",
+    title: "Evaluate browser JavaScript",
+    description:
+      "Evaluate a JavaScript function in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; when ref is provided, refs come from the latest browser_snapshot and the resolved element is passed as the first argument.",
+    inputSchema: {
+      function: z.string().min(1),
+      ref: BrowserRefInputSchema.optional(),
+      browserId: BrowserAutomationBrowserIdSchema,
     },
-    async ({ ref, value, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
+    prepare: ({ function: functionSource, ref, browserId }) => ({
+      args: {
         browserId,
-        command: {
-          command: "select",
-          args: {
-            browserId,
-            ref,
-            value,
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_drag",
-    {
-      title: "Drag browser element",
-      description:
-        "Drag one element onto another in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
-      inputSchema: {
-        sourceRef: BrowserRefInputSchema,
-        targetRef: BrowserRefInputSchema,
-        browserId: BrowserAutomationBrowserIdSchema,
+        function: functionSource,
+        ...(ref ? { ref } : {}),
       },
-    },
-    async ({ sourceRef, targetRef, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "drag",
-          args: {
-            browserId,
-            sourceRef,
-            targetRef,
-          },
-        },
-      }),
-  );
+    }),
+  });
 
-  options.registerTool(
-    "browser_logs",
-    {
-      title: "Read browser logs",
-      description:
-        "Read recent console messages and browser performance network entries for a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; maxEntries defaults to 50.",
-      inputSchema: {
-        maxEntries: z.number().int().positive().max(200).optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
-      },
+  registerWorkspaceBrowserTool(options, {
+    command: "scroll",
+    title: "Scroll browser",
+    description:
+      "Scroll a Paseo browser tab by deltaX/deltaY CSS pixels. Use browserId from browser_new_tab or browser_list_tabs; optional ref comes from the latest browser_snapshot and centers the wheel input over that element.",
+    inputSchema: {
+      browserId: BrowserAutomationBrowserIdSchema,
+      ref: BrowserRefInputSchema.optional(),
+      deltaX: z.number(),
+      deltaY: z.number(),
     },
-    async ({ maxEntries, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
+    prepare: ({ browserId, ref, deltaX, deltaY }) => ({
+      args: {
         browserId,
-        command: {
-          command: "logs",
-          args: {
-            browserId,
-            maxEntries: maxEntries ?? 50,
-          },
-        },
-      }),
-  );
+        ...(ref ? { ref } : {}),
+        deltaX,
+        deltaY,
+      },
+    }),
+  });
 
-  options.registerTool(
-    "browser_evaluate",
-    {
-      title: "Evaluate browser JavaScript",
-      description:
-        "Evaluate a JavaScript function in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; when ref is provided, refs come from the latest browser_snapshot and the resolved element is passed as the first argument.",
-      inputSchema: {
-        function: z.string().min(1),
-        ref: BrowserRefInputSchema.optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
-      },
+  registerWorkspaceBrowserTool(options, {
+    command: "resize",
+    title: "Resize browser viewport",
+    description:
+      "Resize a Paseo browser tab's resident webview viewport. Use browserId from browser_new_tab or browser_list_tabs.",
+    inputSchema: {
+      browserId: BrowserAutomationBrowserIdSchema,
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
     },
-    async ({ function: functionSource, ref, browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "evaluate",
-          args: {
-            browserId,
-            function: functionSource,
-            ...(ref ? { ref } : {}),
-          },
-        },
-      }),
-  );
+    prepare: ({ browserId, width, height }) => ({
+      args: { browserId, width, height },
+    }),
+  });
 
-  options.registerTool(
-    "browser_scroll",
-    {
-      title: "Scroll browser",
-      description:
-        "Scroll a Paseo browser tab by deltaX/deltaY CSS pixels. Use browserId from browser_new_tab or browser_list_tabs; optional ref comes from the latest browser_snapshot and centers the wheel input over that element.",
-      inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
-        ref: BrowserRefInputSchema.optional(),
-        deltaX: z.number(),
-        deltaY: z.number(),
-      },
+  registerWorkspaceBrowserTool(options, {
+    command: "close_tab",
+    title: "Close browser tab",
+    description:
+      "Close a Paseo browser tab, remove its resident webview, and unregister it from the browser automation host. Use browserId from browser_new_tab or browser_list_tabs.",
+    inputSchema: {
+      browserId: BrowserAutomationBrowserIdSchema,
     },
-    async ({ browserId, ref, deltaX, deltaY }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "scroll",
-          args: {
-            browserId,
-            ...(ref ? { ref } : {}),
-            deltaX,
-            deltaY,
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_resize",
-    {
-      title: "Resize browser viewport",
-      description:
-        "Resize a Paseo browser tab's resident webview viewport. Use browserId from browser_new_tab or browser_list_tabs.",
-      inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
-        width: z.number().int().positive(),
-        height: z.number().int().positive(),
-      },
-    },
-    async ({ browserId, width, height }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "resize",
-          args: {
-            browserId,
-            width,
-            height,
-          },
-        },
-      }),
-  );
-
-  options.registerTool(
-    "browser_close_tab",
-    {
-      title: "Close browser tab",
-      description:
-        "Close a Paseo browser tab, remove its resident webview, and unregister it from the browser automation host. Use browserId from browser_new_tab or browser_list_tabs.",
-      inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
-      },
-    },
-    async ({ browserId }) =>
-      executeWorkspaceBrowserTool(options, {
-        browserId,
-        command: {
-          command: "close_tab",
-          args: {
-            browserId,
-          },
-        },
-      }),
-  );
+    prepare: ({ browserId }) => ({
+      args: { browserId },
+    }),
+  });
 }
 
 async function executeWorkspaceBrowserTool(

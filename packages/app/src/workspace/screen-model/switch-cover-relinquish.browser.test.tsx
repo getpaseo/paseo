@@ -1,3 +1,4 @@
+import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, {
@@ -25,11 +26,7 @@ import {
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import {
-  WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
-  type WorkspaceDesktopTabRowItem,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceTabs } from "@/screens/workspace/tabs";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { ShellLayoutProvider, useCenterChromeLayout } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
@@ -180,7 +177,6 @@ function WorkspaceTabRail({ label, isActive }: { label: string; isActive: boolea
   const workspace = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
   const centerChrome = useCenterChromeLayout();
-  const [, setHoveredCloseTabKey] = useState<string | null>(null);
   const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspace.key] ?? null);
 
   const destination = useWorkspaceSwitchDestination(
@@ -203,18 +199,9 @@ function WorkspaceTabRail({ label, isActive }: { label: string; isActive: boolea
     () => (pane ? deriveWorkspacePaneState({ pane, tabs: uiTabs }) : null),
     [pane, uiTabs],
   );
-  const items = useMemo<WorkspaceDesktopTabRowItem[]>(
-    () =>
-      (paneState?.tabs ?? []).map((tab) => ({
-        tab: tab.descriptor,
-        isActive: tab.descriptor.tabId === paneState?.activeTabId,
-        isCloseHovered: false,
-        isClosingTab: false,
-      })),
-    [paneState],
-  );
+  const tabs = useMemo(() => (paneState?.tabs ?? []).map((tab) => tab.descriptor), [paneState]);
 
-  const firstTabId = items[0]?.tab.tabId ?? null;
+  const firstTabId = tabs[0]?.tabId ?? null;
   const handleSelectFirstTab = useCallback(() => {
     if (firstTabId) {
       commands.tabs.selectInPane(DEFAULT_PANE_ID, firstTabId);
@@ -223,39 +210,15 @@ function WorkspaceTabRail({ label, isActive }: { label: string; isActive: boolea
   const handleNewTab = useCallback(() => {
     commands.tabs.openNewTab({ paneId: DEFAULT_PANE_ID });
   }, [commands]);
-  const handleReorderTabs = useCallback(
-    (nextTabs: { tabId: string }[]) => {
-      commands.tabs.reorder(
-        DEFAULT_PANE_ID,
-        nextTabs.map((tab) => tab.tabId),
-      );
-    },
-    [commands],
-  );
 
   return (
     <View role="region" aria-label={label} style={PANE_CONTAINER_STYLE}>
-      <WorkspaceDesktopTabsRow
+      <WorkspaceTabs
         paneId={DEFAULT_PANE_ID}
         isFocused={isActive}
-        ownsKeyboardShortcuts={false}
-        tabs={items}
-        workspace={workspace}
-        setHoveredCloseTabKey={setHoveredCloseTabKey}
-        onNavigateTab={commands.tabs.reveal}
-        onCloseTab={commands.tabs.close}
-        onCopyResumeCommand={NOOP}
-        onCopyAgentId={NOOP}
-        onCopyTerminalId={NOOP}
-        onReloadAgent={NOOP}
-        onRenameTab={NOOP}
-        onCloseTabsToLeft={commands.tabs.closeToLeft}
-        onCloseTabsToRight={commands.tabs.closeToRight}
-        onCloseOtherTabs={commands.tabs.closeOthers}
-        onCreateNewTab={commands.tabs.openNewTab}
-        onReorderTabs={handleReorderTabs}
+        tabs={tabs}
+        activeTabId={paneState?.activeTabId ?? null}
         focusModeEnabled={false}
-        onExitFocusMode={NOOP}
         availableWidth={centerChrome.tabRailWidth}
       />
       <View style={ACTION_ROW_STYLE}>
@@ -322,40 +285,68 @@ function RetainedDeckView({
           <Text>Switch to Workspace B</Text>
         </Pressable>
       </View>
-      <WorkspaceTabMeasurementScope>
-        {[
-          { workspace: WORKSPACE_A, label: "Workspace A" },
-          { workspace: WORKSPACE_B, label: "Workspace B" },
-        ].map(({ workspace, label }) => (
-          <WorkspaceProvider key={workspace.key} workspace={workspace}>
-            <WorkspaceScreenModelProvider model={models.get(workspace)}>
-              <WorkspaceTabRail label={label} isActive={active === workspace} />
-            </WorkspaceScreenModelProvider>
-          </WorkspaceProvider>
-        ))}
-      </WorkspaceTabMeasurementScope>
+      {[
+        { workspace: WORKSPACE_A, label: "Workspace A" },
+        { workspace: WORKSPACE_B, label: "Workspace B" },
+      ].map(({ workspace, label }) => (
+        <WorkspaceProvider key={workspace.key} workspace={workspace}>
+          <WorkspaceScreenModelProvider model={models.get(workspace)}>
+            <WorkspaceTabRail label={label} isActive={active === workspace} />
+          </WorkspaceScreenModelProvider>
+        </WorkspaceProvider>
+      ))}
     </WorkspaceSwitchDeck>
   );
 }
 
+async function renderDeck() {
+  await page.viewport(1280, 800);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const settledStore = createSettledPanelStore({ target: "agent", revision: 0 });
+
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  await act(async () => {
+    root?.render(
+      <TestProviders queryClient={queryClient} settledStore={settledStore}>
+        <RetainedDeckView settledStore={settledStore} />
+      </TestProviders>,
+    );
+  });
+}
+
+it("shows both initial tab labels and reflects a panel title change without a layout update", async () => {
+  await renderDeck();
+  const rail = page.getByRole("region", { name: "Workspace B", exact: true });
+  const button = (name: string) => rail.getByRole("button", { name, exact: true });
+  await expect.element(button("b-1.ts")).toBeVisible();
+  await expect.element(button("b-2.ts")).toBeVisible();
+
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_B.key];
+  const tab = collectAllTabs(layout.root).find(
+    ({ target }) => target.kind === "file" && target.path === "b-1.ts",
+  );
+  if (!tab) throw new Error("Missing b-1.ts tab");
+  const identity = { workspace: WORKSPACE_B, tabId: tab.tabId };
+  try {
+    // Only the presentation resolver subscribes to this change.
+    await act(async () => {
+      setPanelInstanceAttributes(identity, { modified: false, title: "Renamed" });
+    });
+    await expect.element(button("Renamed")).toBeVisible();
+    await expect.element(button("b-2.ts")).toBeVisible();
+  } finally {
+    await act(async () => {
+      setPanelInstanceAttributes(identity, { modified: false });
+    });
+  }
+});
+
 describe("WorkspaceScreenModel switch-cover relinquish", () => {
   it("relinquishes an opening switch cover on active workspace tab UI actions and ignores inactive retained workspaces", async () => {
-    await page.viewport(1280, 800);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const settledStore = createSettledPanelStore({ target: "agent", revision: 0 });
-
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-
-    await act(async () => {
-      root?.render(
-        <TestProviders queryClient={queryClient} settledStore={settledStore}>
-          <RetainedDeckView settledStore={settledStore} />
-        </TestProviders>,
-      );
-    });
-
+    await renderDeck();
     const maskHost = () =>
       container!.querySelector<HTMLElement>('[data-testid="workspace-switch-mask"]')!;
     const indicatorHost = () =>

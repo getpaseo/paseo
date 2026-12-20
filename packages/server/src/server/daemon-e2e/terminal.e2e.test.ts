@@ -1911,10 +1911,7 @@ test.each([3000, 12050])(
       await subscription.ready;
       await completed;
       const replay = events.flatMap((event) => (event.type === "replay" ? [event.replay] : []));
-      expect(replay[0]).toMatchObject({
-        type: "begin",
-        retainedHistoryLines: count === 12050 ? 10000 : expect.any(Number),
-      });
+      expect(replay[0]).toMatchObject({ type: "begin", retainedHistoryLines: expect.any(Number) });
       expect(replay.at(-1)).toEqual({ type: "end" });
       const chunks = replay.flatMap((event) => (event.type === "data" ? [event.data] : []));
       expect(chunks.every((chunk) => chunk.length <= 65536)).toBe(true);
@@ -1922,7 +1919,14 @@ test.each([3000, 12050])(
       const begin = replay[0];
       if (begin?.type !== "begin" || begin.rows === undefined)
         throw new Error("Missing replay dimensions");
-      expect(text.match(/replay-\d{4,5}/g)).toHaveLength(Math.min(count, 10000 + begin.rows - 1));
+      const retained = begin.retainedHistoryLines ?? 0;
+      // How much history an engine keeps is checked at the emulator; this checks that replay
+      // delivers the history the daemon reports.
+      expect(retained).toBeGreaterThan(0);
+      expect(retained).toBeLessThanOrEqual(Math.min(10000, count - begin.rows + 1));
+      expect(text.match(/replay-\d{4,5}/g)).toHaveLength(
+        Math.min(count, retained + begin.rows - 1),
+      );
       expect(text).toContain(`replay-${String(count).padStart(4, "0")}界🙂`);
       if (count === 3000) expect(text).toContain("replay-0001界🙂");
       else {

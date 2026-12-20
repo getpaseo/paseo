@@ -706,6 +706,40 @@ Example: relabel a discovered model without replacing the full list:
 
 When an `additionalModels` entry has the same `id` as a discovered model, it updates that model in place.
 
+#### Thinking options on static ACP models
+
+When you set `models`, Paseo replaces the discovered models and their thinking options. To show the effort picker, add `thinkingOptions` to each static model that supports it.
+
+Look for the ACP setting in the `thought_level` category. The setting ID might be `reasoning_effort`. For each choice, copy its `value` into `thinkingOptions[].id`. For example, if the High choice has the value `high`, use `high` as its ID.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "my-agent": {
+        "extends": "acp",
+        "label": "My Agent",
+        "command": ["my-agent", "--acp"],
+        "models": [
+          {
+            "id": "smart-model",
+            "label": "Smart",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "off", "label": "Off" },
+              { "id": "low", "label": "Low" },
+              { "id": "high", "label": "High", "isDefault": true }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+When you select High, Paseo sends `high` to the ACP agent as the value of that setting. To keep a discovered model's thinking options, use `additionalModels` instead of replacing the full list with `models`.
+
 ---
 
 ## Provider override reference

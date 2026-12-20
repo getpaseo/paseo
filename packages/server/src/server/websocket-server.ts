@@ -113,6 +113,7 @@ import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import type { WorkspaceArchiveFactory } from "./workspace-archive/index.js";
+import { terminalAttentionTitle, type TerminalAttentionReason } from "./terminal-attention.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
 
 function resolveWorkspaceArchiveOperations(
@@ -186,8 +187,11 @@ import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   isValidEd25519PublicKeyB64,
+  type AccessCallerContext,
+  type AccessCallerIdentity,
   type AccessChallenge,
   type AccessService,
+  type AccessSessionEvictTarget,
   type AccessTransport,
   type ProvenDeviceIdentity,
 } from "./access/index.js";
@@ -336,8 +340,6 @@ type WebSocketRuntimeDiagnosticPayload = WebSocketRuntimeDiagnosticSnapshot<
 >;
 type WebSocketRuntimeMetricsLogPayload = Omit<WebSocketRuntimeDiagnosticPayload, "collectedAt">;
 
-type TerminalAttentionReason = "finished" | "needs_input";
-
 function resolveTerminalAttentionReason(input: {
   attentionReason?: TerminalActivity["attentionReason"];
   previousState: "working" | "idle" | "attention" | null;
@@ -348,10 +350,6 @@ function resolveTerminalAttentionReason(input: {
   if (input.state === "attention") return "needs_input";
   if (input.previousState === "working" && input.state === "idle") return "finished";
   return null;
-}
-
-function terminalAttentionTitle(reason: TerminalAttentionReason): string {
-  return reason === "needs_input" ? "Terminal needs input" : "Terminal finished";
 }
 
 function createFallbackWorkspaceGitSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
@@ -657,6 +655,7 @@ interface SocketSessionOptions {
   principalId: string;
   accountId?: string;
   getAccessCallerContext?: SessionOptions["getAccessCallerContext"];
+  onAccessSessionEvict?: SessionOptions["onAccessSessionEvict"];
   onAccessPolicyApplied?: SessionOptions["onAccessPolicyApplied"];
   sourceId?: string;
   clientId: string;
@@ -1536,13 +1535,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public listSessions(): Session[] {
-    return Array.from(
-      new Set(
-        [...this.sessions.values(), ...this.externalSessionsByKey.values()].map(
-          (connection) => connection.session,
-        ),
-      ),
-    );
+    return this.snapshotSessionConnections().map((connection) => connection.session);
   }
 
   public async publishWorkspaceUpdates(workspaceIds: Iterable<string>): Promise<void> {
@@ -1709,10 +1702,7 @@ export class VoiceAssistantWebSocketServer {
     this.eventLoopDelayMonitor?.disable();
     this.eventLoopDelayMonitor = null;
 
-    const uniqueConnections = new Set<SessionConnection>([
-      ...this.sessions.values(),
-      ...this.externalSessionsByKey.values(),
-    ]);
+    const uniqueConnections = this.snapshotSessionConnections();
 
     const pendingSockets = new Set<WebSocketLike>(this.pendingConnections.keys());
     for (const pending of this.pendingConnections.values()) {
@@ -2156,27 +2146,13 @@ export class VoiceAssistantWebSocketServer {
         }
         return this.handleSessionSetDaemonPassword(connection, input);
       },
-      getAccessCallerContext: () => ({
-        accountId: connection?.accountId,
-        provenDevice: connection?.provenDevice,
-        transport: connection ? this.accessTransportOf(connection) : undefined,
-        sessionId: connection?.session.getSessionId(),
-      }),
+      getAccessCallerContext: () => (connection ? this.accessCallerOf(connection) : {}),
+      onAccessSessionEvict: (caller, target) => this.evictAccessSessions(caller, target),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
         }
-        if (event.enrolledCredential) {
-          connection.credentialId = event.enrolledCredential.id;
-          this.networkTunnel.bindSessionToCredential(
-            connection.session.getSessionId(),
-            event.enrolledCredential.id,
-          );
-          if (connection.authMethod === "unprotected") {
-            connection.authMethod = "device_key";
-          }
-          this.rekeyReconnectableSession(connection);
-        }
+        this.adoptEnrolledCredential(connection, event.enrolledCredential);
         // The policy listener already started this change's eviction when the service emitted it.
         return this.latestPolicyEviction;
       },
@@ -2267,6 +2243,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       accessService: this.accessService,
       getAccessCallerContext: options.getAccessCallerContext,
+      onAccessSessionEvict: options.onAccessSessionEvict,
       onAccessPolicyApplied: options.onAccessPolicyApplied,
       connectedHosts: this.connectedHosts,
       tunnelManager: this.tunnelManager ?? undefined,
@@ -2432,10 +2409,7 @@ export class VoiceAssistantWebSocketServer {
     callerSession: Session | null,
     options?: { includeInternal?: boolean },
   ) {
-    const allConnections = new Set<SessionConnection>([
-      ...this.sessions.values(),
-      ...this.externalSessionsByKey.values(),
-    ]);
+    const allConnections = this.snapshotSessionConnections();
 
     const records: ConnectedClientRecord[] = [];
     for (const connection of allConnections) {
@@ -2531,6 +2505,12 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
+    if (
+      pending.admission &&
+      this.accessService?.helloSupersedesUpgrade(pending.admission, message)
+    ) {
+      pending.admission = null;
+    }
     if (!pending.admission) {
       const admissionStatus = await this.admitPendingHello(ws, message, pending);
       if (admissionStatus !== "admitted") {
@@ -3183,6 +3163,8 @@ export class VoiceAssistantWebSocketServer {
         pushTokenRevocation: true,
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: true,
+        // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove gate after 2027-06-18.
+        pushNotificationHidePreviews: true,
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: true,
         pluginManagement: true,
@@ -3439,10 +3421,15 @@ export class VoiceAssistantWebSocketServer {
       };
     }
     if (result.passwordConfigured) {
-      const disconnectedSessionCount = await this.evictSessionsAfterPasswordChange({
+      const eviction = this.evictSessionsAfterPasswordChange({
         exceptSessionId: connection.session.getSessionId(),
         closeReason: result.previousConfigured ? "Incorrect password" : "Password required",
       });
+      const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
+      if (change) {
+        this.adoptEnrolledCredential(connection, change.enrolledCredential);
+      }
+      const disconnectedSessionCount = await eviction;
       return {
         passwordConfigured: true,
         disconnectedSessionCount,
@@ -3453,6 +3440,22 @@ export class VoiceAssistantWebSocketServer {
       passwordConfigured: false,
       disconnectedSessionCount: 0,
     };
+  }
+
+  // A change the caller made may have enrolled its device; its live session now stands on that.
+  private adoptEnrolledCredential(
+    connection: SessionConnection,
+    credential: { id: string } | null,
+  ): void {
+    if (!credential) {
+      return;
+    }
+    connection.credentialId = credential.id;
+    this.networkTunnel.bindSessionToCredential(connection.session.getSessionId(), credential.id);
+    if (connection.authMethod === "unprotected") {
+      connection.authMethod = "device_key";
+    }
+    this.rekeyReconnectableSession(connection);
   }
 
   private resolvePasswordStore(
@@ -3478,6 +3481,7 @@ export class VoiceAssistantWebSocketServer {
             closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
           }),
         );
+        this.accessService?.recordPasswordLogin();
       } else {
         this.broadcastServerInfoUpdate();
       }
@@ -3491,14 +3495,10 @@ export class VoiceAssistantWebSocketServer {
     const accessService = this.accessService;
     return accessService.subscribe((event) => {
       if (event.kind === "account_revoked") {
-        this.networkTunnel.revokePrincipal(event.accountId);
         this.evictInBackground(
-          this.evictSessionsMatching({
-            shouldEvict: (connection) => connection.accountId === event.accountId,
-            shouldEvictPending: (_ws, pending) => pending.admission?.accountId === event.accountId,
+          this.evictAccountSessions(event.accountId, {
             closeReason: "Account revoked",
             logReason: "Session evicted after daemon account revoked",
-            broadcastServerInfo: true,
           }),
         );
         return;
@@ -3588,6 +3588,15 @@ export class VoiceAssistantWebSocketServer {
     return 0;
   }
 
+  private accessCallerOf(connection: SessionConnection): AccessCallerIdentity {
+    return {
+      accountId: connection.accountId,
+      provenDevice: connection.provenDevice,
+      transport: this.accessTransportOf(connection),
+      sessionId: connection.session.getSessionId(),
+    };
+  }
+
   private accessTransportOf(connection: SessionConnection): AccessTransport {
     if (connection.authMethod === "local_credential") {
       return "local_ipc";
@@ -3619,12 +3628,67 @@ export class VoiceAssistantWebSocketServer {
     exceptSessionId?: string;
     closeReason: "Password required" | "Incorrect password";
   }): Promise<number> {
+    // A password means access control, and tunnels outlive the session that issued them.
+    this.networkTunnel.revokeUnprotected({
+      relayOnly: false,
+      exceptSessionId: options.exceptSessionId,
+    });
     return this.evictSessionsMatching({
       shouldEvict: (connection) =>
         !this.shouldPreserveSessionOnPasswordChange(connection, options.exceptSessionId),
       shouldEvictPending: (ws, pending) => !this.isProtectedPendingExempt(ws, pending),
       closeReason: options.closeReason,
       logReason: "Session evicted after daemon password change",
+      broadcastServerInfo: true,
+    });
+  }
+
+  private snapshotSessionConnections(): SessionConnection[] {
+    return [
+      ...new Set<SessionConnection>([
+        ...this.sessions.values(),
+        ...this.externalSessionsByKey.values(),
+      ]),
+    ];
+  }
+
+  private evictAccountSessions(
+    accountId: string,
+    options: { closeReason: string; logReason: string },
+  ): Promise<number> {
+    this.networkTunnel.revokePrincipal(accountId);
+    return this.evictSessionsMatching({
+      shouldEvict: (connection) =>
+        connection.accountId === accountId || connection.principalId === accountId,
+      shouldEvictPending: (_ws, pending) =>
+        pending.admission?.accountId === accountId || pending.admission?.principalId === accountId,
+      closeReason: options.closeReason,
+      logReason: options.logReason,
+      broadcastServerInfo: true,
+    });
+  }
+
+  private async evictAccessSessions(
+    caller: AccessCallerContext,
+    target: AccessSessionEvictTarget,
+  ): Promise<number> {
+    if (target.kind === "account") {
+      this.accessService?.authorizeSessionEvict(caller, [target.accountId]);
+      return this.evictAccountSessions(target.accountId, {
+        closeReason: "Session evicted",
+        logReason: "Session evicted by access manager",
+      });
+    }
+    const matched = this.snapshotSessionConnections().filter(
+      (connection) => connection.session.getSessionId() === target.sessionId,
+    );
+    this.accessService?.authorizeSessionEvict(
+      caller,
+      matched.map((connection) => connection.accountId ?? connection.principalId),
+    );
+    return this.evictConnections(matched, {
+      closeReason: "Session evicted",
+      logReason: "Session evicted by access manager",
       broadcastServerInfo: true,
     });
   }
@@ -3636,6 +3700,19 @@ export class VoiceAssistantWebSocketServer {
     logReason: string;
     broadcastServerInfo?: boolean;
   }): Promise<number> {
+    const evictedConnections = this.snapshotSessionConnections().filter(options.shouldEvict);
+    return this.evictConnections(evictedConnections, options);
+  }
+
+  private async evictConnections(
+    evictedConnections: SessionConnection[],
+    options: {
+      shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
+      closeReason: string;
+      logReason: string;
+      broadcastServerInfo?: boolean;
+    },
+  ): Promise<number> {
     if (options.shouldEvictPending) {
       for (const [ws, pending] of Array.from(this.pendingConnections.entries())) {
         if (!options.shouldEvictPending(ws, pending)) {
@@ -3651,13 +3728,6 @@ export class VoiceAssistantWebSocketServer {
         }
       }
     }
-
-    const uniqueConnections = new Set<SessionConnection>([
-      ...this.sessions.values(),
-      ...this.externalSessionsByKey.values(),
-    ]);
-
-    const evictedConnections = [...uniqueConnections].filter(options.shouldEvict);
 
     // Every matching session loses its sockets and tunnels before any cleanup is awaited, so a
     // slow or failing cleanup cannot leave a later session usable.

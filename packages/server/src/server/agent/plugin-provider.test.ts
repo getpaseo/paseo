@@ -1,4 +1,5 @@
 import {
+  chmod,
   mkdir as makeDir,
   mkdtemp,
   readFile as readFsFile,
@@ -6,8 +7,9 @@ import {
   rm,
   writeFile as writeFsFile,
 } from "node:fs/promises";
+import { z } from "zod";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -37,6 +39,8 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
@@ -295,6 +299,145 @@ function createProviderHarness(options: ProviderHarnessOptions = {}) {
 function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]) {
   return events.filter((event) => event.type === type);
 }
+
+test("a replaced instance client keeps running its sessions and is shut down when the last one ends", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const closedBefore = harness.closeCount();
+
+  definition.retireClient!(replaced);
+  expect(harness.closeCount()).toBe(closedBefore);
+
+  await session.close();
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client with no sessions is shut down at once", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+
+  definition.retireClient!(replaced);
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is shut down when its only session fails to open", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type !== "session.open") return false;
+      retireWhileOpening();
+      throw new Error("open failed");
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+  retireWhileOpening = () => definition.retireClient!(replaced);
+
+  await expect(
+    replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
+  ).rejects.toThrow("open failed");
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-capabilities-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  try {
+    const harness = createProviderHarness();
+    plugins.replace([harness.registration]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+      },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const client = providers.work.createClient(logger);
+    expect(client.capabilities.supportsDynamicModes).toBe(false);
+
+    const session = await client.createSession({
+      provider: "work",
+      cwd: tmpdir(),
+    });
+    try {
+      expect(client.capabilities.supportsDynamicModes).toBe(true);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await plugins.shutdown();
+  }
+});
+
+test("a rotated key of an instance keeps the old plugin connection until its session ends, then shuts it down", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-rotation-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  // Each client the registry builds connects on its own, so each gets its own provider process.
+  const connections: ReturnType<typeof createProviderHarness>[] = [];
+  const template = createProviderHarness().registration;
+  try {
+    plugins.replace([
+      {
+        ...template,
+        command: [process.execPath],
+        instance: {
+          instanceSettings: {
+            schema: z.object({}),
+            fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+          },
+          resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        },
+        async connect(request) {
+          const harness = createProviderHarness();
+          connections.push(harness);
+          return harness.registration.connect(request);
+        },
+      },
+    ]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: { work: { extends: template.id, label: "Work" } },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const { instancePort, createClient } = providers.work;
+    const client = createClient(logger);
+    await instancePort!.setSecrets({ apiKey: "one" });
+    const first = await client.createSession({ provider: "work", cwd: tmpdir() });
+
+    await instancePort!.setSecrets({ apiKey: "two" });
+    const second = await client.createSession({ provider: "work", cwd: tmpdir() });
+    expect(connections).toHaveLength(2);
+    expect(connections[0]!.closeCount()).toBe(0);
+
+    await first.close();
+    await expect.poll(() => connections[0]!.closeCount()).toBeGreaterThan(0);
+    expect(connections[1]!.closeCount()).toBe(0);
+    await second.close();
+  } finally {
+    await plugins.shutdown();
+  }
+});
 
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
@@ -1040,6 +1183,44 @@ test("closing during plugin rewind replay closes each native binding once", asyn
       expect(new Set(closes).size).toBe(2);
     },
   );
+});
+
+test("a replaced instance client keeps its connection while a rewind of its only session reopens", async () => {
+  const replayStarted = Promise.withResolvers<void>();
+  const replayAllowed = Promise.withResolvers<void>();
+  const harness = createRewindProviderHarness({
+    handleInput: async (input) => {
+      if (input.type === "session.open" && input.history === "replay") {
+        replayStarted.resolve();
+        await replayAllowed.promise;
+      }
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const client = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await client.createSession({ provider: harness.registration.id, cwd: tmpdir() });
+  try {
+    await session.run("A");
+    await session.run("B");
+    const closedBefore = harness.closeCount();
+
+    const rewind = session.revertConversation!({ messageId: "user-B" });
+    await replayStarted.promise;
+    // A key change replaces the client while the rewound session is between native bindings.
+    definition.retireClient!(client);
+    replayAllowed.resolve();
+    await rewind;
+
+    expect(harness.closeCount()).toBe(closedBefore);
+    await session.close();
+    await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+  } finally {
+    replayAllowed.resolve();
+    await registry.shutdown();
+  }
 });
 
 test("plugin rewind retries a failed close before reopening the native writer", async () => {
@@ -3225,6 +3406,105 @@ describe("plugin provider launch and status", () => {
     }
   });
 
+  test("falls back to ~/.local/bin and %USERPROFILE%\\.local\\bin when PATH misses a default command", async () => {
+    const originalPath = process.env.PATH;
+    const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    const originalXdgBinHome = process.env.XDG_BIN_HOME;
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+
+    try {
+      // Canonicalize mkdtemp so Windows 8.3 short temp paths (RUNNER~1) match realpath().
+      const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-")));
+      try {
+        const emptyPathDir = join(home, "empty-path");
+        const localBinDir = join(home, ".local", "bin");
+        const commandName = "paseo-test-local-bin-cli";
+        const binFile = join(
+          localBinDir,
+          process.platform === "win32" ? `${commandName}.cmd` : commandName,
+        );
+        await makeDir(emptyPathDir, { recursive: true });
+        await makeDir(localBinDir, { recursive: true });
+        await writeFsFile(
+          binFile,
+          process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
+        );
+        if (process.platform !== "win32") await chmod(binFile, 0o755);
+
+        process.env.PATH = emptyPathDir;
+        process.env.HOME = home;
+        process.env.USERPROFILE = home;
+        delete process.env.XDG_BIN_HOME;
+
+        const harness = createProviderHarness();
+        const registration: ProviderRegistration = {
+          ...harness.registration,
+          command: [commandName],
+        };
+        registry.replace([registration]);
+
+        const definition = registry.definitions()[registration.id]!;
+        const defaultClient = definition.createClient(logger);
+        expect(await defaultClient.isAvailable()).toBe(true);
+        const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
+        expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+
+        // Empty XDG_BIN_HOME override ignores daemon XDG_BIN_HOME and uses provider HOME.
+        const daemonXdgDir = join(home, "daemon-xdg-bin");
+        const providerHome = join(home, "provider-home");
+        const providerBinFile = join(providerHome, ".local", "bin", basename(binFile));
+        await makeDir(daemonXdgDir, { recursive: true });
+        await makeDir(join(providerHome, ".local", "bin"), { recursive: true });
+        await writeFsFile(
+          join(daemonXdgDir, basename(binFile)),
+          process.platform === "win32"
+            ? "@echo off\r\necho daemon\r\n"
+            : "#!/bin/sh\necho daemon\n",
+        );
+        await writeFsFile(
+          providerBinFile,
+          process.platform === "win32"
+            ? "@echo off\r\necho provider\r\n"
+            : "#!/bin/sh\necho provider\n",
+        );
+        if (process.platform !== "win32") {
+          await chmod(join(daemonXdgDir, basename(binFile)), 0o755);
+          await chmod(providerBinFile, 0o755);
+        }
+        process.env.XDG_BIN_HOME = daemonXdgDir;
+        const overriddenHomeClient = definition.createClient(logger, {
+          env: {
+            XDG_BIN_HOME: "",
+            HOME: providerHome,
+            USERPROFILE: providerHome,
+          },
+        });
+        expect(await overriddenHomeClient.isAvailable()).toBe(true);
+        const overriddenReport = (
+          await overriddenHomeClient.getDiagnostic!(NO_INSTALLATION)
+        ).diagnostic.split("\n");
+        expect(overriddenReport).toContain(`  Resolved path: ${await realpath(providerBinFile)}`);
+
+        // Explicit PATH override disables user-local bin fallback.
+        const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });
+        expect(await restrictedClient.isAvailable()).toBe(false);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    } finally {
+      process.env.PATH = originalPath;
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      if (originalXdgBinHome === undefined) delete process.env.XDG_BIN_HOME;
+      else process.env.XDG_BIN_HOME = originalXdgBinHome;
+      await registry.shutdown();
+    }
+  });
+
   test("strips parent-session and daemon-control variables from session env overlays", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -3637,7 +3917,7 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes"])(
+test.each(["goose", "hermes", "mistral-vibe"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
     const logger = createTestLogger();
@@ -4851,7 +5131,7 @@ lines.on("line", (line) => {
               sessionId: "child-1",
               parentSessionId: context.sessionId,
               toolCallId: "spawn-1",
-              capabilities: [],
+              capabilities: ["session.subsession"],
               restoration: "parent",
               title: "Researcher",
               description: "Find docs",

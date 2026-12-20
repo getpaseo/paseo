@@ -290,6 +290,14 @@ export function terminalTab(page: Page, terminalId: string) {
   return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
 }
 
+/** Scrolls a diff surface's scroll container to its bottom edge. */
+export async function scrollDiffToEnd(scroller: Locator): Promise<void> {
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight - element.clientHeight;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+}
+
 /** The close control fades in while the chip is hovered and out when the pointer leaves it. */
 export async function expectTerminalCloseControl(
   page: Page,
@@ -297,13 +305,10 @@ export async function expectTerminalCloseControl(
   state: "shown" | "hidden",
 ): Promise<void> {
   const close = page.getByTestId(`workspace-terminal-close-${terminalId}`);
+  // Playwright's toBeVisible counts a fully transparent control as visible; the user does not.
   await expect
-    .poll(
-      async () =>
-        close.evaluate(
-          (element) => getComputedStyle((element as HTMLElement).parentElement!).opacity,
-        ),
-      { message: `terminal close control should be ${state}` },
-    )
-    .toBe(state === "shown" ? "1" : "0");
+    .poll(() => close.evaluate((element) => element.checkVisibility({ opacityProperty: true })), {
+      message: `terminal close control should be ${state}`,
+    })
+    .toBe(state === "shown");
 }
