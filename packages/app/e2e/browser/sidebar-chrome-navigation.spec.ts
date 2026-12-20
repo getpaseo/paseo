@@ -707,7 +707,7 @@ test.describe("Sidebar plugin navigation and views", () => {
       await views.expectDefault();
       await views.expectPressAtScrollbarEdge("resize handle");
       await views.chooseWorkspaces();
-      await views.expectPressAtScrollbarEdge("view");
+      await views.expectPressAtScrollbarEdge("something else");
       await views.expectNavRowsAboveViewOnPhone();
       await views.exerciseExamples();
       await views.exerciseTerminals();

@@ -135,7 +135,7 @@ function sidebarViews(
   return {
     expectDefault,
     /** What a press reaches where a 10px scrollbar would sit, 7px in from the sidebar's edge. */
-    async expectPressAtScrollbarEdge(reaches: "resize handle" | "view") {
+    async expectPressAtScrollbarEdge(reaches: "resize handle" | "something else") {
       const handle = page.getByTestId("left-sidebar-resize-handle");
       await expect
         .poll(() =>
@@ -145,7 +145,7 @@ function sidebarViews(
               strip.right - 7,
               strip.top + strip.height / 2,
             );
-            return element.contains(pressed) ? "resize handle" : "view";
+            return element.contains(pressed) ? "resize handle" : "something else";
           }),
         )
         .toBe(reaches);
