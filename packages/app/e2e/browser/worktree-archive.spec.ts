@@ -204,6 +204,13 @@ async function hostListsWorkspace(client: WorktreeClient, workspaceId: string): 
   return entries.some((entry) => entry.id === workspaceId);
 }
 
+async function expectWorkspaceAbsentFromHost(
+  client: WorktreeClient,
+  workspaceId: string,
+): Promise<void> {
+  await expect.poll(() => hostListsWorkspace(client, workspaceId), { timeout: 30_000 }).toBe(false);
+}
+
 test.describe("Worktree archive and risk warnings", () => {
   let client: WorktreeClient;
   let tempRepo: { path: string; cleanup: () => Promise<void> };
@@ -271,9 +278,7 @@ test.describe("Worktree archive and risk warnings", () => {
     await expect(undoButton(page)).toBeVisible();
     // The redirect runs before the archive request, so once the host has archived the worktree
     // any redirect has already happened.
-    await expect
-      .poll(() => hostListsWorkspace(client, worktree.workspaceId), { timeout: 30_000 })
-      .toBe(false);
+    await expectWorkspaceAbsentFromHost(client, worktree.workspaceId);
     return openedRoute;
   }
 
@@ -562,15 +567,11 @@ test.describe("Worktree archive and risk warnings", () => {
       await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), otherWorkspaceId));
 
       await pressArchiveShortcut(page);
-      await expect
-        .poll(() => hostListsWorkspace(client, otherWorkspaceId), { timeout: 30_000 })
-        .toBe(false);
+      await expectWorkspaceAbsentFromHost(client, otherWorkspaceId);
     } finally {
       inspectRequest.release();
     }
-    await expect
-      .poll(() => hostListsWorkspace(client, worktree.workspaceId), { timeout: 30_000 })
-      .toBe(false);
+    await expectWorkspaceAbsentFromHost(client, worktree.workspaceId);
   });
 
   test("the row button and shortcut send one archive for the same worktree", async ({ page }) => {
@@ -587,9 +588,7 @@ test.describe("Worktree archive and risk warnings", () => {
       inspectRequest.release();
     }
 
-    await expect
-      .poll(() => hostListsWorkspace(client, worktree.workspaceId), { timeout: 30_000 })
-      .toBe(false);
+    await expectWorkspaceAbsentFromHost(client, worktree.workspaceId);
     expect(inspectRequest.archiveRequests()).toBe(1);
   });
 
@@ -613,9 +612,7 @@ test.describe("Worktree archive and risk warnings", () => {
       inspectRequest.release();
     }
 
-    await expect
-      .poll(() => hostListsWorkspace(client, worktree.workspaceId), { timeout: 30_000 })
-      .toBe(false);
+    await expectWorkspaceAbsentFromHost(client, worktree.workspaceId);
     await expectAppRoute(page, otherRoute);
   });
 
