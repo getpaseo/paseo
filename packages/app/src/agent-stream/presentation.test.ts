@@ -551,6 +551,24 @@ describe("timeline presentation", () => {
     },
   );
 
+  it.each(["live", "history"])("shows only the Codex voice request in %s rows", (source) => {
+    const request = "Read the file.\nLeave it unchanged.";
+    const text = `<realtime_delegation>
+  <input>${request}</input>
+  <transcript_delta>assistant: I'll check.
+user: ${request}</transcript_delta>
+</realtime_delegation>`;
+    const item = Object.freeze({ ...userMessage("codex-voice", 1), text });
+    const result = present({
+      ...presentationOptions,
+      tail: source === "history" ? [item] : [],
+      head: source === "live" ? [item] : [],
+      transform: undefined,
+    });
+    expect(rows(result)).toEqual([{ ...item, text: request }]);
+    expect(item.text).toBe(text);
+  });
+
   it("supports older envelopes and preserves multiline spoken content", () => {
     const item = {
       ...userMessage("legacy", 1),
@@ -567,6 +585,7 @@ describe("timeline presentation", () => {
       { ...assistantMessage("example", 2), text: envelope },
       { ...userMessage("incomplete", 3), text: "<spoken-input>unfinished" },
       { ...userMessage("quoted", 4), text: "Explain this example: " + envelope },
+      { ...userMessage("partial", 6), text: "<realtime_delegation><input>Read</input>" },
       {
         ...userMessage("xml", 5),
         text: "<spoken-input>Example</spoken-input><instruction>Explain this XML.</instruction>",
