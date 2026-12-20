@@ -1,6 +1,6 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
-import type { HostObservation } from "../../host-operations/index.js";
+import { isRemoteSnapshotActive, type HostObservation } from "../../host-operations/index.js";
 import type { SubscriptionObservationSession } from "../index.js";
 import type { AgentSubscription } from "../store.js";
 import {
@@ -46,14 +46,11 @@ function extractTurnError(
 }
 
 function isSnapshotActive(snapshot: AgentSnapshotPayload, isRemote: boolean): boolean {
-  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-  const waitingOn = isRemote
-    ? (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0)
-    : (snapshot.waitingOn ?? 0);
+  if (isRemote) return isRemoteSnapshotActive(snapshot);
   return (
     snapshot.status === "running" ||
     snapshot.status === "initializing" ||
-    waitingOn > 0 ||
+    (snapshot.waitingOn ?? 0) > 0 ||
     snapshot.pendingPermissions.length > 0
   );
 }

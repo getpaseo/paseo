@@ -9,7 +9,7 @@ import type {
   AgentPromptSource,
   RecipientClosureReason,
 } from "../agent-messages/index.js";
-import { HostObservationError } from "../host-operations/index.js";
+import { HostObservationError, isRemoteSnapshotActive } from "../host-operations/index.js";
 import {
   formatSubscriptionNotificationBody,
   subscriptionNotificationEvents,
@@ -205,20 +205,6 @@ function edgeKey(
   targetServerId: string | null,
 ): string {
   return JSON.stringify([subscriberAgentId, targetAgentId, targetServerId ?? ""]);
-}
-
-function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
-  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-  return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
-}
-
-function isRemoteSnapshotActive(snapshot: AgentSnapshotPayload): boolean {
-  return (
-    snapshot.status === "running" ||
-    snapshot.status === "initializing" ||
-    remoteSnapshotWaitingOn(snapshot) > 0 ||
-    snapshot.pendingPermissions.length > 0
-  );
 }
 
 /**

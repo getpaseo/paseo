@@ -1,4 +1,7 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonClient,
+  type FetchAgentTimelinePayload,
+} from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
 import {
@@ -1472,30 +1475,80 @@ test.each([
   },
 );
 
-function remoteObservationHarness(
-  options:
-    | boolean
-    | {
-        holdTimelineSubscription?: boolean;
-        initialAgent?: ReturnType<typeof makeCompatAgentRecord> & {
-          waitingOn?: number;
-          localWaitingOn?: number;
-        };
-        timedOutWaitForFinish?: boolean;
-        timelineEntries?: Array<{
-          provider: string;
-          item: Record<string, unknown>;
-          timestamp: string;
-          seqStart: number;
-          seqEnd: number;
-          sourceSeqRanges: Array<{ startSeq: number; endSeq: number }>;
-          collapsed: string[];
-          turnId?: string;
-        }>;
-      } = false,
+type RemoteTimelineEntry = FetchAgentTimelinePayload["entries"][number];
+
+function makeTimelineEntry(
+  seq: number,
+  item: RemoteTimelineEntry["item"],
+  turnId?: string,
+): RemoteTimelineEntry {
+  return {
+    provider: "claude",
+    item,
+    timestamp: `2026-05-01T00:00:${String(seq).padStart(2, "0")}.000Z`,
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+    ...(turnId !== undefined ? { turnId } : {}),
+  };
+}
+
+function buildTimelineResponse(
+  msg: Record<string, unknown>,
+  agent: ReturnType<typeof makeCompatAgentRecord>,
+  allEntries: FetchAgentTimelinePayload["entries"],
 ) {
-  const opts = typeof options === "boolean" ? { holdTimelineSubscription: options } : options;
-  const holdTimelineSubscription = opts.holdTimelineSubscription ?? false;
+  const cursor = msg.cursor as { epoch: string; seq: number } | undefined;
+  const eligible =
+    msg.direction === "before" && cursor
+      ? allEntries.filter((entry) => entry.seqEnd < cursor.seq)
+      : allEntries;
+  const limit = typeof msg.limit === "number" && msg.limit > 0 ? msg.limit : 0;
+  const start = limit > 0 ? Math.max(0, eligible.length - limit) : 0;
+  const pageEntries = eligible.slice(start);
+  const first = pageEntries[0];
+  const last = pageEntries.at(-1);
+  const maxSeq = allEntries.at(-1)?.seqEnd ?? 0;
+  return {
+    type: "fetch_agent_timeline_response",
+    payload: {
+      requestId: msg.requestId,
+      agentId: msg.agentId,
+      agent,
+      direction: msg.direction ?? "tail",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: {
+        minSeq: allEntries[0]?.seqStart ?? 0,
+        maxSeq,
+        nextSeq: maxSeq + 1,
+      },
+      startCursor: first ? { epoch: "epoch-1", seq: first.seqStart } : null,
+      endCursor: last ? { epoch: "epoch-1", seq: last.seqEnd } : null,
+      hasOlder: start > 0,
+      hasNewer: Boolean(last && last.seqEnd < maxSeq),
+      entries: pageEntries,
+      error: null,
+    },
+  };
+}
+
+function remoteObservationHarness(
+  options: {
+    holdTimelineSubscription?: boolean;
+    initialAgent?: ReturnType<typeof makeCompatAgentRecord> & {
+      waitingOn?: number;
+      localWaitingOn?: number;
+    };
+    timedOutWaitForFinish?: boolean;
+    timelineEntries?: FetchAgentTimelinePayload["entries"];
+  } = {},
+) {
+  const holdTimelineSubscription = options.holdTimelineSubscription ?? false;
   let directoryReads = 0;
   const unexpectedLocal = () => {
     throw new Error("Unexpected local observation");
@@ -1507,8 +1560,7 @@ function remoteObservationHarness(
   let currentAgent: ReturnType<typeof makeCompatAgentRecord> & {
     waitingOn?: number;
     localWaitingOn?: number;
-  } = opts.initialAgent ?? makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
-  const receivedRequests: Array<Record<string, unknown>> = [];
+  } = options.initialAgent ?? makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
 
   const toolHosts = createToolHosts(
     {
@@ -1561,7 +1613,6 @@ function remoteObservationHarness(
             }
             const msg = envelope.message;
             if (!msg) return;
-            receivedRequests.push(msg);
             if (msg.type === "agent.timeline.set_subscription.request") {
               timelineRequested.resolve();
               if (!holdTimelineSubscription) {
@@ -1587,34 +1638,9 @@ function remoteObservationHarness(
                 },
               });
             } else if (msg.type === "fetch_agent_timeline_request") {
-              const entries = opts.timelineEntries ?? [];
-              reply({
-                type: "fetch_agent_timeline_response",
-                payload: {
-                  requestId: msg.requestId,
-                  agentId: msg.agentId,
-                  agent: currentAgent,
-                  direction: msg.direction ?? "tail",
-                  projection: "projected",
-                  epoch: "epoch-1",
-                  reset: false,
-                  staleCursor: false,
-                  gap: false,
-                  window: {
-                    minSeq: 0,
-                    maxSeq: entries.length,
-                    nextSeq: entries.length + 1,
-                  },
-                  startCursor: entries.length > 0 ? { epoch: "epoch-1", seq: 1 } : null,
-                  endCursor: entries.length > 0 ? { epoch: "epoch-1", seq: entries.length } : null,
-                  hasOlder: false,
-                  hasNewer: false,
-                  entries,
-                  error: null,
-                },
-              });
+              reply(buildTimelineResponse(msg, currentAgent, options.timelineEntries ?? []));
             } else if (msg.type === "wait_for_finish_request") {
-              if (opts.timedOutWaitForFinish && typeof msg.timeoutMs === "number") {
+              if (options.timedOutWaitForFinish && typeof msg.timeoutMs === "number") {
                 reply({
                   type: "wait_for_finish_response",
                   payload: {
@@ -1661,7 +1687,6 @@ function remoteObservationHarness(
     }),
     directoryReads: () => directoryReads,
     timelineRequested: timelineRequested.promise,
-    receivedRequests,
     setAgent: (next: typeof currentAgent) => {
       currentAgent = next;
     },
@@ -1714,7 +1739,7 @@ test.each([
 );
 
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
-  const h = remoteObservationHarness(true);
+  const h = remoteObservationHarness({ holdTimelineSubscription: true });
   const lifetime = new AbortController();
 
   const outcome = await h.resolver.use(
@@ -1769,16 +1794,7 @@ test("remote observation delivers turn_completed even when wait_for_finish times
   const h = remoteObservationHarness({
     timedOutWaitForFinish: true,
     timelineEntries: [
-      {
-        provider: "claude",
-        item: { type: "assistant_message", text: "Turn 1 reply" },
-        timestamp: "2026-05-01T00:00:01.000Z",
-        seqStart: 1,
-        seqEnd: 1,
-        sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
-        collapsed: [],
-        turnId: "turn-1",
-      },
+      makeTimelineEntry(1, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
     ],
   });
   const lifetime = new AbortController();
@@ -1788,7 +1804,6 @@ test("remote observation delivers turn_completed even when wait_for_finish times
     lastMessage: string | null | undefined;
   }> = [];
   const turnCompletedSeen = Promise.withResolvers<void>();
-
   const errors: unknown[] = [];
 
   await h.resolver.use(
@@ -1817,12 +1832,7 @@ test("remote observation delivers turn_completed even when wait_for_finish times
           },
         });
 
-        await Promise.race([
-          turnCompletedSeen.promise,
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("turn_completed was silently dropped")), 500),
-          ),
-        ]);
+        await turnCompletedSeen.promise;
       } finally {
         await release();
       }
@@ -1836,11 +1846,89 @@ test("remote observation delivers turn_completed even when wait_for_finish times
     eventType: "turn_completed",
     lastMessage: "Turn 1 reply",
   });
-  expect(
-    h.receivedRequests.filter(
-      (req) => req.type === "wait_for_finish_request" && typeof req.timeoutMs === "number",
+});
+
+test("remote observation pages back for a delayed turn_completed across a page boundary and keeps absent replies distinct", async () => {
+  const timelineEntries: FetchAgentTimelinePayload["entries"] = [
+    makeTimelineEntry(1, { type: "user_message", text: "Task 1" }, "turn-1"),
+    makeTimelineEntry(2, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
+    makeTimelineEntry(3, { type: "user_message", text: "Task 2 (tool only)" }, "turn-2"),
+    makeTimelineEntry(
+      4,
+      {
+        type: "tool_call",
+        callId: "tool-2",
+        name: "Read",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: null, output: null },
+      },
+      "turn-2",
     ),
-  ).toEqual([]);
+    makeTimelineEntry(5, { type: "user_message", text: "Task 3" }, "turn-3"),
+    ...Array.from({ length: 20 }, (_, i) =>
+      makeTimelineEntry(
+        6 + i,
+        {
+          type: "tool_call",
+          callId: `tool-3-${i}`,
+          name: "Bash",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+        "turn-3",
+      ),
+    ),
+    makeTimelineEntry(26, { type: "assistant_message", text: "Turn 3 reply" }, "turn-3"),
+  ];
+  const h = remoteObservationHarness({ timelineEntries });
+  const lifetime = new AbortController();
+  const deliveredByTurn = new Map<string, string | null | undefined>();
+  const allSeen = Promise.withResolvers<void>();
+  const errors: unknown[] = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        (_snapshot, event, lastMessage) => {
+          if (event?.type === "turn_completed" && event.turnId) {
+            deliveredByTurn.set(event.turnId, lastMessage);
+            if (deliveredByTurn.size === 3) allSeen.resolve();
+          }
+        },
+        lifetime.signal,
+        (error) => {
+          errors.push(error);
+        },
+      );
+
+      try {
+        for (const turnId of ["turn-1", "turn-2", "turn-3"]) {
+          h.push({
+            type: "agent_stream",
+            payload: {
+              subscriptionId: "sub_timeline_1",
+              agentId: "ag_remote_1",
+              event: { type: "turn_completed", provider: "claude", turnId },
+              timestamp: "2026-05-01T00:00:26.000Z",
+            },
+          });
+        }
+        await allSeen.promise;
+      } finally {
+        await release();
+      }
+    },
+    lifetime.signal,
+  );
+
+  expect(errors).toEqual([]);
+  expect(deliveredByTurn.get("turn-1")).toBe("Turn 1 reply");
+  expect(deliveredByTurn.get("turn-2")).toBeNull();
+  expect(deliveredByTurn.get("turn-3")).toBe("Turn 3 reply");
 });
 
 test("remote observation delivers idle waitingOn clearing even when wait_for_finish times out", async () => {
@@ -1857,17 +1945,7 @@ test("remote observation delivers idle waitingOn clearing even when wait_for_fin
   const h = remoteObservationHarness({
     initialAgent: waitingAgent,
     timedOutWaitForFinish: true,
-    timelineEntries: [
-      {
-        provider: "claude",
-        item: { type: "assistant_message", text: "Settled reply" },
-        timestamp: "2026-05-01T00:00:02.000Z",
-        seqStart: 1,
-        seqEnd: 1,
-        sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
-        collapsed: [],
-      },
-    ],
+    timelineEntries: [makeTimelineEntry(1, { type: "assistant_message", text: "Settled reply" })],
   });
   const lifetime = new AbortController();
   const settledSeen = Promise.withResolvers<string | null | undefined>();
@@ -1896,12 +1974,7 @@ test("remote observation delivers idle waitingOn clearing even when wait_for_fin
           payload: { kind: "upsert", agent: settledAgent },
         });
 
-        const lastMessage = await Promise.race([
-          settledSeen.promise,
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("waitingOn clearing was silently dropped")), 500),
-          ),
-        ]);
+        const lastMessage = await settledSeen.promise;
         expect(lastMessage).toBe("Settled reply");
       } finally {
         await release();
@@ -1945,9 +2018,4 @@ test("remote observation does not emit stale closed snapshot at bootstrap", asyn
 
   expect(errors).toEqual([]);
   expect(observed).toEqual([]);
-  expect(
-    h.receivedRequests.filter(
-      (req) => req.type === "wait_for_finish_request" && typeof req.timeoutMs === "number",
-    ),
-  ).toEqual([]);
 });

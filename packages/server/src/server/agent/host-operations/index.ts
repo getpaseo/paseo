@@ -689,6 +689,15 @@ function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
   return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
 }
 
+export function isRemoteSnapshotActive(snapshot: AgentSnapshotPayload): boolean {
+  return (
+    snapshot.status === "running" ||
+    snapshot.status === "initializing" ||
+    remoteSnapshotWaitingOn(snapshot) > 0 ||
+    snapshot.pendingPermissions.length > 0
+  );
+}
+
 function shouldForwardRemoteUpsert(
   prev: AgentSnapshotPayload | null,
   snapshot: AgentSnapshotPayload,
@@ -700,38 +709,122 @@ function shouldForwardRemoteUpsert(
   return Boolean(
     snapshot.archivedAt ||
     parentLabelsChanged ||
-    snapshot.status === "running" ||
-    snapshot.status === "initializing" ||
     snapshot.status === "error" ||
-    remoteSnapshotWaitingOn(snapshot) > 0 ||
-    snapshot.pendingPermissions.length > 0,
+    isRemoteSnapshotActive(snapshot),
   );
+}
+
+const REMOTE_LAST_MESSAGE_PAGE_LIMIT = 20;
+const REMOTE_LAST_MESSAGE_MAX_PAGES = 10;
+
+function hasCompleteTurnReply(
+  entries: readonly { item: { type: string }; turnId?: string }[],
+  turnId: string,
+): boolean {
+  const index = entries.findLastIndex(
+    (entry) => entry.turnId === turnId && entry.item.type === "assistant_message",
+  );
+  if (index < 0) return false;
+  for (let i = index - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (
+      entry.turnId !== turnId ||
+      (entry.item.type !== "assistant_message" && entry.item.type !== "notification")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type RemoteTimelinePage = Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
+
+async function readLatestTimelineMessage(
+  client: DaemonClient,
+  agentId: string,
+  firstPage: RemoteTimelinePage,
+): Promise<string | null> {
+  let page = firstPage;
+  const collected = [...page.entries];
+  let lastMessage = lastAssistantMessageText(collected);
+  let pages = 1;
+  while (
+    lastMessage === null &&
+    page.hasOlder &&
+    page.startCursor &&
+    pages < REMOTE_LAST_MESSAGE_MAX_PAGES
+  ) {
+    page = await client.fetchAgentTimeline(agentId, {
+      direction: "before",
+      cursor: page.startCursor,
+      limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
+    });
+    collected.unshift(...page.entries);
+    lastMessage = lastAssistantMessageText(collected);
+    pages++;
+  }
+  return lastMessage;
+}
+
+async function readScopedTurnMessage(
+  client: DaemonClient,
+  agentId: string,
+  firstPage: RemoteTimelinePage,
+  turnId: string,
+): Promise<string | null> {
+  const seenAnyTurnId = firstPage.entries.some((entry) => entry.turnId !== undefined);
+  if (!seenAnyTurnId && firstPage.entries.length > 0) {
+    // Destination does not stamp turnId on timeline rows; fall back to unscoped tail lookup.
+    return readLatestTimelineMessage(client, agentId, firstPage);
+  }
+
+  let page = firstPage;
+  const collected = [...page.entries];
+  let seenRequestedTurn = page.entries.some((entry) => entry.turnId === turnId);
+  let pages = 1;
+
+  while (page.hasOlder && page.startCursor && pages < REMOTE_LAST_MESSAGE_MAX_PAGES) {
+    const passedRequestedTurn =
+      seenRequestedTurn && page.entries.length > 0 && page.entries[0]?.turnId !== turnId;
+    if (hasCompleteTurnReply(collected, turnId) || passedRequestedTurn) break;
+    page = await client.fetchAgentTimeline(agentId, {
+      direction: "before",
+      cursor: page.startCursor,
+      limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
+    });
+    collected.unshift(...page.entries);
+    if (page.entries.some((entry) => entry.turnId === turnId)) {
+      seenRequestedTurn = true;
+    }
+    pages++;
+  }
+
+  return lastAssistantMessageText(collected, turnId);
 }
 
 async function readRemoteLastMessage(
   client: DaemonClient,
   agentId: string,
+  fallbackSnapshot: AgentSnapshotPayload,
   turnId?: string,
-): Promise<{ snapshot?: AgentSnapshotPayload; lastMessage: string | null; deleted?: boolean }> {
+): Promise<{ snapshot: AgentSnapshotPayload | null; lastMessage: string | null }> {
   try {
-    const timeline = await client.fetchAgentTimeline(agentId, {
+    const firstPage = await client.fetchAgentTimeline(agentId, {
       direction: "tail",
-      limit: 20,
+      limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
     });
-    const lastMessage =
-      (turnId ? lastAssistantMessageText(timeline.entries, turnId) : null) ??
-      lastAssistantMessageText(timeline.entries);
-    return {
-      snapshot: timeline.agent ?? undefined,
-      lastMessage,
-    };
+    const snapshot = firstPage.agent ?? fallbackSnapshot;
+    const lastMessage = turnId
+      ? await readScopedTurnMessage(client, agentId, firstPage, turnId)
+      : await readLatestTimelineMessage(client, agentId, firstPage);
+    return { snapshot, lastMessage };
   } catch (error) {
     if (error instanceof DaemonConnectionError) throw error;
     // If the remote agent was deleted between fetchAgent and fetchAgentTimeline, report deletion
     // cleanly instead of failing the observation session.
     const recheck = await client.fetchAgent(agentId);
     if (!recheck?.agent) {
-      return { lastMessage: null, deleted: true };
+      return { snapshot: null, lastMessage: null };
     }
     throw error;
   }
@@ -772,14 +865,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
         // Initial idle/closed/error snapshots can reflect stale state while a queued prompt is
         // still awaiting dispatch; host.wait() (waitForFinish with no timeout) owns the
         // authoritative initial outcome. Forward active, archived, or deleted state immediately.
-        if (
-          snapshot === null ||
-          snapshot.archivedAt ||
-          snapshot.status === "running" ||
-          snapshot.status === "initializing" ||
-          remoteSnapshotWaitingOn(snapshot) > 0 ||
-          snapshot.pendingPermissions.length > 0
-        ) {
+        if (snapshot === null || snapshot.archivedAt || isRemoteSnapshotActive(snapshot)) {
           handler(snapshot, undefined, null);
         }
       };
@@ -793,14 +879,14 @@ function remoteObservation(client: DaemonClient): HostObservation {
             snapshot.status === "error" ||
             snapshot.pendingPermissions.length > 0)
         ) {
-          const turnId = event ? getAgentStreamEventTurnId(event) : undefined;
-          const tail = await readRemoteLastMessage(client, agentId, turnId);
-          if (tail.deleted) {
-            snapshot = null;
-          } else {
-            if (tail.snapshot) snapshot = tail.snapshot;
-            lastMessage = tail.lastMessage;
-          }
+          const resolved = await readRemoteLastMessage(
+            client,
+            agentId,
+            snapshot,
+            event ? getAgentStreamEventTurnId(event) : undefined,
+          );
+          snapshot = resolved.snapshot;
+          lastMessage = resolved.lastMessage;
         }
         lastAgentSnapshot = snapshot;
         handler(snapshot, event, lastMessage);
