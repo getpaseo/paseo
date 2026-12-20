@@ -1,5 +1,5 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
 import {
   SafeAreaInsetsContext,
@@ -23,14 +23,8 @@ const NON_ZERO_CASES = [
   { bottom: 34, insets: { top: 24, right: 8, bottom: 34, left: 4 } },
 ] as const;
 
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
-
 afterEach(() => {
-  act(() => root?.unmount());
-  container?.remove();
-  root = null;
-  container = null;
+  // Each measurement unmounts its own host.
 });
 
 function BottomPinnedSurface() {
@@ -51,16 +45,28 @@ function BottomPinnedSurface() {
   );
 }
 
-function mount(node: React.ReactNode) {
-  container = document.createElement("div");
-  container.style.width = "390px";
-  container.style.height = `${FRAME_HEIGHT}px`;
-  container.style.display = "flex";
-  container.style.flexDirection = "column";
-  document.body.appendChild(container);
-  root = createRoot(container);
-  act(() => root?.render(node));
-  return container;
+function measureSafeArea(node: React.ReactNode): {
+  clearance: number;
+  descendantInsets: string;
+} {
+  const host = document.createElement("div");
+  host.style.width = "390px";
+  host.style.height = `${FRAME_HEIGHT}px`;
+  host.style.display = "flex";
+  host.style.flexDirection = "column";
+  document.body.appendChild(host);
+  const hostRoot = createRoot(host);
+  try {
+    act(() => hostRoot.render(node));
+    const clearance =
+      host.getBoundingClientRect().bottom -
+      queryEl(host, "bottom-bar").getBoundingClientRect().bottom;
+    const descendantInsets = queryEl(host, "descendant-insets").textContent ?? "";
+    return { clearance, descendantInsets };
+  } finally {
+    act(() => hostRoot.unmount());
+    host.remove();
+  }
 }
 
 function queryEl(host: HTMLElement, testID: string): HTMLElement {
@@ -70,20 +76,38 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
 }
 
 describe("BottomSafeAreaInset", () => {
-  it.each(NON_ZERO_CASES)("zeroes descendant bottom inset when bottom=$bottom", ({ insets }) => {
-    const host = mount(
-      <SafeAreaInsetsContext.Provider value={insets}>
+  it.each(NON_ZERO_CASES)(
+    "clears bottom=$bottom relative to zero inset and zeroes descendant bottom inset",
+    ({ insets }) => {
+      const baseline = measureSafeArea(
+        <SafeAreaInsetsContext.Provider value={INSETS_0}>
+          <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
+            <BottomPinnedSurface />
+          </BottomSafeAreaInset>
+        </SafeAreaInsetsContext.Provider>,
+      );
+      const padded = measureSafeArea(
+        <SafeAreaInsetsContext.Provider value={insets}>
+          <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
+            <BottomPinnedSurface />
+          </BottomSafeAreaInset>
+        </SafeAreaInsetsContext.Provider>,
+      );
+
+      expect(padded.clearance).toBeGreaterThan(baseline.clearance);
+      expect(padded.descendantInsets).toBe("24|8|0|4");
+    },
+  );
+
+  it("consumes bottom inset once when nested inside SheetBottomInset", () => {
+    const single = measureSafeArea(
+      <SafeAreaInsetsContext.Provider value={INSETS_48}>
         <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
           <BottomPinnedSurface />
         </BottomSafeAreaInset>
       </SafeAreaInsetsContext.Provider>,
     );
-
-    expect(queryEl(host, "descendant-insets").textContent).toBe("24|8|0|4");
-  });
-
-  it("consumes bottom inset once when nested inside SheetBottomInset", () => {
-    const host = mount(
+    const nested = measureSafeArea(
       <SafeAreaInsetsContext.Provider value={INSETS_48}>
         <SheetBottomInset style={FILL_STYLE} testID="sheet-boundary">
           <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
@@ -93,11 +117,12 @@ describe("BottomSafeAreaInset", () => {
       </SafeAreaInsetsContext.Provider>,
     );
 
-    expect(queryEl(host, "descendant-insets").textContent).toBe("24|0|0|0");
+    expect(nested.clearance).toBeCloseTo(single.clearance, 1);
+    expect(nested.descendantInsets).toBe("24|0|0|0");
   });
 
   it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
-    const host = mount(
+    const baseline = measureSafeArea(
       <SafeAreaInsetsContext.Provider value={INSETS_0}>
         <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary">
           <BottomPinnedSurface />
@@ -105,6 +130,6 @@ describe("BottomSafeAreaInset", () => {
       </SafeAreaInsetsContext.Provider>,
     );
 
-    expect(queryEl(host, "descendant-insets").textContent).toBe("0|0|0|0");
+    expect(baseline.descendantInsets).toBe("0|0|0|0");
   });
 });

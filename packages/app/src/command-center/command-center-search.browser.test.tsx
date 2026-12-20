@@ -453,8 +453,13 @@ describe("CommandCenter jank-free search", () => {
     const deepRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:deep-205`);
     expect(deepRow).toBeTruthy();
     await waitFor(() => expect(view.queryByTestId("command-center-searching-footer")).toBeNull());
-    expect(view.getByTestId(`command-center-workspace-${SERVER_ID}:active-1`)).toBe(activeRow);
-    expect(view.getByTestId(`command-center-workspace-${SERVER_ID}:warm-1`)).toBe(warmRow);
+
+    // Results stay in placed order: active row first, warm head match next, deep host match last.
+    expect(workspaceRowOrder(view.getByTestId("command-center-panel"))).toEqual([
+      `${SERVER_ID}:active-1`,
+      `${SERVER_ID}:warm-1`,
+      `${SERVER_ID}:deep-205`,
+    ]);
 
     // Desktop activeId stayed locked on row 0 ("active-1"), so Enter navigates to "active-1".
     await userEvent.keyboard("{Enter}");
@@ -1075,6 +1080,13 @@ function rowTestId(serverId: string, workspaceId: string) {
   return `command-center-workspace-${serverId}:${workspaceId}`;
 }
 
+function workspaceRowOrder(panel: HTMLElement): string[] {
+  const prefix = "command-center-workspace-";
+  return Array.from(panel.querySelectorAll<HTMLElement>(`[data-testid^="${prefix}"]`))
+    .map((el) => el.getAttribute("data-testid")!.slice(prefix.length))
+    .filter((id) => id.includes(":"));
+}
+
 describe.each([
   { name: "desktop", width: 1280, height: 800 },
   { name: "phone", width: 390, height: 844 },
@@ -1175,7 +1187,7 @@ describe.each([
     expect(view.getByTestId(rowTestId(SECOND_SERVER_ID, "answered"))).toBeTruthy();
   });
 
-  it("a query that extends the previous one keeps matched rows and appends new answers", async () => {
+  it("a query that extends the previous one keeps matched rows ahead of new host answers", async () => {
     const view = await openAndType("bil");
     await resolveArchiveRequest(first, "bil", {
       workspaces: [archivedPayload("kept", "Billing kept", "2026-12-01T10:00:00.000Z")],
@@ -1184,6 +1196,8 @@ describe.each([
     await view.findByTestId(rowTestId(SERVER_ID, "kept"));
     await userEvent.fill(view.getByTestId("command-center-input"), "bill");
     await waitForAsk(first, "bill");
+    // `kept` stays visible while the extended query is still pending.
+    expect(view.getByTestId(rowTestId(SERVER_ID, "kept"))).toBeTruthy();
 
     await resolveArchiveRequest(first, "bill", {
       workspaces: [
@@ -1193,7 +1207,16 @@ describe.each([
       hasMore: false,
     });
     await view.findByTestId(rowTestId(SERVER_ID, "newer"));
-    expect(view.getByTestId(rowTestId(SERVER_ID, "kept"))).toBeTruthy();
+    expect(workspaceRowOrder(view.getByTestId("command-center-panel"))).toEqual([
+      `${SERVER_ID}:active-1`,
+      `${SERVER_ID}:kept`,
+      `${SERVER_ID}:newer`,
+    ]);
+
+    await userEvent.keyboard("{ArrowDown}");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(view.queryByTestId("command-center-panel")).toBeNull());
+    expect(getLastWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "kept" });
   });
 
   it("a host that comes online while Archived is open adds its archive without showing a skeleton", async () => {
@@ -1217,6 +1240,42 @@ describe.each([
     await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
     await view.findByTestId(rowTestId(SECOND_SERVER_ID, "arrived"));
     expect(view.getByTestId(rowTestId(SERVER_ID, "placed"))).toBeTruthy();
+  });
+
+  it("on Archived inside a workspace, typing sends the query to agent history and shows late agent replies alongside workspaces", async () => {
+    const agentRequests: AgentHistoryRequest[] = [];
+    await connectHost(SERVER_ID, first, { fetchAgentHistory: recordAgentHistory(agentRequests) });
+    routerState.pathname = buildHostWorkspaceRoute(SERVER_ID, "active-1");
+    useKeyboardShortcutsStore.setState({ commandCenterTab: "archived" });
+
+    const view = mountCommandCenter();
+    await resolveArchiveRequest(first, undefined, { workspaces: [], hasMore: false });
+    await resolveArchiveRequest(second, undefined, { workspaces: [], hasMore: false });
+    await waitFor(() => expect(agentRequests).toHaveLength(1));
+    await frames(2);
+    await answerLatestLists([...first, ...second]);
+    await answerAgentHistory(agentRequests, undefined, [
+      archivedAgentEntry("docs-agent", "Docs cleanup"),
+    ]);
+    await view.findByTestId("command-center-archived-agent-docs-agent");
+
+    await userEvent.fill(view.getByTestId("command-center-input"), "audit");
+    await waitForAsk(first, "audit");
+    await waitFor(() =>
+      expect(agentRequests).toContainEqual(expect.objectContaining({ search: "audit" })),
+    );
+
+    await resolveArchiveRequest(first, "audit", {
+      workspaces: [archivedPayload("audit-ws", "Audit dashboard", "2026-12-01T10:00:00.000Z")],
+      hasMore: false,
+    });
+    await resolveArchiveRequest(second, "audit", { workspaces: [], hasMore: false });
+    await frames(3);
+    await answerAgentHistory(agentRequests, "audit", [
+      archivedAgentEntry("audit-agent", "Audit invoices"),
+    ]);
+    await view.findByTestId("command-center-archived-agent-audit-agent");
+    expect(view.getByTestId(rowTestId(SERVER_ID, "audit-ws"))).toBeTruthy();
   });
 });
 

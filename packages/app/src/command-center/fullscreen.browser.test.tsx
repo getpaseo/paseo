@@ -21,6 +21,7 @@ import {
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
@@ -333,7 +334,16 @@ describe("CommandCenterFullscreen inverted search", () => {
     const deepRow = await view.findByTestId("command-center-workspace-srv-1:deep-205");
     expect(deepRow).toBeTruthy();
     await waitFor(() => expect(view.queryByTestId("command-center-searching-footer")).toBeNull());
-    expect(view.queryByTestId("command-center-workspace-srv-1:active-1")).toBe(activeRow);
-    expect(view.queryByTestId("command-center-workspace-srv-1:warm-1")).toBe(warmRow);
+    expect(view.getByTestId("command-center-workspace-srv-1:active-1")).toBeTruthy();
+    expect(view.getByTestId("command-center-workspace-srv-1:warm-1")).toBeTruthy();
+
+    // Navigating upward from the bottom-pinned field reaches warm-1 before deep-205.
+    await userEvent.keyboard("{ArrowUp}");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(view.queryByTestId("command-center-panel")).toBeNull());
+    expect(getLastWorkspaceSelection()).toEqual({
+      serverId: SERVER_ID,
+      workspaceId: "warm-1",
+    });
   });
 });

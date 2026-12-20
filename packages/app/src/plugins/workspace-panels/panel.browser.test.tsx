@@ -240,6 +240,26 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
   return el;
 }
 
+function measurePanelSafeArea(
+  tabId: string,
+  insets: EdgeInsets,
+  options?: { insideSheet?: boolean },
+): { clearance: number; descendantInsets: string } {
+  const host = mountPanel(tabId, insets, options);
+  try {
+    const clearance =
+      host.getBoundingClientRect().bottom -
+      queryEl(host, "panel-bottom-bar").getBoundingClientRect().bottom;
+    const descendantInsets = queryEl(host, "panel-descendant-insets").textContent ?? "";
+    return { clearance, descendantInsets };
+  } finally {
+    act(() => root?.unmount());
+    container?.remove();
+    root = null;
+    container = null;
+  }
+}
+
 describe("PluginPanel bottom safe-area inset (browser)", () => {
   beforeEach(async () => {
     await vi.waitFor(() => expect(useWorkspaceLayoutStore.persist.hasHydrated()).toBe(true));
@@ -277,19 +297,21 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
   ])(
-    "zeroes descendant bottom safe-area inset for workspace panels (bottom=$label)",
+    "clears workspace panel bottom=$label relative to zero inset and zeroes descendant bottom inset",
     ({ insets }) => {
       const plugin = installPanelPlugin("workspace");
       const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
         panelId: "decision",
       });
-      const host = mountPanel(opened.tabId, insets);
+      const baseline = measurePanelSafeArea(opened.tabId, INSETS_0);
+      const padded = measurePanelSafeArea(opened.tabId, insets);
 
-      expect(queryEl(host, "panel-descendant-insets").textContent).toBe(`${insets.top}|0`);
+      expect(padded.clearance).toBeGreaterThan(baseline.clearance);
+      expect(padded.descendantInsets).toBe(`${insets.top}|0`);
     },
   );
 
-  it("zeroes descendant bottom safe-area inset for agent panels", () => {
+  it("clears agent panel bottom inset relative to zero inset and zeroes descendant bottom inset", () => {
     useSessionStore.getState().setAgents(SERVER_ID, new Map([[AGENT_ID, agentDescriptor()]]));
     const plugin = installPanelPlugin("agent");
     const opened = pluginWorkspaceLayoutSource(plugin)
@@ -298,9 +320,11 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
         panelId: "decision",
         params: { agentId: AGENT_ID },
       });
-    const host = mountPanel(opened.tabId, INSETS_48);
+    const baseline = measurePanelSafeArea(opened.tabId, INSETS_0);
+    const padded = measurePanelSafeArea(opened.tabId, INSETS_48);
 
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe("24|0");
+    expect(padded.clearance).toBeGreaterThan(baseline.clearance);
+    expect(padded.descendantInsets).toBe("24|0");
   });
 
   it("offers Allow on a declined plugin's panel through the shared blocked state", async () => {
@@ -328,9 +352,11 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
     const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
       panelId: "decision",
     });
-    const host = mountPanel(opened.tabId, INSETS_48, { insideSheet: true });
+    const single = measurePanelSafeArea(opened.tabId, INSETS_48);
+    const nested = measurePanelSafeArea(opened.tabId, INSETS_48, { insideSheet: true });
 
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe("24|0");
+    expect(nested.clearance).toBeCloseTo(single.clearance, 1);
+    expect(nested.descendantInsets).toBe("24|0");
   });
 
   it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
@@ -338,8 +364,8 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
     const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
       panelId: "decision",
     });
-    const host = mountPanel(opened.tabId, INSETS_0);
+    const baseline = measurePanelSafeArea(opened.tabId, INSETS_0);
 
-    expect(queryEl(host, "panel-descendant-insets").textContent).toBe("0|0");
+    expect(baseline.descendantInsets).toBe("0|0");
   });
 });

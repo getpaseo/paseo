@@ -198,25 +198,51 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
   return el;
 }
 
+function measureFilePanelSafeArea(
+  insets: EdgeInsets,
+  options?: { insideSheet?: boolean },
+): { clearance: number; descendantInsets: string } {
+  const host = mountFilePanel(insets, options);
+  try {
+    const clearance =
+      host.getBoundingClientRect().bottom -
+      queryEl(host, "file-panel-bottom-bar").getBoundingClientRect().bottom;
+    const descendantInsets = queryEl(host, "file-panel-descendant-insets").textContent ?? "";
+    return { clearance, descendantInsets };
+  } finally {
+    act(() => root?.unmount());
+    container?.remove();
+    root = null;
+    container = null;
+  }
+}
+
 describe("PluginFilePanelHost bottom safe-area inset (browser)", () => {
   it.each([
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
-  ])("zeroes descendant bottom safe-area inset for file panel (bottom=$label)", ({ insets }) => {
-    const host = mountFilePanel(insets);
+  ])(
+    "clears bottom=$label relative to zero inset and zeroes descendant bottom inset",
+    ({ insets }) => {
+      const baseline = measureFilePanelSafeArea(INSETS_0);
+      const padded = measureFilePanelSafeArea(insets);
 
-    expect(queryEl(host, "file-panel-descendant-insets").textContent).toBe(`${insets.top}|0`);
-  });
+      expect(padded.clearance).toBeGreaterThan(baseline.clearance);
+      expect(padded.descendantInsets).toBe(`${insets.top}|0`);
+    },
+  );
 
   it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
-    const host = mountFilePanel(INSETS_48, { insideSheet: true });
+    const single = measureFilePanelSafeArea(INSETS_48);
+    const nested = measureFilePanelSafeArea(INSETS_48, { insideSheet: true });
 
-    expect(queryEl(host, "file-panel-descendant-insets").textContent).toBe("24|0");
+    expect(nested.clearance).toBeCloseTo(single.clearance, 1);
+    expect(nested.descendantInsets).toBe("24|0");
   });
 
   it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
-    const host = mountFilePanel(INSETS_0);
+    const baseline = measureFilePanelSafeArea(INSETS_0);
 
-    expect(queryEl(host, "file-panel-descendant-insets").textContent).toBe("0|0");
+    expect(baseline.descendantInsets).toBe("0|0");
   });
 });

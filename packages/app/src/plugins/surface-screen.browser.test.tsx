@@ -167,6 +167,25 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
   return el;
 }
 
+function measureScreenSafeArea(
+  insets: EdgeInsets,
+  options?: { insideSheet?: boolean },
+): { clearance: number; descendantInsets: string } {
+  const host = mountScreen(insets, options);
+  try {
+    const clearance =
+      host.getBoundingClientRect().bottom -
+      queryEl(host, "screen-bottom-bar").getBoundingClientRect().bottom;
+    const descendantInsets = queryEl(host, "screen-descendant-insets").textContent ?? "";
+    return { clearance, descendantInsets };
+  } finally {
+    act(() => root?.unmount());
+    container?.remove();
+    root = null;
+    container = null;
+  }
+}
+
 describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
   beforeEach(async () => {
     useSessionStore.setState((state) => ({ ...state, sessions: {} }));
@@ -189,12 +208,17 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
   it.each([
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
-  ])("zeroes descendant bottom safe-area inset on surface screen (bottom=$label)", ({ insets }) => {
-    installScreenPlugin();
-    const host = mountScreen(insets);
+  ])(
+    "clears screen bottom=$label relative to zero inset and zeroes descendant bottom inset",
+    ({ insets }) => {
+      installScreenPlugin();
+      const baseline = measureScreenSafeArea(INSETS_0);
+      const padded = measureScreenSafeArea(insets);
 
-    expect(queryEl(host, "screen-descendant-insets").textContent).toBe(`${insets.top}|0`);
-  });
+      expect(padded.clearance).toBeGreaterThan(baseline.clearance);
+      expect(padded.descendantInsets).toBe(`${insets.top}|0`);
+    },
+  );
 
   it("offers Allow on a declined plugin's screen through the shared blocked state", async () => {
     installScreenPlugin();
@@ -215,15 +239,17 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
 
   it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
     installScreenPlugin();
-    const host = mountScreen(INSETS_48, { insideSheet: true });
+    const single = measureScreenSafeArea(INSETS_48);
+    const nested = measureScreenSafeArea(INSETS_48, { insideSheet: true });
 
-    expect(queryEl(host, "screen-descendant-insets").textContent).toBe("24|0");
+    expect(nested.clearance).toBeCloseTo(single.clearance, 1);
+    expect(nested.descendantInsets).toBe("24|0");
   });
 
   it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
     installScreenPlugin();
-    const host = mountScreen(INSETS_0);
+    const baseline = measureScreenSafeArea(INSETS_0);
 
-    expect(queryEl(host, "screen-descendant-insets").textContent).toBe("0|0");
+    expect(baseline.descendantInsets).toBe("0|0");
   });
 });
