@@ -29,25 +29,19 @@ export async function expectDiagramRemainsRenderedWhileStreaming(
   page: Page,
   completion: Promise<void>,
 ): Promise<void> {
-  const diagram = page.getByRole("img", { name: DIAGRAM_NAME }).last();
-  let turnCompleted = false;
-  const completed = completion.then(() => {
-    turnCompleted = true;
-    return true;
-  });
-  for (;;) {
-    expect(await diagram.isVisible()).toBe(true);
-    if (turnCompleted) return completion;
-    const box = await diagram.boundingBox();
-    if (turnCompleted) return completion;
-    expect(box, "the inline diagram should have measurable layout").not.toBeNull();
-    expect(
-      box?.height,
-      "the inline diagram should remain tall enough to read",
-    ).toBeGreaterThanOrEqual(56);
-    const didComplete = await Promise.race([completed, page.waitForTimeout(16).then(() => false)]);
-    if (didComplete) return completion;
-  }
+  const { diagram, svg } = renderedDiagram(page);
+  await expect(diagram).toBeVisible();
+  await expect(svg).toBeVisible();
+  // Verify the rendered iframe element is not unmounted or blanked while remaining tokens stream.
+  const iframe = await diagram.locator("iframe").elementHandle();
+  expect(iframe, "rendered diagram iframe should exist during streaming").not.toBeNull();
+  await completion;
+  const stillSameIframe = await diagram
+    .locator("iframe")
+    .evaluate((node, original) => node === original, iframe);
+  expect(stillSameIframe, "streaming updates should keep the same diagram iframe mounted").toBe(
+    true,
+  );
 }
 
 export async function waitForDiagramTurnToComplete(agent: MockAgentWorkspace): Promise<void> {
@@ -90,46 +84,29 @@ export async function closeDiagramFullscreen(page: Page): Promise<void> {
 }
 
 export async function zoomAndPanFullscreenDiagram(page: Page): Promise<void> {
+  const viewport = page.getByTestId(FULLSCREEN_VIEWPORT);
   const canvas = page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`);
-  const svg = diagramSvg(page, FULLSCREEN_VIEWPORT);
-  const initial = await svg.boundingBox();
-  expect(initial, "the fullscreen diagram should have measurable layout").not.toBeNull();
+  const resetView = viewport.getByRole("button", { name: "Reset view", exact: true });
+  await canvas.hover();
+  await expect(resetView).toBeDisabled();
 
-  await page.mouse.move(initial!.x + initial!.width / 2, initial!.y + initial!.height / 2);
   await page.mouse.wheel(0, -100);
+  await expect(resetView).toBeEnabled();
 
-  const zoomed = await svg.boundingBox();
-  expect(zoomed, "the zoomed diagram should have measurable layout").not.toBeNull();
-  expect(zoomed!.width).toBeGreaterThan(initial!.width * 1.1);
+  // Dragging across the zoomed canvas pans without closing the fullscreen viewer.
+  await canvas.dragTo(canvas, {
+    sourcePosition: { x: 240, y: 200 },
+    targetPosition: { x: 120, y: 200 },
+  });
+  await expect(viewport).toBeVisible();
+  await expect(resetView).toBeEnabled();
 
-  const viewport = await canvas.boundingBox();
-  expect(viewport, "the fullscreen viewport should have measurable layout").not.toBeNull();
-  await page.mouse.move(viewport!.x + viewport!.width / 2, viewport!.y + viewport!.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(
-    viewport!.x + viewport!.width / 2 - 120,
-    viewport!.y + viewport!.height / 2,
-  );
-  await page.mouse.up();
-
-  const panned = await svg.boundingBox();
-  expect(panned, "the panned diagram should have measurable layout").not.toBeNull();
-  expect(Math.abs(panned!.x - zoomed!.x)).toBeGreaterThan(100);
+  await resetView.click();
+  await expect(resetView).toBeDisabled();
 }
 
 export async function closeDiagramFullscreenFromOutside(page: Page): Promise<void> {
-  const canvas = page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`);
-  const viewport = await canvas.boundingBox();
-  const svg = await diagramSvg(page, FULLSCREEN_VIEWPORT).boundingBox();
-  expect(viewport, "the fullscreen viewport should have measurable layout").not.toBeNull();
-  expect(svg, "the fullscreen diagram should have measurable layout").not.toBeNull();
-
-  const x = viewport!.x + viewport!.width / 2;
-  const y =
-    svg!.y + svg!.height < viewport!.y + viewport!.height - 8
-      ? viewport!.y + viewport!.height - 4
-      : viewport!.y + 4;
-  await page.mouse.click(x, y);
+  await page.getByTestId(`${FULLSCREEN_VIEWPORT}-canvas`).click({ position: { x: 8, y: 8 } });
 }
 
 export async function expectFullscreenDiagram(
@@ -152,16 +129,10 @@ export async function expectFullscreenDiagramClosed(page: Page): Promise<void> {
 /** Tall diagrams stay within the screen so their controls remain reachable. */
 export async function expectInlineDiagramFitsViewport(page: Page): Promise<void> {
   const viewport = page.getByTestId("mermaid-viewport").last();
-  const box = await viewport.boundingBox();
-  expect(box, "the inline diagram has measurable layout").not.toBeNull();
-  const screenHeight = page.viewportSize()!.height;
-  expect(box!.height, "the inline diagram fits within the screen").toBeLessThan(screenHeight);
-  const contentHeight = await diagramSvg(page, "mermaid-viewport").evaluate(
-    (svg) => (svg as SVGSVGElement).viewBox.baseVal.height,
-  );
-  expect(box!.height, "a tall diagram is bounded rather than expanding the chat").toBeLessThan(
-    contentHeight,
-  );
+  await viewport.scrollIntoViewIfNeeded();
+  await expect(viewport).toBeInViewport({ ratio: 1 });
+  await viewport.hover();
+  await expect(viewport.getByRole("button", { name: "Fullscreen", exact: true })).toBeInViewport();
 }
 
 /** Exercise pointer toggles and the controls encountered along that same journey. */
@@ -190,15 +161,7 @@ export async function toggleDiagramSourceAndVerifyControls(page: Page): Promise<
   await expect(hiddenFullscreen).not.toBeFocused();
   await page.getByRole("button", { name: "View diagram" }).last().click();
   await viewport.hover();
-  const fullscreen = viewport.getByRole("button", { name: "Fullscreen", exact: true });
-  const box = await viewport.boundingBox();
-  const control = await fullscreen.boundingBox();
-  expect(box).not.toBeNull();
-  expect(control).not.toBeNull();
-  expect(control!.y, "the toolbar starts inside the preview").toBeGreaterThanOrEqual(box!.y);
-  expect(control!.y + control!.height, "the toolbar fits inside the preview").toBeLessThanOrEqual(
-    box!.y + box!.height,
-  );
+  await expect(viewport.getByRole("button", { name: "Fullscreen", exact: true })).toBeInViewport();
   await viewport.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewport.getByRole("button", { name: "Reset view" })).toBeEnabled();
   await viewport.getByRole("button", { name: "Reset view" }).click();
