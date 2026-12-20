@@ -7,7 +7,7 @@ import type {
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useGlobalSearchParams, usePathname } from "expo-router";
-import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import {
@@ -15,12 +15,13 @@ import {
   SidebarPopoverSurface,
   useSidebarPopoverAnchor,
 } from "@/components/sidebar/sidebar-popover";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
-import { openPluginScreen } from "../navigation";
+import { openPluginScreen, usePluginNavigate } from "../navigation";
 import {
   PluginEnvironmentProvider,
   PluginPopoverContent,
@@ -29,6 +30,7 @@ import {
 import { hostIdFromPathname } from "../routes";
 import {
   selectPluginSidebarTarget,
+  type PluginFooterSidebarGroup,
   type PluginSidebarGroup,
   type PluginSidebarTarget,
 } from "../sidebar-groups";
@@ -50,14 +52,14 @@ type PopoverContent = ComponentType<PluginPopoverProps>;
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-type PluginItemGroup = Extract<PluginSidebarGroup, { kind: "item" }>;
+type PluginItemGroup = Extract<PluginSidebarGroup, { kind: "item" }> | PluginFooterSidebarGroup;
 
 function renderNothing() {
   return null;
 }
 
 interface PluginSidebarItemEntryProps {
-  group: PluginSidebarGroup;
+  group: PluginSidebarGroup | PluginFooterSidebarGroup;
   section: PluginSidebarSection;
   /** Anchors a popover opened by an item that renders no kit component. */
   fallbackAnchorRef: RefObject<View | null>;
@@ -91,8 +93,41 @@ function PluginSidebarItemHost({
   theme,
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
   const pathname = usePathname();
+  const target =
+    group.kind === "footer"
+      ? group.target
+      : selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
+  return (
+    <PluginSidebarItemTargetHost
+      key={`${target.plugin.serverId}:${target.item.id}`}
+      target={target}
+      section={section}
+      fallbackAnchorRef={fallbackAnchorRef}
+      onBeforeNavigate={onBeforeNavigate}
+      presentation={presentation}
+      theme={theme}
+    />
+  );
+}
+
+function PluginSidebarItemTargetHost({
+  target,
+  section,
+  fallbackAnchorRef,
+  onBeforeNavigate,
+  presentation,
+  theme,
+}: {
+  target: PluginSidebarTarget;
+  section: PluginSidebarSection;
+  fallbackAnchorRef: RefObject<View | null>;
+  onBeforeNavigate?: () => void;
+  presentation: SidebarItemPresentation;
+  theme: PluginTheme;
+}) {
+  const { plugin, item } = target;
+  const pathname = usePathname();
   const routeParams = useGlobalSearchParams();
-  const { plugin, item } = selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
   const toast = useToast();
   // The content outlives `open` so the surface can play its exit and native sheet teardown.
   const [popover, setPopover] = useState<PopoverContent | null>(null);
@@ -142,6 +177,48 @@ function PluginSidebarItemHost({
 
 const ThemedPluginSidebarItem = withUnistyles(PluginSidebarItemHost);
 
+function SidebarItemPopoverHost({
+  plugin,
+  item,
+  section,
+  frame,
+  environment,
+  occurrenceContext,
+  Popover,
+  hostProps,
+  close,
+  openScreen,
+}: {
+  plugin: PluginSidebarTarget["plugin"];
+  item: PluginSidebarTarget["item"];
+  section: PluginSidebarSection;
+  frame: SidebarItemFrame;
+  environment: PluginEnvironment;
+  occurrenceContext: { occurrenceKey: string; ephemeral?: boolean };
+  Popover: PopoverContent;
+  hostProps: PluginHostProps;
+  close: () => void;
+  openScreen: (screen: PluginOpenScreenInput) => void;
+}) {
+  return (
+    <SidebarPopoverSurface
+      section={section}
+      title={plugin.i18n.resolve(item.title, plugin.locale)}
+      testID={`${frame.testID}-popover`}
+    >
+      <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
+        <PluginEnvironmentProvider environment={environment}>
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <PluginPopoverContent>
+              <Popover {...hostProps} close={close} openScreen={openScreen} />
+            </PluginPopoverContent>
+          </MarkdownOccurrenceContext.Provider>
+        </PluginEnvironmentProvider>
+      </SurfaceErrorBoundary>
+    </SidebarPopoverSurface>
+  );
+}
+
 function SidebarItemContent({
   plugin,
   item,
@@ -182,18 +259,20 @@ function SidebarItemContent({
     }),
     [compact, hostLabel, plugin.serverId, theme],
   );
+  const navigate = usePluginNavigate();
   const openScreen = useCallback(
     (screen: PluginOpenScreenInput) => {
       openPluginScreen({
         plugin,
         screen,
+        navigate,
         beforeNavigate() {
           showPopover(null);
           onBeforeNavigate?.();
         },
       });
     },
-    [onBeforeNavigate, plugin, showPopover],
+    [navigate, onBeforeNavigate, plugin, showPopover],
   );
   const openPopover = useCallback(
     (Content: PopoverContent) => {
@@ -203,45 +282,78 @@ function SidebarItemContent({
     [anchorToFallback, fallbackAnchorRef, showPopover],
   );
   const close = useCallback(() => showPopover(null), [showPopover]);
+  const activeFooterIconIdRef = useRef<string | null>(null);
+  const claimFooterIcon = useCallback((instanceId: string) => {
+    if (activeFooterIconIdRef.current !== null && activeFooterIconIdRef.current !== instanceId) {
+      throw new Error("addSidebarFooterIcon may render at most one SidebarFooterIcon");
+    }
+    activeFooterIconIdRef.current = instanceId;
+    return () => {
+      if (activeFooterIconIdRef.current === instanceId) {
+        activeFooterIconIdRef.current = null;
+      }
+    };
+  }, []);
   const frame = useMemo<SidebarItemFrame>(
     () => ({
       section,
+      kind: item.presentation === "icon" ? "icon" : "row",
       presentation,
       title: plugin.i18n.resolve(item.title, plugin.locale),
       testID:
         section === "header"
           ? `plugin-sidebar-${plugin.id}-${item.id}`
           : `plugin-sidebar-${section}-${plugin.id}-${item.id}`,
+      claimFooterIcon,
       anchorTo,
       offerAnchor,
       releaseAnchor,
     }),
-    [anchorTo, item.id, item.title, offerAnchor, plugin, presentation, releaseAnchor, section],
+    [
+      anchorTo,
+      claimFooterIcon,
+      item.id,
+      item.presentation,
+      item.title,
+      offerAnchor,
+      plugin,
+      presentation,
+      releaseAnchor,
+      section,
+    ],
   );
   const itemProps = useMemo<PluginSidebarItemProps>(
     () => ({ ...hostProps, currentScreen, openScreen, openPopover }),
     [currentScreen, hostProps, openPopover, openScreen],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-sidebar-item:${plugin.serverId}:${plugin.id}:${item.id}`,
+      ephemeral: true,
+    }),
+    [item.id, plugin.id, plugin.serverId],
+  );
   const Item = item.Component;
   const Popover = popover;
   return (
     <SidebarItemFrameContext.Provider value={frame}>
-      <Item {...itemProps} />
-      {Popover ? (
-        <SidebarPopoverSurface
-          section={section}
-          title={plugin.i18n.resolve(item.title, plugin.locale)}
-          testID={`${frame.testID}-popover`}
-        >
-          <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
-            <PluginEnvironmentProvider environment={environment}>
-              <PluginPopoverContent>
-                <Popover {...hostProps} close={close} openScreen={openScreen} />
-              </PluginPopoverContent>
-            </PluginEnvironmentProvider>
-          </SurfaceErrorBoundary>
-        </SidebarPopoverSurface>
-      ) : null}
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <Item {...itemProps} />
+        {Popover ? (
+          <SidebarItemPopoverHost
+            plugin={plugin}
+            item={item}
+            section={section}
+            frame={frame}
+            environment={environment}
+            occurrenceContext={occurrenceContext}
+            Popover={Popover}
+            hostProps={hostProps}
+            close={close}
+            openScreen={openScreen}
+          />
+        ) : null}
+      </MarkdownOccurrenceContext.Provider>
     </SidebarItemFrameContext.Provider>
   );
 }

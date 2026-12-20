@@ -1,18 +1,10 @@
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
-import { MessagePreview, MessageSender } from "@/components/user-message";
+import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
-import type { AttachmentMetadata } from "@/attachments/types";
-import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
-import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
-import {
-  AttachmentFrame,
-  AttachmentLabel,
-  AttachmentThumbnail,
-} from "@/components/attachment-pill";
+import { CompactMessageAttachments } from "@/components/message-attachments";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
   isRewindableMessage,
@@ -34,7 +26,7 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
 import type {
-  DaemonUploadedImageAttachment,
+  ResolvedAuthor,
   TaskActivity,
   TodoEntry,
   UserMessageImageAttachment,
@@ -109,6 +101,11 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  /**
+   * Names the human who wrote the prompt above its bubble; null when the thread is solo. Pass the
+   * same object for the same author, so a row that did not change stays memoized.
+   */
+  author?: ResolvedAuthor | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -299,6 +296,14 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
   },
+  // Measures the room a bubble's attachment line may take, which the bubble itself cannot say
+  // because it hugs the line.
+  attachmentLineRuler: {
+    position: "absolute",
+    left: theme.spacing[4],
+    right: theme.spacing[4],
+    height: 0,
+  },
   text: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.content,
@@ -309,23 +314,11 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
         }
       : {}),
   },
-  imagePreviewContainer: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
-  },
   attachmentPreviewContainer: {
     flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
   },
   imagePreviewSpacing: {
     marginBottom: theme.spacing[2],
-  },
-  daemonImagePlaceholder: {
-    width: 48,
-    height: 48,
-    backgroundColor: theme.colors.surface1,
   },
   copyButton: {
     alignSelf: "center",
@@ -354,102 +347,58 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
-interface LocalUserMessageImagePillProps {
-  image: AttachmentMetadata;
-  onOpen: (image: AttachmentMetadata) => void;
-  accessibilityLabel: string;
-}
+const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
-function LocalUserMessageImagePill({
-  image,
-  onOpen,
-  accessibilityLabel,
-}: LocalUserMessageImagePillProps) {
-  const handlePress = useCallback(() => {
-    onOpen(image);
-  }, [onOpen, image]);
-  return (
-    <AttachmentFrame onPress={handlePress} accessibilityLabel={accessibilityLabel}>
-      <AttachmentThumbnail metadata={image} />
-    </AttachmentFrame>
-  );
-}
-
-interface DaemonUserMessageImagePillProps {
-  image: DaemonUploadedImageAttachment;
+interface UserMessageAttachmentsProps {
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  hasText: boolean;
   client?: DaemonClient | null;
   serverId?: string;
-  onOpen: (image: AttachmentMetadata) => void;
-  accessibilityLabel: string;
+  /** The room the line has inside the bubble; null until the message has been laid out. */
+  availableWidth: number | null;
 }
 
-function DaemonUserMessageImagePill({
-  image,
+/** What a user message carries: one line of chips, or a summary when they would not fit. */
+function UserMessageAttachments({
+  images,
+  attachments,
+  hasText,
   client,
   serverId,
-  onOpen,
-  accessibilityLabel,
-}: DaemonUserMessageImagePillProps) {
-  const resolved = useDaemonUploadedImage({ image, client, serverId });
-  const handlePress = useCallback(() => {
-    if (resolved) {
-      onOpen(resolved);
-    }
-  }, [onOpen, resolved]);
-  if (!resolved) {
-    return (
-      <AttachmentFrame accessibilityLabel={accessibilityLabel}>
-        <View style={userMessageStylesheet.daemonImagePlaceholder} />
-      </AttachmentFrame>
-    );
+  availableWidth,
+}: UserMessageAttachmentsProps) {
+  const style = useAttachmentPreviewStyle(hasText);
+  if (images.length === 0 && attachments.length === 0) {
+    return null;
   }
   return (
-    <AttachmentFrame onPress={handlePress} accessibilityLabel={accessibilityLabel}>
-      <AttachmentThumbnail metadata={resolved} />
-    </AttachmentFrame>
-  );
-}
-
-interface UserMessageImagePillProps {
-  image: UserMessageImageAttachment;
-  client?: DaemonClient | null;
-  serverId?: string;
-  onOpen: (image: AttachmentMetadata) => void;
-  accessibilityLabel: string;
-}
-
-function UserMessageImagePill({
-  image,
-  client,
-  serverId,
-  onOpen,
-  accessibilityLabel,
-}: UserMessageImagePillProps) {
-  if (image.storageType === "daemon-upload") {
-    return (
-      <DaemonUserMessageImagePill
-        image={image}
+    <View style={style}>
+      <CompactMessageAttachments
+        images={images}
+        attachments={attachments}
         client={client}
         serverId={serverId}
-        onOpen={onOpen}
-        accessibilityLabel={accessibilityLabel}
+        availableWidth={availableWidth}
       />
-    );
-  }
-  return (
-    <LocalUserMessageImagePill
-      image={image}
-      onOpen={onOpen}
-      accessibilityLabel={accessibilityLabel}
-    />
+    </View>
   );
 }
 
-const MESSAGE_TEXT_DATASET = { messageText: "true" };
+function useAttachmentPreviewStyle(hasText: boolean) {
+  return useMemo(
+    () => [
+      userMessageStylesheet.attachmentPreviewContainer,
+      hasText ? userMessageStylesheet.imagePreviewSpacing : undefined,
+    ],
+    [hasText],
+  );
+}
 
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  author = null,
   serverId,
   agentId,
   messageId,
@@ -467,22 +416,27 @@ export const UserMessage = memo(function UserMessage({
   const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
-  const [lightboxMetadata, setLightboxMetadata] = useState<AttachmentMetadata | null>(null);
-  const handleLightboxClose = useCallback(() => setLightboxMetadata(null), []);
-  const lightboxSource = useMemo<ImageLightboxSource | null>(
-    () => (lightboxMetadata ? { type: "attachment", metadata: lightboxMetadata } : null),
-    [lightboxMetadata],
-  );
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
-  const hasImages = images.length > 0;
-  const hasAttachments = attachments.length > 0;
-  const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
+  const hasAttachments = images.length > 0 || attachments.length > 0;
+  const [attachmentLineWidth, setAttachmentLineWidth] = useState<number | null>(null);
+  const handleColumnLayout = useCallback((event: LayoutChangeEvent) => {
+    setAttachmentLineWidth(event.nativeEvent.layout.width);
+  }, []);
+  const hasContent = hasText || hasAttachments;
+  const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
+  const rewindMutation = useRewindAgentMutation({
+    serverId,
+    agentId,
+    client,
+    messageId,
+    images,
+    attachments,
+  });
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -505,20 +459,6 @@ export const UserMessage = memo(function UserMessage({
     ],
     [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
   );
-  const imagePreviewContainerStyle = useMemo(
-    () => [
-      userMessageStylesheet.imagePreviewContainer,
-      hasText || hasAttachments ? userMessageStylesheet.imagePreviewSpacing : undefined,
-    ],
-    [hasAttachments, hasText],
-  );
-  const attachmentPreviewContainerStyle = useMemo(
-    () => [
-      userMessageStylesheet.attachmentPreviewContainer,
-      hasText ? userMessageStylesheet.imagePreviewSpacing : undefined,
-    ],
-    [hasText],
-  );
   const trailingRowStyle = useMemo(
     () => [
       userMessageStylesheet.trailingRow,
@@ -537,40 +477,17 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+        <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
-            {hasImages ? (
-              <View style={imagePreviewContainerStyle}>
-                {images.map((image) => (
-                  <UserMessageImagePill
-                    key={image.id}
-                    image={image}
-                    client={client}
-                    serverId={serverId}
-                    onOpen={setLightboxMetadata}
-                    accessibilityLabel={t("composer.attachments.openImage")}
-                  />
-                ))}
-              </View>
-            ) : null}
-            {hasAttachments ? (
-              <View style={attachmentPreviewContainerStyle}>
-                {attachments.map((attachment, index) => {
-                  const content = getAgentAttachmentPillContent(attachment, t);
-                  return (
-                    <AttachmentFrame
-                      key={`${attachment.type}:${"number" in attachment ? attachment.number : index}`}
-                    >
-                      <AttachmentLabel
-                        icon={content.icon}
-                        title={content.title}
-                        subtitle={content.subtitle}
-                      />
-                    </AttachmentFrame>
-                  );
-                })}
-              </View>
-            ) : null}
+            <UserMessageAttachments
+              images={images}
+              attachments={attachments}
+              hasText={hasText}
+              client={client}
+              serverId={serverId}
+              availableWidth={attachmentLineWidth}
+            />
             {hasText ? (
               <AppearanceText
                 selectable
@@ -582,32 +499,38 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
           </MessagePreview>
         </View>
-        {hasText ? (
-          <View
-            style={trailingRowStyle}
-            pointerEvents={showTrailingRow ? "auto" : "none"}
-            testID="user-message-trailing-row"
-          >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
-            </Text>
-            {capabilities && isRewindableMessage(messageId, message) ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
-            ) : null}
+        <View
+          style={trailingRowStyle}
+          pointerEvents={showTrailingRow ? "auto" : "none"}
+          testID="user-message-trailing-row"
+        >
+          <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
+            {formattedTimestamp}
+          </Text>
+          {capabilities && isRewindableMessage(messageId, hasContent) ? (
+            <RewindMenu
+              capabilities={capabilities}
+              isPending={rewindMutation.isPending}
+              rewoundText={message}
+              onRewind={handleRewind}
+            />
+          ) : null}
+          {hasText ? (
             <TurnCopyButton
               getContent={getMessageContent}
               containerStyle={userMessageStylesheet.copyButton}
               accessibilityLabel={t("message.actions.copyMessage")}
             />
-          </View>
-        ) : null}
+          ) : null}
+        </View>
       </View>
-      <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
+      {hasAttachments ? (
+        <View
+          style={userMessageStylesheet.attachmentLineRuler}
+          onLayout={handleColumnLayout}
+          pointerEvents="none"
+        />
+      ) : null}
     </View>
   );
 });
@@ -2193,6 +2116,7 @@ export const ToolCall = memo(function ToolCall({
     if (!shouldRenderInline) return null;
     return (
       <ToolCallDetailsContent
+        borderless
         toolName={toolName}
         mcp={mcp}
         detail={presentation.detail}

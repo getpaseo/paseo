@@ -56,20 +56,6 @@ export interface WorkspaceLabelProjection {
   targetHost: WorkspaceLabelHostSnapshot | undefined;
 }
 
-/**
- * A connected host with a failed catalog request can still accept label mutations, but its
- * replica is not evidence that a persisted filter names a deleted label. Reconciliation is
- * destructive, so wait until every connected catalog has loaded successfully.
- */
-export function hasAuthoritativeWorkspaceLabelCatalog(
-  hosts: readonly WorkspaceLabelHostSnapshot[],
-): boolean {
-  return (
-    hosts.some((host) => host.status === "online") &&
-    !hosts.some((host) => host.status === "online" && host.error !== null)
-  );
-}
-
 export function projectWorkspaceLabels(
   hostsById: Readonly<Record<string, WorkspaceLabelHostSnapshot>>,
   targetServerId?: string,
@@ -108,11 +94,29 @@ export function useWorkspaceLabelDefinitions(
   serverId: string,
   names: readonly string[] | undefined,
 ): readonly WorkspaceLabelDefinition[] {
-  const hostsById = useWorkspaceLabels((state) => state.hosts);
-  return useMemo(
-    () => selectWorkspaceLabelDefinitions({ hostsById, serverId, names }),
-    [hostsById, names, serverId],
+  const hasNames = Boolean(names && names.length > 0);
+  const catalog = useWorkspaceLabels((state) =>
+    hasNames ? state.hosts[serverId]?.labels : undefined,
   );
+  return useMemo(
+    () => selectWorkspaceLabelDefinitionsFromCatalog({ catalog, names }),
+    [catalog, names],
+  );
+}
+
+function selectWorkspaceLabelDefinitionsFromCatalog(input: {
+  catalog: readonly WorkspaceLabelDefinition[] | undefined;
+  names: readonly string[] | undefined;
+}): readonly WorkspaceLabelDefinition[] {
+  const { catalog, names } = input;
+  if (!names || names.length === 0 || !catalog || catalog.length === 0) {
+    return EMPTY_LABEL_DEFINITIONS;
+  }
+  const byKey = new Map(catalog.map((label) => [workspaceLabelKey(label.name), label]));
+  return names.flatMap((name) => {
+    const definition = byKey.get(workspaceLabelKey(name));
+    return definition ? [definition] : [];
+  });
 }
 
 export function selectWorkspaceLabelDefinitions(input: {
@@ -120,13 +124,9 @@ export function selectWorkspaceLabelDefinitions(input: {
   serverId: string;
   names: readonly string[] | undefined;
 }): readonly WorkspaceLabelDefinition[] {
-  const { hostsById, serverId, names } = input;
-  if (!names || names.length === 0) return EMPTY_LABEL_DEFINITIONS;
-  const catalog = hostsById[serverId]?.labels ?? [];
-  const byKey = new Map(catalog.map((label) => [workspaceLabelKey(label.name), label]));
-  return names.flatMap((name) => {
-    const definition = byKey.get(workspaceLabelKey(name));
-    return definition ? [definition] : [];
+  return selectWorkspaceLabelDefinitionsFromCatalog({
+    catalog: input.hostsById[input.serverId]?.labels,
+    names: input.names,
   });
 }
 
@@ -153,6 +153,7 @@ class WorkspaceLabelsController {
       return;
     }
     this.disconnect(input.serverId);
+    if (!input.supportsWorkspaceLabels) this.replicas.delete(input.serverId);
     const replica = this.replicas.get(input.serverId) ?? new HostWorkspaceLabelReplica();
     this.replicas.set(input.serverId, replica);
     if (!input.supportsWorkspaceLabels) {
@@ -199,6 +200,17 @@ class WorkspaceLabelsController {
     this.connections.delete(serverId);
     const replica = this.replicas.get(serverId);
     if (replica) this.publish(serverId, replica, "offline", null);
+  }
+
+  removeHost(serverId: string): void {
+    this.replicas.delete(serverId);
+    this.disconnect(serverId);
+    useWorkspaceLabels.setState((state) => {
+      if (!state.hosts[serverId]) return state;
+      const hosts = { ...state.hosts };
+      delete hosts[serverId];
+      return { hosts };
+    });
   }
 
   async setAssignment(input: {
@@ -266,6 +278,7 @@ class WorkspaceLabelsController {
     status: WorkspaceLabelHostSnapshot["status"],
     error: string | null,
   ): void {
+    if (this.replicas.get(serverId) !== replica) return;
     useWorkspaceLabels.getState().setHost({
       serverId,
       labels: replica.snapshot().labels,

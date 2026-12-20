@@ -33,8 +33,8 @@ export function createWorktreeCommand(): Command {
   addJsonAndDaemonHostOptions(
     worktree
       .command("archive")
-      .description("Archive a worktree, keeping the branch and any uncommitted work by default")
-      .option("--force", "Remove the directory even if it has uncommitted changes")
+      .description("Archive a worktree, keeping the branch and blocking if checks report warnings")
+      .option("--force", "Archive anyway even if checks report warnings")
       .argument("<name>", "Worktree name, branch name, or absolute path")
       .option("--cwd <path>", "Repository directory (default: current)"),
   ).action(withOutput(runArchiveCommand));

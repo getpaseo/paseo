@@ -8,6 +8,7 @@ import { parseWsJsonFrame } from "./ws-frames";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
+import { expectComposerText } from "./composer";
 
 type NewWorkspaceDaemonClient = Pick<
   InternalDaemonClient,
@@ -69,7 +70,7 @@ async function openedProjectFromWorkspace(
 ): Promise<OpenedProject> {
   const payload = await client.listProjects();
   const project = payload.projects.find((candidate) => candidate.projectId === workspace.projectId);
-  if (!project?.projectKey) {
+  if (!project?.projectKey || !workspace.projectId || !workspace.projectDisplayName) {
     throw new Error(`Project ${workspace.projectId} has no project key`);
   }
   return {
@@ -295,7 +296,7 @@ export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<
 }
 
 export async function expectNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
-  await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(draft);
+  await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), draft);
 }
 
 export async function selectNewWorkspaceHost(page: Page, hostLabel: string): Promise<void> {
@@ -737,8 +738,10 @@ export async function delayBrowserWorkspaceCreatedResponse(
 
 export interface BranchSuggestionsControl {
   release(): void;
-  waitForRequest(): Promise<void>;
-  waitForResponse(): Promise<void>;
+  /** Queues responses again until the next `release()`. */
+  hold(): void;
+  /** Resolves once, when the daemon first replies. A later `hold()` does not re-arm it. */
+  waitForFirstResponse(): Promise<void>;
 }
 
 /**
@@ -754,12 +757,8 @@ export async function watchBrowserBranchSuggestions(
   const daemonPortPattern = daemonWsRoutePattern();
   const delayedForwards: Array<() => void> = [];
   let releaseRequested = !options.hold;
-  let resolveRequest: (() => void) | null = null;
   let resolveResponse: (() => void) | null = null;
-  const requestSeen = new Promise<void>((resolve) => {
-    resolveRequest = resolve;
-  });
-  const responseSeen = new Promise<void>((resolve) => {
+  const firstResponseSeen = new Promise<void>((resolve) => {
     resolveResponse = resolve;
   });
 
@@ -767,10 +766,6 @@ export async function watchBrowserBranchSuggestions(
     const server = ws.connectToServer();
 
     ws.onMessage((message) => {
-      const sessionMessage = frames.client(message);
-      if (sessionMessage?.type === "branch_suggestions_request") {
-        resolveRequest?.();
-      }
       server.send(message);
     });
 
@@ -794,8 +789,10 @@ export async function watchBrowserBranchSuggestions(
         forward();
       }
     },
-    waitForRequest: () => requestSeen,
-    waitForResponse: () => responseSeen,
+    hold() {
+      releaseRequested = false;
+    },
+    waitForFirstResponse: () => firstResponseSeen,
   };
 }
 

@@ -73,6 +73,7 @@ export class CreationService {
         throw new Error(`${input.kind}_request_key_conflict`);
       const running = this.active.get(identity);
       if (running && record) return { completion: running, snapshot: record.snapshot };
+      if (record && !running) await this.adoptSavedAgent(identity, record, input);
       if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
       if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
         return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
@@ -213,6 +214,33 @@ export class CreationService {
       });
     }
     return record.snapshot;
+  }
+
+  /**
+   * An agent saved before its creation finished is the creation's outcome when no prompt was
+   * requested: nothing else was attempted, so the retry returns that agent instead of a failure.
+   */
+  private async adoptSavedAgent(
+    identity: string,
+    record: Record,
+    input: CreationInput,
+  ): Promise<void> {
+    const stoppedAtAgent =
+      record.inFlight === "agent" ||
+      (record.snapshot.outcomeUnknown === true && record.snapshot.failedStage === "agent");
+    if (input.kind !== "agent" || input.hasPrompt || !stoppedAtAgent) return;
+    const agent = await input.readAgent(record.snapshot.agentId!);
+    if (!agent) return;
+    record.inFlight = null;
+    await this.publish(identity, record, {
+      phase: "completed",
+      agent,
+      workspaceId: agent.workspaceId ?? record.snapshot.workspaceId,
+      error: null,
+      errorCode: undefined,
+      failedStage: undefined,
+      outcomeUnknown: undefined,
+    });
   }
 
   // COMPAT(agentRequestReceipts): added in v0.8.0, remove after 2027-03-11 once old creation receipts can expire.

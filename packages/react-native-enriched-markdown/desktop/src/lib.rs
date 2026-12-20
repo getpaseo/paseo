@@ -1,13 +1,19 @@
+pub mod image_source;
 pub mod interaction;
 pub mod layout;
 pub mod model;
 pub mod render;
+pub mod selection;
 
 use crate::interaction::InteractionState;
 use crate::layout::{layout_document, LaidOutDocument};
 use crate::model::MarkdownSnapshot;
 use gpui::{AnyElement, App, Window};
-use react_native_gpui::extensions::input::{InputContext, InputSpec, MouseEvent, Propagation};
+use crate::selection::{Highlights, SelectionState, ShapedText};
+use react_native_gpui::extensions::input::{
+    ContextMenuItem, ContextMenuTrigger, DragPhase, EditCommand, InputContext, InputSpec,
+    MouseEvent, Propagation,
+};
 use react_native_gpui::extensions::{
     register_component_renderer, ComponentNode, ComponentRenderer,
 };
@@ -190,6 +196,7 @@ struct NodeLayoutEntry {
 
 struct MarkdownRenderer {
     interaction: InteractionState,
+    selection: Arc<SelectionState>,
     node_cache: Mutex<CacheMap<i32, NodeLayoutEntry>>,
 }
 
@@ -226,6 +233,16 @@ impl MarkdownRenderer {
             );
         Some(doc)
     }
+
+    /// How far each table and code block of `tag` is scrolled sideways.
+    fn scroll_of(&self, tag: i32) -> impl Fn(usize) -> f32 + '_ {
+        move |item| self.interaction.scroll_x(tag, item)
+    }
+
+    /// The document of a view that can be selected from.
+    fn selectable_layout(&self, node: &ComponentNode) -> Option<Arc<LaidOutDocument>> {
+        self.layout_for_node(node).filter(|doc| doc.selectable)
+    }
 }
 
 impl ComponentRenderer for MarkdownRenderer {
@@ -245,11 +262,22 @@ impl ComponentRenderer for MarkdownRenderer {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let doc = self.layout_for_node(node)?;
-        Some(render::render_document(&doc, node.tag, &self.interaction))
+        let highlights = if doc.selectable {
+            self.selection.highlights(node.tag, &doc, &ShapedText)
+        } else {
+            Highlights::default()
+        };
+        Some(render::render_document(
+            &doc,
+            node.tag,
+            &self.interaction,
+            &highlights,
+        ))
     }
 
-    fn input(&self, _node: &ComponentNode) -> InputSpec {
-        InteractionState::input_spec()
+    fn input(&self, node: &ComponentNode) -> InputSpec {
+        let selectable = self.selectable_layout(node).is_some();
+        InteractionState::input_spec(selectable)
     }
 
     fn claims_press(&self, _node: &ComponentNode) -> bool {
@@ -260,11 +288,26 @@ impl ComponentRenderer for MarkdownRenderer {
         &self,
         node: &ComponentNode,
         event: &MouseEvent,
-        _cx: &mut InputContext<'_>,
+        cx: &mut InputContext<'_>,
     ) -> Propagation {
         let Some(doc) = self.layout_for_node(node) else {
             return Propagation::Continue;
         };
+        if doc.selectable && (event.buttons & 1) != 0 {
+            let point = (f32::from(event.local.x), f32::from(event.local.y));
+            self.selection.press(
+                node.tag,
+                &doc,
+                &ShapedText,
+                point,
+                event.click_count,
+                &self.scroll_of(node.tag),
+            );
+            // Holding the selection is what routes Copy and Select All here, and
+            // what drops whatever another view had selected.
+            cx.claim_selection();
+            cx.request_frame();
+        }
         self.interaction.on_mouse_down(node.tag, &doc, event)
     }
 
@@ -274,10 +317,109 @@ impl ComponentRenderer for MarkdownRenderer {
         event: &MouseEvent,
         cx: &mut InputContext<'_>,
     ) -> Propagation {
+        self.selection.finish(node.tag);
         let Some(doc) = self.layout_for_node(node) else {
             return Propagation::Continue;
         };
         self.interaction.on_mouse_up(node.tag, &doc, event, cx)
+    }
+
+    fn on_drag(
+        &self,
+        node: &ComponentNode,
+        phase: DragPhase,
+        event: &MouseEvent,
+        cx: &mut InputContext<'_>,
+    ) -> Propagation {
+        let Some(doc) = self.selectable_layout(node) else {
+            return Propagation::Continue;
+        };
+        if phase == DragPhase::Start {
+            self.interaction.cancel_press(node.tag);
+            cx.claim_selection();
+            cx.capture_pointer();
+        }
+        // Start already carries the pointer's position, so it extends too.
+        if phase != DragPhase::Cancel {
+            let point = (f32::from(event.local.x), f32::from(event.local.y));
+            self.selection.extend(
+                node.tag,
+                &doc,
+                &ShapedText,
+                point,
+                &self.scroll_of(node.tag),
+            );
+        }
+        if matches!(phase, DragPhase::End | DragPhase::Cancel) {
+            self.selection.finish(node.tag);
+            cx.release_pointer();
+        }
+        cx.request_frame();
+        Propagation::Stop
+    }
+
+    fn on_context_menu(
+        &self,
+        node: &ComponentNode,
+        trigger: &ContextMenuTrigger,
+        cx: &mut InputContext<'_>,
+    ) -> Propagation {
+        let Some(doc) = self.selectable_layout(node) else {
+            return Propagation::Continue;
+        };
+        let tag = node.tag;
+        let selection = self.selection.clone();
+        let has_selection = selection.has_selection(tag, &doc);
+        let mut copy = ContextMenuItem::new(MENU_COPY, "Copy");
+        if !has_selection {
+            copy = copy.disabled();
+        }
+        // The menu is about this view's text, so it holds the selection, which is
+        // what Select All leaves painted.
+        cx.claim_selection();
+        cx.show_menu(
+            vec![copy, ContextMenuItem::new(MENU_SELECT_ALL, "Select All")],
+            trigger.position,
+            move |id, cx| match id {
+                MENU_COPY => copy_selection(&selection, tag, &doc, cx),
+                MENU_SELECT_ALL => {
+                    selection.select_all(tag, &doc);
+                    cx.refresh_windows();
+                }
+                _ => {}
+            },
+        );
+        Propagation::Stop
+    }
+
+    fn clear_selection(&self, node: &ComponentNode, _cx: &mut App) {
+        self.selection.clear(node.tag);
+    }
+
+    fn on_edit_command(&self, node: &ComponentNode, command: EditCommand, cx: &mut App) -> bool {
+        let Some(doc) = self.selectable_layout(node) else {
+            return false;
+        };
+        match command {
+            EditCommand::Copy => {
+                copy_selection(&self.selection, node.tag, &doc, cx);
+                false
+            }
+            EditCommand::SelectAll => {
+                self.selection.select_all(node.tag, &doc);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+const MENU_COPY: &str = "copy";
+const MENU_SELECT_ALL: &str = "selectAll";
+
+fn copy_selection(selection: &SelectionState, tag: i32, doc: &LaidOutDocument, cx: &mut App) {
+    if let Some(text) = selection.selected_text(tag, doc) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
     }
 }
 
@@ -298,6 +440,7 @@ pub fn rn_gpui_register() {
     }
     let renderer = Arc::new(MarkdownRenderer {
         interaction: InteractionState::default(),
+        selection: Arc::new(SelectionState::default()),
         node_cache: Mutex::new(CacheMap::new(128)),
     });
     register_component_renderer("EnrichedMarkdown", renderer.clone());

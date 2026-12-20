@@ -1,4 +1,7 @@
-import { useCallback } from "react";
+import { shouldMountExplorerContent } from "@/mobile-panels/model";
+import { isNative } from "@/constants/platform";
+import { usePanelStore } from "@/stores/panel-store";
+import { useCallback, useEffect, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -25,6 +28,13 @@ function ExplorerFrameBase({
   const overlay = trailing.placement === "overlay";
   const dockOpen = trailing.placement === "dock";
   const settledOpen = useIsMobilePanelActive("file-explorer");
+  const requested = usePanelStore((state) => state.mobilePanel.target === "file-explorer");
+  const [previewReady, setPreviewReady] = useState(false);
+  useEffect(() => {
+    if (!isNative || !overlay || previewReady) return;
+    const task = requestIdleCallback(() => setPreviewReady(true));
+    return () => cancelIdleCallback(task);
+  }, [overlay, previewReady]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
@@ -64,7 +74,11 @@ function ExplorerFrameBase({
           >
             <View style={styles.content}>
               {resizeEnabled ? geometry.resizeHandle : null}
-              {children}
+              {shouldMountExplorerContent({
+                defer: isNative && overlay,
+                requested,
+                previewReady,
+              }) && children}
             </View>
           </ResizableDockFrame>
         </MobilePanelOverlay>

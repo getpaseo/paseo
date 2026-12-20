@@ -45,7 +45,9 @@ function makeSubsystem(overrides: {
   serverId?: string;
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
-  listProviderAvailability?: () => Promise<ProviderAvailability[]>;
+  listProviderAvailability?: (options?: {
+    forceRefresh?: boolean;
+  }) => Promise<ProviderAvailability[]>;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   getPermissions?: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
@@ -293,6 +295,28 @@ describe("DaemonSession", () => {
         },
       },
     ]);
+  });
+
+  test("status forwards forceRefresh to listProviderAvailability", async () => {
+    const calls: Array<{ forceRefresh?: boolean } | undefined> = [];
+    const { subsystem } = makeSubsystem({
+      listProviderAvailability: async (options) => {
+        calls.push(options);
+        return [];
+      },
+    });
+
+    await subsystem.handleGetStatusRequest({
+      type: "daemon.get_status.request",
+      requestId: "s-cached",
+    });
+    await subsystem.handleGetStatusRequest({
+      type: "daemon.get_status.request",
+      requestId: "s-fresh",
+      forceRefresh: true,
+    });
+
+    expect(calls).toEqual([undefined, { forceRefresh: true }]);
   });
 
   test("status falls back to null fields and an empty provider list when listing rejects", async () => {

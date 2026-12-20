@@ -10,20 +10,19 @@ import {
   type IsolatedBottomSheetModalRef,
   systemBackPress,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { isNative } from "@/constants/platform";
+import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import {
   SheetPane,
   useSheetPaneBridge,
   useSheetPaneHost,
   useSheetPaneHostIfAny,
 } from "@/screens/workspace/sheet-pane";
+import { useTabPanelRevision } from "@/screens/workspace/workspace-pane-content";
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
+import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 
 const NO_SHEETS: readonly SheetTab[] = [];
-
-export interface SheetTabsProps {
-  /** The workspace's ordinary tab close, including its unsaved-changes guard. */
-  onCloseTab: (tabId: string) => Promise<void>;
-}
 
 interface SheetTabSheetProps {
   sheet: SheetTab;
@@ -38,28 +37,25 @@ interface SheetTabSheetProps {
  * crosses into the app overlay host so compact sheets cover both sidebars, and a sheet opened
  * from another one lands on top of it and uncovers it on close.
  */
-export function SheetTabs({ onCloseTab }: SheetTabsProps) {
+export function SheetTabs() {
   const host = useSheetPaneHostIfAny();
-  return host ? (
-    <WorkspaceSheetTabs workspaceKey={host.workspaceKey} onCloseTab={onCloseTab} />
-  ) : null;
+  return host ? <WorkspaceSheetTabs /> : null;
 }
 
-function WorkspaceSheetTabs({
-  workspaceKey,
-  onCloseTab,
-}: SheetTabsProps & { workspaceKey: string }) {
+function WorkspaceSheetTabs() {
+  const { key: workspaceKey } = useWorkspaceRef();
+  const { commands } = useWorkspaceScreenModel();
   const sheets = useWorkspaceLayoutStore(
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
   );
   const handleClose = useCallback(
     async (tabId: string) => {
-      await onCloseTab(tabId);
+      await commands.tabs.close(tabId);
       // A declined unsaved-changes prompt leaves the tab in its sheet.
       const open = useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey];
       return open?.some((sheet) => sheet.tab.tabId === tabId) ?? false;
     },
-    [onCloseTab, workspaceKey],
+    [commands, workspaceKey],
   );
   return (
     <>
@@ -96,6 +92,7 @@ function PresentedSheetTab({
   onClose,
 }: SheetTabSheetProps & { isOnScreen: boolean }) {
   const { tab } = sheet;
+  const panelRevision = useTabPanelRevision(useWorkspaceRef().key, tab.tabId);
   const sheetRef = useRef<IsolatedBottomSheetModalRef>(null);
   const contextBridge = useSheetPaneBridge();
 
@@ -141,15 +138,15 @@ function PresentedSheetTab({
     [requestClose],
   );
   const close = useCallback(() => sheetRef.current?.close(), []);
-  // Only the workspace on screen owns Back.
-  const ownsBackPress = isTop && isOnScreen;
+  const isActiveSheet = isTop && isOnScreen;
+  useBlockMobilePanelOpenGestures(isNative && isActiveSheet);
   useEffect(() => {
-    if (!ownsBackPress) return;
+    if (!isActiveSheet) return;
     return systemBackPress.subscribe(() => {
       close();
       return true;
     });
-  }, [close, ownsBackPress]);
+  }, [close, isActiveSheet]);
 
   return (
     <IsolatedBottomSheetModal
@@ -168,7 +165,7 @@ function PresentedSheetTab({
       onClosed={requestClose}
       accessible={false}
     >
-      <SheetPane sheet={sheet} onClose={close} isTop={isTop} />
+      <SheetPane sheet={sheet} panelRevision={panelRevision} onClose={close} isTop={isTop} />
     </IsolatedBottomSheetModal>
   );
 }

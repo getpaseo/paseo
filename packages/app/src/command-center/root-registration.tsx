@@ -1,3 +1,4 @@
+import { scheduleKeywords } from "./schedules";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -31,7 +32,7 @@ import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildSchedulesRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
@@ -116,14 +117,14 @@ function SwitchWorkspaceIcon({ size }: CommandCenterIconProps) {
 export function CommandCenterRootActions() {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const toast = useToast();
   const browserHostLabel = getDesktopHost()?.browserHostLabel;
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const openAddProject = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
   const settingsRoute = useMemo<Href>(() => buildSettingsRoute(), []);
-  const homeRoute = useMemo<Href>(() => buildOpenProjectRoute(), []);
+  const homeRoute = useMemo<Href>(() => buildNewWorkspaceRoute(), []);
   const schedulesRoute = useMemo<Href>(() => buildSchedulesRoute(), []);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
   // Narrow selector on purpose: a whole-store subscription would re-register every root action
@@ -225,7 +226,7 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          router.push(homeRoute);
+          router.navigate(homeRoute);
         },
         presentation: {
           kind: "action",
@@ -239,7 +240,7 @@ export function CommandCenterRootActions() {
         group: "actions",
         groupRank: 0,
         rank: 5,
-        keywords: ["schedules", "scheduled", "automation", "recurring"],
+        keywords: scheduleKeywords(i18n.language),
         visibility: "always",
         run: () => {
           clearCommandCenterFocusRestoreElement();
@@ -396,6 +397,7 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutsAvailable,
     t,
+    i18n.language,
     themeOptions,
     toast,
     toggleAgentList,

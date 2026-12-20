@@ -1170,7 +1170,10 @@ describe("math selection copy", () => {
     host = undefined;
   });
 
-  async function renderMathMarkdown(markdown: string): Promise<HTMLElement> {
+  async function renderMathMarkdown(
+    markdown: string,
+    waitSelector = ".katex",
+  ): Promise<HTMLElement> {
     host = document.createElement("div");
     host.setAttribute("data-testid", "assistant-message");
     document.body.append(host);
@@ -1197,7 +1200,7 @@ describe("math selection copy", () => {
       ),
     );
     const rendered = host;
-    await vi.waitFor(() => expect(rendered.querySelector(".katex")).not.toBeNull());
+    await vi.waitFor(() => expect(rendered.querySelector(waitSelector)).not.toBeNull());
     return rendered;
   }
 
@@ -1236,5 +1239,20 @@ describe("math selection copy", () => {
     const crossing = copyBetween([textNode(mathmlAnnotation), 0], [secondLeaf, 1]);
     expect(crossing?.plainText).toBe("a+b");
     expect(crossing?.plainText).not.toContain("a + b + c");
+  });
+
+  it("preserves Markdown link titles in selection copy while omitting native anchor title", async () => {
+    const rendered = await renderMathMarkdown(
+      'See [docs](https://docs.example.com "Reference") here.',
+      "a",
+    );
+    const anchor = fixtureElement<HTMLAnchorElement>(rendered, "a");
+    expect(anchor.hasAttribute("title")).toBe(false);
+
+    const content = createAssistantSelectionClipboardContent(selectNodeContents(rendered));
+    expect(content?.plainText).toBe('See [docs](https://docs.example.com "Reference") here.');
+    expect(content?.html).toContain(
+      '<a href="https://docs.example.com" title="Reference">docs</a>',
+    );
   });
 });

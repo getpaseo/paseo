@@ -67,7 +67,10 @@ function inOneDay(): string {
 }
 
 /** Claude and Codex reports shaped like the built-in sources report them. */
-export function claudeAndCodexReports(): UsageReportEntry[] {
+export function claudeAndCodexReports(): [
+  claude: UsageReportEntry & { sourceId: "claude" },
+  codex: UsageReportEntry & { sourceId: "codex" },
+] {
   const fetchedAt = new Date().toISOString();
   return [
     {
@@ -141,7 +144,7 @@ export function usageReportsWithBalances(): UsageReportEntry[] {
   const [claude, codex] = claudeAndCodexReports();
   const fetchedAt = new Date().toISOString();
   return [
-    withNumberedFields(claude!, {
+    withNumberedFields(claude, {
       balances: [
         {
           id: "extra_usage_monthly",
@@ -155,7 +158,7 @@ export function usageReportsWithBalances(): UsageReportEntry[] {
       ],
       details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
     }),
-    withNumberedFields(codex!, {
+    withNumberedFields(codex, {
       balances: [
         { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
       ],
@@ -431,30 +434,6 @@ export async function openUsageFromItem(page: Page): Promise<void> {
   await expect(usageModal(page)).toBeVisible();
 }
 
-/**
- * Taps the Usage item on the first frame a tap at its center would reach it, as a quick thumb does
- * while the compact sidebar slides open. Playwright's own click could land later.
- */
-export async function tapUsageItemOnceReachable(page: Page): Promise<void> {
-  const center = await page.waitForFunction(
-    () => {
-      const items = [...document.querySelectorAll('[data-testid="sidebar-usage"]')];
-      for (const item of items) {
-        const box = item.getBoundingClientRect();
-        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-        const hit = document.elementFromPoint(point.x, point.y);
-        if (hit && item.contains(hit)) return point;
-      }
-      return null;
-    },
-    undefined,
-    { polling: "raf" },
-  );
-  const point = await center.jsonValue();
-  if (point === null) throw new Error("The Usage item never became reachable.");
-  await page.mouse.click(point.x, point.y);
-}
-
 /** Puts a pointer down on the Usage item and keeps it there, as a tap still in progress. */
 export async function pressUsageItem(page: Page): Promise<void> {
   await usageItem(page).hover();
@@ -463,18 +442,6 @@ export async function pressUsageItem(page: Page): Promise<void> {
 
 /** Lifts the pointer from a press on the Usage item, however the item changed meanwhile. */
 export async function liftPressOpensUsage(page: Page): Promise<void> {
-  await page.mouse.up();
-  await expect(usageModal(page)).toBeVisible();
-}
-
-export async function openUsageFromItemWithPressFeedback(page: Page): Promise<void> {
-  const summary = page.getByRole("button", { name: /^Usage:/ });
-  await summary.hover();
-  const hoveredFill = await summary.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
-  await page.mouse.down();
-  await expect(summary).not.toHaveCSS("background-color", hoveredFill);
   await page.mouse.up();
   await expect(usageModal(page)).toBeVisible();
 }
@@ -593,6 +560,7 @@ export async function refreshAllUsage(page: Page): Promise<void> {
 /** Opens the compact sidebar drawer. */
 export async function openCompactSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+  await expect(page.getByTestId("agent-list-panel")).toBeInViewport({ ratio: 1 });
 }
 
 export async function expectCompactSidebarOpen(page: Page): Promise<void> {
@@ -706,13 +674,13 @@ export async function expectUsageItemHeldItsPlace(
   expect(states).toEqual(["loading", settledOn]);
 }
 
-/** The Usage item is on screen as a busy placeholder named Usage, before any report arrives. */
+/** The Usage item is on screen as a busy skeleton placeholder named Usage, before any report arrives. */
 export async function expectUsageItemLoading(page: Page): Promise<void> {
   const item = usageItem(page);
   await expect(item).toBeVisible();
   await expect(item).toHaveAccessibleName("Usage");
   await expect(item).toHaveAttribute("aria-busy", "true");
-  await expect(item.getByText("Loading usage...", { exact: true })).toBeVisible();
+  await expect(item.getByTestId("sidebar-usage-skeleton")).toBeVisible();
 }
 
 /** With no pinned value to show, the Usage item is a plain Usage row. */
@@ -728,4 +696,27 @@ export async function openUsageFromEntryRow(page: Page): Promise<void> {
   await expectUsageEntryRow(page);
   await usageItem(page).click();
   await expect(usageModal(page)).toBeVisible();
+}
+
+/**
+ * Presses the last pixel inside the sidebar handle, next to the workspace. A drag from the handle
+ * center cannot catch a handle that is clipped at the sidebar edge, because the center already
+ * sits inside the sidebar. Returns the pointer position to move from, and releases with
+ * `page.mouse.up()`.
+ */
+async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  await expect(handle).toBeVisible();
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("Sidebar resize handle is not laid out");
+  const start = { x: Math.ceil(box.x + box.width) - 1, y: box.y + box.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  return start;
+}
+
+export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
+  const start = await pressSidebarOuterEdge(page);
+  await page.mouse.move(targetX, start.y, { steps: 10 });
+  await page.mouse.up();
 }

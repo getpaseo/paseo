@@ -210,4 +210,35 @@ describe("assistant image acquisition cache", () => {
     ).rejects.toThrow("cleanup");
     expect(collectRetainedAttachmentIds()).toEqual(new Set());
   });
+
+  it("keeps pending and resolved ephemeral scope entries intact past capacity until scope release", async () => {
+    const released: string[] = [];
+    const cache = createAssistantImageAcquisitionCache<string>({
+      capacity: 2,
+      evictOnRelease: true,
+      onRetain: (value) => () => released.push(value),
+    });
+
+    const releaseScope = cache.retainScope("ephemeral-doc");
+    const resolvers: Array<() => void> = [];
+    const reads: Array<Promise<string>> = [];
+    for (const item of ["a", "b", "c", "d"]) {
+      let resolveItem!: (value: string) => void;
+      const pending = new Promise<string>((resolve) => {
+        resolveItem = resolve;
+      });
+      resolvers.push(() => resolveItem(`url:${item}`));
+      reads.push(cache.acquire(item, () => pending, "ephemeral-doc"));
+    }
+    resolvers.forEach((resolve) => resolve());
+    const values = await Promise.all(reads);
+
+    expect(values).toEqual(["url:a", "url:b", "url:c", "url:d"]);
+    expect(released).toEqual([]);
+    expect(cache.size()).toBe(4);
+
+    releaseScope();
+    expect(released).toEqual(["url:a", "url:b", "url:c", "url:d"]);
+    expect(cache.size()).toBe(0);
+  });
 });

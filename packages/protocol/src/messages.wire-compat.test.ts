@@ -8,6 +8,7 @@ import {
   AgentStreamEventPayloadSchema,
   AgentTimelineItemPayloadSchema,
   ServerInfoStatusPayloadSchema,
+  SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   WSHelloMessageSchema,
   WorkspaceSetupSnapshotSchema,
@@ -104,6 +105,38 @@ test("checkout status stays valid without pull and push remotes and retains them
   expect(parse({ ...olderDaemonPayload, pullRemote: "upstream", pushRemote: null })).toMatchObject({
     pullRemote: "upstream",
     pushRemote: null,
+  });
+});
+
+test("checkout status stays valid without worktreeRelativeCwd and retains string or null values", () => {
+  const olderDaemonPayload = {
+    cwd: "/symlink/repo",
+    requestId: "status",
+    error: null,
+    isGit: true,
+    isPaseoOwnedWorktree: false,
+    repoRoot: "/real/repo",
+    currentBranch: "main",
+    isDirty: false,
+    baseRef: "main",
+    aheadBehind: null,
+    aheadOfOrigin: 0,
+    behindOfOrigin: 0,
+    hasRemote: false,
+    remoteUrl: null,
+  };
+  const parse = (payload: Record<string, unknown>) =>
+    CheckoutStatusResponseSchema.parse({ type: "checkout_status_response", payload }).payload;
+
+  expect(parse(olderDaemonPayload).worktreeRelativeCwd).toBeUndefined();
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "" })).toMatchObject({
+    worktreeRelativeCwd: "",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "packages/foo" })).toMatchObject({
+    worktreeRelativeCwd: "packages/foo",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: null })).toMatchObject({
+    worktreeRelativeCwd: null,
   });
 });
 
@@ -435,6 +468,7 @@ describe("wire schema compatibility", () => {
         supportsRewindConversation: true,
         supportsRewindFiles: true,
         supportsRewindBoth: true,
+        supportsActiveTurnSteering: false,
       },
       currentModeId: null,
       availableModes: [],
@@ -485,6 +519,49 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindConversation).toBe(false);
     expect(parsed.capabilities.supportsRewindFiles).toBe(false);
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
+    expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
+  });
+
+  test("agent snapshots still accept legacy supportsActiveTurnSteering via catchall", () => {
+    const base = {
+      id: "agent-1",
+      provider: "claude",
+      cwd: "/tmp/project",
+      model: null,
+      thinkingOptionId: null,
+      effectiveThinkingOptionId: null,
+      createdAt: "2026-05-23T00:00:00.000Z",
+      updatedAt: "2026-05-23T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle" as const,
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+    };
+    const baseCapabilities = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    };
+
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: true },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(true);
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: false },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(false);
   });
 
   test("notification timeline items parse their level and message", () => {
@@ -955,6 +1032,92 @@ describe("daemon tools config wire compatibility", () => {
     ).toMatchObject({
       mcp: { injectIntoAgents: false },
       browserTools: { enabled: true },
+    });
+  });
+
+  test("set_daemon_config_request rejects invalid provider IDs while allowing partial extends patches and unknown forward-compat provider fields", () => {
+    const parsePatch = (providers: Record<string, unknown>) =>
+      SessionInboundMessageSchema.safeParse({
+        type: "set_daemon_config_request",
+        requestId: "req-1",
+        config: { providers },
+      });
+
+    expect(parsePatch({ Invalid_Provider: { enabled: false } }).success).toBe(false);
+    // The saved entry may already carry the label, so completeness is checked on the merged entry.
+    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(true);
+    expect(parsePatch({ claude: { enabled: false, bogusField: true } }).success).toBe(true);
+  });
+});
+
+describe("provider snapshot extends wire compatibility", () => {
+  test("new apps read extends when sent and accept older daemons omitting extends", () => {
+    const legacyEntry = {
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    };
+    const newerEntry = {
+      ...legacyEntry,
+      extends: "claude",
+    };
+
+    const legacyParsed = SessionOutboundMessageSchema.parse({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-legacy",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [legacyEntry],
+      },
+    });
+    expect(legacyParsed).toMatchObject({
+      type: "get_providers_snapshot_response",
+      payload: { entries: [{ provider: "claude-work" }] },
+    });
+    expect(legacyParsed).not.toMatchObject({
+      payload: { entries: [{ extends: expect.anything() }] },
+    });
+
+    const newerParsed = SessionOutboundMessageSchema.parse({
+      type: "providers_snapshot_update",
+      payload: {
+        cwd: "/repo",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [newerEntry],
+      },
+    });
+    expect(newerParsed).toMatchObject({
+      type: "providers_snapshot_update",
+      payload: { entries: [{ extends: "claude" }] },
+    });
+  });
+
+  test("older clients without extends ignore extends on incoming provider snapshots", () => {
+    const LegacyProviderSnapshotEntrySchema = z.object({
+      provider: z.string(),
+      status: z.enum(["ready", "loading", "unavailable", "error"]),
+      enabled: z.boolean().optional().default(true),
+      source: z.enum(["builtin", "custom"]).optional(),
+      label: z.string().optional(),
+      iconSvg: z.string().optional(),
+    });
+    const parsed = LegacyProviderSnapshotEntrySchema.parse({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      extends: "claude",
+      label: "Claude (Work)",
+    });
+
+    expect(parsed).toEqual({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
     });
   });
 });

@@ -485,6 +485,10 @@ describe("ReplicaCache", () => {
       "before the eviction fix",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 1, cursors: checkpoint }),
     ],
+    [
+      "before the app received workspaces with no project",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 3, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -628,6 +632,23 @@ describe("ReplicaCache", () => {
 
     expect(restored.agents.get("helper")?.background).toBe(true);
     expect(restored.agents.get("visible")?.background).toBe(false);
+  });
+
+  it("tells an agent with no project from one whose project is not known yet across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const projectless = { ...agent("projectless"), projectPlacement: null };
+    const unplaced = { ...agent("unplaced"), projectPlacement: undefined };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: projectless.id, value: projectless },
+      { kind: "agent", type: "upsert", id: unplaced.id, value: unplaced },
+    ]);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+
+    expect(restored.agents.get("projectless")?.projectPlacement).toBeNull();
+    expect(restored.agents.get("unplaced")?.projectPlacement).toBeUndefined();
   });
 
   it("round-trips identified and anonymous open turns without changing protocol status", async () => {
@@ -872,6 +893,7 @@ describe("ReplicaCache", () => {
     const pluginItem: StreamItem = {
       kind: "plugin",
       id: "reports/test-report/1",
+      turnMetrics: [{ label: "Tokens", value: "42" }],
       pluginId: "reports",
       pluginItemId: "test-report/1",
       itemKind: "test-report",
@@ -1511,6 +1533,29 @@ it("heals cached user_message rows whose stored id collided on a shared provider
   ]);
 });
 
+it("keeps who wrote a cached prompt", async () => {
+  const storage = new MemoryStorage();
+  const author = { accountId: "alex", label: "Alex", avatarRevision: null };
+  const value = timeline();
+  value.items = [
+    {
+      kind: "user_message",
+      id: "m1",
+      messageId: "m1",
+      text: "from Alex",
+      author,
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    },
+  ];
+  const writer = createCache(storage);
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items).toMatchObject([{ kind: "user_message", author }]);
+});
+
 it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
@@ -1669,4 +1714,36 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
   expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
   expect(restored.agents.size).toBe(0);
+});
+
+it("omits supportsActiveTurnSteering on write while still restoring legacy cached rows containing it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const legacyAgent = agent("agent-steer");
+  legacyAgent.capabilities = { ...legacyAgent.capabilities, supportsActiveTurnSteering: true };
+  baseline.agents.set(legacyAgent.id, legacyAgent);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(
+    restored.agents.get(legacyAgent.id)?.capabilities.supportsActiveTurnSteering,
+  ).toBeUndefined();
+
+  // Inject a legacy cached agent row that still includes supportsActiveTurnSteering on disk.
+  const agentEntry = [...storage.rows.entries()].find(
+    ([, row]) => row.kind === "agent" && row.id === legacyAgent.id,
+  );
+  expect(agentEntry).toBeDefined();
+  const [agentKey, agentRow] = agentEntry!;
+  const raw = JSON.parse(agentRow.payload) as {
+    snapshot: { capabilities: Record<string, unknown> };
+  };
+  expect(raw.snapshot.capabilities).not.toHaveProperty("supportsActiveTurnSteering");
+  raw.snapshot.capabilities.supportsActiveTurnSteering = false;
+  storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+
+  const restoredLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restoredLegacy.agents.get(legacyAgent.id)?.id).toBe(legacyAgent.id);
 });

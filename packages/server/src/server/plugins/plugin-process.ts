@@ -1,6 +1,8 @@
 import { PluginAgentTools } from "./agent-tools.js";
+import { createAuthenticationWorker } from "../authentication/worker.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
   PluginProcessRequestSchema,
   TunnelEventSchema,
@@ -36,6 +38,15 @@ import {
 } from "./subscription-handlers.js";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
+import {
+  buildInstanceContext,
+  type WorkerContextResult,
+  type WorkerInstanceRequest,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "../agent/provider-instances/worker.js";
 import {
   ProviderCatalogRefreshModeSchema,
   parseProviderEvent,
@@ -49,6 +60,7 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createPluginDaemonTransportFactory } from "./daemon-transport.js";
 import { createPluginClientId } from "./plugin-session-identity.js";
 
@@ -65,6 +77,52 @@ function isHttpUrl(value: string): boolean {
     return protocol === "https:" || protocol === "http:";
   } catch {
     return false;
+  }
+}
+
+/**
+ * The operation the daemon calls for each instance hook. Validation and registration both read
+ * this, and a hook added to the SDK fails to compile here until it is mapped.
+ */
+const INSTANCE_HOOK_OPERATIONS = {
+  resolveInstance: "resolve",
+  prepareInstance: "prepare",
+  cleanupInstance: "cleanup",
+  signInCommand: "sign_in_command",
+} as const satisfies Record<
+  Exclude<keyof ProviderInstanceHooks, "instanceSettings">,
+  Exclude<WorkerInstanceOperation, "context">
+>;
+
+const INSTANCE_HOOKS = Object.keys(INSTANCE_HOOK_OPERATIONS) as Array<
+  keyof typeof INSTANCE_HOOK_OPERATIONS
+>;
+
+/** The fields cross to the daemon as data, so each must be a plain, known field descriptor. */
+function validateProviderInstance(
+  id: string,
+  provider: Pick<ProviderRegistration, "instance" | "command">,
+): void {
+  const instance = provider.instance;
+  if (instance === undefined) return;
+  // `connect()` receives the instance's env, unset keys and args only through the launch command.
+  if (provider.command === undefined)
+    throw new Error(`Plugin provider ${id} declares instance hooks and so requires a command`);
+  const settings = instance.instanceSettings;
+  if (settings !== undefined) {
+    if (typeof settings.schema?.safeParse !== "function")
+      throw new Error(`Plugin provider ${id} instanceSettings requires a schema`);
+    const fields = ProviderConfigFieldSchema.array().safeParse(
+      JSON.parse(JSON.stringify(settings.fields ?? null)),
+    );
+    if (!fields.success)
+      throw new Error(
+        `Invalid instanceSettings fields for plugin provider ${id}: ${fields.error.message}`,
+      );
+  }
+  for (const hook of INSTANCE_HOOKS) {
+    if (instance[hook] !== undefined && typeof instance[hook] !== "function")
+      throw new Error(`Invalid ${hook} callback for plugin provider ${id}`);
   }
 }
 
@@ -121,6 +179,7 @@ export function createPluginWorker(options: {
   }
 
   const agentTools = new PluginAgentTools();
+  const auth = createAuthenticationWorker({ send: (message) => channel.send(message) });
   const hooks = new PluginHookHandlers(() => {
     send({ type: "hooks.changed", hooks: hooks.catalog() });
   }, agentTools);
@@ -247,6 +306,7 @@ export function createPluginWorker(options: {
     )
       throw new Error(`Plugin provider ${id} docsUrl must be an http(s) URL`);
     validateProviderInstallation(id, provider.installation);
+    validateProviderInstance(id, provider);
     if (
       provider.command !== undefined &&
       (provider.command.length === 0 ||
@@ -255,6 +315,14 @@ export function createPluginWorker(options: {
       throw new Error(`Invalid command for plugin provider ${id}`);
     if (providers.has(id)) throw new Error(`Duplicate plugin provider ID: ${id}`);
     providers.set(id, { ...provider, id });
+  }
+
+  function isOptionalStringList(values: unknown): boolean {
+    return (
+      values === undefined ||
+      (Array.isArray(values) &&
+        values.every((entry) => typeof entry === "string" && entry.trim().length > 0))
+    );
   }
 
   function registerUsageSource(source: UsageSourceRegistration): void {
@@ -273,9 +341,8 @@ export function createPluginWorker(options: {
         (typeof source.cacheTtlMs !== "number" ||
           !Number.isFinite(source.cacheTtlMs) ||
           source.cacheTtlMs <= 0)) ||
-      (source.providers !== undefined &&
-        (!Array.isArray(source.providers) ||
-          source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
+      !isOptionalStringList(source.providers) ||
+      !isOptionalStringList(source.locatorEnvKeys)
     ) {
       throw new Error(`Invalid usage source: ${source.id}`);
     }
@@ -397,6 +464,22 @@ export function createPluginWorker(options: {
     },
   };
 
+  /** What the daemon needs to run this provider's instance hooks: serializable fields and hook names. */
+  function instanceMetadata(instanceHooks: ProviderInstanceHooks): WorkerInstanceMetadata {
+    const operations: WorkerInstanceOperation[] = [];
+    // The schema lives here, so a provider with settings is also asked to validate them here.
+    if (instanceHooks.instanceSettings) operations.push("context");
+    for (const hook of INSTANCE_HOOKS) {
+      if (instanceHooks[hook]) operations.push(INSTANCE_HOOK_OPERATIONS[hook]);
+    }
+    return {
+      ...(instanceHooks.instanceSettings
+        ? { fields: instanceHooks.instanceSettings.fields.map((field) => ({ ...field })) }
+        : {}),
+      operations,
+    };
+  }
+
   function providerMetadata(provider: ProviderRegistration) {
     return {
       id: provider.id,
@@ -408,6 +491,7 @@ export function createPluginWorker(options: {
       catalogRefresh: provider.catalogRefresh,
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
+      ...instanceLaunchMetadata(provider),
       installation: provider.installation
         ? {
             installUrl: provider.installation.installUrl,
@@ -417,9 +501,15 @@ export function createPluginWorker(options: {
             hasUpdate: provider.installation.update !== undefined,
           }
         : undefined,
-      command: provider.command,
       launchWrap: provider.launchWrap,
+      authentication: provider.authentication,
     };
+  }
+
+  function instanceLaunchMetadata(provider: ProviderRegistration) {
+    return provider.instance
+      ? { command: provider.command, instance: instanceMetadata(provider.instance) }
+      : { command: provider.command };
   }
 
   /** Handles installation requests; returns false for any other message. */
@@ -592,6 +682,8 @@ export function createPluginWorker(options: {
       // The runtime re-attaches a session when the daemon drops this socket.
       reconnect: { enabled: true },
       transportFactory,
+      // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
+      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
@@ -609,6 +701,8 @@ export function createPluginWorker(options: {
       registerUsageSource,
       registerWorktreeManager,
       registerTunnelProvider,
+      registerAuthenticationSource: auth.register,
+      authentication: auth.authentication,
       registerSettings,
       notifications,
       addHook: hooks.addHook,
@@ -626,7 +720,8 @@ export function createPluginWorker(options: {
           id: source.id,
           label: source.label,
           provider: source.provider,
-          providers: source.providers ? [...source.providers] : undefined,
+          providers: source.providers?.map((provider) => provider.trim()),
+          locatorEnvKeys: source.locatorEnvKeys?.map((key) => key.trim()),
           refresh: source.refresh,
           cacheTtlMs: source.cacheTtlMs,
           icon: source.icon
@@ -645,12 +740,23 @@ export function createPluginWorker(options: {
         .sort((left, right) => left.id.localeCompare(right.id))
         .map(providerMetadata),
       usageSources: usageSourceMetadata,
+      authenticationSources: await Promise.all(
+        auth.catalog().map(async (source) => {
+          if (source.icon)
+            source.icon = await readPluginProviderIcon(message.pluginDirectory, source.icon);
+          return source;
+        }),
+      ),
     });
     readySent = true;
   }
 
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
+  let shutdownPromise: Promise<void> | null = null;
+  function shutdown(): Promise<void> {
+    shutdownPromise ??= stop();
+    return shutdownPromise;
+  }
+  async function stop(): Promise<void> {
     stopping = true;
     const releaseApi = paseo
       ?.dispose()
@@ -658,6 +764,7 @@ export function createPluginWorker(options: {
     hooks.close();
     agentTools.close();
     const releaseSubscriptions = subscriptions.releaseAll();
+    const authenticationClosed = auth.close();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
@@ -684,6 +791,7 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await authenticationClosed;
     await releaseSubscriptions;
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
@@ -716,6 +824,7 @@ export function createPluginWorker(options: {
       message.type === "provider.installation.check_updates" ||
       message.type === "provider.installation.update" ||
       message.type === "provider.catalog_key" ||
+      message.type === "provider.instance" ||
       message.type === "usage.fetch" ||
       message.type === "usage.discover" ||
       message.type === "worktree.create" ||
@@ -811,6 +920,7 @@ export function createPluginWorker(options: {
       type:
         | "provider.status"
         | "provider.catalog_key"
+        | "provider.instance"
         | "provider.installation.inspect"
         | "provider.installation.check_updates"
         | "provider.installation.update"
@@ -829,6 +939,14 @@ export function createPluginWorker(options: {
       );
       return true;
     }
+    if (message.type === "provider.instance") {
+      void runProviderInstanceHook(message).then(
+        (output) => send({ type: "result", requestId: message.requestId, output }),
+        (error) =>
+          send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      );
+      return true;
+    }
     if (message.type === "provider.catalog_key") {
       void (async () => {
         const provider = providers.get(message.providerId);
@@ -843,6 +961,39 @@ export function createPluginWorker(options: {
       return true;
     }
     return handleInstallationMessage(message);
+  }
+
+  async function runProviderInstanceHook(
+    message: Extract<PluginProcessRequest, { type: "provider.instance" }>,
+  ): Promise<unknown> {
+    const instanceHooks = providers.get(message.providerId)?.instance;
+    if (!instanceHooks) throw new Error(`Provider has no instance hooks: ${message.providerId}`);
+    const { request } = message;
+    switch (request.operation) {
+      case "context":
+        return instanceContext(instanceHooks, request.input);
+      case "resolve":
+        return await instanceHooks.resolveInstance?.(request.context);
+      case "prepare":
+        return await instanceHooks.prepareInstance?.(request.context);
+      case "cleanup":
+        return await instanceHooks.cleanupInstance?.(request.context, request.resolved);
+      case "sign_in_command":
+        return await instanceHooks.signInCommand?.(request.context, request.resolved);
+    }
+  }
+
+  /** The daemon asks for the settings the schema accepts; a rejection is an answer, not a failure. */
+  function instanceContext(
+    instanceHooks: ProviderInstanceHooks,
+    input: Extract<WorkerInstanceRequest, { operation: "context" }>["input"],
+  ): WorkerContextResult {
+    const context = buildInstanceContext({
+      instanceSettings: instanceHooks.instanceSettings,
+      settings: input.settings,
+      stored: input.stored,
+    });
+    return "invalid" in context ? { invalid: context.invalid } : context;
   }
 
   function handleNotificationMessage(
@@ -898,26 +1049,26 @@ export function createPluginWorker(options: {
     return false;
   }
 
+  function rejectInvalidProcessRequest(rawMessage: unknown, errorMessage: string): void {
+    const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
+    if (value && typeof value.connectionId === "string" && typeof value.acceptanceId === "string") {
+      send({
+        type: "provider.rejected",
+        connectionId: value.connectionId,
+        acceptanceId: value.acceptanceId,
+        error: `Invalid provider input: ${errorMessage}`,
+      });
+      void closeProviderConnection(value.connectionId);
+      return;
+    }
+    send({ type: "fatal", error: `Invalid plugin process request: ${errorMessage}` });
+    void shutdown();
+  }
+
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
-      const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
-      if (
-        value &&
-        typeof value.connectionId === "string" &&
-        typeof value.acceptanceId === "string"
-      ) {
-        send({
-          type: "provider.rejected",
-          connectionId: value.connectionId,
-          acceptanceId: value.acceptanceId,
-          error: `Invalid provider input: ${parsed.error.message}`,
-        });
-        void closeProviderConnection(value.connectionId);
-        return;
-      }
-      send({ type: "fatal", error: `Invalid plugin process request: ${parsed.error.message}` });
-      void shutdown();
+      rejectInvalidProcessRequest(rawMessage, parsed.error.message);
       return;
     }
     const message = parsed.data;
@@ -936,6 +1087,7 @@ export function createPluginWorker(options: {
       return;
     }
     if (handleNotificationMessage(message)) return;
+    if (auth.receive(message)) return;
     if (stopping) {
       rejectWhileStopping(message);
       return;
@@ -1221,7 +1373,20 @@ export function createPluginWorker(options: {
     const report = (rawEvent: unknown) => {
       if (settled) return;
       try {
-        const event = TunnelEventSchema.parse(jsonTransportValue(rawEvent));
+        const parsed = safeParseSkippingUnknownVariants(
+          TunnelEventSchema,
+          jsonTransportValue(rawEvent),
+        );
+        if (!parsed.success) {
+          if (parsed.unknownVariant) {
+            console.warn(
+              `[Plugins] Tunnel provider ${provider.id} emitted unsupported event variant; ignoring`,
+            );
+            return;
+          }
+          throw parsed.error;
+        }
+        const event = parsed.data;
         if (event.type === "ready" && !isHttpUrl(event.url)) {
           throw new Error(`Tunnel provider ${provider.id} reported invalid URL: ${event.url}`);
         }

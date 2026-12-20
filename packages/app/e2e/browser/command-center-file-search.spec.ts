@@ -135,6 +135,8 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
       await page.keyboard.press("Tab");
       await expectCommandCenterTab(panel, "Workspaces");
       await page.keyboard.press("Tab");
+      await expectCommandCenterTab(panel, "Archived");
+      await page.keyboard.press("Tab");
       await expectCommandCenterTab(panel, "Actions");
       expect(await header.boundingBox()).toEqual(headerOnAll);
       expect((await results.boundingBox())?.y).toBe(resultsTopOnAll);
@@ -143,11 +145,15 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
       await page.keyboard.press("Shift+Tab");
       await expectCommandCenterTab(panel, "Actions");
       await page.keyboard.press("Shift+Tab");
+      await expectCommandCenterTab(panel, "Archived");
+      await page.keyboard.press("Shift+Tab");
       await expectCommandCenterTab(panel, "Workspaces");
     });
 
     await test.step("rotating keeps the query", async () => {
       await input.fill("tab rot");
+      await page.keyboard.press("Tab");
+      await expectCommandCenterTab(panel, "Archived");
       await page.keyboard.press("Tab");
       await expectCommandCenterTab(panel, "Actions");
       await expect(input).toHaveValue("tab rot");
@@ -162,12 +168,12 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
       ).toBeVisible();
     });
 
-    await test.step("⌘K opens on All with All, Workspaces, Actions tabs", async () => {
+    await test.step("⌘K opens on All with All, Workspaces, Archived, Actions tabs", async () => {
       await page.keyboard.press("Escape");
       await expect(panel).not.toBeVisible();
       await page.keyboard.press("Meta+K");
       await expectCommandCenterTab(panel, "All");
-      await expectCommandCenterTabs(panel, ["All", "Workspaces", "Actions"]);
+      await expectCommandCenterTabs(panel, ["All", "Workspaces", "Archived", "Actions"]);
     });
 
     await test.step("overflowing filter tabs scroll into view on narrow viewports", async () => {
@@ -198,10 +204,12 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
       await openSettings(page);
       await page.keyboard.press("Meta+K");
       await expectCommandCenterTab(panel, "All");
-      await expectCommandCenterTabs(panel, ["All", "Workspaces", "Actions"]);
+      await expectCommandCenterTabs(panel, ["All", "Workspaces", "Archived", "Actions"]);
       await expect(panel.getByTestId("command-center-search-files")).toHaveCount(0);
       await page.keyboard.press("Tab");
       await expectCommandCenterTab(panel, "Workspaces");
+      await page.keyboard.press("Tab");
+      await expectCommandCenterTab(panel, "Archived");
       await page.keyboard.press("Tab");
       await expectCommandCenterTab(panel, "Actions");
       await page.keyboard.press("Tab");
