@@ -79,7 +79,7 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
           docked
           resize={resize}
           resizeHandleTestID={testID ? `${testID}-resize-handle` : "tree-rail-resize-handle"}
-          divider="left"
+          divider
         >
           {tree}
         </ResizableDockFrame>

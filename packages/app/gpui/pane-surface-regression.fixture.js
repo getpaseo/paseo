@@ -19,14 +19,14 @@ UnistylesRuntime.setTheme("dark");
 // colour behind the pane is the one the single-pane desktop layout paints, and the launcher row
 // has the card colour, so the row only reads as a card against a pane page of another colour.
 function PaneSurfaceRegression() {
-  const resizeGesture = React.useMemo(() => Gesture.Pan(), []);
+  const resizeDrag = React.useMemo(() => ({ gesture: Gesture.Pan() }), []);
   return (
     <GestureHandlerRootView testID="scene" style={styles.root}>
       <View style={styles.workspace}>
         <View testID="sidebar" style={styles.sidebar}>
           <ResizeHandle
             placement="right-edge"
-            gesture={resizeGesture}
+            drag={resizeDrag}
             pressed={false}
             testID="sidebar-resize-handle"
           />

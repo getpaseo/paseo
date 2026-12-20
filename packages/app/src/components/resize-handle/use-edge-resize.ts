@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
-import { Gesture, type GestureType } from "react-native-gesture-handler";
+import { Gesture } from "react-native-gesture-handler";
 import { useSharedValue, type SharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
+import { useStableEvent } from "@/hooks/use-stable-event";
+import type { ResizeDrag } from "./handle";
 import { RESIZE_ACTIVATION_OFFSET, RESIZE_FAIL_OFFSET, type ResizeEdge } from "./geometry";
 
 export interface EdgeResizeInput {
@@ -10,7 +12,7 @@ export interface EdgeResizeInput {
   /** The panel's settled width. */
   width: number;
   enabled: boolean;
-  /** The width a requested width turns into. Must be a worklet, and stable while its limits are. */
+  /** The width a requested width turns into under the current limits. Must be a worklet. */
   clampWidth: (requestedWidth: number) => number;
   /** Called once, when a drag ends on a width that differs. */
   onResize: (width: number) => void;
@@ -19,7 +21,7 @@ export interface EdgeResizeInput {
 export interface EdgeResize {
   edge: ResizeEdge;
   enabled: boolean;
-  gesture: GestureType;
+  drag: ResizeDrag;
   /** The handle is held, whether or not the pointer has moved far enough to resize. */
   pressed: boolean;
   /** A drag owns the width: draw `dragWidth` instead of the settled width. */
@@ -30,6 +32,10 @@ export interface EdgeResize {
 /**
  * Dragging one edge of a panel. React stays idle while the pointer moves: the live width is a
  * shared value, and the settled width is reported when the drag ends.
+ *
+ * A drag owns the panel until the settled width changes under it or resizing is disabled; after
+ * that it shows nothing and writes nothing. Limits are applied on every move and again at release,
+ * so one that changes mid-drag binds the written width.
  */
 export function useEdgeResize({
   edge,
@@ -40,25 +46,23 @@ export function useEdgeResize({
 }: EdgeResizeInput): EdgeResize {
   const dragWidth = useSharedValue(width);
   const pressX = useSharedValue(0);
+  /** The settled width the current drag started from. */
+  const baseWidth = useSharedValue(width);
   const [pressed, setPressed] = useState(false);
-  // The limits the drag started under. A width or limit that changes mid-drag ends its ownership.
-  const [session, setSession] = useState<Pick<EdgeResizeInput, "width" | "clampWidth"> | null>(
-    null,
-  );
-  const dragging = enabled && session?.width === width && session.clampWidth === clampWidth;
+  const [draggedFrom, setDraggedFrom] = useState<number | null>(null);
+  const dragging = enabled && draggedFrom === width;
 
   const press = useCallback(() => setPressed(true), []);
-  const start = useCallback(() => setSession({ width, clampWidth }), [clampWidth, width]);
-  const commit = useCallback(
-    (nextWidth: number, success: boolean) => {
-      if (success && nextWidth !== width) onResize(nextWidth);
-      setSession(null);
-    },
-    [onResize, width],
-  );
+  // Stable, so a release reads the latest limits and settled width even when the gesture's
+  // callbacks were built by an earlier render.
+  const commit = useStableEvent((draggedWidth: number, startWidth: number, success: boolean) => {
+    const nextWidth = clampWidth(draggedWidth);
+    if (success && startWidth === width && nextWidth !== width) onResize(nextWidth);
+    setDraggedFrom(null);
+  });
   const release = useCallback(() => {
     setPressed(false);
-    setSession(null);
+    setDraggedFrom(null);
   }, []);
 
   const gesture = useMemo(() => {
@@ -68,7 +72,7 @@ export function useEdgeResize({
     // translation when the pan activates.
     const follow = (event: { absoluteX: number }) => {
       "worklet";
-      dragWidth.value = clampWidth(width + growth * (event.absoluteX - pressX.value));
+      dragWidth.value = clampWidth(baseWidth.value + growth * (event.absoluteX - pressX.value));
     };
     return (
       Gesture.Pan()
@@ -83,18 +87,20 @@ export function useEdgeResize({
         .activeOffsetX([-RESIZE_ACTIVATION_OFFSET, RESIZE_ACTIVATION_OFFSET])
         .failOffsetY([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET])
         .onStart((event) => {
+          baseWidth.value = width;
           follow(event);
-          scheduleOnRN(start);
+          scheduleOnRN(setDraggedFrom, width);
         })
         .onUpdate(follow)
         .onEnd((_event, success) => {
-          scheduleOnRN(commit, dragWidth.value, success);
+          scheduleOnRN(commit, dragWidth.value, baseWidth.value, success);
         })
         .onFinalize(() => {
           scheduleOnRN(release);
         })
     );
-  }, [clampWidth, commit, dragWidth, edge, enabled, press, pressX, release, start, width]);
+  }, [baseWidth, clampWidth, commit, dragWidth, edge, enabled, press, pressX, release, width]);
+  const drag = useMemo(() => ({ gesture }), [gesture]);
 
-  return { edge, enabled, gesture, pressed, dragging, dragWidth };
+  return { edge, enabled, drag, pressed, dragging, dragWidth };
 }

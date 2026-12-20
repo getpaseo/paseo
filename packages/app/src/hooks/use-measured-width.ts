@@ -1,4 +1,6 @@
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
 
 /**
  * A width reported by `onLayout`, held outside React state. A panel drag reports a new one on
@@ -6,27 +8,12 @@ import { useState, useSyncExternalStore } from "react";
  */
 export interface MeasuredWidth {
   set: (width: number) => void;
-  get: () => number | null;
-  subscribe: (listener: () => void) => () => void;
+  store: StoreApi<{ width: number | null }>;
 }
 
 function createMeasuredWidth(initialWidth: number | null): MeasuredWidth {
-  let width = initialWidth;
-  const listeners = new Set<() => void>();
-  return {
-    set: (next) => {
-      if (next === width) return;
-      width = next;
-      for (const listener of listeners) listener();
-    },
-    get: () => width,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
+  const store = createStore<{ width: number | null }>(() => ({ width: initialWidth }));
+  return { set: (width) => store.setState({ width }), store };
 }
 
 export function useMeasuredWidth(initialWidth: number | null = null): MeasuredWidth {
@@ -39,6 +26,5 @@ export function useMeasuredWidthSelection<T>(
   measured: MeasuredWidth,
   select: (width: number | null) => T,
 ): T {
-  const getSelection = () => select(measured.get());
-  return useSyncExternalStore(measured.subscribe, getSelection, getSelection);
+  return useStore(measured.store, (state) => select(state.width));
 }

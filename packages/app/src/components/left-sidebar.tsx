@@ -398,7 +398,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             docked={isDocked}
             resize={resize}
             resizeHandleTestID="left-sidebar-resize-handle"
-            divider={!isCompactLayout && !hasDivision ? "right" : undefined}
+            divider={!isCompactLayout && !hasDivision}
           >
             <View style={sidebarSurfaceStyle}>
               <SidebarTopChrome

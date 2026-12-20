@@ -1,6 +1,7 @@
 import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resizeTo } from "@/test/resize";
 import type { DiffLine } from "@/utils/tool-call-parsers";
 import { i18n } from "@/i18n/i18next";
 import { DiffViewer } from "./diff-viewer";
@@ -28,10 +29,6 @@ afterEach(() => {
 const SHORT: DiffLine = { type: "add", content: "+const added = true;" };
 const LONG: DiffLine = { type: "context", content: ` ${"wide ".repeat(400)}` };
 
-async function nextFrames(count = 3): Promise<void> {
-  for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
-}
-
 /** The row behind a line of text, which carries the line's background. */
 function row(text: string): DOMRect {
   const found = Array.from(host.querySelectorAll<HTMLElement>("div")).find(
@@ -49,6 +46,14 @@ function scroller(): HTMLElement {
   return found;
 }
 
+/** A row's background runs from one edge of the diff's viewport to the other. */
+function expectRowFillsScroller(text: string) {
+  const viewport = scroller();
+  const left = viewport.getBoundingClientRect().left;
+  expect(row(text).left).toBeCloseTo(left, 0);
+  expect(row(text).right).toBeCloseTo(left + viewport.clientWidth, 0);
+}
+
 it("fills its width with line backgrounds and follows a resize without committing React", async () => {
   const onCommit = vi.fn();
   const lines = [SHORT];
@@ -59,16 +64,15 @@ it("fills its width with line backgrounds and follows a resize without committin
       </Profiler>,
     ),
   );
-  await act(() => nextFrames());
-  const inset = row(SHORT.content).left - host.getBoundingClientRect().left;
-  const trailingSpace = () => 600 - row(SHORT.content).width - 2 * inset;
-  const spaceAtStart = trailingSpace();
+  await act(() => resizeTo(host, 600));
+  expect(scroller().getBoundingClientRect().width).toBeCloseTo(600, 0);
+  expectRowFillsScroller(SHORT.content);
   onCommit.mockClear();
 
   for (const width of [580, 560, 540, 520]) {
-    host.style.width = `${width}px`;
-    await act(() => nextFrames());
-    expect(row(SHORT.content).width).toBeCloseTo(width - 2 * inset - spaceAtStart, 0);
+    await act(() => resizeTo(host, width));
+    expect(scroller().getBoundingClientRect().width).toBeCloseTo(width, 0);
+    expectRowFillsScroller(SHORT.content);
   }
 
   expect(onCommit).not.toHaveBeenCalled();
@@ -76,7 +80,7 @@ it("fills its width with line backgrounds and follows a resize without committin
 
 it("scrolls a long line sideways and stretches the other rows to match it", async () => {
   await act(async () => root.render(<DiffViewer diffLines={[SHORT, LONG]} />));
-  await act(() => nextFrames());
+  await act(() => resizeTo(host, 600));
 
   expect(scroller().scrollWidth).toBeGreaterThan(600);
   expect(row(SHORT.content).width).toBeCloseTo(row(LONG.content).width, 0);

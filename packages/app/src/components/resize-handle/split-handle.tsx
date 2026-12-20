@@ -188,7 +188,13 @@ export function SplitResizeHandle({
           .failOffsetX([-RESIZE_FAIL_OFFSET, RESIZE_FAIL_OFFSET]);
   }, [direction, groupId, index, onPreviewResizeSplit, onResizeSplit, readContainerSize, sizes]);
 
-  const webPointer = interaction === "web-pointer";
+  const drag = useMemo(
+    () =>
+      interaction === "web-pointer"
+        ? { onPointerDown: handlePointerDown }
+        : { gesture: touchGesture },
+    [handlePointerDown, interaction, touchGesture],
+  );
 
   return (
     <View
@@ -199,8 +205,7 @@ export function SplitResizeHandle({
         placement={direction === "horizontal" ? "column-divider" : "row-divider"}
         pressed={dragging}
         highlightTestID={testID && `${testID}-highlight`}
-        gesture={webPointer ? undefined : touchGesture}
-        onPointerDown={webPointer ? handlePointerDown : undefined}
+        drag={drag}
       />
     </View>
   );

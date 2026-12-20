@@ -7,6 +7,11 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { resolveResizeHandleGeometry, type ResizeHandlePlacement } from "./geometry";
 import { resolveResizeHandleCursor } from "./split-drag";
 
+/** How a handle is dragged: a Gesture Handler pan, or a raw DOM pointer press. */
+export type ResizeDrag =
+  | { gesture: GestureType; onPointerDown?: never }
+  | { onPointerDown: (event: RNPointerEvent) => void; gesture?: never };
+
 export interface ResizeHandleProps {
   placement: ResizeHandlePlacement;
   /** A drag is in progress. */
@@ -14,9 +19,7 @@ export interface ResizeHandleProps {
   testID?: string;
   /** Defaults to `${testID}-highlight`. */
   highlightTestID?: string;
-  /** The drag, as a Gesture Handler pan or as a raw DOM pointer press. */
-  gesture?: GestureType;
-  onPointerDown?: (event: RNPointerEvent) => void;
+  drag: ResizeDrag;
 }
 
 const HIGHLIGHT_DELAY_MS = 100;
@@ -58,8 +61,7 @@ function PointerHandle({
   pressed,
   testID,
   highlightTestID = testID && `${testID}-highlight`,
-  gesture,
-  onPointerDown,
+  drag,
 }: ResizeHandleProps) {
   const { hovered, onPointerEnter, onPointerLeave } = useDelayedHover();
   const { offset, thickness } = resolveResizeHandleGeometry(placement, true);
@@ -80,7 +82,7 @@ function PointerHandle({
       aria-orientation={axis === "horizontal" ? "vertical" : "horizontal"}
       collapsable={false}
       style={hitAreaStyle}
-      onPointerDown={onPointerDown}
+      onPointerDown={drag.onPointerDown}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
     >
@@ -96,10 +98,10 @@ function PointerHandle({
     </View>
   );
 
-  return gesture ? <GestureDetector gesture={gesture}>{strip}</GestureDetector> : strip;
+  return drag.gesture ? <GestureDetector gesture={drag.gesture}>{strip}</GestureDetector> : strip;
 }
 
-function TouchHandle({ placement, pressed, testID, gesture, onPointerDown }: ResizeHandleProps) {
+function TouchHandle({ placement, pressed, testID, drag }: ResizeHandleProps) {
   const { offset, thickness, length } = resolveResizeHandleGeometry(placement, false);
   const isRow = placement === "row-divider";
   // `box-none` keeps the full-length layer out of hit-testing so only the grab target steals taps
@@ -123,7 +125,7 @@ function TouchHandle({ placement, pressed, testID, gesture, onPointerDown }: Res
       aria-orientation={isRow ? "horizontal" : "vertical"}
       collapsable={false}
       style={targetStyle}
-      onPointerDown={onPointerDown}
+      onPointerDown={drag.onPointerDown}
     >
       <View pointerEvents="none" testID={testID && `${testID}-grip`} style={gripStyle} />
     </View>
@@ -131,7 +133,7 @@ function TouchHandle({ placement, pressed, testID, gesture, onPointerDown }: Res
 
   return (
     <View pointerEvents="box-none" style={layerStyle}>
-      {gesture ? <GestureDetector gesture={gesture}>{target}</GestureDetector> : target}
+      {drag.gesture ? <GestureDetector gesture={drag.gesture}>{target}</GestureDetector> : target}
     </View>
   );
 }

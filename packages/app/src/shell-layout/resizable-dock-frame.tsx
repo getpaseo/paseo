@@ -11,13 +11,13 @@ export interface ResizableDockFrameProps {
   /** True when the region is docked in flow; false when overlay/hidden (fills its host). */
   docked: boolean;
   /** The drag on one edge of the panel. Its handle mounts over the panel while enabled. */
-  resize?: EdgeResize;
+  resize: EdgeResize;
   resizeHandleTestID?: string;
   /**
-   * The side on which the panel draws its 1px line against its neighbour. The line lies over the
+   * Draw the panel's 1px line against its neighbour, on the resizing edge. The line lies over the
    * panel's edge, so the content keeps the whole configured width.
    */
-  divider?: "left" | "right";
+  divider?: boolean;
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }
@@ -57,7 +57,7 @@ export function ResizableDockFrame({
   style,
   children,
 }: ResizableDockFrameProps) {
-  const activeDrag = docked && resize?.dragging === true;
+  const activeDrag = docked && resize.dragging;
   const containerStyle = useMemo<StyleProp<ViewStyle>>(
     () => [styles.frame, docked && !activeDrag ? inlineUnistylesStyle({ width }) : null, style],
     [activeDrag, docked, style, width],
@@ -69,15 +69,15 @@ export function ResizableDockFrame({
         {divider ? (
           <View
             pointerEvents="none"
-            testID={`dock-divider-${divider}`}
-            style={divider === "left" ? dividerStyles.left : dividerStyles.right}
+            testID={`dock-divider-${resize.edge}`}
+            style={dividerStyles[resize.edge]}
           />
         ) : null}
         {/* After the content, so it sits above it without depending on `zIndex`. */}
-        {resize?.enabled ? (
+        {resize.enabled ? (
           <ResizeHandle
             placement={`${resize.edge}-edge`}
-            gesture={resize.gesture}
+            drag={resize.drag}
             pressed={resize.pressed}
             testID={resizeHandleTestID}
           />

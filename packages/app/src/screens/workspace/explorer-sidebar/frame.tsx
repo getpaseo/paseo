@@ -97,7 +97,7 @@ function ExplorerFrameBase({
             docked={!overlay}
             resize={explorerResize}
             resizeHandleTestID="workspace-explorer-sidebar-resize-handle"
-            divider={dockOpen ? "left" : undefined}
+            divider={dockOpen}
           >
             <View style={contentStyle}>
               {shouldMountExplorerContent({

@@ -12,6 +12,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { UserMessage } from "./message";
 import { createUserMessageExpansion } from "./user-message/expansion";
 import { UserMessageExpansionContext } from "./user-message/expansion-context";
+import { resizeTo } from "@/test/resize";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(async () => {
@@ -146,17 +147,13 @@ it("shows a short pair as chips in a roomy chat and as a summary in a narrow one
   expectInsideColumn("attachment-summary");
 });
 
-async function nextFrames(count = 3): Promise<void> {
-  for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
-}
-
 it.each([
-  { name: "one attachment", attachments: files.slice(0, 1) },
-  { name: "chips that fit", attachments: files.slice(0, 2) },
-  { name: "a summary", attachments: [...issues, ...files] },
+  { name: "one attachment", attachments: files.slice(0, 1), summary: false },
+  { name: "chips that fit", attachments: files.slice(0, 2), summary: false },
+  { name: "a summary", attachments: [...issues, ...files], summary: true },
 ])(
   "does not commit React while a column resize leaves $name unchanged",
-  async ({ attachments }) => {
+  async ({ attachments, summary }) => {
     const onCommit = vi.fn();
     await page.viewport(1200, 852);
     await expect.poll(() => Dimensions.get("window").width).toBe(1200);
@@ -169,19 +166,19 @@ it.each([
         </Profiler>,
       ),
     );
-    await expect.poll(() => hasSummary() || bounds("attachment-line").width > 0).toBe(true);
-    await act(() => nextFrames());
+    await expect.poll(summary ? hasSummary : hasChips).toBe(true);
     const column = container.querySelector<HTMLElement>('[data-testid="column"]');
     if (!column) throw new Error("Nothing rendered as column");
+    await act(() => resizeTo(column, 720));
     onCommit.mockClear();
 
     // A sidebar drag narrows the chat a few pixels at a time.
     for (const width of [712, 704, 696, 688, 680]) {
-      column.style.width = `${width}px`;
-      await act(() => nextFrames());
+      await act(() => resizeTo(column, width));
     }
 
     expect(onCommit).not.toHaveBeenCalled();
+    expect(hasSummary()).toBe(summary);
     expectInsideColumn("user-message");
   },
 );

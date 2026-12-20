@@ -9,6 +9,7 @@ import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { resizeTo } from "@/test/resize";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { SplitNode } from "@/stores/workspace-layout-store";
 import { SplitLayout } from "./split-layout";
@@ -153,27 +154,55 @@ function find(testId: string): HTMLElement {
 }
 
 describe.each(SURFACES)("$name resize handle", ({ node, handle, highlight }) => {
-  it("shows a 1px foreground line after the hover delay without adding or removing views", async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const opacity = () => getComputedStyle(find(highlight)).opacity;
+  const elapse = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+  it("shows a 1px foreground line once the pointer has rested on it", async () => {
     await mount(node);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    expect(opacity()).toBe("0");
 
+    await act(() => userEvent.hover(find(handle)));
+    await elapse(HIGHLIGHT_DELAY_MS - 1);
+    expect(opacity()).toBe("0");
+    await elapse(1);
+    expect(opacity()).toBe("0.25");
+
+    const line = find(highlight);
+    expect(getComputedStyle(line).backgroundColor).toBe(FOREGROUND);
+    expect(line.getBoundingClientRect().width).toBe(1);
+
+    await act(() => userEvent.unhover(find(handle)));
+    expect(opacity()).toBe("0");
+  });
+
+  it("stays unlit when the pointer only crosses it", async () => {
+    await mount(node);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    await act(() => userEvent.hover(find(handle)));
+    await elapse(HIGHLIGHT_DELAY_MS / 2);
+    await act(() => userEvent.unhover(find(handle)));
+    await elapse(HIGHLIGHT_DELAY_MS);
+
+    expect(opacity()).toBe("0");
+  });
+
+  it("lights up and goes out without adding or removing views", async () => {
+    await mount(node);
     const atRest = find(highlight);
-    expect(getComputedStyle(atRest).opacity).toBe("0");
-
     const childListChanges: MutationRecord[] = [];
     const observer = new MutationObserver((records) => childListChanges.push(...records));
     observer.observe(host, { childList: true, subtree: true });
 
-    const hoveredAt = performance.now();
     await act(() => userEvent.hover(find(handle)));
-    await expect.poll(() => getComputedStyle(atRest).opacity).toBe("0.25");
-    expect(performance.now() - hoveredAt).toBeGreaterThanOrEqual(HIGHLIGHT_DELAY_MS);
-
-    const line = getComputedStyle(atRest);
-    expect(line.backgroundColor).toBe(FOREGROUND);
-    expect(atRest.getBoundingClientRect().width).toBe(1);
-
+    await expect.poll(opacity).toBe("0.25");
     await act(() => userEvent.unhover(find(handle)));
-    await expect.poll(() => getComputedStyle(atRest).opacity).toBe("0");
+    await expect.poll(opacity).toBe("0");
 
     observer.disconnect();
     expect(childListChanges).toEqual([]);
@@ -221,10 +250,6 @@ describe("split divider", () => {
   });
 });
 
-async function nextFrames(count = 3): Promise<void> {
-  for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
-}
-
 describe("diff tree rail inside a resizing pane", () => {
   it("does not commit React while its width is not the one that has to give", async () => {
     const onCommit = vi.fn();
@@ -234,13 +259,12 @@ describe("diff tree rail inside a resizing pane", () => {
       </Profiler>,
     );
     const rail = find("rail-tree");
-    await act(() => nextFrames());
+    await act(() => resizeTo(host, 1200));
     onCommit.mockClear();
 
     // A neighbouring sidebar drag narrows the pane a few pixels at a time.
     for (const width of [1100, 1000, 900, 800, 700, 600]) {
-      host.style.width = `${width}px`;
-      await act(() => nextFrames());
+      await act(() => resizeTo(host, width));
     }
     expect(rail.getBoundingClientRect().width).toBe(220);
     expect(onCommit).not.toHaveBeenCalled();
