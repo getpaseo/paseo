@@ -8,6 +8,7 @@ import {
   expectFileText,
   openFileExplorer,
   openFileFromExplorer,
+  openTrackedFile,
   openWorkspaceFile,
   RED_PIXEL,
   replaceFileEditorText,
@@ -183,10 +184,11 @@ async function openLongFile(
   name: string,
   content: string,
 ): Promise<void> {
-  const workspace = await withWorkspace({ prefix: "file-view-scroll-" });
-  await writeFile(path.join(workspace.repoPath, name), content);
-  await workspace.navigateTo();
-  await openWorkspaceFile(page, name);
+  await openTrackedFile(page, withWorkspace, {
+    prefix: "file-view-scroll-",
+    relativePath: name,
+    content,
+  });
   await expect(page.getByTestId("file-mode-preview")).toBeVisible({ timeout: 30_000 });
 }
 

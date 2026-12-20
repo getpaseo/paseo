@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, type Download, type Page } from "@playwright/test";
+import type { WithWorkspace } from "./with-workspace";
 import { openFilesPanel } from "./workspace-tabs";
 
 export const RED_PIXEL = Buffer.from(
@@ -75,6 +77,23 @@ export async function selectFileView(page: Page, view: "Preview" | "Source"): Pr
 
 export async function expectFileText(filePath: string, expected: string): Promise<void> {
   await expect.poll(() => readFile(filePath, "utf8")).toBe(expected);
+}
+
+export async function openTrackedFile(
+  page: Page,
+  withWorkspace: WithWorkspace,
+  input: { prefix: string; relativePath: string; content: string | Uint8Array },
+): Promise<string> {
+  const workspace = await withWorkspace({ prefix: input.prefix });
+  const filePath = path.join(workspace.repoPath, input.relativePath);
+  if (typeof input.content === "string") {
+    await writeFile(filePath, input.content, "utf8");
+  } else {
+    await writeFile(filePath, input.content);
+  }
+  await workspace.navigateTo();
+  await openWorkspaceFile(page, input.relativePath);
+  return filePath;
 }
 
 export async function downloadFileFromExplorer(page: Page, fileName: string): Promise<Download> {

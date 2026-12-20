@@ -7,6 +7,7 @@ import {
   expectFileText,
   openFileExplorer,
   openFileFromExplorer,
+  openTrackedFile,
   openWorkspaceFile,
   replaceFileEditorText,
   selectFileView,
@@ -17,7 +18,6 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
-import type { WithWorkspace } from "../support/helpers/with-workspace";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 
@@ -35,28 +35,12 @@ function fileCallout(page: Page) {
 
 async function expectResubscribed(
   gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
+  relativePath: string,
   previousCount: number,
 ): Promise<void> {
   await expect
-    .poll(() => gate.getClientRequestCount("fs.file.subscribe.request"), { timeout: 30_000 })
+    .poll(() => gate.getFileSubscriptionCount(relativePath), { timeout: 30_000 })
     .toBeGreaterThan(previousCount);
-}
-
-async function openTrackedFile(
-  page: Page,
-  withWorkspace: WithWorkspace,
-  input: { prefix: string; relativePath: string; content: string | Uint8Array },
-): Promise<string> {
-  const workspace = await withWorkspace({ prefix: input.prefix });
-  const filePath = path.join(workspace.repoPath, input.relativePath);
-  if (typeof input.content === "string") {
-    await writeFile(filePath, input.content, "utf8");
-  } else {
-    await writeFile(filePath, input.content);
-  }
-  await workspace.navigateTo();
-  await openWorkspaceFile(page, input.relativePath);
-  return filePath;
 }
 
 async function recordFileCallouts(page: Page): Promise<void> {
@@ -106,6 +90,7 @@ async function writeExternalConflictWhileDirty(
   filePath: string,
   input: { localContent: string; externalContent: string },
 ): Promise<void> {
+  await expect(visibleFileEditor(page)).toBeVisible();
   const pausedAt = await page.evaluate(() => Date.now());
   await page.clock.pauseAt(pausedAt + 1_000);
   try {
@@ -232,14 +217,10 @@ test.describe("CodeMirror workspace file editing", () => {
       await editor.click();
       await editor.press("ControlOrMeta+/");
       await expect(editor).toHaveText(source.commented);
-      await expect
-        .poll(() => readFile(path.join(workspace.repoPath, source.filename), "utf8"))
-        .toBe(source.commented);
+      await expectFileText(path.join(workspace.repoPath, source.filename), source.commented);
       await editor.press("ControlOrMeta+/");
       await expect(editor).toHaveText(source.content);
-      await expect
-        .poll(() => readFile(path.join(workspace.repoPath, source.filename), "utf8"))
-        .toBe(source.content);
+      await expectFileText(path.join(workspace.repoPath, source.filename), source.content);
     }
   });
 
@@ -548,10 +529,11 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(visibleFileEditor(page)).toContainText("const beforeReconnect = 1;");
     await gate.waitForFileSubscription(relativePath);
 
-    const subscriptionCount = gate.getClientRequestCount("fs.file.subscribe.request");
+    const subscriptionCount = gate.getFileSubscriptionCount(relativePath);
+    expect(subscriptionCount).toBeGreaterThan(0);
     await gate.drop();
     gate.restore();
-    await expectResubscribed(gate, subscriptionCount);
+    await expectResubscribed(gate, relativePath, subscriptionCount);
     await writeFile(filePath, "const afterReconnect = 2;\n", "utf8");
     await expect(visibleFileEditor(page)).toContainText("const afterReconnect = 2;");
   });
@@ -586,6 +568,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await writeFile(sourcePath, "const initial = 1;\n", "utf8");
     await workspace.navigateTo();
     await openWorkspaceFile(page, "draft.ts");
+    await expect(visibleFileEditor(page)).toContainText("const initial = 1;");
 
     await writeExternalConflictWhileDirty(page, sourcePath, {
       localContent: "const local = 2;\n",
@@ -792,6 +775,7 @@ test.describe("Workspace file change conflicts", () => {
       relativePath: "source.ts",
       content: "const before = true;\n",
     });
+    await expect(visibleFileEditor(page)).toContainText("const before = true;");
     await writeExternalConflictWhileDirty(page, filePath, {
       localContent: "const local = true;\n",
       externalContent: "const external = true;\n",

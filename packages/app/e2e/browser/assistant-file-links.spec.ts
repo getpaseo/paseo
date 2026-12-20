@@ -35,51 +35,36 @@ interface LinkedFile {
 }
 
 async function seedAgentWithFileLink(input: LinkedFile) {
-  const session = await seedMockAgentWorkspace({
+  return seedMockAgentWorkspace({
     repoPrefix: "assistant-file-link-",
     title: "Chat file link e2e",
     initialPrompt: "Show the file link",
     featureValues: { mockAssistantResponse: `Open \`${input.target}\` now` },
+    repo: { files: [{ path: input.fileName, content: input.content }] },
   });
-  try {
-    await writeFile(path.join(session.cwd, input.fileName), input.content, "utf8");
-    return session;
-  } catch (error) {
-    await session.cleanup();
-    throw error;
-  }
 }
 
 async function seedLinkedContextMenuFiles() {
-  const agent = await seedMockAgentWorkspace({
+  return seedMockAgentWorkspace({
     repoPrefix: "file-link-menu-",
     title: "File link actions",
     initialPrompt: "Show the links",
     featureValues: { mockAssistantResponse: CONTEXT_MENU_REPLY },
+    repo: {
+      files: [
+        { path: "data/report.csv", content: "name,total\nalpha,1\n" },
+        // Enough siblings that the target row starts outside the tree's viewport.
+        ...Array.from({ length: 60 }, (_, index) => ({
+          path: `.config/nested/file-${String(index).padStart(2, "0")}.json`,
+          content: "{}\n",
+        })),
+      ],
+    },
   });
-  try {
-    await mkdir(path.join(agent.cwd, "data"), { recursive: true });
-    await writeFile(path.join(agent.cwd, "data/report.csv"), "name,total\nalpha,1\n");
-    await mkdir(path.join(agent.cwd, ".config/nested"), { recursive: true });
-    // Enough siblings that the target row starts outside the tree's viewport.
-    await Promise.all(
-      Array.from({ length: 60 }, (_, index) =>
-        writeFile(
-          path.join(agent.cwd, `.config/nested/file-${String(index).padStart(2, "0")}.json`),
-          "{}\n",
-        ),
-      ),
-    );
-    await agent.client.waitForFinish(agent.agentId, 30_000);
-    return agent;
-  } catch (error) {
-    await agent.cleanup();
-    throw error;
-  }
 }
 
 async function openAssistantMarkdownLink(page: Page, name: string): Promise<void> {
-  await page.getByRole("link", { name, exact: true }).first().click();
+  await replyLink(page, name).first().click();
 }
 
 async function returnToAssistant(page: Page, agentId: string): Promise<void> {
@@ -380,6 +365,7 @@ test.describe("Assistant link context menus and URL classification", () => {
     testInfo.setTimeout(180_000);
     const agent = await seedLinkedContextMenuFiles();
     try {
+      await agent.client.waitForFinish(agent.agentId, 30_000);
       await page.addInitScript(() => {
         localStorage.setItem(
           "panel-state",
