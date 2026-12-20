@@ -434,6 +434,18 @@ test.skipIf(!endpoint || !markdownFixture)(
       await driver.request("mouseDown", { ...point, clickCount });
       await releaseAt(point);
     };
+    const openMenu = async (point: { x: number; y: number }) => {
+      await driver.request("mouseDown", { ...point, button: "right" });
+      await releaseAt(point, "right");
+      const menu = async () =>
+        driver.request<{
+          open: boolean;
+          items?: { id: string; label: string; enabled: boolean }[];
+        }>("gpuiMenuState");
+      await expect.poll(async () => (await menu()).open).toBe(true);
+      return (await menu()).items!;
+    };
+    const chooseFromMenu = (id: string) => driver.request("selectGpuiMenuItem", { id });
     // The default highlight, 0x3B82F6 at 40%, over the white page.
     const selectionInk = (img: Raw) =>
       countMatchingPixels(
@@ -473,6 +485,16 @@ test.skipIf(!endpoint || !markdownFixture)(
       ].join("\n"),
     );
 
+    // A right click keeps the selection and offers to copy it.
+    const [copyItem, selectAllItem] = await openMenu(at(14, 6));
+    expect([copyItem, selectAllItem]).toMatchObject([
+      { label: "Copy", enabled: true },
+      { label: "Select All", enabled: true },
+    ]);
+    await driver.request("setClipboardText", { text: "" });
+    await chooseFromMenu(copyItem!.id);
+    await expect.poll(clipboard).toContain("Ada\tMaths");
+
     // A drag that starts on a link selects its text and does not follow it.
     const [linkMatch] = await driver.query("testID", "selection-link-md");
     const linkFrame = linkMatch!.frame;
@@ -510,6 +532,13 @@ test.skipIf(!endpoint || !markdownFixture)(
     await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
     expect(await copy()).toContain("Ada\tMaths");
     writeFileSync(path.join(directory, "05-select-all.png"), (await captureRaw(view.tag)).bytes);
+
+    // With nothing selected the menu cannot copy, and its Select All takes the lot.
+    await clickAt(at(14, 6), 1);
+    const [emptyCopy, emptySelectAll] = await openMenu(at(14, 6));
+    expect(emptyCopy).toMatchObject({ label: "Copy", enabled: false });
+    await chooseFromMenu(emptySelectAll!.id);
+    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
 
     // Pressing outside the view clears it.
     await driver.click((await nodeWithId("selection-outside")).tag);
