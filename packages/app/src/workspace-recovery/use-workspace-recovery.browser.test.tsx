@@ -20,13 +20,11 @@ let root: Root | null = null;
 let runtimeStore: HostRuntimeStore | null = null;
 let recovery: WorkspaceRecoveryController | null = null;
 
-const FEATURES = { workspaceRecovery: true };
-
 /** A host where every workspace is archived, and unarchiving one fails. */
 function archivedWorkspacesClient(): DaemonClient {
   return createConnectedHostClient({
     serverId: SERVER_ID,
-    features: FEATURES,
+    features: { workspaceRecovery: true },
     answers: {
       inspectWorkspaceRecovery: async (workspaceId) => ({
         kind: "recoverable",
@@ -40,19 +38,6 @@ function archivedWorkspacesClient(): DaemonClient {
       },
     },
   });
-}
-
-async function connectArchivedWorkspaces(): Promise<HostRuntimeStore> {
-  const client = archivedWorkspacesClient();
-  const store = await connectHostRuntime({ serverId: SERVER_ID, client });
-  useSessionStore.getState().initializeSession(SERVER_ID, client, 1);
-  useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
-    serverId: SERVER_ID,
-    hostname: "host",
-    version: "0.23.0",
-    features: FEATURES,
-  });
-  return store;
 }
 
 function Harness({ workspace }: { workspace: WorkspaceRef }) {
@@ -94,7 +79,8 @@ afterEach(() => {
 
 describe("useWorkspaceRecovery rebound to another workspace", () => {
   it("shows one workspace's unarchive failure only on that workspace", async () => {
-    const store = await connectArchivedWorkspaces();
+    const client = archivedWorkspacesClient();
+    const store = await connectHostRuntime({ serverId: SERVER_ID, client });
     runtimeStore = store;
 
     render(store, WORKSPACE_A);

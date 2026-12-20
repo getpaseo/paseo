@@ -36,12 +36,6 @@ const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,
 };
 const noop = () => undefined;
-const FEATURES = {
-  providerSubagents: true,
-  projectedSubagentTimeline: true,
-  providerSubagentNesting: true,
-  providerSubagentArchive: true,
-};
 const queryClient = new QueryClient();
 const PANE_FOCUS_VALUE = createPaneFocusContextValue({
   isWorkspaceFocused: true,
@@ -124,15 +118,6 @@ afterEach(() => {
 
 async function mountPanel(client: DaemonClient): Promise<void> {
   const runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client });
-  const store = useSessionStore.getState();
-  store.initializeSession(SERVER_ID, client);
-  store.updateSessionServerInfo(SERVER_ID, {
-    serverId: SERVER_ID,
-    hostname: "host",
-    version: "0.23.0",
-    features: FEATURES,
-  });
-
   const Panel = providerSubagentPanelRegistration.component;
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -182,7 +167,12 @@ describe("ProviderSubagentPanel", () => {
 
     const fakeClient = createConnectedHostClient({
       serverId: SERVER_ID,
-      features: FEATURES,
+      features: {
+        providerSubagents: true,
+        projectedSubagentTimeline: true,
+        providerSubagentNesting: true,
+        providerSubagentArchive: true,
+      },
       answers: {
         listProviderSubagents: async () => ({
           requestId: "list-1",

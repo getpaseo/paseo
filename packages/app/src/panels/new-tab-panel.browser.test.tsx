@@ -205,12 +205,6 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     renderIteration += 1;
     const runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client: daemonClient });
     createdRuntimeStores.push(runtimeStore);
-    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
-      serverId: SERVER_ID,
-      hostname: "Local",
-      version: "0.21.0",
-      features: { workspaceArchiveList: true, archivedAgentsFilter: true },
-    });
 
     act(() => {
       root.render(
