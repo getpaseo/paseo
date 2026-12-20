@@ -203,7 +203,8 @@ function toInvitationSummary(row: InvitationRow): AccessInvitationSummary {
 function toPolicy(row: PolicyRow): AccessPolicy {
   return {
     mode: row.mode,
-    relayRequiresAuth: row.relay_requires_auth === 1,
+    // Protected mode covers the relay, whatever the column says.
+    relayRequiresAuth: row.relay_requires_auth === 1 || row.mode === "protected",
     updatedAt: row.updated_at,
   };
 }
@@ -298,7 +299,6 @@ export class AccessStore {
       clientType: string;
     };
   }): {
-    previousPolicy: AccessPolicy;
     policy: AccessPolicy;
     enrolledCredential: AccessCredentialSummary | null;
   } {
@@ -311,7 +311,11 @@ export class AccessStore {
         ? toPolicy(currentRow)
         : { mode: "open" as const, relayRequiresAuth: false, updatedAt: nowIso };
       const nextMode = input.mode ?? previousPolicy.mode;
-      const nextRelayRequiresAuth = input.relayRequiresAuth ?? previousPolicy.relayRequiresAuth;
+      // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
+      const nextRelayRequiresAuth =
+        previousPolicy.relayRequiresAuth ||
+        nextMode === "protected" ||
+        input.relayRequiresAuth === true;
 
       sql.run(
         "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at) VALUES (1, ?, ?, ?) " +
@@ -342,7 +346,6 @@ export class AccessStore {
       }
 
       return {
-        previousPolicy,
         policy: {
           mode: nextMode,
           relayRequiresAuth: nextRelayRequiresAuth,

@@ -93,7 +93,7 @@ function session(
   };
 }
 
-/** An owner signed in as the built-in owner account, with protection on. */
+/** An owner signed in as the built-in owner account, with access control on. */
 function snapshot(overrides: Partial<AccessSnapshot> = {}): AccessSnapshot {
   return {
     policy: { mode: "protected", relayRequiresAuth: false },
@@ -425,6 +425,29 @@ describe("device presence", () => {
   });
 });
 
+describe("live sessions on an open host", () => {
+  const open = (accounts: AccessAccountEntry[]) =>
+    build({
+      access: snapshot({ policy: { mode: "open", relayRequiresAuth: true }, accounts }),
+      clients: {
+        status: "ready",
+        sessions: [session("mine", { credentialId: "mac" }), session("stranger")],
+      },
+    });
+
+  it("lists only the sessions no account card stands for", () => {
+    const model = open([account("owner", [credential("mac", "owner")])]);
+    if (model.mode !== "owner_open") throw new Error(`got ${model.mode}`);
+    expect(model.otherConnections?.map((entry) => entry.sessionId)).toEqual(["stranger"]);
+  });
+
+  it("leaves every client to the full list while no card lists a device", () => {
+    const model = open([account("owner")]);
+    if (model.mode !== "owner_open") throw new Error(`got ${model.mode}`);
+    expect(model.otherConnections).toBeNull();
+  });
+});
+
 describe("pending invitations", () => {
   it("names an invite to your own account by that account and its role", () => {
     const model = protectedModel({
@@ -488,12 +511,12 @@ describe("other connections", () => {
   });
 });
 
-describe("turning protection on", () => {
+describe("turning access control on", () => {
   const impactOf = (clients: LiveClients) =>
     openModel({
       access: snapshot({ policy: { mode: "open", relayRequiresAuth: false } }),
       clients,
-    }).protectionImpact;
+    }).enableImpact;
 
   it("disconnects unprotected sessions and keeps the rest, host links included", () => {
     const impact = impactOf(
@@ -538,5 +561,29 @@ describe("describeInviteExpiry", () => {
     [3 * 24 * 60 * MINUTE, { unit: "days", count: 3 }],
   ])("describes %i ms left as %j", (remainingMs, expected) => {
     expect(describeInviteExpiry(remainingMs)).toEqual(expected);
+  });
+});
+
+describe("requiring invites over the relay", () => {
+  const openWith = (relayRequiresAuth: boolean) =>
+    openModel({
+      access: snapshot({ policy: { mode: "open", relayRequiresAuth } }),
+      clients: ready(
+        session("this", { authMethod: "unprotected", transport: "relay", isCurrentSession: true }),
+        session("phone", { authMethod: "unprotected", transport: "relay" }),
+        session("paired", { authMethod: "device_key", transport: "relay", credentialId: "mac" }),
+        session("lan", { authMethod: "unprotected", transport: "direct" }),
+        session("tailnet", { authMethod: "unprotected", transport: "tailscale" }),
+      ),
+    }).relayUpgradeImpact;
+
+  it("shows only relay connections, since direct and Tailscale ones stay open", () => {
+    const impact = openWith(false);
+    expect(impact?.disconnects.map((item) => item.sessionId)).toEqual(["phone"]);
+    expect(impact?.staysConnected.map((item) => item.sessionId)).toEqual(["this", "paired"]);
+  });
+
+  it("offers nothing once the host already requires them", () => {
+    expect(openWith(true)).toBeNull();
   });
 });

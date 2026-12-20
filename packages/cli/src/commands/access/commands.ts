@@ -52,38 +52,40 @@ export interface AccessPolicyView {
   account: AccessStatus["account"];
   /** The daemon is stopped; the policy was read or written in `paseo.db`. */
   offline: boolean;
-  /** Remote sessions closed because the policy changed. Only set by `protect`. */
+  /** Remote sessions closed because the policy changed. Set by commands that change it. */
   disconnectedSessionCount?: number;
 }
 
 function describePolicy(view: AccessPolicyView): string {
   if (view.mode === "protected") {
-    return "protected (clients must be paired devices or hold an invitation)";
+    return "on (clients must be paired devices or hold an invitation)";
   }
   return view.relayRequiresAuth
-    ? "open on your network, paired devices only through the relay"
-    : "open (no pairing required)";
+    ? "off for direct connections, the relay requires an invitation"
+    : "off (no pairing required)";
 }
 
-// The password is a separate way in. Turning protection on or off leaves it as it is.
 const PASSWORD_NOTE =
-  "A daemon password, if one is set, still admits its holder. Manage it with: paseo daemon set-password";
+  "A daemon password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
 
 const policySchema: OutputSchema<AccessPolicyView> = {
   idField: "mode",
   columns: [
-    { header: "MODE", field: "mode" },
-    { header: "RELAY AUTH", field: (view) => (view.relayRequiresAuth ? "required" : "off") },
+    { header: "ACCESS CONTROL", field: (view) => (view.mode === "protected" ? "on" : "off") },
+    {
+      header: "RELAY INVITES",
+      field: (view) => (view.relayRequiresAuth ? "required" : "not required"),
+    },
     { header: "ACCOUNT", field: (view) => view.account.label },
   ],
   renderHuman: (result) => {
     const view = result.data as AccessPolicyView;
     const lines = [
-      `Access:  ${describePolicy(view)}`,
-      `Account: ${view.account.label} (${view.account.id})`,
+      `Access control: ${describePolicy(view)}`,
+      `Account:        ${view.account.label} (${view.account.id})`,
       view.offline
-        ? "Daemon:  stopped, editing paseo.db directly; the next start picks this up"
-        : "Daemon:  running",
+        ? "Daemon:         stopped, editing paseo.db directly; the next start picks this up"
+        : "Daemon:         running",
       PASSWORD_NOTE,
     ];
     if (view.disconnectedSessionCount) {
@@ -118,24 +120,10 @@ export async function runStatusCommand(
   );
 }
 
-function policyChangeFor(options: CommandOptions): Parameters<AccessControl["setPolicy"]>[0] {
-  if (options.off === true) {
-    return { mode: "open", relayRequiresAuth: false };
-  }
-  if (options.relayOnly === true) {
-    return { mode: "open", relayRequiresAuth: true };
-  }
-  return { mode: "protected" };
-}
-
-export async function runProtectCommand(
+async function changePolicy(
   options: CommandOptions,
-  _command: Command,
+  change: Parameters<AccessControl["setPolicy"]>[0],
 ): Promise<SingleResult<AccessPolicyView>> {
-  if (options.off === true && options.relayOnly === true) {
-    throw invalidOptions("Choose either --off or --relay-only, not both.");
-  }
-  const change = policyChangeFor(options);
   return withAccessControl(options, async (control) => {
     const applied = await control.setPolicy(change);
     const status = await control.getStatus();
@@ -148,6 +136,27 @@ export async function runProtectCommand(
       policySchema,
     );
   });
+}
+
+export async function runEnableCommand(
+  options: CommandOptions,
+  _command: Command,
+): Promise<SingleResult<AccessPolicyView>> {
+  return changePolicy(options, { mode: "protected" });
+}
+
+export async function runDisableCommand(
+  options: CommandOptions,
+  _command: Command,
+): Promise<SingleResult<AccessPolicyView>> {
+  return changePolicy(options, { mode: "open" });
+}
+
+export async function runRequireRelayInvitesCommand(
+  options: CommandOptions,
+  _command: Command,
+): Promise<SingleResult<AccessPolicyView>> {
+  return changePolicy(options, { relayRequiresAuth: true });
 }
 
 export interface AccessInviteView {
