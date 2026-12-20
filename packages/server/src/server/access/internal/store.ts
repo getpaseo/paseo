@@ -708,7 +708,6 @@ export class AccessStore {
   upsertExternalAccount(input: AccessAccountUpsertExternalInput): {
     account: AccessAccountEntry;
     created: boolean;
-    reactivated: boolean;
     labelChanged: boolean;
     permissionsChanged: boolean;
   } {
@@ -751,7 +750,6 @@ export class AccessStore {
         return {
           ...updated,
           created: false,
-          reactivated: wasRevoked,
         };
       }
 
@@ -768,7 +766,6 @@ export class AccessStore {
       return {
         account: toManagerEntry(inserted, { permissions, metadata, credentials: [] }),
         created: true,
-        reactivated: false,
         labelChanged: false,
         permissionsChanged: false,
       };

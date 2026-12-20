@@ -952,22 +952,35 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect(await paseo.access.accounts.revoke("acc_ext")).toEqual({ revoked: true });
 
     const messages = sentSessionMessages();
-    expect(messages).toContainEqual(
-      expect.objectContaining({
+    for (const expected of [
+      { type: "access.status.get.request" },
+      { type: "access.policy.set.request", mode: "protected", relayRequiresAuth: true },
+      { type: "access.accounts.list.request" },
+      {
         type: "access.account.upsert_external.request",
         provider: "okta",
         subject: "usr_1",
         label: "Ada",
         permissions: ["workspace.read"],
         metadata: { role: "eng" },
-      }),
-    );
-    expect(messages).toContainEqual(
-      expect.objectContaining({ type: "access.session.evict.request", accountId: "acc_ext" }),
-    );
-    expect(messages).toContainEqual(
-      expect.objectContaining({ type: "access.session.evict.request", sessionId: "sess_1" }),
-    );
+      },
+      { type: "access.account.update.request", accountId: "acc_ext", label: "Ada M." },
+      { type: "access.credential.revoke.request", credentialId: "cred_1" },
+      {
+        type: "access.invitation.create.request",
+        targetKind: "new_account",
+        targetLabel: "Bob",
+        targetPermissions: ["workspace.read"],
+      },
+      { type: "access.invitation.list.request" },
+      { type: "access.invitation.revoke.request", invitationId: "inv_1" },
+      { type: "daemon.clients.list.request" },
+      { type: "access.session.evict.request", accountId: "acc_ext" },
+      { type: "access.session.evict.request", sessionId: "sess_1" },
+      { type: "access.account.revoke.request", accountId: "acc_ext" },
+    ]) {
+      expect(messages).toContainEqual(expect.objectContaining(expected));
+    }
     await paseo.dispose();
   });
 });
