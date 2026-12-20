@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
+import { buildCreateAgentPreferences, buildSeededHost, TEST_HOST_LABEL } from "./daemon-registry";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import {
@@ -768,6 +768,19 @@ export async function expectRetiredSidebarSectionsAbsent(page: Page): Promise<vo
 
 export async function expectHostPageVisible(page: Page, _serverId: string): Promise<void> {
   await expect(page.getByTestId("host-page-identity")).toBeVisible();
+}
+
+export async function expectLocalHostEntryFirst(page: Page, _serverId: string): Promise<void> {
+  const sidebar = page.getByTestId("settings-sidebar");
+  await expect(sidebar).toBeVisible({ timeout: 15_000 });
+
+  // Single-host fixture: the picker is a non-interactive chip (no dropdown to
+  // open) that surfaces the local host by its label. The per-row connection
+  // endpoint only appears on dropdown rows in the multi-host case, which this
+  // fixture does not exercise.
+  const picker = sidebar.getByTestId("settings-host-picker");
+  await expect(picker).toBeVisible();
+  await expect(picker.getByText(TEST_HOST_LABEL, { exact: true })).toBeVisible();
 }
 
 export async function expectNoHostRefusalSheet(page: Page): Promise<void> {
