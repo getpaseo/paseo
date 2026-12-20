@@ -24,6 +24,7 @@ import {
 import { captureWorkspaceAgentRequest } from "../support/helpers/creation";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { keepStorageOnNextLoad } from "../support/helpers/hosts";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
@@ -161,15 +162,6 @@ async function watchPinnedRow(page: Page, rowTestId: string): Promise<() => Prom
       observer.disconnect();
       return state.departures;
     });
-}
-
-/** The fixture reseeds storage on every document load; this skips it for the next one. */
-async function keepStorageOnNextLoad(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
-    if (!nonce) throw new Error("Expected a seeded document before keeping its storage");
-    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
-  });
 }
 
 /** Replaces the saved form preferences the next document load starts from; null clears them. */
