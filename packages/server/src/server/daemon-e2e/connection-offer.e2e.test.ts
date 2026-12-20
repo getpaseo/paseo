@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "vitest";
 import pino from "pino";
 import net from "node:net";
 import path from "node:path";
-import { once } from "node:events";
 import { Writable } from "node:stream";
 import { spawn } from "node:child_process";
 
+import { waitForProcessExit } from "../../test-utils/process-probe.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -134,8 +134,12 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
       workDir,
       cleanup: false,
     });
-    let daemon1Closed = false;
 
+    let offer1: {
+      serverId: string;
+      daemonPublicKeyB64: string;
+      relay: { endpoint: string };
+    };
     try {
       const offerUrl1 = await getPairingOfferUrl({
         paseoHome: daemon1.paseoHome,
@@ -144,49 +148,44 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
         relayPublicEndpoint: daemon1.config.relayPublicEndpoint,
         appBaseUrl: daemon1.config.appBaseUrl,
       });
-      const offer1 = decodeOfferFromFragmentUrl(offerUrl1) as {
+      offer1 = decodeOfferFromFragmentUrl(offerUrl1) as {
+        serverId: string;
+        daemonPublicKeyB64: string;
+        relay: { endpoint: string };
+      };
+    } finally {
+      await daemon1.close();
+    }
+
+    const { logger: logger2 } = createCapturingLogger();
+    const daemon2 = await createTestPaseoDaemon({
+      listen: "0.0.0.0",
+      logger: logger2,
+      relayEnabled: true,
+      paseoHomeRoot: tempHomeRoot,
+      workDir,
+      cleanup: false,
+    });
+
+    try {
+      const offerUrl2 = await getPairingOfferUrl({
+        paseoHome: daemon2.paseoHome,
+        relayEnabled: daemon2.config.relayEnabled,
+        relayEndpoint: daemon2.config.relayEndpoint,
+        relayPublicEndpoint: daemon2.config.relayPublicEndpoint,
+        appBaseUrl: daemon2.config.appBaseUrl,
+      });
+      const offer2 = decodeOfferFromFragmentUrl(offerUrl2) as {
         serverId: string;
         daemonPublicKeyB64: string;
         relay: { endpoint: string };
       };
 
-      await daemon1.close();
-      daemon1Closed = true;
-
-      const { logger: logger2 } = createCapturingLogger();
-      const daemon2 = await createTestPaseoDaemon({
-        listen: "0.0.0.0",
-        logger: logger2,
-        relayEnabled: true,
-        paseoHomeRoot: tempHomeRoot,
-        workDir,
-        cleanup: false,
-      });
-
-      try {
-        const offerUrl2 = await getPairingOfferUrl({
-          paseoHome: daemon2.paseoHome,
-          relayEnabled: daemon2.config.relayEnabled,
-          relayEndpoint: daemon2.config.relayEndpoint,
-          relayPublicEndpoint: daemon2.config.relayPublicEndpoint,
-          appBaseUrl: daemon2.config.appBaseUrl,
-        });
-        const offer2 = decodeOfferFromFragmentUrl(offerUrl2) as {
-          serverId: string;
-          daemonPublicKeyB64: string;
-          relay: { endpoint: string };
-        };
-
-        expect(offer2.serverId).toBe(offer1.serverId);
-        expect(offer2.daemonPublicKeyB64).toBe(offer1.daemonPublicKeyB64);
-        expect(offer2.relay.endpoint).toBe(offer1.relay.endpoint);
-      } finally {
-        await daemon2.close();
-      }
+      expect(offer2.serverId).toBe(offer1.serverId);
+      expect(offer2.daemonPublicKeyB64).toBe(offer1.daemonPublicKeyB64);
+      expect(offer2.relay.endpoint).toBe(offer1.relay.endpoint);
     } finally {
-      if (!daemon1Closed) {
-        await daemon1.close();
-      }
+      await daemon2.close();
     }
   });
 
@@ -219,7 +218,6 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
     try {
       const sawListeningLog = await new Promise<boolean>((resolve, reject) => {
         const timeout = setTimeout(() => {
-          proc.kill();
           reject(new Error("timed out waiting for server listening log"));
         }, 15000);
 
@@ -260,10 +258,9 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
       });
     } finally {
       if (proc.exitCode === null && proc.signalCode === null) {
-        const exited = once(proc, "exit");
         proc.kill();
-        await exited;
       }
+      await waitForProcessExit({ kind: "child-process", child: proc });
     }
   }, 30000);
 });

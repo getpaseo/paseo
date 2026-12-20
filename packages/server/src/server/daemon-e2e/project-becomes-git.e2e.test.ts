@@ -48,10 +48,8 @@ afterEach(async () => {
 
 test("an empty project becomes Git without changing its identity or creating a workspace", async () => {
   const projectRoot = await createTempDir("paseo-project-becomes-git-");
-  const paseoHomeRoot = await createTempDir("paseo-project-becomes-git-home-");
-  const workDir = await createTempDir("paseo-project-becomes-git-work-");
 
-  const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
+  const daemon = await createTestPaseoDaemon();
   cleanupDaemons.add(daemon);
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   cleanupClients.add(client);
@@ -126,11 +124,9 @@ test("an empty project becomes Git without changing its identity or creating a w
 
 test("a failed worktree attempt before git init does not prevent creation afterward", async () => {
   const projectRoot = await createTempDir("paseo-init-worktree-");
-  const paseoHomeRoot = await createTempDir("paseo-init-home-");
-  const workDir = await createTempDir("paseo-init-work-");
   await writeFile(path.join(projectRoot, "README.md"), "hi\n");
 
-  const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
+  const daemon = await createTestPaseoDaemon();
   cleanupDaemons.add(daemon);
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   cleanupClients.add(client);
@@ -239,9 +235,7 @@ async function expectGitStatusPushAfterGitInit(
 
 test("a directory workspace pushes its Git status as soon as git init runs in it", async () => {
   const projectRoot = await createTempDir("paseo-directory-git-");
-  const paseoHomeRoot = await createTempDir("paseo-directory-home-");
-  const workDir = await createTempDir("paseo-directory-work-");
-  const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
+  const daemon = await createTestPaseoDaemon();
   cleanupDaemons.add(daemon);
   const client = await connectStatusObserver(daemon);
 
@@ -256,9 +250,7 @@ test("a directory workspace pushes its Git status as soon as git init runs in it
 }, 30_000);
 
 test("a workspace with no project pushes its Git status as soon as git init runs in it", async () => {
-  const paseoHomeRoot = await createTempDir("paseo-no-project-git-");
-  const workDir = await createTempDir("paseo-no-project-work-");
-  const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
+  const daemon = await createTestPaseoDaemon();
   cleanupDaemons.add(daemon);
   const client = await connectStatusObserver(daemon);
 
