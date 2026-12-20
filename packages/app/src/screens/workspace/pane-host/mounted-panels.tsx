@@ -91,17 +91,19 @@ function useStableTabs(tabs: WorkspaceTabDescriptor[]) {
   return stableTabs;
 }
 
-/** Mounts panel implementations behind the shared host contract and retains modified tabs. */
-export function WorkspacePanelHost({
-  paneId,
+/**
+ * The tabs a pane keeps mounted, and their descriptors, which keep their identity while the tab is
+ * unchanged. Tabs with unsaved changes stay mounted beyond the cap.
+ */
+export function useMountedPaneTabs({
+  workspace,
   tabs,
   activeTabId,
-  workspace,
-  isWorkspaceFocused,
-  isPaneFocused,
-  onFocusPane,
-  host,
-}: WorkspacePanelHostProps) {
+}: {
+  workspace: WorkspaceRef;
+  tabs: WorkspaceTabDescriptor[];
+  activeTabId: string | null;
+}) {
   const tabIds = useMemo(() => tabs.map((tab) => tab.tabId), [tabs]);
   const retainedTabIds = useModifiedPanelTabIds({
     workspace,
@@ -115,6 +117,21 @@ export function WorkspacePanelHost({
     retainedTabIds,
     cap: 3,
   });
+  return { mountedTabIds, stableTabs };
+}
+
+/** Mounts panel implementations behind the shared host contract and retains modified tabs. */
+export function WorkspacePanelHost({
+  paneId,
+  tabs,
+  activeTabId,
+  workspace,
+  isWorkspaceFocused,
+  isPaneFocused,
+  onFocusPane,
+  host,
+}: WorkspacePanelHostProps) {
+  const { mountedTabIds, stableTabs } = useMountedPaneTabs({ workspace, tabs, activeTabId });
 
   return mountedTabIds.map((tabId) => {
     const tab = stableTabs.get(tabId);

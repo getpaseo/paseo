@@ -20,16 +20,8 @@ import {
   useComposerTabFullscreen,
 } from "@/composer/editing-session";
 import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { Text, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
@@ -44,8 +36,6 @@ import {
   FloatingPanelPortalHost,
   FloatingPanelPortalHostNameProvider,
 } from "@/components/ui/floating-panel-portal";
-import { SplitContainer } from "@/components/split-container";
-import { RetainedPanel } from "@/components/retained-panel";
 import { useToast } from "@/contexts/toast-context";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { usePanelStore } from "@/stores/panel-store";
@@ -59,7 +49,6 @@ import {
   selectFocusedPaneId,
   type SheetTab,
   useWorkspaceLayoutStore,
-  useWorkspaceLayoutStoreHydrated,
 } from "@/stores/workspace-layout-store";
 import { useWorkspaceGate, WorkspaceGate } from "@/screens/workspace/gate";
 import { WorkspaceSync } from "@/screens/workspace/sync";
@@ -77,45 +66,28 @@ import {
   useWorkspaceAgentVisibility,
   useWorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
-import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
+import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { shouldShowWorkspaceSetup } from "@/stores/workspace-setup-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useWorkspaceNewTabKeyboardAction, WorkspaceTabs } from "@/screens/workspace/tabs";
 import { useReloadAgent } from "@/screens/workspace/use-reload-agent";
-import {
-  SwitchDestinationProvider,
-  useScopedSwitchDestination,
-  useSwitchDestinationReport,
-  useWorkspaceSwitchDestination,
-  type FirstContent,
-  type SwitchDestination,
-} from "@/mobile-panels/switch-cover";
+import { useWorkspaceSwitchDestination } from "@/mobile-panels/switch-cover";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
-import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
-import {
-  useTabPanelRevision,
-  WorkspacePaneContent,
-} from "@/screens/workspace/workspace-pane-content";
-import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
+import { rendersSplitPanes, WorkspaceBody } from "@/screens/workspace/body";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { SheetTabs } from "@/screens/workspace/sheet-tabs";
 import { WorkspaceActions } from "@/workspace/actions";
-import {
-  useWorkspaceRef,
-  WorkspaceProvider,
-  WorkspaceScreenModelProvider,
-} from "@/workspace/context";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
-import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
+import { BAR_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { type OpenFileDisposition, type WorkspaceFileLocation } from "@/workspace/file-open";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -129,140 +101,6 @@ export interface WorkspaceScreenProps {
   workspace: WorkspaceRef;
   model: WorkspaceScreenModel;
   isFocused: boolean;
-}
-
-const SWITCH_NON_CHAT_USABLE: FirstContent = { kind: "usable", view: "other" };
-const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
-const SWITCH_EMPTY_USABLE: FirstContent = { kind: "usable", view: "empty" };
-
-function resolveWorkspaceContentFallbackSwitchReport(input: {
-  hasGate: boolean;
-  isMissingWorkspaceDirectory: boolean;
-  hasActiveTab: boolean;
-  hasHydratedLayout: boolean;
-  hasHydratedAgents: boolean;
-  hasLoadedTerminals: boolean;
-}): FirstContent | null {
-  if (input.hasGate) return null;
-  if (input.isMissingWorkspaceDirectory) return SWITCH_ERROR_USABLE;
-  if (
-    !input.hasActiveTab &&
-    input.hasHydratedLayout &&
-    input.hasHydratedAgents &&
-    input.hasLoadedTerminals
-  ) {
-    return SWITCH_EMPTY_USABLE;
-  }
-  return null;
-}
-
-function useWorkspaceSwitchContentScopes(input: {
-  workspaceSwitchDestination: SwitchDestination | null;
-  hasGate: boolean;
-  isMissingWorkspaceDirectory: boolean;
-  activeTabDescriptor: WorkspaceTabDescriptor | null;
-  hasHydratedLayout: boolean;
-  hasHydratedAgents: boolean;
-  hasLoadedTerminals: boolean;
-}) {
-  const contentSwitchDestination = input.hasGate ? null : input.workspaceSwitchDestination;
-  const activeTabSwitchScopeKey = input.activeTabDescriptor
-    ? `${input.activeTabDescriptor.tabId}:${JSON.stringify(input.activeTabDescriptor.target)}`
-    : null;
-  const scopedActiveTabSwitchDestination = useScopedSwitchDestination(
-    contentSwitchDestination,
-    activeTabSwitchScopeKey,
-  );
-  const contentFallbackSwitchReport = resolveWorkspaceContentFallbackSwitchReport({
-    hasGate: input.hasGate,
-    isMissingWorkspaceDirectory: input.isMissingWorkspaceDirectory,
-    hasActiveTab: input.activeTabDescriptor !== null,
-    hasHydratedLayout: input.hasHydratedLayout,
-    hasHydratedAgents: input.hasHydratedAgents,
-    hasLoadedTerminals: input.hasLoadedTerminals,
-  });
-  useSwitchDestinationReport(contentSwitchDestination, contentFallbackSwitchReport);
-  return { contentSwitchDestination, scopedActiveTabSwitchDestination };
-}
-
-interface MobileMountedTabSlotProps {
-  tabDescriptor: WorkspaceTabDescriptor;
-  isVisible: boolean;
-  isWorkspaceFocused: boolean;
-  isPaneFocused: boolean;
-  paneId: string | null;
-  host: "main" | "explorer";
-  onFocusPane: (paneId: string) => void;
-  switchDestination: SwitchDestination | null;
-}
-
-const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
-  tabDescriptor,
-  isVisible,
-  isWorkspaceFocused,
-  isPaneFocused,
-  paneId,
-  host,
-  onFocusPane,
-  switchDestination,
-}: MobileMountedTabSlotProps) {
-  const panelRevision = useTabPanelRevision(useWorkspaceRef().key, tabDescriptor.tabId);
-  const isConversationTab =
-    tabDescriptor.target.kind === "agent" || tabDescriptor.target.kind === "draft";
-  useSwitchDestinationReport(
-    isConversationTab ? null : switchDestination,
-    isConversationTab ? null : SWITCH_NON_CHAT_USABLE,
-  );
-  const handleTouch = useCallback(() => {
-    if (paneId) onFocusPane(paneId);
-    return false;
-  }, [onFocusPane, paneId]);
-
-  return (
-    <RenderProfile id={`MobileMountedTabSlot:${tabDescriptor.kind}:${tabDescriptor.tabId}`}>
-      <RetainedPanel active={isVisible} style={styles.mobileMountedTabSlot}>
-        <View style={styles.mobileMountedTabSlot} onStartShouldSetResponderCapture={handleTouch}>
-          <SwitchDestinationProvider value={isConversationTab ? switchDestination : null}>
-            <WorkspacePaneContent
-              tab={tabDescriptor}
-              panelRevision={panelRevision}
-              paneId={paneId}
-              host={host}
-              isWorkspaceFocused={isWorkspaceFocused}
-              isPaneFocused={isPaneFocused}
-            />
-          </SwitchDestinationProvider>
-        </View>
-      </RetainedPanel>
-    </RenderProfile>
-  );
-});
-
-function useStableTabDescriptorMap(tabDescriptors: WorkspaceTabDescriptor[]) {
-  const cacheRef = useRef(new Map<string, WorkspaceTabDescriptor>());
-  const tabDescriptorMap = useMemo(() => {
-    const next = new Map<string, WorkspaceTabDescriptor>();
-    for (const tabDescriptor of tabDescriptors) {
-      const cachedDescriptor = cacheRef.current.get(tabDescriptor.tabId);
-      if (
-        cachedDescriptor &&
-        cachedDescriptor.key === tabDescriptor.key &&
-        cachedDescriptor.kind === tabDescriptor.kind &&
-        cachedDescriptor.state === tabDescriptor.state &&
-        workspaceTabTargetsEqual(cachedDescriptor.target, tabDescriptor.target)
-      ) {
-        next.set(tabDescriptor.tabId, cachedDescriptor);
-        continue;
-      }
-      next.set(tabDescriptor.tabId, tabDescriptor);
-    }
-    return next;
-  }, [tabDescriptors]);
-  useEffect(() => {
-    cacheRef.current = tabDescriptorMap;
-  }, [tabDescriptorMap]);
-
-  return tabDescriptorMap;
 }
 
 export const WorkspaceScreen = memo(function WorkspaceScreen({
@@ -295,97 +133,6 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
     </WorkspaceProvider>
   );
 });
-
-interface RenderWorkspaceContentInput {
-  isMissingWorkspaceDirectory: boolean;
-  activeTabDescriptor: WorkspaceTabDescriptor | null;
-  hasHydratedWorkspaceLayoutStore: boolean;
-  hasHydratedAgents: boolean;
-  hasLoadedTerminals: boolean;
-  mountedFocusedPaneTabIds: readonly string[];
-  focusedPaneTabDescriptorMap: Map<string, WorkspaceTabDescriptor>;
-  isRouteFocused: boolean;
-  focusedPaneId: string | null;
-  focusedPaneHost: "main" | "explorer";
-  paneFocusSuspended: boolean;
-  onFocusPane: (paneId: string) => void;
-  contentSwitchDestination: SwitchDestination | null;
-  activeTabSwitchDestination: SwitchDestination | null;
-}
-
-function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.ReactNode {
-  const {
-    isMissingWorkspaceDirectory,
-    activeTabDescriptor,
-    hasHydratedWorkspaceLayoutStore,
-    hasHydratedAgents,
-    hasLoadedTerminals,
-    mountedFocusedPaneTabIds,
-    focusedPaneTabDescriptorMap,
-    isRouteFocused,
-    focusedPaneId,
-    focusedPaneHost,
-    paneFocusSuspended,
-    onFocusPane,
-    contentSwitchDestination,
-    activeTabSwitchDestination,
-  } = input;
-
-  if (isMissingWorkspaceDirectory) {
-    return (
-      <View style={styles.emptyState}>
-        <Text style={styles.emptyStateText}>
-          Workspace directory is missing. Reload workspace data before opening tabs.
-        </Text>
-      </View>
-    );
-  }
-  // The saved tabs come from local storage. Without them, the tabs wait on the host's agents
-  // and terminals.
-  if (!activeTabDescriptor && !hasHydratedWorkspaceLayoutStore) {
-    return (
-      <SwitchDestinationProvider value={contentSwitchDestination}>
-        <WorkspaceLoading waitingFor="cache" />
-      </SwitchDestinationProvider>
-    );
-  }
-  if (!activeTabDescriptor && (!hasHydratedAgents || !hasLoadedTerminals)) {
-    return (
-      <SwitchDestinationProvider value={contentSwitchDestination}>
-        <WorkspaceLoading waitingFor="workspace" />
-      </SwitchDestinationProvider>
-    );
-  }
-  if (!activeTabDescriptor) {
-    return (
-      <View style={styles.emptyState}>
-        <Text style={styles.emptyStateText}>
-          No tabs are available yet. Use New tab to create an agent or terminal.
-        </Text>
-      </View>
-    );
-  }
-  return mountedFocusedPaneTabIds.map((tabId) => {
-    const tabDescriptor = focusedPaneTabDescriptorMap.get(tabId);
-    if (!tabDescriptor) {
-      return null;
-    }
-    const isActiveTab = isRouteFocused && tabId === activeTabDescriptor.tabId;
-    return (
-      <MobileMountedTabSlot
-        key={tabId}
-        tabDescriptor={tabDescriptor}
-        isVisible={isActiveTab}
-        isWorkspaceFocused={isRouteFocused}
-        isPaneFocused={!paneFocusSuspended && tabId === activeTabDescriptor.tabId}
-        paneId={focusedPaneId}
-        host={focusedPaneHost}
-        onFocusPane={onFocusPane}
-        switchDestination={isActiveTab ? activeTabSwitchDestination : null}
-      />
-    );
-  });
-}
 
 function WorkspacePanelSurface({
   launcher,
@@ -498,7 +245,6 @@ function WorkspaceScreenContent({
   const centerChrome = useCenterChromeLayout();
   const toast = useToast();
   const isMobile = useIsCompactFormFactor();
-  const canRenderDesktopPaneSplits = supportsDesktopPaneSplits();
   const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isMobile });
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const desktopFocusModeEnabled = isFocusModeEnabled && !isMobile;
@@ -575,7 +321,6 @@ function WorkspaceScreenContent({
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
   );
-  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
   const workspaceSetupStatus = workspaceDescriptor?.setupStatus ?? null;
   const supportsSetupObservation = useHostFeature(normalizedServerId, "workspaceSetupObservation");
   const showWorkspaceSetup = shouldShowWorkspaceSetup(
@@ -636,51 +381,10 @@ function WorkspaceScreenContent({
     () => focusedPaneTabState.pane?.id ?? null,
     [focusedPaneTabState.pane],
   );
-  const focusedPaneTabIds = useMemo(() => tabs.map((tab) => tab.tabId), [tabs]);
-  const modifiedFocusedPaneTabIds = useModifiedPanelTabIds({
-    workspace,
-    tabIds: focusedPaneTabIds,
-  });
-  const focusedPaneTabDescriptorMap = useStableTabDescriptorMap(tabs);
-  const mountedFocusedPaneTabIds = useMountedTabs(model.mountedTabs, {
-    activeTabId,
-    tabIds: focusedPaneTabIds,
-    retainedTabIds: modifiedFocusedPaneTabIds,
-    cap: 3,
-  });
   const sheetPaneHost = useMemo<SheetPaneHost>(
     () => ({ isWorkspaceFocused: gate.isPaneRouteFocused }),
     [gate.isPaneRouteFocused],
   );
-  const { contentSwitchDestination, scopedActiveTabSwitchDestination } =
-    useWorkspaceSwitchContentScopes({
-      workspaceSwitchDestination,
-      hasGate: gate.cover !== null,
-      isMissingWorkspaceDirectory,
-      activeTabDescriptor,
-      hasHydratedLayout: hasHydratedWorkspaceLayoutStore,
-      hasHydratedAgents: agentsHydratedForTabs,
-      hasLoadedTerminals: terminalsSettledForTabs,
-    });
-
-  const content = renderWorkspaceContent({
-    isMissingWorkspaceDirectory,
-    activeTabDescriptor,
-    hasHydratedWorkspaceLayoutStore,
-    hasHydratedAgents: agentsHydratedForTabs,
-    hasLoadedTerminals: terminalsSettledForTabs,
-    mountedFocusedPaneTabIds,
-    focusedPaneTabDescriptorMap,
-    isRouteFocused: gate.isPaneRouteFocused,
-    focusedPaneId,
-    focusedPaneHost:
-      focusedPaneId !== null && focusedPaneId === explorerSidebarPaneId ? "explorer" : "main",
-    paneFocusSuspended: gate.paneFocusSuspended,
-    onFocusPane: commands.panes.focus,
-    contentSwitchDestination,
-    activeTabSwitchDestination: scopedActiveTabSwitchDestination,
-  });
-
   const containerStyle = useMemo(() => [styles.container, styles.containerWorkspaceBackground], []);
 
   const explorerControls = useWorkspaceExplorerControls({
@@ -773,38 +477,10 @@ function WorkspaceScreenContent({
     composerFullscreen: useComposerTabFullscreen(workspaceKey, activeTabId),
   });
   const hideCompactSplitHeader = isMobile && compactHeaderLayout.header === null;
-  const desktopSplitContent = useMemo(() => {
-    if (!canRenderDesktopPaneSplits || !workspaceLayout || isMissingWorkspaceDirectory) {
-      return null;
-    }
-    return (
-      <SplitContainer
-        layout={workspaceLayout}
-        renderMainHeader={renderMainHeader}
-        renderCompactHeader={renderCompactHeader}
-        focusModeEnabled={desktopFocusModeEnabled}
-        compact={isMobile}
-        hideCompactHeader={hideCompactSplitHeader}
-        workspace={workspace}
-        isWorkspaceFocused={gate.isPaneRouteFocused}
-        uiTabs={uiTabs}
-      />
-    );
-  }, [
-    canRenderDesktopPaneSplits,
-    workspaceLayout,
+  const rendersDesktopSplitContent = rendersSplitPanes({
+    hasLayout: workspaceLayout !== null,
     isMissingWorkspaceDirectory,
-    renderMainHeader,
-    renderCompactHeader,
-    desktopFocusModeEnabled,
-    isMobile,
-    hideCompactSplitHeader,
-    workspace,
-    gate.isPaneRouteFocused,
-    uiTabs,
-  ]);
-  const rendersDesktopSplitContent = desktopSplitContent !== null;
-  const workspaceBody = desktopSplitContent ?? content;
+  });
 
   const workspacePanelTabIds = useMemo(
     () => [...uiTabs.map((tab) => tab.tabId), ...sheets.map((sheet) => sheet.tab.tabId)],
@@ -868,6 +544,22 @@ function WorkspaceScreenContent({
     centerChrome.tabRailWidth,
   ]);
   const compactSheets = useMemo(() => (isMobile ? <SheetTabs /> : null), [isMobile]);
+
+  const workspaceBody = (
+    <WorkspaceBody
+      isPaneFocused={gate.isPaneRouteFocused}
+      paneFocusSuspended={gate.paneFocusSuspended}
+      isGated={gate.cover !== null}
+      isMissingWorkspaceDirectory={isMissingWorkspaceDirectory}
+      activeTab={activeTabDescriptor}
+      hasHydratedAgents={agentsHydratedForTabs}
+      hasLoadedTerminals={terminalsSettledForTabs}
+      switchDestination={workspaceSwitchDestination}
+      hideCompactHeader={hideCompactSplitHeader}
+      renderMainHeader={renderMainHeader}
+      renderCompactHeader={renderCompactHeader}
+    />
+  );
 
   // Compact sheets escape to the app overlay host, above both sidebars.
   const workspaceCenterColumn = (
@@ -1082,138 +774,5 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     flexDirection: "row",
     alignItems: "stretch",
-  },
-  newTabActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  newTabActionButton: {
-    width: 30,
-    height: 30,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  newTabActionButtonHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  newTabTooltipText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.popoverForeground,
-  },
-  newTabTooltipRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  newTabTooltipShortcut: {},
-  tabsContainer: {
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  tabsScroll: {
-    flex: 1,
-    minWidth: 0,
-  },
-  tabsContent: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-  },
-  tabsActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    paddingRight: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-  },
-  tab: {
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    maxWidth: 260,
-  },
-  tabHandle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    flex: 1,
-    minWidth: 0,
-  },
-  tabIcon: {
-    flexShrink: 0,
-  },
-  tabActive: {
-    backgroundColor: theme.colors.surface2,
-  },
-  tabHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  tabLabel: {
-    flexShrink: 1,
-    minWidth: 0,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-  },
-  tabLabelWithCloseButton: {
-    paddingRight: 0,
-  },
-  tabLabelActive: {
-    color: theme.colors.foreground,
-  },
-  tabCloseButton: {
-    width: 18,
-    height: 18,
-    marginLeft: 0,
-    borderRadius: theme.borderRadius.sm,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  tabCloseButtonShown: {
-    opacity: 1,
-  },
-  tabCloseButtonHidden: {
-    opacity: 0,
-  },
-  tabCloseButtonActive: {
-    backgroundColor: theme.colors.surface3,
-  },
-  content: {
-    flex: 1,
-    minHeight: 0,
-    backgroundColor: theme.colors.surface0,
-    position: "relative",
-  },
-  mobileMountedTabSlot: {
-    ...StyleSheet.absoluteFill,
-  },
-  contentPlaceholder: {
-    flex: 1,
-    minHeight: 0,
-    backgroundColor: theme.colors.surface0,
-  },
-  emptyState: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[3],
-    paddingHorizontal: theme.spacing[6],
-  },
-  emptyStateText: {
-    color: theme.colors.foregroundMuted,
-    textAlign: "center",
   },
 }));

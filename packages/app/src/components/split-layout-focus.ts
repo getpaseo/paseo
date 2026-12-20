@@ -1,6 +1,6 @@
 import type { SplitNode, SplitPane } from "@/stores/workspace-layout-store";
 
-export function resolveSplitContainerRoot(input: {
+export function resolveSplitLayoutRoot(input: {
   root: SplitNode;
   focusedPaneId: string | null;
   focusModeEnabled: boolean | undefined;
