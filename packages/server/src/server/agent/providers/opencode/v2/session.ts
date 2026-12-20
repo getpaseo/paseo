@@ -188,9 +188,7 @@ export class OpenCodeV2Session implements AgentSession {
       signal: this.abort.signal,
       logger: this.logger,
       sessionIdleTime: () => this.info.time.idle,
-      updateInfo: (next) => {
-        this.info = next;
-      },
+      updateInfo: (next) => this.updateInfo(next),
       emit: (event) => this.emit(event),
       reconcile: async () => {
         await this.reconcile();
@@ -431,7 +429,7 @@ export class OpenCodeV2Session implements AgentSession {
   }
   async getRuntimeInfo() {
     await this.reconnectIfExited();
-    this.info = await this.client.session.get({ sessionID: this.id });
+    this.updateInfo(await this.client.session.get({ sessionID: this.id }));
     return {
       provider: "opencode",
       sessionId: this.id,
@@ -439,6 +437,19 @@ export class OpenCodeV2Session implements AgentSession {
       modeId: this.info.agent ?? null,
       thinkingOptionId: this.info.model?.variant ?? null,
     };
+  }
+  // Report agents OpenCode switches to on its own so Paseo stops showing the old mode, for example after a command that declares `agent: build` in a Plan session.
+  private updateInfo(info: SessionInfo) {
+    const previous = this.info.agent;
+    this.info = info;
+    if (!info.agent || info.agent === previous) return;
+    this.config.modeId = info.agent;
+    this.emit({
+      type: "mode_changed",
+      provider: "opencode",
+      currentModeId: info.agent,
+      availableModes: this.modes,
+    });
   }
   async getAvailableModes() {
     return this.modes;
@@ -510,7 +521,7 @@ export class OpenCodeV2Session implements AgentSession {
     const nextModel = modelRef(`${model.providerID}/${model.id}`, variant);
     await this.client.session.switchModel({ sessionID: this.id, model: nextModel });
     this.config.thinkingOptionId = nextModel.variant;
-    this.info = await this.client.session.get({ sessionID: this.id });
+    this.updateInfo(await this.client.session.get({ sessionID: this.id }));
     this.emit({
       type: "thinking_option_changed",
       provider: "opencode",
@@ -622,7 +633,7 @@ export class OpenCodeV2Session implements AgentSession {
       this.client.session.get({ sessionID: this.id }),
       syncTailMessages(this.client, this.id, this.history, { signal: this.abort.signal }),
     ]);
-    this.info = info;
+    this.updateInfo(info);
     if (this.initialBackgroundSeed && synced.startIndex < synced.history.length) {
       this.initialBackgroundSeed = [
         ...this.initialBackgroundSeed,

@@ -3856,6 +3856,43 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     }
   });
 
+  test("reports the agent a command switches the session to", async () => {
+    const h = createSkillHarness();
+    h.harness.info.agent = "plan";
+    // OpenCode returns a fresh snapshot per read, so a later switch cannot alter one Paseo already holds.
+    h.harness.api.session.create = async () => structuredClone(h.harness.info);
+    h.harness.api.session.get = async () => structuredClone(h.harness.info);
+    h.harness.api.session.command = async (input) => {
+      h.sentCommands.push(input);
+      h.harness.info.agent = "build";
+      h.harness.finishExecution();
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({
+      provider: "opencode",
+      cwd: "/tmp/project",
+      modeId: "plan",
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    try {
+      await session.run("/review src/index.ts");
+      await vi.waitFor(() =>
+        expect(events).toContainEqual(
+          expect.objectContaining({ type: "mode_changed", currentModeId: "build" }),
+        ),
+      );
+      expect(await session.getCurrentMode()).toBe("build");
+      expect(session.describePersistence()?.metadata).toMatchObject({ modeId: "build" });
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("steers leading and inline skills natively into a running turn", async () => {
     const h = createSkillHarness();
     h.harness.autoComplete = false;
