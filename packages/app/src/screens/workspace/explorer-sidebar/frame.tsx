@@ -31,12 +31,14 @@ function ExplorerFrameBase({
   const dockOpen = trailing.placement === "dock";
   const settledOpen = useIsMobilePanelActive("file-explorer");
   const requested = usePanelStore((state) => state.mobilePanel.target === "file-explorer");
-  const [previewReady, setPreviewReady] = useState(false);
+  // Each workspace's content gets its own idle mount, also in a frame rebound to the next one.
+  const [previewReadyFor, setPreviewReadyFor] = useState<string | null>(null);
+  const previewReady = previewReadyFor === persistenceKey;
   useEffect(() => {
     if (!isNative || !overlay || previewReady) return;
-    const task = requestIdleCallback(() => setPreviewReady(true));
+    const task = requestIdleCallback(() => setPreviewReadyFor(persistenceKey));
     return () => cancelIdleCallback(task);
-  }, [overlay, previewReady]);
+  }, [overlay, previewReady, persistenceKey]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
