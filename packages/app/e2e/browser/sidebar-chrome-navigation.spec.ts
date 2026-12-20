@@ -89,7 +89,7 @@ import {
   toggleSidebarSection,
   toggleStatusGroup,
 } from "../support/helpers/sidebar-sections";
-import { withSidebarViews } from "../support/helpers/sidebar-views";
+import { runCleanups, withCleanups, withSidebarViews } from "../support/helpers/sidebar-views";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 import {
   claudeAndCodexReports,
@@ -222,8 +222,7 @@ async function createPlacePluginsFixture() {
     originalPluginsEnabled = (await client.getDaemonConfig()).config.pluginsEnabled;
     await client.patchDaemonConfig({ pluginsEnabled: true });
   } catch (error) {
-    await client.close().catch(() => undefined);
-    throw error;
+    await runCleanups([() => client.close()], { error });
   }
 
   return {
@@ -239,33 +238,105 @@ async function createPlacePluginsFixture() {
       installedIds.push(id);
     },
     async cleanup(): Promise<void> {
-      const cleanupErrors: unknown[] = [];
-      const runCleanup = async (step: () => Promise<unknown>) => {
-        try {
-          await step();
-        } catch (error) {
-          cleanupErrors.push(error);
-        }
-      };
-      for (const id of installedIds.toReversed()) {
-        await runCleanup(() => client.removePlugin(id));
-      }
-      if (originalPluginsEnabled !== undefined) {
-        await runCleanup(() =>
-          client.patchDaemonConfig({ pluginsEnabled: originalPluginsEnabled! }),
-        );
-      }
-      await runCleanup(() => client.close());
-      await runCleanup(() =>
-        Promise.all(
-          directories.map((directory) => rm(directory, { recursive: true, force: true })),
-        ),
-      );
-      if (cleanupErrors.length > 0) {
-        throw new AggregateError(cleanupErrors, "Failed to clean up place plugins fixture");
-      }
+      await runCleanups([
+        ...installedIds.toReversed().map((id) => () => client.removePlugin(id)),
+        ...(originalPluginsEnabled !== undefined
+          ? [() => client.patchDaemonConfig({ pluginsEnabled: originalPluginsEnabled! })]
+          : []),
+        () => client.close(),
+        () =>
+          Promise.all(
+            directories.map((directory) => rm(directory, { recursive: true, force: true })),
+          ),
+      ]);
     },
   };
+}
+
+async function verifyPlacesSteps(
+  page: Page,
+  workspaceId: string,
+  placePlugins: Awaited<ReturnType<typeof createPlacePluginsFixture>>,
+): Promise<void> {
+  await test.step("stock phone hides place cards while More keeps Usage and Schedules", async () => {
+    await page.setViewportSize(PHONE_PLACES);
+    await seedStockPlacesSettings(page);
+    await openSidebarSettingsScreen(page);
+    await expectPlaceCards(page, []);
+
+    await openPhoneSidebarControls(page, workspaceId);
+    await expect(page.locator('[data-testid="sidebar-phone-logo"]:visible')).toBeVisible();
+    await page.locator('[data-testid="sidebar-more"]:visible').click();
+    await expect(page.locator('[data-testid="sidebar-more-archived"]:visible')).toBeVisible();
+    await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
+    await expect(page.locator('[data-testid="sidebar-schedules"]:visible')).toBeVisible();
+
+    await page.setViewportSize(DESKTOP_PLACES);
+    await openSidebarSettingsScreen(page);
+    await expectPlaceCards(page, ["footer"]);
+
+    // Crossing the width class switches the page with the sidebar, without a reload.
+    await page.setViewportSize(PHONE_PLACES);
+    await expectPlaceCards(page, []);
+    await clearAppSettings(page);
+  });
+
+  await test.step("one header plugin adds a Plugins card with no reorder arrows", async () => {
+    await placePlugins.install(PLACES_INBOX_PLUGIN);
+    await gotoPhoneWorkspace(page, workspaceId);
+    await approveClientPluginsInUi(page, [PLACES_INBOX_PLUGIN]);
+    await openSidebarSettingsScreen(page);
+    await expectPlaceCards(page, ["plugins"]);
+    await expect(placeCard(page, "plugins").getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
+
+    await openPhoneSidebarControls(page, workspaceId);
+    await expect(visiblePluginPill(page, PLACES_INBOX_PLUGIN, "inbox")).toBeVisible();
+  });
+
+  await test.step("arrows reorder pills within Plugins and footer plugins get a More menu card", async () => {
+    await placePlugins.install(PLACES_DEPLOYS_PLUGIN);
+    await gotoPhoneWorkspace(page, workspaceId);
+    await approveClientPluginsInUi(page, [PLACES_DEPLOYS_PLUGIN]);
+    await openSidebarSettingsScreen(page);
+    await expectPlaceCards(page, ["plugins", "more"]);
+
+    const plugins = placeCard(page, "plugins");
+    const inboxKey = `plugin:${PLACES_INBOX_PLUGIN}:inbox`;
+    const deploysKey = `plugin:${PLACES_DEPLOYS_PLUGIN}:deploys`;
+    const firstKey = (await plugins
+      .getByTestId(/^sidebar-nav-item-/)
+      .first()
+      .getAttribute("data-testid"))!.replace("sidebar-nav-item-", "");
+    const secondKey = firstKey === inboxKey ? deploysKey : inboxKey;
+    await expect(plugins.getByTestId(`sidebar-nav-move-up-${firstKey}`)).toBeDisabled();
+
+    const more = placeCard(page, "more");
+    await expect(
+      more.getByTestId(`sidebar-nav-item-plugin:${PLACES_DEPLOYS_PLUGIN}:linear`),
+    ).toBeVisible();
+    await expect(more.getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
+
+    await plugins.getByTestId(`sidebar-nav-move-up-${secondKey}`).click();
+    await expect(plugins.getByTestId(/^sidebar-nav-item-/).first()).toHaveAttribute(
+      "data-testid",
+      `sidebar-nav-item-${secondKey}`,
+    );
+
+    await openPhoneSidebarControls(page, workspaceId);
+    await expectSidebarOrder(page, [secondKey, firstKey]);
+
+    await page.setViewportSize(DESKTOP_PLACES);
+    await openSidebarSettingsScreen(page);
+    await expectPlaceCards(page, ["header", "footer"]);
+  });
+}
+
+async function runPlacesLayoutJourney(page: Page, workspaceId: string): Promise<void> {
+  const placePlugins = await createPlacePluginsFixture();
+  await withCleanups(
+    () => verifyPlacesSteps(page, workspaceId, placePlugins),
+    () => [() => placePlugins.cleanup()],
+  );
 }
 
 async function openSidebarSettingsScreen(page: Page): Promise<void> {
@@ -650,93 +721,11 @@ test.describe("Sidebar plugin navigation and views", () => {
   }) => {
     test.setTimeout(150_000);
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-settings-places-" });
-    const placePlugins = await createPlacePluginsFixture();
-    const cleanupErrors: unknown[] = [];
 
-    try {
-      await test.step("stock phone hides place cards while More keeps Usage and Schedules", async () => {
-        await page.setViewportSize(PHONE_PLACES);
-        await seedStockPlacesSettings(page);
-        await openSidebarSettingsScreen(page);
-        await expectPlaceCards(page, []);
-
-        await openPhoneSidebarControls(page, workspace.workspaceId);
-        await expect(page.locator('[data-testid="sidebar-phone-logo"]:visible')).toBeVisible();
-        await page.locator('[data-testid="sidebar-more"]:visible').click();
-        await expect(page.locator('[data-testid="sidebar-more-archived"]:visible')).toBeVisible();
-        await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
-        await expect(page.locator('[data-testid="sidebar-schedules"]:visible')).toBeVisible();
-
-        await page.setViewportSize(DESKTOP_PLACES);
-        await openSidebarSettingsScreen(page);
-        await expectPlaceCards(page, ["footer"]);
-
-        // Crossing the width class switches the page with the sidebar, without a reload.
-        await page.setViewportSize(PHONE_PLACES);
-        await expectPlaceCards(page, []);
-        await clearAppSettings(page);
-      });
-
-      await test.step("one header plugin adds a Plugins card with no reorder arrows", async () => {
-        await placePlugins.install(PLACES_INBOX_PLUGIN);
-        await gotoPhoneWorkspace(page, workspace.workspaceId);
-        await approveClientPluginsInUi(page, [PLACES_INBOX_PLUGIN]);
-        await openSidebarSettingsScreen(page);
-        await expectPlaceCards(page, ["plugins"]);
-        await expect(placeCard(page, "plugins").getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
-
-        await openPhoneSidebarControls(page, workspace.workspaceId);
-        await expect(visiblePluginPill(page, PLACES_INBOX_PLUGIN, "inbox")).toBeVisible();
-      });
-
-      await test.step("arrows reorder pills within Plugins and footer plugins get a More menu card", async () => {
-        await placePlugins.install(PLACES_DEPLOYS_PLUGIN);
-        await gotoPhoneWorkspace(page, workspace.workspaceId);
-        await approveClientPluginsInUi(page, [PLACES_DEPLOYS_PLUGIN]);
-        await openSidebarSettingsScreen(page);
-        await expectPlaceCards(page, ["plugins", "more"]);
-
-        const plugins = placeCard(page, "plugins");
-        const inboxKey = `plugin:${PLACES_INBOX_PLUGIN}:inbox`;
-        const deploysKey = `plugin:${PLACES_DEPLOYS_PLUGIN}:deploys`;
-        const firstKey = (await plugins
-          .getByTestId(/^sidebar-nav-item-/)
-          .first()
-          .getAttribute("data-testid"))!.replace("sidebar-nav-item-", "");
-        const secondKey = firstKey === inboxKey ? deploysKey : inboxKey;
-        await expect(plugins.getByTestId(`sidebar-nav-move-up-${firstKey}`)).toBeDisabled();
-
-        const more = placeCard(page, "more");
-        await expect(
-          more.getByTestId(`sidebar-nav-item-plugin:${PLACES_DEPLOYS_PLUGIN}:linear`),
-        ).toBeVisible();
-        await expect(more.getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
-
-        await plugins.getByTestId(`sidebar-nav-move-up-${secondKey}`).click();
-        await expect(plugins.getByTestId(/^sidebar-nav-item-/).first()).toHaveAttribute(
-          "data-testid",
-          `sidebar-nav-item-${secondKey}`,
-        );
-
-        await openPhoneSidebarControls(page, workspace.workspaceId);
-        await expectSidebarOrder(page, [secondKey, firstKey]);
-
-        await page.setViewportSize(DESKTOP_PLACES);
-        await openSidebarSettingsScreen(page);
-        await expectPlaceCards(page, ["header", "footer"]);
-      });
-    } finally {
-      for (const step of [() => placePlugins.cleanup(), () => workspace.cleanup()]) {
-        try {
-          await step();
-        } catch (error) {
-          cleanupErrors.push(error);
-        }
-      }
-    }
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(cleanupErrors, "Failed to clean up places settings test");
-    }
+    await withCleanups(
+      () => runPlacesLayoutJourney(page, workspace.workspaceId),
+      () => [() => workspace.cleanup()],
+    );
   });
 });
 

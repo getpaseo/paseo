@@ -13,6 +13,45 @@ import { closeMobileAgentSidebar, openMobileAgentSidebar } from "./sidebar";
 
 const EXAMPLE_LABEL_NAMES = ["Inbox", "Later", "Unlabelled"] as const;
 
+/**
+ * Runs every cleanup step in order and surfaces all failures without masking `primaryError`.
+ */
+export async function runCleanups(
+  steps: ReadonlyArray<() => Promise<unknown>>,
+  primaryError?: { error: unknown },
+): Promise<void> {
+  const errors: unknown[] = primaryError ? [primaryError.error] : [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Cleanup failed");
+  }
+}
+
+/**
+ * Executes `run` and always runs all `cleanups`, preserving both body and cleanup failures.
+ */
+export async function withCleanups<T>(
+  run: () => Promise<T>,
+  cleanups: () => ReadonlyArray<() => Promise<unknown>>,
+): Promise<T> {
+  let primaryError: { error: unknown } | undefined;
+  let result!: T;
+  try {
+    result = await run();
+  } catch (error) {
+    primaryError = { error };
+  }
+  await runCleanups(cleanups(), primaryError);
+  return result;
+}
+
 export async function withSidebarViews(
   page: Page,
   run: (views: ReturnType<typeof sidebarViews>) => Promise<void>,
@@ -32,46 +71,39 @@ export async function withSidebarViews(
     repoPrefix: "sidebar-views-",
     title: "Sidebar view workspace",
   });
-  let preexistingLabels = new Set<string>();
-  const cleanupErrors: unknown[] = [];
-  const runCleanup = async (step: () => Promise<unknown>) => {
-    try {
-      await step();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
-  };
-  try {
-    const before = await client.listWorkspaceLabels();
-    preexistingLabels = new Set(before.labels.map((label) => label.name));
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(example.directory);
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await gotoWorkspace(page, workspace.workspaceId);
-    await approveClientPluginsInUi(page, ["sidebar-views"]);
-    await run(sidebarViews(page, workspace.workspaceId, client));
-  } finally {
-    await runCleanup(() => client.removePlugin("sidebar-views"));
-    await runCleanup(async () => {
-      const { labels } = await client.listWorkspaceLabels();
-      const added = labels
-        .map((label) => label.name)
-        .filter(
-          (name) =>
-            (EXAMPLE_LABEL_NAMES as readonly string[]).includes(name) &&
-            !preexistingLabels.has(name),
-        );
-      for (const name of added) {
-        await client.deleteWorkspaceLabel({ name });
-      }
-    });
-    await runCleanup(() => client.close());
-    await runCleanup(() => workspace.cleanup());
-    await runCleanup(() => example.cleanup());
-  }
-  if (cleanupErrors.length > 0) {
-    throw new AggregateError(cleanupErrors, "Failed to clean up sidebar-views fixture");
-  }
+  let preexistingLabels: Set<string> | null = null;
+  await withCleanups(
+    async () => {
+      const before = await client.listWorkspaceLabels();
+      preexistingLabels = new Set(before.labels.map((label) => label.name));
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await client.installDirectoryPlugin(example.directory);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await gotoWorkspace(page, workspace.workspaceId);
+      await approveClientPluginsInUi(page, ["sidebar-views"]);
+      await run(sidebarViews(page, workspace.workspaceId, client));
+    },
+    () => [
+      () => client.removePlugin("sidebar-views"),
+      async () => {
+        if (!preexistingLabels) return;
+        const snapshot = preexistingLabels;
+        const { labels } = await client.listWorkspaceLabels();
+        const added = labels
+          .map((label) => label.name)
+          .filter(
+            (name) =>
+              (EXAMPLE_LABEL_NAMES as readonly string[]).includes(name) && !snapshot.has(name),
+          );
+        for (const name of added) {
+          await client.deleteWorkspaceLabel({ name });
+        }
+      },
+      () => client.close(),
+      () => workspace.cleanup(),
+      () => example.cleanup(),
+    ],
+  );
 }
 function sidebarViews(
   page: Page,
