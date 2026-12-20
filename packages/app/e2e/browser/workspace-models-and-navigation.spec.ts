@@ -1582,7 +1582,13 @@ test.describe("Workspace navigation regression", () => {
 
       await secondaryHost.close();
       await waitForSecondarySocketClose();
-      await waitForTwoAnimationFrames(page);
+      await page.getByTestId("sidebar-hosts-trigger").click();
+      await expect(page.getByTestId(`sidebar-host-row-${secondaryHost.serverId}`)).toContainText(
+        "Offline",
+        { timeout: 30_000 },
+      );
+      await page.keyboard.press("Escape");
+      await expectComposerVisible(page);
 
       await toasts.expectNeverShown("agent-reconnecting-toast");
       await expectReconnectingToastGone(page, { timeout: 100 });
