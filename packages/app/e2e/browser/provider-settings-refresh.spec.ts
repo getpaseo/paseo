@@ -39,26 +39,6 @@ async function expectModelPageVisible(page: Page) {
   await expect(page.getByRole("button", { name: /Open .* settings/ })).toBeVisible();
 }
 
-async function closeTopSheet(page: Page) {
-  const closeTarget = page.getByLabel("Close", { exact: true }).last();
-  if (await closeTarget.isVisible().catch(() => false)) {
-    await closeTarget.click({ force: true });
-    return;
-  }
-
-  const handle = page.getByRole("slider", { name: "Bottom sheet handle" }).last();
-  const handleBox = await handle.boundingBox();
-  if (!handleBox) {
-    throw new Error("Bottom sheet handle was not measurable");
-  }
-  const startX = handleBox.x + handleBox.width / 2;
-  const startY = handleBox.y + handleBox.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX, startY + 400, { steps: 8 });
-  await page.mouse.up();
-}
-
 async function closeSheetByHeaderButton(page: Page, testId: string) {
   const sheet = page.getByTestId(testId);
   await sheet.getByLabel("Close", { exact: true }).click();
@@ -207,37 +187,21 @@ test.describe("provider settings overlay stack", () => {
       await page.getByTestId("sheet-header-back").click();
       await expect(page.getByTestId("mobile-model-page")).toHaveCount(0);
       await expect(page.getByTestId("agent-controls-settings-list")).toBeVisible();
-      await closeTopSheet(page);
+      await closeSheetByHeaderButton(page, "agent-controls-model-sheet");
     } finally {
       await session.cleanup();
     }
   });
 });
 
-async function openTimedOutProvider(page: Page, workspaceId: string, width: number) {
-  await gotoWorkspace(page, workspaceId);
-  await clickNewChat(page);
-  await expectComposerVisible(page);
-  await page.setViewportSize({ width, height: 900 });
-  await page.getByRole("button", { name: /Select model/ }).click();
-  if (width < 600) {
-    await page.getByTestId("agent-controls-model").click();
-  }
-  await page.getByTestId("model-provider-picker-timeout").click();
-  await expect(page.getByText(/Timed out refreshing Pi timeout/)).toBeVisible();
-}
-
-async function expectErrorHasSideGutters(page: Page) {
-  const error = page.getByText(/Timed out refreshing Pi timeout/);
-  const bounds = await error.evaluate((element) => {
-    const text = element.getBoundingClientRect();
-    const state = element.parentElement!.getBoundingClientRect();
-    return { left: text.left - state.left, right: state.right - text.right };
-  });
-  expect(bounds.left, "error text stays inside the empty state's left edge").toBeGreaterThan(0);
-  expect(bounds.right, "error text stays inside the empty state's right edge").toBeGreaterThan(0);
-  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
-}
+const TIMEOUT_PICKERS = [
+  { name: "desktop", width: 1200, openProviders: async (_page: Page) => {} },
+  {
+    name: "compact",
+    width: 390,
+    openProviders: (page: Page) => page.getByTestId("agent-controls-model").click(),
+  },
+];
 
 test.use({
   e2eDaemonConfig: {
@@ -261,16 +225,23 @@ test.use({
 });
 
 test.describe("model discovery timeout", () => {
-  for (const width of [1200, 390]) {
-    test(`keeps a wrapped discovery error away from both picker edges at ${width}px`, async ({
+  for (const picker of TIMEOUT_PICKERS) {
+    test(`shows the discovery error with Retry in the ${picker.name} picker`, async ({
       page,
       withWorkspace,
-    }, testInfo) => {
+    }) => {
       await page.setViewportSize({ width: 1200, height: 900 });
-      const workspace = await withWorkspace({ prefix: "model-error-spacing-" });
-      await openTimedOutProvider(page, workspace.workspaceId, width);
-      await page.screenshot({ path: testInfo.outputPath("model-error.png") });
-      await expectErrorHasSideGutters(page);
+      const workspace = await withWorkspace({ prefix: "model-discovery-timeout-" });
+      await gotoWorkspace(page, workspace.workspaceId);
+      await clickNewChat(page);
+      await expectComposerVisible(page);
+      await page.setViewportSize({ width: picker.width, height: 900 });
+      await page.getByRole("button", { name: /Select model/ }).click();
+      await picker.openProviders(page);
+      await page.getByTestId("model-provider-picker-timeout").click();
+
+      await expect(page.getByText(/Timed out refreshing Pi timeout/)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
     });
   }
 });

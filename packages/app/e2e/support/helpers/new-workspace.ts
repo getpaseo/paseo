@@ -738,6 +738,8 @@ export async function delayBrowserWorkspaceCreatedResponse(
 
 export interface BranchSuggestionsControl {
   release(): void;
+  /** Queues responses again until the next `release()`. */
+  hold(): void;
   waitForRequest(): Promise<void>;
   waitForResponse(): Promise<void>;
 }
@@ -794,6 +796,9 @@ export async function watchBrowserBranchSuggestions(
       for (const forward of delayedForwards.splice(0)) {
         forward();
       }
+    },
+    hold() {
+      releaseRequested = false;
     },
     waitForRequest: () => requestSeen,
     waitForResponse: () => responseSeen,
