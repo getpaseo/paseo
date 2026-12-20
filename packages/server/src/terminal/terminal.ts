@@ -36,7 +36,6 @@ import {
   type TerminalCommandFinishedInfo,
 } from "./headless-terminal.js";
 import {
-  lastOutputLines,
   type CaptureTerminalLinesOptions,
   type CaptureTerminalLinesResult,
 } from "./terminal-capture.js";
@@ -570,11 +569,6 @@ function stripAnsiSequences(input: string): string {
   return input.replace(ANSI_SEQUENCE_PATTERN, "");
 }
 
-function logicalLinesOfOutput(text: string): string[] {
-  const normalized = stripAnsiSequences(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  return normalized.split("\n").map((line) => line.trimEnd());
-}
-
 export interface ExitOutputLinesInput {
   /** The emulator's last `limit` lines; it can throw when its engine trapped and was reset. */
   readEmulatorLines: (limit: number) => string[];
@@ -595,7 +589,90 @@ export function exitOutputLines(input: ExitOutputLinesInput): string[] {
   } catch {
     // The engine trapped while reading; it has already been rebuilt empty.
   }
-  return lastOutputLines(logicalLinesOfOutput(input.recentOutput), input.limit);
+  return extractLastOutputLinesFromText(input.recentOutput, input.limit);
+}
+
+function normalizeOutputLine(rawLine: string): string {
+  const stripped = rawLine.includes(ESC) ? stripAnsiSequences(rawLine) : rawLine;
+  return stripped.trimEnd();
+}
+
+interface ReverseTextCursor {
+  end: number;
+  crIdx: number;
+  hasMore: boolean;
+}
+
+function readPreviousRawLine(text: string, cursor: ReverseTextCursor): string {
+  const { end } = cursor;
+  const nlIdx = end > 0 ? text.lastIndexOf("\n", end - 1) : -1;
+  if (cursor.crIdx >= end) {
+    cursor.crIdx = end > 0 ? text.lastIndexOf("\r", end - 1) : -1;
+  }
+
+  const sepIdx = nlIdx > cursor.crIdx ? nlIdx : cursor.crIdx;
+  const rawLine = text.slice(sepIdx + 1, end);
+
+  if (sepIdx === -1) {
+    cursor.hasMore = false;
+  } else if (sepIdx === nlIdx && nlIdx > 0 && text.charCodeAt(nlIdx - 1) === 0x0d) {
+    cursor.end = nlIdx - 1;
+  } else {
+    cursor.end = sepIdx;
+  }
+  return rawLine;
+}
+
+function hasEarlierNonBlankTextLine(text: string, cursor: ReverseTextCursor): boolean {
+  while (cursor.hasMore) {
+    if (normalizeOutputLine(readPreviousRawLine(text, cursor)).trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractLastOutputLinesFromText(text: string, limit: number): string[] {
+  if (limit <= 0 || text.length === 0) {
+    return [];
+  }
+
+  const collected: string[] = [];
+  const cursor: ReverseTextCursor = {
+    end: text.length,
+    crIdx: text.lastIndexOf("\r"),
+    hasMore: true,
+  };
+
+  while (cursor.hasMore) {
+    const line = normalizeOutputLine(readPreviousRawLine(text, cursor));
+    if (collected.length === 0 && line.trim().length === 0) {
+      continue;
+    }
+
+    collected.push(line);
+    if (collected.length === limit) {
+      break;
+    }
+  }
+
+  if (collected.length === 0) {
+    return collected;
+  }
+
+  // If the oldest collected line is blank, keep it only when an earlier
+  // non-blank line exists in the text (matching leading-blank stripping).
+  if (
+    collected[collected.length - 1]!.trim().length === 0 &&
+    !hasEarlierNonBlankTextLine(text, cursor)
+  ) {
+    while (collected.length > 0 && collected[collected.length - 1]!.trim().length === 0) {
+      collected.pop();
+    }
+  }
+
+  collected.reverse();
+  return collected;
 }
 
 function isExecutableFile(path: string): boolean {

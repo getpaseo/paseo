@@ -506,3 +506,312 @@ test("holds captured geometry across mid-replay measurement changes", async () =
     drain.dispose();
   }
 });
+
+describe("chunked write queue and head-cursor drain semantics", () => {
+  function createBaselineDrain(options: {
+    write: (chunk: string) => Promise<void>;
+    restoreSize: () => void;
+    reset: (size?: { rows: number; cols: number }) => void;
+    onParse?: (sample: { parsedChars: number; queuedChars: number }) => void;
+    chunkChars: number;
+    chunksPerTurn: number;
+  }) {
+    const idleWaiters: Array<() => void> = [];
+    type Op =
+      | { type: "write"; text: string }
+      | { type: "reset"; size?: { rows: number; cols: number } }
+      | { type: "restore-size" };
+    let operations: Op[] = [];
+    let queuedChars = 0;
+    let drainScheduled = false;
+    let draining = false;
+    let disposed = false;
+    let replaying = false;
+    let generation = 0;
+    const replayDecoder = new TextDecoder();
+
+    function resolveIdleIfReady(): void {
+      if (drainScheduled || draining || operations.length > 0) return;
+      while (idleWaiters.length > 0) idleWaiters.shift()?.();
+    }
+
+    function scheduleDrain(): void {
+      if (disposed || drainScheduled || draining) return;
+      drainScheduled = true;
+      queueMicrotask(() => {
+        void drainPending();
+      });
+    }
+
+    async function drainPending(): Promise<void> {
+      if (disposed || draining) return;
+      drainScheduled = false;
+      draining = true;
+      const activeGeneration = generation;
+      let parsedChunks = 0;
+      try {
+        while (operations.length > 0 && parsedChunks < options.chunksPerTurn) {
+          if (disposed || activeGeneration !== generation) return;
+          const operation = operations[0]!;
+          if (operation.type !== "write") {
+            operations.shift();
+            if (operation.type === "reset") options.reset(operation.size);
+            else {
+              options.restoreSize();
+              replaying = false;
+            }
+            continue;
+          }
+          const chunk = operation.text.slice(0, options.chunkChars);
+          operation.text = operation.text.slice(chunk.length);
+          queuedChars -= chunk.length;
+          if (!operation.text) operations.shift();
+          await options.write(chunk);
+          if (disposed || activeGeneration !== generation) return;
+          options.onParse?.({ parsedChars: chunk.length, queuedChars });
+          parsedChunks += 1;
+        }
+      } finally {
+        draining = false;
+        if (!disposed && operations.length > 0) scheduleDrain();
+        resolveIdleIfReady();
+      }
+    }
+
+    return {
+      replay(event: import("@getpaseo/client").TerminalReplayEvent): void {
+        if (disposed) return;
+        if (event.type === "begin") {
+          replaying = true;
+          generation++;
+          replayDecoder.decode();
+          operations = [
+            {
+              type: "reset",
+              size: event.rows && event.cols ? { rows: event.rows, cols: event.cols } : undefined,
+            },
+          ];
+          queuedChars = 0;
+        } else if (event.type === "data") {
+          this.enqueueText(replayDecoder.decode(event.data, { stream: true }));
+        } else {
+          this.enqueueText(replayDecoder.decode());
+          operations.push({ type: "restore-size" });
+        }
+        scheduleDrain();
+      },
+      enqueueText(text: string): void {
+        if (disposed || !text) return;
+        const last = operations.at(-1);
+        if (last?.type === "write") last.text += text;
+        else operations.push({ type: "write", text });
+        queuedChars += text.length;
+        scheduleDrain();
+      },
+      resize(): void {
+        if (disposed || replaying) return;
+        operations.push({ type: "restore-size" });
+        scheduleDrain();
+      },
+      clear(): void {
+        if (disposed) return;
+        generation += 1;
+        operations = [{ type: "restore-size" }, { type: "reset" }];
+        queuedChars = 0;
+        replayDecoder.decode();
+        scheduleDrain();
+        resolveIdleIfReady();
+      },
+      flush(): Promise<void> {
+        if (!drainScheduled && !draining && operations.length === 0) return Promise.resolve();
+        scheduleDrain();
+        return new Promise((resolve) => {
+          idleWaiters.push(resolve);
+        });
+      },
+      dispose(): void {
+        disposed = true;
+        generation += 1;
+        operations = [];
+        queuedChars = 0;
+        while (idleWaiters.length > 0) idleWaiters.shift()?.();
+      },
+    };
+  }
+
+  test("drains multi-MB replays across single and fragmented chunks with exact telemetry", async () => {
+    const chunkChars = 64 * 1024;
+    const totalBytes = 4 * 1024 * 1024 + 12345;
+    const line = "0123456789abcdef".repeat(4);
+    const fullText = line.repeat(Math.ceil(totalBytes / line.length)).slice(0, totalBytes);
+    const encoded = new TextEncoder().encode(fullText);
+
+    const writes: string[] = [];
+    const samples: Array<{ parsedChars: number; queuedChars: number }> = [];
+    let resets = 0;
+    let restores = 0;
+    const drain = createNativeTerminalOutputDrain({
+      write: async (chunk) => {
+        writes.push(chunk);
+      },
+      reset: () => {
+        resets += 1;
+      },
+      restoreSize: () => {
+        restores += 1;
+      },
+      getViewportState: () => null,
+      onPaint: () => {},
+      onParse: ({ parsedChars, queuedChars }) => samples.push({ parsedChars, queuedChars }),
+      chunkChars,
+    });
+
+    drain.replay({ type: "begin", rows: 24, cols: 80 });
+    // Mix a large 2MB chunk with many small 4KB chunks
+    const splitAt = 2 * 1024 * 1024;
+    drain.replay({ type: "data", data: encoded.subarray(0, splitAt) });
+    for (let offset = splitAt; offset < encoded.length; offset += 4096) {
+      drain.replay({ type: "data", data: encoded.subarray(offset, offset + 4096) });
+    }
+    drain.replay({ type: "end" });
+    await drain.flush();
+
+    expect(resets).toBe(1);
+    expect(restores).toBe(1);
+    expect(drain.getQueuedChars()).toBe(0);
+    expect(writes.join("")).toBe(fullText);
+
+    const expectedChunkCount = Math.ceil(fullText.length / chunkChars);
+    expect(writes).toHaveLength(expectedChunkCount);
+    expect(samples).toHaveLength(expectedChunkCount);
+    let remaining = fullText.length;
+    for (let i = 0; i < expectedChunkCount; i++) {
+      const expectedLen = Math.min(chunkChars, remaining);
+      remaining -= expectedLen;
+      expect(writes[i]!.length).toBe(expectedLen);
+      expect(samples[i]).toEqual({ parsedChars: expectedLen, queuedChars: remaining });
+    }
+  });
+
+  test("handles interleaved enqueueText, resize, and concurrent flush waiters beyond compaction threshold", async () => {
+    const events: string[] = [];
+    const drain = createNativeTerminalOutputDrain({
+      write: async (chunk) => {
+        events.push(`w:${chunk}`);
+      },
+      reset: () => {
+        events.push("reset");
+      },
+      restoreSize: () => {
+        events.push("resize");
+      },
+      getViewportState: () => null,
+      onPaint: () => {},
+      chunkChars: 8,
+      chunksPerTurn: 16,
+    });
+
+    const flushes: Promise<void>[] = [];
+    // Push > 1024 interleaved operations to exercise head-cursor compaction
+    for (let i = 0; i < 1200; i++) {
+      drain.enqueueText(`a${i}`);
+      drain.resize();
+      if (i % 10 === 0) {
+        flushes.push(drain.flush());
+      }
+    }
+
+    await Promise.all(flushes);
+    expect(drain.getQueuedChars()).toBe(0);
+    expect(events).toHaveLength(2400);
+    expect(events[0]).toBe("w:a0");
+    expect(events[1]).toBe("resize");
+    expect(events[2398]).toBe("w:a1199");
+    expect(events[2399]).toBe("resize");
+  });
+
+  test("matches baseline chunk sequence, telemetry, and operation ordering exactly", async () => {
+    const chunkChars = 11;
+    const chunksPerTurn = 5;
+
+    async function runScenario(
+      factory: (opts: {
+        write: (chunk: string) => Promise<void>;
+        restoreSize: () => void;
+        reset: (size?: { rows: number; cols: number }) => void;
+        onParse: (sample: { parsedChars: number; queuedChars: number }) => void;
+      }) => Pick<
+        ReturnType<typeof createNativeTerminalOutputDrain>,
+        "replay" | "enqueueText" | "resize" | "clear" | "flush" | "dispose"
+      >,
+    ) {
+      const log: string[] = [];
+      const samples: Array<{ parsedChars: number; queuedChars: number }> = [];
+      let midFlightEnqueued = false;
+
+      const drain = factory({
+        write: async (chunk) => {
+          log.push(`write:${JSON.stringify(chunk)}`);
+          await Promise.resolve();
+          if (!midFlightEnqueued && chunk.includes("MID")) {
+            midFlightEnqueued = true;
+            drain.enqueueText("-INFLIGHT-1");
+            drain.enqueueText("-INFLIGHT-2");
+          }
+        },
+        restoreSize: () => {
+          log.push("restore-size");
+        },
+        reset: (size) => {
+          log.push(`reset:${size ? `${size.rows}x${size.cols}` : "default"}`);
+        },
+        onParse: ({ parsedChars, queuedChars }) => {
+          samples.push({ parsedChars, queuedChars });
+        },
+      });
+
+      // Fragmented + exact-boundary + oversized + surrogate-pair chunks
+      drain.enqueueText("ab");
+      drain.enqueueText("cd");
+      drain.enqueueText("efghijk"); // exact chunkChars = 11 when coalesced
+      drain.enqueueText("0123456789😀XYZ0123456789"); // spans multiple chunks + surrogate pair
+      drain.enqueueText(""); // empty ignored
+      drain.resize();
+      drain.enqueueText("MID-payload-tail-extra");
+      drain.enqueueText("12345");
+      drain.resize();
+      await drain.flush();
+
+      // Replay with mixed fragments + trailing live text
+      drain.replay({ type: "begin", rows: 10, cols: 50 });
+      const replayBytes = new TextEncoder().encode("replay-line-1\r\n🙂界-replay-line-2\r\n");
+      drain.replay({ type: "data", data: replayBytes.subarray(0, 7) });
+      drain.replay({ type: "data", data: replayBytes.subarray(7, 20) });
+      drain.replay({ type: "data", data: replayBytes.subarray(20) });
+      drain.replay({ type: "end" });
+      drain.enqueueText("after-replay");
+      await drain.flush();
+
+      drain.clear();
+      await drain.flush();
+      drain.dispose();
+
+      return { log, samples };
+    }
+
+    const baseline = await runScenario((opts) =>
+      createBaselineDrain({ ...opts, chunkChars, chunksPerTurn }),
+    );
+    const optimized = await runScenario((opts) =>
+      createNativeTerminalOutputDrain({
+        ...opts,
+        getViewportState: () => null,
+        onPaint: () => {},
+        chunkChars,
+        chunksPerTurn,
+      }),
+    );
+
+    expect(optimized).toEqual(baseline);
+  });
+});
