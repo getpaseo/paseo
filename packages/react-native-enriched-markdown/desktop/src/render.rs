@@ -1,6 +1,7 @@
-use crate::interaction::{release_table_scroll, InteractionState};
+use crate::interaction::{release_scroll, InteractionState};
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
+use crate::selection::{BlockSource, Highlights};
 use gpui::{
     div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
@@ -10,11 +11,47 @@ use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
 };
 
+/// The highlight of a selection the app did not give a color for.
+const DEFAULT_SELECTION_COLOR: u32 = 0x663B_82F6;
+
+/// The paragraph's text, with `rects` painted behind it where it is selected.
+fn selectable_text(
+    paragraph: &RichParagraph,
+    width: f32,
+    height: f32,
+    rects: &[crate::selection::HighlightRect],
+    color: gpui::Hsla,
+) -> AnyElement {
+    let text = rich_text_element(paragraph, width, height);
+    if rects.is_empty() {
+        return text.into_any_element();
+    }
+    let mut stack = div().relative().w(px(width)).h(px(height));
+    for rect in rects {
+        stack = stack.child(
+            div()
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .bg(color),
+        );
+    }
+    stack.child(text).into_any_element()
+}
+
 pub fn render_document(
     doc: &LaidOutDocument,
     node_tag: i32,
     interaction: &InteractionState,
+    highlights: &Highlights,
 ) -> AnyElement {
+    let selection_color = hs_color(if doc.selection_color >> 24 == 0 {
+        DEFAULT_SELECTION_COLOR
+    } else {
+        doc.selection_color
+    });
     let mut root = div()
         .relative()
         .w(px(doc.width.max(0.0)))
@@ -28,10 +65,12 @@ pub fn render_document(
                 .top(px(para.y))
                 .w(px(para.width.max(0.0)))
                 .h(px(para.height.max(0.0)))
-                .child(rich_text_element(
+                .child(selectable_text(
                     &para.paragraph,
                     para.width.max(0.0),
                     para.height.max(0.0),
+                    highlights.rects(BlockSource::Paragraph(idx)),
+                    selection_color,
                 ))
                 .into_any_element(),
             LaidOutItem::Bullet {
@@ -129,7 +168,13 @@ pub fn render_document(
                 let code_top = cb.header_height + cb.inset;
                 let code_w = cb.content_width.max(inner_w);
                 let code_h = cb.content_height.max(1.0);
-                let code_canvas = rich_text_element(&cb.paragraph, code_w, code_h);
+                let code_canvas = selectable_text(
+                    &cb.paragraph,
+                    code_w,
+                    code_h,
+                    highlights.rects(BlockSource::Code(idx)),
+                    selection_color,
+                );
                 let mut code_box = div()
                     .absolute()
                     .left(px(cb.inset))
@@ -137,6 +182,7 @@ pub fn render_document(
                     .w(px(inner_w))
                     .h(px(code_h));
                 if cb.content_width > inner_w + 1.0 {
+                    let (scroll_handle, scroll_gen) = interaction.acquire_scroll(node_tag, idx);
                     code_box = code_box.child(
                         div()
                             .id(("md-code-scroll", ((node_tag as u64) << 24) | idx as u64))
@@ -144,7 +190,18 @@ pub fn render_document(
                             .h(px(code_h))
                             .overflow_x_scroll()
                             .overflow_y_hidden()
-                            .child(div().w(px(code_w)).h(px(code_h)).child(code_canvas)),
+                            .track_scroll(&scroll_handle)
+                            .child(div().w(px(code_w)).h(px(code_h)).child(code_canvas))
+                            .child(ScrollLifecycle {
+                                id: (
+                                    "md-code-scroll-guard",
+                                    ((node_tag as u64) << 24) | idx as u64,
+                                )
+                                    .into(),
+                                tag: node_tag,
+                                item_idx: idx,
+                                generation: scroll_gen,
+                            }),
                     );
                 } else {
                     code_box = code_box.child(code_canvas);
@@ -158,7 +215,7 @@ pub fn render_document(
                     .w(px(table.content_width.max(table.width)))
                     .h(px(table.height.max(0.0)));
                 let border_c = hs_color(table.border_color);
-                for cell in &table.cells {
+                for (cell_idx, cell) in table.cells.iter().enumerate() {
                     let mut cell_div = div()
                         .absolute()
                         .left(px(cell.x - table.x))
@@ -170,10 +227,15 @@ pub fn render_document(
                         .border(px((table.border_width * 0.5).max(0.5)))
                         .px(px(cell.pad_x))
                         .py(px(cell.pad_y));
-                    cell_div = cell_div.child(rich_text_element(
+                    cell_div = cell_div.child(selectable_text(
                         &cell.paragraph,
                         cell.text_width.max(1.0),
                         cell.text_height.max(1.0),
+                        highlights.rects(BlockSource::TableCell {
+                            item: idx,
+                            cell: cell_idx,
+                        }),
+                        selection_color,
                     ));
                     content = content.child(cell_div);
                 }
@@ -202,7 +264,7 @@ pub fn render_document(
 
                 if table.content_width > table.width + 1.0 {
                     let (scroll_handle, scroll_gen) =
-                        interaction.acquire_table_scroll(node_tag, idx);
+                        interaction.acquire_scroll(node_tag, idx);
                     outer = outer.child(
                         div()
                             .id(("md-table-scroll", ((node_tag as u64) << 24) | idx as u64))
@@ -212,14 +274,14 @@ pub fn render_document(
                             .overflow_y_hidden()
                             .track_scroll(&scroll_handle)
                             .child(content)
-                            .child(TableScrollLifecycle {
+                            .child(ScrollLifecycle {
                                 id: (
                                     "md-table-scroll-guard",
                                     ((node_tag as u64) << 24) | idx as u64,
                                 )
                                     .into(),
                                 tag: node_tag,
-                                table_idx: idx,
+                                item_idx: idx,
                                 generation: scroll_gen,
                             }),
                     );
@@ -309,26 +371,26 @@ pub fn render_document(
     root.into_any_element()
 }
 
-struct TableScrollGuard {
+struct ScrollGuard {
     tag: i32,
-    table_idx: usize,
+    item_idx: usize,
     generation: u64,
 }
 
-impl Drop for TableScrollGuard {
+impl Drop for ScrollGuard {
     fn drop(&mut self) {
-        release_table_scroll(self.tag, self.table_idx, self.generation);
+        release_scroll(self.tag, self.item_idx, self.generation);
     }
 }
 
-struct TableScrollLifecycle {
+struct ScrollLifecycle {
     id: ElementId,
     tag: i32,
-    table_idx: usize,
+    item_idx: usize,
     generation: u64,
 }
 
-impl IntoElement for TableScrollLifecycle {
+impl IntoElement for ScrollLifecycle {
     type Element = Self;
 
     fn into_element(self) -> Self::Element {
@@ -336,7 +398,7 @@ impl IntoElement for TableScrollLifecycle {
     }
 }
 
-impl Element for TableScrollLifecycle {
+impl Element for ScrollLifecycle {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -368,10 +430,10 @@ impl Element for TableScrollLifecycle {
         _cx: &mut App,
     ) -> Self::PrepaintState {
         if let Some(global_id) = id {
-            window.with_element_state::<TableScrollGuard, _>(global_id, |prev, _| {
-                let mut guard = prev.unwrap_or_else(|| TableScrollGuard {
+            window.with_element_state::<ScrollGuard, _>(global_id, |prev, _| {
+                let mut guard = prev.unwrap_or_else(|| ScrollGuard {
                     tag: self.tag,
-                    table_idx: self.table_idx,
+                    item_idx: self.item_idx,
                     generation: self.generation,
                 });
                 guard.generation = self.generation;

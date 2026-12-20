@@ -404,3 +404,100 @@ test.skipIf(!endpoint || !markdownFixture)(
   },
   60_000,
 );
+
+test.skipIf(!endpoint || !markdownFixture)(
+  "markdown text can be dragged, double and triple clicked, copied and cleared, and links still press",
+  async () => {
+    const directory = path.resolve(
+      import.meta.dirname,
+      "../../../.artifacts/gpui/markdown-selection",
+    );
+    mkdirSync(directory, { recursive: true });
+
+    const view = await nodeWithId("selection-md");
+    // `query` reports the frame in window coordinates; the tree's frames are relative to the parent.
+    const [match] = await driver.query("testID", "selection-md");
+    const { x: left, y: top, width, height } = match!.frame;
+    const at = (dx: number, dy: number) => ({ x: left + dx, y: top + dy });
+    const clipboard = async () =>
+      (await driver.request<{ text: string | null }>("clipboardText")).text;
+    const copy = async () => {
+      await driver.request("setClipboardText", { text: "" });
+      await driver.pressKey("secondary-c");
+      await expect.poll(clipboard).not.toBe("");
+      return clipboard();
+    };
+    const releaseAt = async (point: { x: number; y: number }, button: "left" | "right" = "left") =>
+      driver.request("mouseUp", { ...point, button });
+    const clickAt = async (point: { x: number; y: number }, clickCount: number) => {
+      await driver.request("mouseDown", { ...point, clickCount });
+      await releaseAt(point);
+    };
+    // The default highlight, 0x3B82F6 at 40%, over the white page.
+    const selectionInk = (img: Raw) =>
+      countMatchingPixels(
+        img,
+        (r, g, b) => Math.abs(r - 177) < 10 && Math.abs(g - 205) < 10 && Math.abs(b - 251) < 8,
+      );
+
+    const before = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "01-before.png"), before.bytes);
+    expect(selectionInk(before)).toBeLessThan(50);
+
+    // Drag from the start of the heading to below the last row, outside the text.
+    const start = at(2, 6);
+    await driver.request("mouseDown", { ...start });
+    for (const step of [0.25, 0.5, 0.75, 1]) {
+      await driver.request("mouseMove", at(2 + (width - 8) * step, 6 + (height + 40) * step));
+    }
+    await releaseAt(at(width - 6, height + 40));
+
+    const after = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "02-after-drag.png"), after.bytes);
+    expect(diffPixelCount(before, after)).toBeGreaterThan(2000);
+    expect(selectionInk(after)).toBeGreaterThan(2000);
+
+    expect(await copy()).toBe(
+      [
+        "Selection heading",
+        "Alpha paragraph with a few words in it.",
+        "Item one",
+        "Item two",
+        "const answer = 42;",
+        "Name\tRole",
+        "Ada\tMaths",
+      ].join("\n"),
+    );
+
+    // Pressing a link elsewhere clears the selection and still follows the link.
+    const link = await nodeWithId("selection-link-md");
+    await driver.click(link.tag);
+    await expect
+      .poll(async () => (await nodeWithId("selection-link-event")).text)
+      .toBe("https://example.com/selection");
+    const cleared = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "03-after-clearing.png"), cleared.bytes);
+    expect(selectionInk(cleared)).toBeLessThan(50);
+
+    // A double click takes a word, a triple click the block.
+    await clickAt(at(14, 6), 2);
+    expect(await copy()).toBe("Selection");
+    const word = await captureRaw(view.tag);
+    writeFileSync(path.join(directory, "04-double-click.png"), word.bytes);
+    expect(selectionInk(word)).toBeGreaterThan(100);
+    await clickAt(at(14, 6), 3);
+    expect(await copy()).toBe("Selection heading");
+
+    // A press that does not drag clears it, and Select All takes the lot.
+    await clickAt(at(14, 6), 1);
+    expect(selectionInk(await captureRaw(view.tag))).toBeLessThan(50);
+    await driver.pressKey("secondary-a");
+    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeGreaterThan(2000);
+    expect(await copy()).toContain("Ada\tMaths");
+    writeFileSync(path.join(directory, "05-select-all.png"), (await captureRaw(view.tag)).bytes);
+
+    // Pressing outside the view clears it.
+    await driver.click((await nodeWithId("selection-outside")).tag);
+    await expect.poll(async () => selectionInk(await captureRaw(view.tag))).toBeLessThan(50);
+  },
+);

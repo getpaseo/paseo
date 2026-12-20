@@ -82,6 +82,14 @@ pub enum BulletKind {
     },
 }
 
+/// An inline image inside a paragraph's text: the placeholder characters that
+/// reserve its room, and what stands in for it when the text is copied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageAtom {
+    pub byte_range: Range<usize>,
+    pub label: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct LaidOutParagraph {
@@ -92,6 +100,7 @@ pub struct LaidOutParagraph {
     pub paragraph: RichParagraph,
     pub plain_text: String,
     pub links: Vec<LinkSpan>,
+    pub image_atoms: Vec<ImageAtom>,
 }
 
 #[allow(dead_code)]
@@ -189,6 +198,12 @@ pub enum LaidOutItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct LaidOutDocument {
+    /// Identifies the Markdown this was laid out from, whatever the width, so a
+    /// selection survives a relayout and is dropped when the text changes.
+    pub content_hash: u64,
+    pub selectable: bool,
+    /// ARGB, `0` when the app did not choose one.
+    pub selection_color: u32,
     pub width: f32,
     pub height: f32,
     pub items: Vec<LaidOutItem>,
@@ -771,6 +786,13 @@ impl<'a> LayoutEngine<'a> {
         }
 
         let label = want_label.then(|| text_with_image_alts(&plain_text, &inline_images));
+        let image_atoms = inline_images
+            .iter()
+            .map(|image| ImageAtom {
+                byte_range: image.byte_range.clone(),
+                label: image_label(&image.alt_text).to_string(),
+            })
+            .collect();
         for image in inline_images {
             let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
             let Some(&(rx, ry, rw, rh)) = rects.first() else {
@@ -801,6 +823,7 @@ impl<'a> LayoutEngine<'a> {
                     paragraph,
                     plain_text,
                     links,
+                    image_atoms,
                 }));
         }
         (w, h, label)
@@ -1217,6 +1240,7 @@ impl<'a> LayoutEngine<'a> {
                             paragraph: title_para,
                             plain_text: title.to_string(),
                             links: Vec::new(),
+                            image_atoms: Vec::new(),
                         }));
                     inner_max_w = inner_max_w.max(tw);
                     y += th + 4.0;
@@ -1781,6 +1805,9 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn run(mut self, max_width: Option<f32>) -> LaidOutDocument {
+        self.doc.content_hash = self.snapshot.content_hash;
+        self.doc.selectable = self.snapshot.selectable;
+        self.doc.selection_color = self.snapshot.selection_color;
         let children = self.snapshot.ast.children_slice();
         let (content_w, total_h) = self.layout_children(
             children,
