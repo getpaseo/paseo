@@ -1,5 +1,5 @@
 import { useIsFocused } from "expo-router/react-navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   FULL_SHEET_SNAP_POINTS,
   SheetBackground,
@@ -10,6 +10,7 @@ import {
   type IsolatedBottomSheetModalRef,
   systemBackPress,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import {
@@ -35,14 +36,16 @@ interface SheetTabSheetProps {
 /**
  * The workspace's sheet tabs, one sheet each, on the app-wide sheet stack. Their environment
  * crosses into the app overlay host so compact sheets cover both sidebars, and a sheet opened
- * from another one lands on top of it and uncovers it on close.
+ * from another one lands on top of it and uncovers it on close. Only compact layouts have sheet
+ * tabs to show.
  */
-export function SheetTabs() {
+export const WorkspaceSheets = memo(function WorkspaceSheets() {
+  const isCompact = useIsCompactFormFactor();
   const host = useSheetPaneHostIfAny();
-  return host ? <WorkspaceSheetTabs /> : null;
-}
+  return isCompact && host ? <SheetStack /> : null;
+});
 
-function WorkspaceSheetTabs() {
+function SheetStack() {
   const { key: workspaceKey } = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
   const sheets = useWorkspaceLayoutStore(

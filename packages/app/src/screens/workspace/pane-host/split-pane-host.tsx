@@ -180,12 +180,9 @@ export function SplitPaneHost({
       handleCloseOtherTabs,
     ],
   );
-  const createNewTab = useCallback(() => {
-    commands.tabs.openNewTab({ paneId });
-  }, [commands, paneId]);
   useWorkspaceNewTabKeyboardAction({
     ownsKeyboardShortcuts: isFocused && isWorkspaceFocused,
-    createNewTab,
+    paneId,
   });
   const compactHeader = useMemo(
     () =>

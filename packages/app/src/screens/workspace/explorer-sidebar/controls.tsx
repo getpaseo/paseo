@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import PanelRight from "lucide-react-native/icons/panel-right";
 import { View, type StyleProp, type ViewStyle } from "react-native";
@@ -11,9 +11,13 @@ import {
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
 } from "@/components/ui/icon-button-chrome";
-import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
+import { useIsCompactFormFactor, WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
+import { useDesktopFocusMode } from "@/screens/workspace/use-desktop-focus-mode";
+import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
+import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 
 const ThemedPanelRight = withUnistyles(PanelRight);
 
@@ -57,22 +61,24 @@ function WorkspaceExplorerToggle({
   );
 }
 
-export function useWorkspaceExplorerControls({
-  hasWorkspace,
-  compact,
-  focusMode,
-  expanded,
-  onToggle,
-}: {
-  hasWorkspace: boolean;
-  compact: boolean;
-  focusMode: boolean;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
+/**
+ * The enclosing workspace's Explorer toggle, as the slot each piece of chrome shows it in. Call it
+ * outside the workspace's window chrome regions, which would hide the window controls a slot
+ * depends on.
+ */
+export function useWorkspaceExplorerControls() {
+  const { serverId, workspaceId, key: workspaceKey } = useWorkspaceRef();
+  const { commands } = useWorkspaceScreenModel();
   const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
+  const focusMode = useDesktopFocusMode();
+  const expanded = useIsExplorerSidebarOpen({ isCompact: compact, workspaceKey });
+  const hasWorkspace = useWorkspaceDirectory(serverId, workspaceId) !== null;
   const hasLeadingWindowControls = useHasWindowChromeObstruction("top-left");
   const inDesktopTitlebar = hasLeadingWindowControls && hasWorkspace && !compact && !focusMode;
+  const onToggle = useCallback(() => {
+    commands.explorer.toggle({ isCompact: compact });
+  }, [commands, compact]);
 
   return useMemo(() => {
     const props = {
