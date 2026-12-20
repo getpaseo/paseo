@@ -1075,21 +1075,21 @@ describe("bundled Paseo skill", () => {
       const bullets = section.split(/\r?\n\r?\n/)[1]!;
       const { tools } = await client.listTools();
       const tool = tools.find((entry) => entry.name === "list_profiles")!;
-      const mappings = [
-        ["provider", "model", "provider/model", "provider"],
-        ["modeId", "settings.modeId"],
-        ["thinkingOptionId", "settings.thinkingOptionId"],
-        ["systemPrompt", "settings.systemPrompt"],
-        ["options", "settings.features"],
-      ];
-      for (const text of [bullets, tool.description!]) {
-        const fields = [...text.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
-        for (const mapping of mappings) {
-          const start = fields.indexOf(mapping[0]!);
-          const actual = fields.slice(start, start + mapping.length);
-          expect(actual.map((field) => field.replace(/^create_agent\./, ""))).toEqual(mapping);
-        }
-      }
+      const fields = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+      const advertised = fields(tool.description!.split("create_agent")[1]!).filter(
+        (field) => field !== "profile",
+      );
+      const documented = fields(bullets).map((field) => field.replace(/^create_agent\./, ""));
+      expect(advertised).toEqual(documented);
+      expect(documented).toEqual(
+        [
+          ["provider", "model", "provider/model", "provider"],
+          ["modeId", "settings.modeId"],
+          ["thinkingOptionId", "settings.thinkingOptionId"],
+          ["systemPrompt", "settings.systemPrompt"],
+          ["options", "settings.features"],
+        ].flat(),
+      );
       // Every `settings.X` destination must be a setting create_agent accepts.
       const createAgent = tools.find((entry) => entry.name === "create_agent")!;
       const settingsSchema = (
