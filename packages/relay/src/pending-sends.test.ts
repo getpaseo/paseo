@@ -147,18 +147,17 @@ const openSecurePair: OpenPair = async (link, hooks) => {
 
 describe("enqueuePendingSend admission (standalone)", () => {
   it("admits the 200th frame and leaves the queue unchanged after a throwing 201st call", () => {
-    // One queue, one fill: the first EXPECTED_BATCH.length - 1 frames plus the
-    // batch's last frame (the 200th admission, at the boundary).
+    // One queue, one fill over the whole expected batch: the last admitted
+    // frame is the boundary admission, and the full-array comparison below
+    // catches a missing final frame.
     const held: Array<string | ArrayBuffer> = [];
-    for (const frame of EXPECTED_BATCH.slice(0, -1)) {
+    for (const frame of EXPECTED_BATCH) {
       enqueuePendingSend(held, frame);
     }
-    expect(held).toHaveLength(EXPECTED_BATCH.length - 1);
-    enqueuePendingSend(held, EXPECTED_BATCH[EXPECTED_BATCH.length - 1]!);
 
-    // Below-cap edge satisfied (200th admitted); at cap the queue is intact,
-    // and the throwing call must leave it unchanged — the comparison AFTER
-    // the throw is what catches an append-then-throw helper.
+    // At cap the queue is intact, and the throwing call must leave it
+    // unchanged — the comparison AFTER the throw is what catches an
+    // append-then-throw helper.
     expect(held).toEqual(EXPECTED_BATCH);
     expect(() => enqueuePendingSend(held, OVERFLOW_FRAME)).toThrow(/queue full/i);
     expect(held).toEqual(EXPECTED_BATCH);
