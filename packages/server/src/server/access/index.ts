@@ -13,6 +13,7 @@ import type {
   DaemonPermission,
   KnownHelloRejectedReason,
   WSHelloMessage,
+  AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
@@ -618,7 +619,7 @@ export class AccessService {
       policy: this.policy,
       currentAccount: {
         id: account.id,
-        kind: account.kind,
+        service: account.service,
         label: account.label,
         avatarRevision: account.avatarRevision,
         permissions: account.permissions,
@@ -671,41 +672,32 @@ export class AccessService {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
-    const includeSensitive = caller.permissions.includes("access.manage");
+    const includeSensitive = this.managesAccess(caller);
     return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
   updateAccount(
     caller: AccessCallerContext,
-    input: {
-      accountId?: string;
-      label?: string;
-      permissions?: readonly DaemonPermission[];
-    },
+    { accountId, ...patch }: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
   ): { account: AccessAccountEntry; permissionsChanged: boolean } {
-    const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
-    if (input.permissions !== undefined) {
-      if (!caller.permissions.includes("access.manage")) {
-        throw new AccessError(
-          "permission_denied",
-          "Updating account permissions requires access.manage permission",
-        );
-      }
-      this.enforcePermissionCeiling(caller.permissions, input.permissions);
+    const targetAccountId = this.authorizeAccountEdit(caller, accountId);
+    // Permissions and metadata both decide how an account is treated (plugins read metadata), so
+    // changing either takes access.manage, even on your own account.
+    if (patch.permissions !== undefined || patch.metadata !== undefined) {
+      this.requireManagePermission(caller);
+    }
+    if (patch.permissions !== undefined) {
+      this.enforcePermissionCeiling(caller.permissions, patch.permissions);
     }
 
-    const result = this.store.updateAccount({
-      targetAccountId,
-      label: input.label,
-      permissions: input.permissions,
-    });
-    const account = caller.permissions.includes("access.manage")
+    const result = this.store.updateAccount(targetAccountId, patch);
+    const account = this.managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
-      labelChanged: input.label !== undefined,
+      labelChanged: patch.label !== undefined,
       permissionsChanged: result.permissionsChanged,
     });
     this.emit({ kind: "accounts_changed" });
@@ -795,7 +787,7 @@ export class AccessService {
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
     const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (caller.permissions.includes("access.manage")) {
+    if (this.managesAccess(caller)) {
       if (credentialAccountId !== null) {
         this.requireOwnerToTouchOwner(caller, credentialAccountId);
       }
@@ -968,8 +960,12 @@ export class AccessService {
     );
   }
 
+  private managesAccess(caller: AccessCallerContext): boolean {
+    return caller.permissions.includes("access.manage");
+  }
+
   private requireManagePermission(caller: AccessCallerContext): void {
-    if (!caller.permissions.includes("access.manage")) {
+    if (!this.managesAccess(caller)) {
       throw new AccessError("permission_denied", "Operation requires access.manage permission");
     }
   }

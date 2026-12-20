@@ -24,7 +24,7 @@ export interface AccessSnapshot {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
   currentAccount: {
     id: string;
-    kind: AccessAccountEntry["kind"];
+    service: boolean;
     label: string;
     avatarRevision: string | null;
     permissions: readonly DaemonPermission[];
@@ -100,6 +100,7 @@ export type DevicesScreenModel =
       relayRequiresAuth: boolean;
       /** Set while relay needs authentication or this account has enrolled devices, so they stay revocable. */
       yourAccount: AccountView | null;
+      /** The other people with access. Service accounts are software, not teammates. */
       sharedAccounts: AccountView[];
       pendingInvitations: InvitationView[];
       protectionImpact: ProtectionImpact;
@@ -129,7 +130,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   }
   const { policy, currentAccount, accounts } = context.access;
   const sharedAccounts = accounts
-    .filter((entry) => entry.id !== currentAccount.id)
+    .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
   const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
   if (policy.mode === "open") {
@@ -148,7 +149,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     yourAccount,
     sharedAccounts,
     pendingInvitations,
-    otherConnections: buildOtherConnections(context),
+    otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
 
@@ -165,8 +166,8 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
 }
 
-function roleOfEntry(entry: Pick<AccessAccountEntry, "kind" | "permissions">): AccountRole {
-  return entry.kind === "owner" || entry.permissions?.includes("access.manage")
+function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): AccountRole {
+  return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
     ? "owner"
     : "collaborator";
 }
@@ -287,15 +288,17 @@ function roleOfInvitation(
   return target?.role ?? "collaborator";
 }
 
-function buildOtherConnections(context: Context): DaemonSessionSummary[] {
+/** Live sessions that none of the account cards on screen stands for. */
+function buildOtherConnections(
+  context: Context,
+  cards: readonly AccountView[],
+): DaemonSessionSummary[] {
   if (context.clients.status !== "ready") return [];
-  const enrolled = new Set(
-    context.access.accounts.flatMap((entry) =>
-      (entry.credentials ?? []).map((credential) => credential.id),
-    ),
+  const onCards = new Set(
+    cards.flatMap((card) => card.devices.map((device) => device.credentialId)),
   );
   return partitionSessions(context.clients.sessions).clients.filter(
-    (session) => session.credentialId == null || !enrolled.has(session.credentialId),
+    (session) => session.credentialId == null || !onCards.has(session.credentialId),
   );
 }
 

@@ -36,7 +36,7 @@ function parseError(result: CliRun): { code: string; message: string; details?: 
 interface PolicyView {
   mode: "open" | "protected";
   relayRequiresAuth: boolean;
-  account: { id: string; label: string };
+  account: { id: string; service: boolean; label: string };
   offline: boolean;
 }
 interface InviteView {
@@ -49,6 +49,7 @@ interface ListView {
   accounts: Array<{
     id: string;
     label: string;
+    service: boolean;
     devices: Array<{ id: string; label: string }>;
   }>;
   invitations: Array<{ id: string; target: string; expiresAt: string }>;
@@ -76,6 +77,7 @@ try {
     assert.strictEqual(status.mode, "open");
     assert.strictEqual(status.relayRequiresAuth, false);
     assert.strictEqual(status.account.id, "owner");
+    assert.strictEqual(status.account.service, false);
     assert.strictEqual(status.offline, false);
     console.log("✓ status\n");
   }
@@ -143,6 +145,10 @@ try {
     assert.match(alexCredentialId, /^cred_/);
     assert.ok(list.accounts.some((account) => account.id === "owner"));
     assert.deepStrictEqual(
+      list.accounts.map((account) => account.service),
+      [false, false],
+    );
+    assert.deepStrictEqual(
       list.invitations.map((entry) => entry.id),
       [pending.invitationId],
     );
@@ -150,7 +156,9 @@ try {
 
     const human = await owner("ls");
     assert.strictEqual(human.exitCode, 0, human.stderr);
-    assert.match(human.stdout, /Alex/);
+    assert.match(human.stdout, /ACCOUNT\s+NAME\s+TYPE\s+DEVICES/);
+    assert.match(human.stdout, /^owner\s+Owner\s+owner\s/m);
+    assert.match(human.stdout, /^acc_\w+\s+Alex\s+user\s/m);
     assert.match(human.stdout, /inv_/);
 
     const revokedInvite = parseJson<RevokeView>(

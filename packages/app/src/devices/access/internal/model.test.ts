@@ -47,7 +47,7 @@ function account(
 ): AccessAccountEntry {
   return {
     id,
-    kind: id === "owner" ? "owner" : "user",
+    service: false,
     label: id,
     avatarRevision: null,
     permissions: COLLABORATOR_PERMISSIONS,
@@ -99,7 +99,7 @@ function snapshot(overrides: Partial<AccessSnapshot> = {}): AccessSnapshot {
     policy: { mode: "protected", relayRequiresAuth: false },
     currentAccount: {
       id: "owner",
-      kind: "owner",
+      service: false,
       label: "Mo",
       avatarRevision: null,
       permissions: OWNER_PERMISSIONS,
@@ -162,7 +162,7 @@ describe("screen mode", () => {
       access: snapshot({
         currentAccount: {
           id: "alex",
-          kind: "user",
+          service: false,
           label: "Alex",
           avatarRevision: null,
           permissions: COLLABORATOR_PERMISSIONS,
@@ -227,7 +227,7 @@ describe("an account's image", () => {
       access: snapshot({
         currentAccount: {
           id: "owner",
-          kind: "owner",
+          service: false,
           label: "Mo",
           avatarRevision: "custom:mo",
           permissions: OWNER_PERMISSIONS,
@@ -254,7 +254,7 @@ describe("your account after an edit", () => {
       access: snapshot({
         currentAccount: {
           id: "owner",
-          kind: "owner",
+          service: false,
           label: "Mo",
           avatarRevision: null,
           permissions: OWNER_PERMISSIONS,
@@ -270,6 +270,37 @@ describe("your account after an edit", () => {
     });
 
     expect(model.yourAccount).toMatchObject({ label: "Moe", avatarRevision: "custom:2" });
+  });
+});
+
+describe("service accounts", () => {
+  const ci = account("ci", [credential("ci-runner", "ci")], { service: true });
+  const solo = [account("owner", [credential("mac", "owner")], { permissions: OWNER_PERMISSIONS })];
+
+  it.each(["open", "protected"] as const)(
+    "are never listed as people with access on a %s host",
+    (mode) => {
+      const model = build({
+        access: snapshot({
+          policy: { mode, relayRequiresAuth: false },
+          accounts: [...solo, ci],
+        }),
+      });
+
+      expect(model).toMatchObject({ sharedAccounts: [] });
+    },
+  );
+
+  it("keeps their live sessions visible as other connections", () => {
+    const model = protectedModel({
+      access: snapshot({ accounts: [...solo, ci] }),
+      clients: ready(
+        session("this", { credentialId: "mac" }),
+        session("ci", { credentialId: "ci-runner" }),
+      ),
+    });
+
+    expect(model.otherConnections.map((entry) => entry.sessionId)).toEqual(["ci"]);
   });
 });
 
@@ -295,7 +326,7 @@ describe("what the caller may change", () => {
       access: snapshot({
         currentAccount: {
           id: "sam",
-          kind: "user",
+          service: false,
           label: "Sam",
           avatarRevision: null,
           permissions: OWNER_PERMISSIONS,

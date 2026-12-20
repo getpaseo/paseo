@@ -185,9 +185,20 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(fetchedAvatar.avatarRevision).toBe(avatarSet.avatarRevision);
     expect(fetchedAvatar.avatar?.mimeType).toBe("image/png");
 
-    // List accounts and revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
+    // Metadata written by a manager comes back from the directory; its subject never sees it
+    await ownerClient.updateAccessAccount({
+      accountId: aliceAccountId!,
+      metadata: { unixUser: "alice" },
+    });
     const accountsList = await ownerClient.listAccessAccounts();
     const aliceEntry = accountsList.accounts.find((acc) => acc.id === aliceAccountId);
+    expect(aliceEntry).toMatchObject({ service: false, metadata: { unixUser: "alice" } });
+    const aliceView = await aliceReconnectClient.listAccessAccounts();
+    expect(aliceView.accounts.find((acc) => acc.id === aliceAccountId)).not.toHaveProperty(
+      "metadata",
+    );
+
+    // Revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
     expect(aliceEntry?.credentials).toHaveLength(1);
     const aliceCredId = aliceEntry!.credentials![0]!.id;
 
