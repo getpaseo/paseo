@@ -29,11 +29,18 @@ afterEach(() => {
 const SHORT: DiffLine = { type: "add", content: "+const added = true;" };
 const LONG: DiffLine = { type: "context", content: ` ${"wide ".repeat(400)}` };
 
-/** The row behind a line of text, which carries the line's background. */
-function row(text: string): DOMRect {
-  const found = Array.from(host.querySelectorAll<HTMLElement>("div")).find(
+/** The element that draws a line's text. Its ancestors read the same, so it is the last match. */
+function lineText(text: string): HTMLElement {
+  const found = Array.from(host.querySelectorAll<HTMLElement>("div")).findLast(
     (element) => element.textContent === text,
   );
+  if (!found) throw new Error(`No diff line reads ${text}`);
+  return found;
+}
+
+/** The row around a line of text, which carries the line's background. */
+function row(text: string): DOMRect {
+  const found = lineText(text).parentElement;
   if (!found) throw new Error(`No diff row reads ${text}`);
   return found.getBoundingClientRect();
 }
@@ -46,12 +53,17 @@ function scroller(): HTMLElement {
   return found;
 }
 
-/** A row's background runs from one edge of the diff's viewport to the other. */
+/** The space the diff keeps around its rows, and past the end of its longest line. */
+const GUTTER = 12;
+const TRAILING_SPACE = 28;
+
+/** A short row's background runs across the diff's viewport, with the same gutter on both sides. */
 function expectRowFillsScroller(text: string) {
   const viewport = scroller();
   const left = viewport.getBoundingClientRect().left;
-  expect(row(text).left).toBeCloseTo(left, 0);
-  expect(row(text).right).toBeCloseTo(left + viewport.clientWidth, 0);
+  expect(row(text).left).toBeCloseTo(left + GUTTER, 0);
+  expect(row(text).right).toBeCloseTo(left + viewport.clientWidth - GUTTER, 0);
+  expect(viewport.scrollWidth).toBe(viewport.clientWidth);
 }
 
 it("fills its width with line backgrounds and follows a resize without committing React", async () => {
@@ -84,4 +96,7 @@ it("scrolls a long line sideways and stretches the other rows to match it", asyn
 
   expect(scroller().scrollWidth).toBeGreaterThan(600);
   expect(row(SHORT.content).width).toBeCloseTo(row(LONG.content).width, 0);
+  const textEnd =
+    lineText(LONG.content).getBoundingClientRect().right - scroller().getBoundingClientRect().left;
+  expect(scroller().scrollWidth - textEnd).toBeCloseTo(TRAILING_SPACE, 0);
 });

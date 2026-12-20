@@ -217,7 +217,6 @@ const styles = StyleSheet.create((theme) => {
     horizontalContent: {
       minWidth: "100%",
       flexDirection: "column" as const,
-      paddingRight: insets.extraRight,
     },
     linesContainer: {
       minWidth: "100%",
@@ -226,7 +225,8 @@ const styles = StyleSheet.create((theme) => {
     },
     line: {
       minWidth: "100%",
-      paddingHorizontal: 0,
+      // Room past the end of the longest line. Inside the row, so it costs short rows no gutter.
+      paddingRight: insets.extraRight,
       paddingVertical: theme.spacing[1],
     },
     lineText: {
