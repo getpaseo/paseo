@@ -23,7 +23,7 @@ import {
   openExistingImageAgentTabs,
   remountAndRecoverAssistantImageFromHistory,
   sendFollowUpAndExpectVisibleResponse,
-  switchAwayAndBackWithoutImageInstability,
+  switchTabsAndExpectAssistantImage,
   userPagesUntilAssistantImageRenders,
 } from "../support/helpers/assistant-images";
 import { expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
@@ -96,7 +96,7 @@ test("switching between settled agent tabs keeps a real assistant PNG rendered",
 
   await openExistingImageAgentTabs(page, { imageAgent, otherAgent });
   await expectAssistantImageRendered(page, image);
-  await switchAwayAndBackWithoutImageInstability(page, { image, imageAgent, otherAgent });
+  await switchTabsAndExpectAssistantImage(page, { image, imageAgent, otherAgent });
 });
 
 test("opens a timeline image in a zoomable lightbox", async ({
@@ -487,7 +487,7 @@ test("reloading or updating a workspace screenshot revalidates via ifRevision an
   expect(binaryAfterInitialLoad).toBeGreaterThan(0);
 
   // Tab switch must reuse in-memory cache with zero wire traffic.
-  await switchAwayAndBackWithoutImageInstability(page, {
+  await switchTabsAndExpectAssistantImage(page, {
     image: initialImage,
     imageAgent,
     otherAgent,

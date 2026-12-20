@@ -138,7 +138,7 @@ export async function expectAssistantImageRendered(
     .toEqual({ height: image.height, width: image.width });
 }
 
-export async function switchAwayAndBackWithoutImageInstability(
+export async function switchTabsAndExpectAssistantImage(
   page: Page,
   input: {
     image: AssistantImageFixture;

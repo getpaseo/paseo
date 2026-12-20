@@ -19,6 +19,7 @@ import {
   createAgentTabFromMenu,
   openChangesPanel,
   openChangesTreePanel,
+  scrollDiffToEnd,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
 import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
@@ -1616,10 +1617,7 @@ test("canvas headers keep a many-file diff bounded while scrolling end to end", 
   await expect(root.locator('[data-testid^="git-diff-sticky-header-"]')).toHaveCount(2);
   await expect.poll(() => root.locator('[data-diff-header="true"]').count()).toBeLessThan(120);
 
-  await scroller.evaluate((element) => {
-    element.scrollTop = element.scrollHeight - element.clientHeight;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  });
+  await scrollDiffToEnd(scroller);
 
   await expect(page.getByTestId("diff-file-1999")).toBeVisible();
   await expect.poll(() => root.locator('[data-diff-header="true"]').count()).toBeLessThan(120);
@@ -2957,9 +2955,6 @@ async function returnToWorkspaceChanges(page: Page): Promise<void> {
 }
 
 async function scrollToLowerUnwrappedDiffRows(page: Page): Promise<void> {
-  await page.getByTestId("git-diff-scroll").evaluate((element) => {
-    element.scrollTop = element.scrollHeight - element.clientHeight;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  });
+  await scrollDiffToEnd(page.getByTestId("git-diff-scroll"));
   await expect(page.getByTestId("git-diff-canvas")).toBeVisible();
 }

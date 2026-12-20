@@ -11,7 +11,11 @@ import {
   expectComposerText,
   attachFileFromMenu,
 } from "../support/helpers/composer";
-import { ensureExplorerSidebar, openFilesPanel } from "../support/helpers/workspace-tabs";
+import {
+  ensureExplorerSidebar,
+  openFilesPanel,
+  scrollDiffToEnd,
+} from "../support/helpers/workspace-tabs";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 
@@ -824,11 +828,7 @@ function reviewFileHeader(surface: Locator, name: string) {
 
 async function scrollReviewToLastLine(page: Page) {
   const surface = compactReviewSurface(page);
-  const scroller = surface.getByTestId("git-diff-scroll");
-  await scroller.evaluate((element) => {
-    element.scrollTop = element.scrollHeight - element.clientHeight;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
-  });
+  await scrollDiffToEnd(surface.getByTestId("git-diff-scroll"));
   await expect(surface.getByTestId("diff-file-1-body")).toBeInViewport();
 }
 
