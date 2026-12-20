@@ -4,7 +4,7 @@ import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
-  normalizeContractPermissions,
+  buildContractPermissionsCatalog,
   PluginProcessRequestSchema,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
@@ -753,11 +753,7 @@ export function createPluginWorker(options: {
   }
 
   function rpcPermissionsCatalog(): Record<string, DaemonPermission[]> {
-    const entries: Record<string, DaemonPermission[]> = {};
-    for (const [name, { contract }] of handlers) {
-      entries[name] = normalizeContractPermissions(contract.permissions);
-    }
-    return entries;
+    return buildContractPermissionsCatalog(handlers);
   }
 
   async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {

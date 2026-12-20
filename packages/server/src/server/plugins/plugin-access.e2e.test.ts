@@ -521,7 +521,11 @@ export default function contribute(server: PluginServerContext) {
           }),
           expect.objectContaining({
             hook: "access.admit.after",
-            event: expect.objectContaining({ outcome: "admitted", authMethod: "device_key" }),
+            event: expect.objectContaining({
+              outcome: "admitted",
+              authMethod: "device_key",
+              sessionId: result.sessionId,
+            }),
             account: expect.objectContaining({ id: aliceStatus.currentAccount.id, service: false }),
           }),
           expect.objectContaining({
@@ -558,7 +562,7 @@ export default function contribute(server: PluginServerContext) {
           }),
           expect.objectContaining({
             hook: "access.session.close.after",
-            event: expect.objectContaining({ reason: "evicted" }),
+            event: expect.objectContaining({ reason: "evicted", sessionId: result.sessionId }),
             account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
           }),
         ]),

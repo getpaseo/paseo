@@ -710,18 +710,8 @@ export interface SessionOptions {
       listener: (report: import("@getpaseo/protocol/messages").UsageReportEntry) => void,
     ): () => void;
     catalog(): Array<{ id: string; clientBundle: string; clientBundleHash?: string }>;
-    invokePluginRpc(
-      pluginId: string,
-      method: string,
-      input: unknown,
-      caller?: PluginRpcCaller,
-    ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }>;
-    subscribePluginRpc(
-      pluginId: string,
-      method: string,
-      input: unknown,
-      caller?: PluginRpcCaller,
-    ): import("./plugins/runtime-subscription.js").PluginRuntimeSubscription;
+    invokePluginRpc: import("./plugins/index.js").PluginService["invokePluginRpc"];
+    subscribePluginRpc: import("./plugins/index.js").PluginService["subscribePluginRpc"];
     listUsageReports(options?: {
       forceRefresh?: boolean;
       reportIds?: string[];

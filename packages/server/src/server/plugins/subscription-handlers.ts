@@ -5,7 +5,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./access-audit.js";
 import {
-  normalizeContractPermissions,
+  buildContractPermissionsCatalog,
   type PluginProcessMessage,
   type PluginProcessRequest,
 } from "./plugin-process-protocol.js";
@@ -62,22 +62,16 @@ export class PluginSubscriptionHandlers {
   }
 
   permissionsCatalog(): Record<string, DaemonPermission[]> {
-    const entries: Record<string, DaemonPermission[]> = {};
-    for (const [name, { contract }] of this.registered) {
-      entries[name] = normalizeContractPermissions(contract.permissions);
-    }
-    return entries;
+    return buildContractPermissionsCatalog(this.registered);
   }
 
   start(
     message: SubscribeRequest,
     paseo: PaseoApi | (() => Promise<{ paseo: PaseoApi; dispose: () => Promise<void> }>),
-    options?: { dispose?: () => Promise<void> },
   ): void {
     const { requestId, subscriptionId } = message;
     const registered = this.registered.get(message.method);
     if (!registered) {
-      this.disposeSubscription(options?.dispose);
       this.channel.send({
         type: "error",
         requestId,
@@ -87,7 +81,6 @@ export class PluginSubscriptionHandlers {
     }
     const parsed = registered.contract.input.safeParse(message.input);
     if (!parsed.success) {
-      this.disposeSubscription(options?.dispose);
       this.channel.send({
         type: "error",
         requestId,
@@ -96,7 +89,7 @@ export class PluginSubscriptionHandlers {
       return;
     }
     const controller = new AbortController();
-    const active: ActiveSubscription = { controller, dispose: options?.dispose };
+    const active: ActiveSubscription = { controller };
     this.active.set(subscriptionId, active);
     if (typeof paseo !== "function") {
       this.runRegistered(message, registered, parsed.data, active, paseo);

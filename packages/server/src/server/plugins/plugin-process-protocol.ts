@@ -57,6 +57,22 @@ export function normalizeContractPermissions(
   return list.length > 0 ? list : [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
 }
 
+/** Serializes a handler registry's declared permissions using the single default policy. */
+export function buildContractPermissionsCatalog(
+  entries: Iterable<
+    readonly [
+      string,
+      { contract: { permissions?: DaemonPermission | readonly DaemonPermission[] } },
+    ]
+  >,
+): Record<string, DaemonPermission[]> {
+  const catalog: Record<string, DaemonPermission[]> = {};
+  for (const [name, { contract }] of entries) {
+    catalog[name] = normalizeContractPermissions(contract.permissions);
+  }
+  return catalog;
+}
+
 /** Builds a method-to-permissions map from a plugin's `ready` payload using the single default policy. */
 export function buildContractPermissionsMap(
   names: readonly string[],

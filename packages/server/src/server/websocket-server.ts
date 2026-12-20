@@ -2183,15 +2183,7 @@ export class VoiceAssistantWebSocketServer {
     appVersion: string | null;
     clientCapabilities: Record<string, unknown> | null;
     connectionLogger: pino.Logger;
-    lifecycle:
-      | { kind: "reconnectable" }
-      | {
-          kind: "ephemeral-plugin";
-          pluginId: string;
-          pluginScope: "service" | "caller";
-          parentSessionId?: string;
-          transportOverride?: AccessTransport;
-        };
+    lifecycle: HelloConnectionLifecycle;
     admission: SessionAdmission;
     identity: WebSocketConnectionIdentity;
   }): SessionConnection {
@@ -5329,7 +5321,7 @@ function logSkippedInboundElements(
   );
 }
 
-function resolveHelloLifecycle(registration: PluginSocketRegistration | undefined):
+type HelloConnectionLifecycle =
   | { kind: "reconnectable" }
   | {
       kind: "ephemeral-plugin";
@@ -5337,7 +5329,11 @@ function resolveHelloLifecycle(registration: PluginSocketRegistration | undefine
       pluginScope: "service" | "caller";
       parentSessionId?: string;
       transportOverride?: AccessTransport;
-    } {
+    };
+
+function resolveHelloLifecycle(
+  registration: PluginSocketRegistration | undefined,
+): HelloConnectionLifecycle {
   if (!registration) {
     return { kind: "reconnectable" };
   }
