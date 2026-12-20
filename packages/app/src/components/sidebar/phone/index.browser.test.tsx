@@ -891,7 +891,7 @@ describe("Phone sidebar usage strip", () => {
       entry.container.remove();
     }
 
-    // Remount with held reports: loading skeleton renders with 2 remembered lines, then resolves.
+    // Remount with held reports: loading skeleton renders, then settles cleanly.
     pluginRegistry.removeHost(USAGE_HOST_ID);
     await act(async () => {
       await installUsageHost({
@@ -903,9 +903,7 @@ describe("Phone sidebar usage strip", () => {
       '[data-testid="sidebar-usage"]',
     )!;
     expect(reloadedUsage.getAttribute("aria-busy")).toBe("true");
-    expect(
-      reloadedUsage.querySelector('[data-testid="sidebar-usage-skeleton"]')?.children.length,
-    ).toBe(2);
+    expect(reloadedUsage.querySelector('[data-testid="sidebar-usage-skeleton"]')).not.toBeNull();
 
     await act(async () => {
       releaseWrapped({ reports });

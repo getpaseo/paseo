@@ -129,6 +129,7 @@ it("opens the full list from the summary and removes from it", async () => {
   mount(inRow(NARROW, <CompactAttachments entries={sixFiles(onRemove)} />));
   await collapsed();
 
+  expect(find("attachment-summary").textContent).toContain("6 attachments");
   press(find("attachment-summary"));
   const list = find("attachment-list");
   expect(list.textContent).toContain("data_cached_5.csv");
@@ -309,7 +310,10 @@ it("names a root-level file's type, not its name twice, in the list", async () =
 it("lets the popover list scroll to its last attachment", async () => {
   await page.viewport(1000, 600);
   await expect.poll(() => Dimensions.get("window").width).toBe(1000);
-  const many = Array.from({ length: 14 }, (_, i) => fileEntry(`file-${i}.csv`, noop));
+  const onRemoveLast = vi.fn();
+  const many = Array.from({ length: 14 }, (_, i) =>
+    fileEntry(`file-${i}.csv`, i === 13 ? onRemoveLast : noop),
+  );
   mount(inRow(NARROW, <CompactAttachments entries={many} />));
   await collapsed();
 
@@ -321,7 +325,8 @@ it("lets the popover list scroll to its last attachment", async () => {
   const scroller = scrollableAncestor(last);
 
   scroller.scrollTop = scroller.scrollHeight;
-  await expect.poll(() => scroller.scrollTop).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Remove file-13.csv" }).click();
+  expect(onRemoveLast).toHaveBeenCalledTimes(1);
 });
 
 function scrollableAncestor(element: HTMLElement): HTMLElement {

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cdp } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
   AgentOptionControl,
@@ -547,9 +547,16 @@ describe("live agent settings sheet (state & races)", () => {
     });
     await nextPaint();
     await nextPaint();
-    expect(horizontalScroller.scrollLeft).toBeGreaterThan(0);
+    await expect.poll(() => horizontalScroller.scrollLeft).toBeGreaterThan(0);
+    await expect
+      .poll(() => {
+        const pillRect = lastPill.getBoundingClientRect();
+        const viewRect = horizontalScroller.getBoundingClientRect();
+        return pillRect.right <= viewRect.right + 2 && pillRect.left >= viewRect.left - 2;
+      })
+      .toBe(true);
 
-    fireEvent.click(lastPill);
+    await page.getByTestId("agent-feature-service_tier-opt-7").click();
     expect(calls.map((call) => [call.kind, call.value])).toEqual([
       ["options", { service_tier: "opt-7" }],
     ]);
