@@ -601,7 +601,7 @@ describe("CheckoutSession", () => {
               payload: { cwd: repo, success: true, error: null, requestId: "r-in-flight" },
             },
           ]);
-          const snapshot = await workspaceGitService.getSnapshot(repo, {});
+          const snapshot = await workspaceGitService.getSnapshot(repo, { includeForge: false });
           expect(snapshot.git.diffStat).toEqual({ additions: 2, deletions: 0 });
         } finally {
           releaseRead.resolve();
