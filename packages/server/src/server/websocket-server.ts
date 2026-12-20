@@ -214,7 +214,11 @@ import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
-import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
+import {
+  OWNER_PERMISSIONS,
+  type DaemonCaller,
+  type DaemonPermission,
+} from "./authorization/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
@@ -1112,7 +1116,7 @@ export class VoiceAssistantWebSocketServer {
         const caller = resolveQueuedBatchCaller(
           batch,
           this.accessService
-            ? (accountId) => this.accessService!.getPluginAccount(accountId).permissions
+            ? (accountId) => this.accessService!.resolveAccount(accountId).permissions
             : undefined,
         );
         const send = {
@@ -2929,15 +2933,14 @@ export class VoiceAssistantWebSocketServer {
     pending: PendingConnection,
     admissionOverride?: SessionAdmission | null,
   ): void {
+    const caller = connection.session.getPluginHookCaller();
     this.emitAdmitAudit({
       outcome: "admitted",
       authMethod: admissionOverride?.authMethod ?? connection.authMethod,
-      transport: this.accessTransportOf(connection),
+      transport: caller.origin?.transport ?? this.accessTransportOf(connection),
       remoteAddress: pending.identity.remoteAddress,
       credentialId: admissionOverride?.credentialId ?? connection.credentialId ?? null,
-      accountId: connection.accountId ?? (connection.authMethod === "hub" ? "hub" : "system"),
-      permissions: connection.session.getPermissions(),
-      sessionId: connection.session.getSessionId(),
+      caller,
     });
   }
 
@@ -2948,9 +2951,7 @@ export class VoiceAssistantWebSocketServer {
     transport: "local_ipc" | "direct" | "relay" | "hub";
     remoteAddress?: string;
     credentialId?: string | null;
-    accountId?: string;
-    permissions?: readonly DaemonPermission[];
-    sessionId?: string;
+    caller?: DaemonCaller;
   }): void {
     this.pluginRuntime?.emit(
       "access.admit.after",
@@ -2962,13 +2963,9 @@ export class VoiceAssistantWebSocketServer {
         ...(params.remoteAddress !== undefined ? { remoteAddress: params.remoteAddress } : {}),
         ...(params.credentialId !== undefined ? { credentialId: params.credentialId } : {}),
       },
-      {
-        accountId: params.accountId ?? "system",
-        ...(params.permissions ? { permissions: params.permissions } : {}),
-        origin: {
-          ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-          transport: params.transport,
-        },
+      params.caller ?? {
+        accountId: "system",
+        origin: { transport: params.transport },
       },
     );
   }
@@ -4113,9 +4110,7 @@ export class VoiceAssistantWebSocketServer {
     );
     const sessionId = connection.session.getSessionId();
     const durationMs = Math.max(0, Date.now() - connection.connectedAtMs);
-    const transport = this.accessTransportOf(connection);
-    const accountId = connection.accountId ?? (connection.authMethod === "hub" ? "hub" : "system");
-    const permissions = connection.session.getPermissions();
+    const caller = connection.session.getPluginHookCaller();
     await connection.session.cleanup();
     this.pluginRuntime?.emit(
       "access.session.close.after",
@@ -4124,11 +4119,7 @@ export class VoiceAssistantWebSocketServer {
         reason: auditReason,
         durationMs,
       },
-      {
-        accountId,
-        permissions,
-        origin: { sessionId, transport },
-      },
+      caller,
     );
     this.connectedClientsNotifier.notify();
   }

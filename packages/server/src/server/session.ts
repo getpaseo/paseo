@@ -1,4 +1,3 @@
-import { DEFAULT_PLUGIN_RPC_PERMISSIONS } from "@getpaseo/plugin";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -372,7 +371,11 @@ import {
   type WorkspaceArchiveUndoInput,
 } from "./workspace-archive-operations.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
-import { SessionAuthorization, type DaemonPermission } from "./authorization/index.js";
+import {
+  SessionAuthorization,
+  resolveDaemonCallerAccountId,
+  type DaemonPermission,
+} from "./authorization/index.js";
 
 function resolveWorkspaceSetupRuntime(
   runtime: WorkspaceSetupRuntime | undefined,
@@ -704,14 +707,11 @@ export interface SessionOptions {
       listener: (report: import("@getpaseo/protocol/messages").UsageReportEntry) => void,
     ): () => void;
     catalog(): Array<{ id: string; clientBundle: string; clientBundleHash?: string }>;
-    getPluginRpcPermissions?(
+    getPluginRpcPermissions(pluginId: string, method: string): readonly DaemonPermission[] | null;
+    getPluginSubscriptionPermissions(
       pluginId: string,
       method: string,
-    ): readonly DaemonPermission[] | undefined;
-    getPluginSubscriptionPermissions?(
-      pluginId: string,
-      method: string,
-    ): readonly DaemonPermission[] | undefined;
+    ): readonly DaemonPermission[] | null;
     invokePluginRpc(
       pluginId: string,
       method: string,
@@ -3228,12 +3228,7 @@ export class Session {
         );
     }
     void this.delivery
-      .releaseFamily("plugin-rpc", (owner) => {
-        if (!owner.allow) {
-          throw new Error("plugin-rpc subscription owner is missing its allow predicate");
-        }
-        return !owner.allow();
-      })
+      .releaseDisallowed("plugin-rpc")
       .catch((error) =>
         this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
       );
@@ -3243,11 +3238,11 @@ export class Session {
     agentId?: string;
   }): import("./authorization/index.js").DaemonCaller {
     const context = this.getAccessCallerContext?.();
-    const accountId =
-      context?.accountId ??
-      (this.hostSourceId.startsWith("plugin:") ? this.hostSourceId : undefined) ??
-      (context?.transport === "hub" ? "hub" : undefined) ??
-      "system";
+    const accountId = resolveDaemonCallerAccountId({
+      accountId: context?.accountId,
+      sourceId: this.hostSourceId,
+      transport: context?.transport,
+    });
     return {
       accountId,
       permissions: this.getPermissions(),
@@ -3696,18 +3691,40 @@ export class Session {
     });
   }
 
+  private authorizePluginCall(
+    requestId: string,
+    requestType: SessionInboundMessage["type"],
+    pluginId: string,
+    method: string,
+    required: readonly DaemonPermission[] | null,
+  ): boolean {
+    // Unknown methods are denied to callers without daemon.manage so they match
+    // registered admin methods, while managers receive the runtime's not-found error.
+    const authorized =
+      required === null
+        ? this.authorization.allowsPermission("daemon.manage")
+        : this.authorization.allowsRequirement(required);
+    if (!authorized) {
+      this.emitPluginRpcAccessDenied(requestId, requestType, `${pluginId}.${method}`);
+    }
+    return authorized;
+  }
+
   private dispatchPluginRpcMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      const required =
-        this.pluginRuntime.getPluginRpcPermissions?.(msg.pluginId, msg.method) ??
-        DEFAULT_PLUGIN_RPC_PERMISSIONS;
-      if (!this.authorization.allowsRequirement(required)) {
-        this.emitPluginRpcAccessDenied(msg.requestId, msg.type, `${msg.pluginId}.${msg.method}`);
+      const required = this.pluginRuntime.getPluginRpcPermissions(msg.pluginId, msg.method);
+      if (!this.authorizePluginCall(msg.requestId, msg.type, msg.pluginId, msg.method, required)) {
         return undefined;
       }
+      const caller = this.getPluginHookCaller();
+      if (required === null) {
+        return this.pluginRuntime
+          .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
+          .then(() => undefined);
+      }
       return this.pluginRuntime
-        .invokePluginRpc(msg.pluginId, msg.method, msg.input, this.getPluginHookCaller())
+        .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
         .then((output) => this.replyPluginRpc(msg, output, required));
     }
     if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg);
@@ -3745,22 +3762,36 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "plugin.rpc.subscribe.request" }>,
   ): Promise<void> {
     if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-    const required =
-      this.pluginRuntime.getPluginSubscriptionPermissions?.(request.pluginId, request.method) ??
-      DEFAULT_PLUGIN_RPC_PERMISSIONS;
-    if (!this.authorization.allowsRequirement(required)) {
-      this.emitPluginRpcAccessDenied(
+    const required = this.pluginRuntime.getPluginSubscriptionPermissions(
+      request.pluginId,
+      request.method,
+    );
+    if (
+      !this.authorizePluginCall(
         request.requestId,
         request.type,
-        `${request.pluginId}.${request.method}`,
-      );
+        request.pluginId,
+        request.method,
+        required,
+      )
+    ) {
+      return;
+    }
+    const caller = this.getPluginHookCaller();
+    if (required === null) {
+      await this.pluginRuntime.subscribePluginRpc(
+        request.pluginId,
+        request.method,
+        request.input,
+        caller,
+      ).ready;
       return;
     }
     const subscription = this.pluginRuntime.subscribePluginRpc(
       request.pluginId,
       request.method,
       request.input,
-      this.getPluginHookCaller(),
+      caller,
     );
     const allow = () => this.authorization.allowsRequirement(required);
     const owner = this.delivery.begin(
@@ -11449,6 +11480,7 @@ export class Session {
               uploadedImages: joined.uploadedImages,
               authorsByMessageId: joined.authorsByMessageId,
               messageId: msg.messageId,
+              caller: this.getPluginHookCaller({ agentId }),
               beforeDispatch,
             }),
         );

@@ -1,3 +1,4 @@
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/messages";
 import {
@@ -46,10 +47,75 @@ export interface DaemonCallOrigin {
   transport?: DaemonCallerTransport;
 }
 
+export interface DaemonAccount {
+  id: string;
+  service: boolean;
+  label: string;
+  permissions: readonly DaemonPermission[];
+  metadata: Readonly<Record<string, JsonValue>>;
+}
+
 export interface DaemonCaller {
   accountId: string;
   permissions?: readonly DaemonPermission[];
   origin?: DaemonCallOrigin;
+}
+
+export function resolveDaemonCallerAccountId(input: {
+  accountId?: string;
+  transport?: DaemonCallerTransport;
+  sourceId?: string;
+}): string {
+  if (input.accountId) return input.accountId;
+  if (input.sourceId?.startsWith("plugin:")) return input.sourceId;
+  if (input.transport === "hub") return "hub";
+  return "system";
+}
+
+export function resolvePresetServiceAccount(
+  accountId: string,
+  permissions?: readonly DaemonPermission[],
+): DaemonAccount | null {
+  if (Object.hasOwn(PRESET_SERVICE_ACCOUNTS, accountId)) {
+    const builtin = PRESET_SERVICE_ACCOUNTS[accountId as keyof typeof PRESET_SERVICE_ACCOUNTS];
+    return {
+      id: accountId,
+      service: true,
+      label: builtin.label,
+      permissions: permissions ?? builtin.permissions,
+      metadata: {},
+    };
+  }
+  if (accountId.startsWith("plugin:")) {
+    const pluginId = accountId.slice("plugin:".length);
+    return {
+      id: accountId,
+      service: true,
+      label: pluginId ? `Plugin ${pluginId}` : "Plugin",
+      permissions: permissions ?? OWNER_PERMISSIONS,
+      metadata: {},
+    };
+  }
+  return null;
+}
+
+/** Single fallback resolver for preset service accounts, built-in owner, and unstored IDs. */
+export function resolveUnstoredDaemonAccount(
+  accountId: string,
+  permissionsOverride?: readonly DaemonPermission[],
+): DaemonAccount {
+  const preset = resolvePresetServiceAccount(accountId, permissionsOverride);
+  if (preset) {
+    return preset;
+  }
+  const isOwner = accountId === "owner";
+  return {
+    id: accountId,
+    service: false,
+    label: isOwner ? "Owner" : accountId,
+    permissions: permissionsOverride ?? (isOwner ? OWNER_PERMISSIONS : []),
+    metadata: {},
+  };
 }
 
 export class PermissionCeilingError extends Error {

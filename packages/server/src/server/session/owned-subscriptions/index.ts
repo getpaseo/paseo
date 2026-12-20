@@ -164,6 +164,15 @@ export class SessionDelivery {
     return source ? source.subscriptions.size + source.operations.size : 0;
   }
 
+  async releaseDisallowed(family: "plugin-rpc"): Promise<void> {
+    await this.releaseFamily(family, (owner) => {
+      if (!owner.allow) {
+        throw new Error(`${family} subscription owner is missing its allow predicate`);
+      }
+      return !owner.allow();
+    });
+  }
+
   async releaseFamily(
     family: string,
     shouldRelease: (owner: { id: string; allow?: () => boolean }) => boolean = () => true,
@@ -288,8 +297,8 @@ export class SessionDelivery {
     legacySlot: string,
     allow: () => boolean,
   ): OwnedSubscription;
-  begin(
-    family: string,
+  begin<Family extends string>(
+    family: Family extends "plugin-rpc" ? never : Family,
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot?: string,

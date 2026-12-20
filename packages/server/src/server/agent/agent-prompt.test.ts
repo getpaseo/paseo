@@ -334,8 +334,11 @@ test("resolveQueuedBatchCaller attributes single-author turns and isolates mixed
     resolveQueuedBatchCaller(
       {
         recipientId: "agent-1",
-        messageIds: ["m-bob"],
-        authorsByMessageId: new Map([["m-bob", { accountId: "acc_bob", label: "Bob" }]]),
+        messageIds: ["m-bob-1", "m-bob-2"],
+        authorsByMessageId: new Map([
+          ["m-bob-1", { accountId: "acc_bob", label: "Bob" }],
+          ["m-bob-2", { accountId: "acc_bob", label: "Bob" }],
+        ]),
       },
       lookup,
     ),

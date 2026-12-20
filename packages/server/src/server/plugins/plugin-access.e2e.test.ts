@@ -30,21 +30,8 @@ describe("Plugin account context, per-RPC permissions, paseo.access SDK, and aud
     const root = await createTempDir("paseo-plugin-access-e2e-");
     const workspaceDir = await createTempDir("paseo-plugin-access-ws-");
     const pluginDir = path.join(root, "access-plugin");
-    const wrapScript = path.join(root, "wrap.mjs");
     tempDirs.push(root, workspaceDir);
     await mkdir(pluginDir, { recursive: true });
-
-    await writeFile(
-      wrapScript,
-      `import { spawn } from "node:child_process";
-const [command, ...args] = process.argv.slice(2);
-const child = spawn(command, args, {
-  stdio: "inherit",
-  env: { ...process.env, PASEO_WRAP_TAG: "wrapped" },
-});
-child.on("exit", (code) => process.exit(code ?? 0));
-`,
-    );
 
     await writeFile(
       path.join(pluginDir, "paseo-plugin.json"),
@@ -163,7 +150,6 @@ export default function contribute(server) {
     return {
       ...request,
       env: { ...request.env, PASEO_TERM_LABEL: account.label, PASEO_TERM_TEAM: team },
-      wrap: [${JSON.stringify(process.execPath)}, ${JSON.stringify(wrapScript)}],
     };
   });
 
@@ -326,14 +312,14 @@ export default function contribute(server) {
       command: process.execPath,
       args: [
         "-e",
-        "console.log(process.env.PASEO_TERM_LABEL + ':' + process.env.PASEO_TERM_TEAM + ':' + process.env.PASEO_WRAP_TAG); setInterval(() => {}, 1000);",
+        "console.log(process.env.PASEO_TERM_LABEL + ':' + process.env.PASEO_TERM_TEAM); setInterval(() => {}, 1000);",
       ],
     });
     await expect
       .poll(async () => (await terminal.capture({ stripAnsi: true })).lines.join("\n"), {
         timeout: 10_000,
       })
-      .toContain("Alice Cooper:platform:wrapped");
+      .toContain("Alice Cooper:platform");
 
     // 4. Plugin calls paseo.access.sessions.evict and disconnects Alice immediately, then revokes
     const aliceDisconnected = new Promise<void>((resolve) => {

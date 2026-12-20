@@ -132,7 +132,7 @@ import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
 import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
-import { OWNER_PERMISSIONS } from "./authorization/index.js";
+import { OWNER_PERMISSIONS, resolveDaemonCallerAccountId } from "./authorization/index.js";
 import {
   createPaseoToolCatalog,
   createPaseoAgentToolManifest,
@@ -990,8 +990,10 @@ async function assemblePaseoDaemon({
         event.payload,
         event.caller
           ? {
-              accountId:
-                event.caller.accountId ?? (event.caller.transport === "hub" ? "hub" : "system"),
+              accountId: resolveDaemonCallerAccountId({
+                accountId: event.caller.accountId,
+                transport: event.caller.transport,
+              }),
               ...(event.caller.permissions ? { permissions: event.caller.permissions } : {}),
               origin: {
                 ...(event.caller.sessionId ? { sessionId: event.caller.sessionId } : {}),
@@ -1001,7 +1003,9 @@ async function assemblePaseoDaemon({
           : undefined,
       ),
   });
-  pluginRuntime.bindAccessService(accessService);
+  pluginRuntime.bindAccountResolver((accountId, permissions) =>
+    accessService.resolveAccount(accountId, permissions),
+  );
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),

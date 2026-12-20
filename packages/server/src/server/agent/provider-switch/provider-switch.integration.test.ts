@@ -8,6 +8,10 @@ import { AgentManager, AgentProviderSwitchStartError } from "../agent-manager.js
 import { AgentStorage } from "../agent-storage.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
 import { startAgentRun } from "../agent-prompt.js";
+import { runQueuedProviderSwitch, startProviderSwitchTurn } from "../provider-switch-turn.js";
+import type { DaemonCaller } from "../../authorization/index.js";
+import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
+import type { PluginSessionsRuntime } from "../../plugins/agent-tools.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 import {
   createStoredAgentTimeline,
@@ -260,7 +264,10 @@ class FakeClient implements AgentClient {
   }
 }
 
-function createHarness() {
+function createHarness(options?: {
+  pluginSessions?: PluginSessionsRuntime;
+  pluginLifecycle?: PluginLifecycle;
+}) {
   const dir = mkdtempSync(join(tmpdir(), "paseo-switch-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = mkdtempSync(join(tmpdir(), "paseo-switch-cwd-"));
@@ -283,6 +290,8 @@ function createHarness() {
       codex: definitions.codex,
       pi: definitions.pi,
     },
+    pluginSessions: options?.pluginSessions,
+    pluginLifecycle: options?.pluginLifecycle,
   });
   onTestFinished(async () => {
     await manager.flush().catch(() => undefined);
@@ -809,6 +818,90 @@ describe("AgentManager provider switching", () => {
     }
     const done = await manager.waitForAgentEvent(created.id);
     expect(done.status).toBe("idle");
+  });
+
+  it("propagates initiating caller through direct and queued provider switches to agent.open.before and the first turn", async () => {
+    const openCallers: Array<{ provider: string; accountId?: string }> = [];
+    const turnCallers: Array<{ provider: string; accountId?: string }> = [];
+    const pluginSessions: PluginSessionsRuntime = {
+      openSession: async (request, caller) => {
+        openCallers.push({ provider: request.provider, accountId: caller?.accountId });
+        return { env: request.env, appendSystemPrompt: [], mcpServers: {}, mcpServerOwners: {} };
+      },
+      sessionLaunched: () => {},
+      sessionLaunchFailed: () => {},
+      refreshSession: async () => ({ stale: false }),
+      sessionTools: () => [],
+      closeSession: () => {},
+      callTool: async () => ({ content: [] }),
+    };
+    const pluginLifecycle = {
+      before: async (_name: string, request: unknown) => request,
+      emit: (name: string, event: unknown, caller?: DaemonCaller) => {
+        if (name === "agent.turn.after") {
+          const agent = (event as { agent?: { provider?: string } }).agent;
+          turnCallers.push({
+            provider: agent?.provider ?? "unknown",
+            accountId: caller?.accountId,
+          });
+        }
+      },
+    } as unknown as PluginLifecycle;
+    const { cwd, manager, logger, storage } = createHarness({ pluginSessions, pluginLifecycle });
+    const aliceCaller: DaemonCaller = {
+      accountId: "acc_alice",
+      origin: { sessionId: "sess_alice", transport: "direct" },
+    };
+    const bobCaller: DaemonCaller = {
+      accountId: "acc_bob",
+      origin: { sessionId: "sess_bob", transport: "direct" },
+    };
+
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {
+      caller: aliceCaller,
+    });
+    await runAndWaitIdle(manager, created.id, "Before switch", "msg-c1");
+
+    const direct = await startProviderSwitchTurn({
+      agentManager: manager,
+      logger,
+      agentId: created.id,
+      providerSwitch: { provider: "codex" },
+      prompt: "Switch to codex",
+      messageId: "msg-sw-direct",
+      caller: aliceCaller,
+    });
+    if (direct.disposition === "turn_started") await direct.started;
+    await manager.waitForAgentEvent(created.id);
+
+    const queued = await runQueuedProviderSwitch({
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      agentId: created.id,
+      providerSwitch: { provider: "pi" },
+      prompt: "Switch to pi",
+      messageId: "msg-sw-queued",
+      caller: bobCaller,
+      idleOnly: true,
+      admit: () => true,
+      activeTurnBehavior: "queue",
+      clearPendingPermissions: false,
+      unarchive: false,
+    });
+    if (queued.disposition === "turn_started") await queued.started;
+    await manager.waitForAgentEvent(created.id);
+
+    expect(openCallers).toEqual([
+      { provider: "claude", accountId: "acc_alice" },
+      { provider: "codex", accountId: "acc_alice" },
+      { provider: "pi", accountId: "acc_bob" },
+    ]);
+    expect(turnCallers).toEqual([
+      { provider: "claude", accountId: undefined },
+      { provider: "codex", accountId: "acc_alice" },
+      { provider: "pi", accountId: "acc_bob" },
+    ]);
   });
 });
 

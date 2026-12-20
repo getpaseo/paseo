@@ -1873,7 +1873,7 @@ describe("AccessService", () => {
       permissions: ["workspace.read"],
       metadata: { team: "core" },
     });
-    expect(service.getPluginAccount(created.account.id).metadata).toEqual({ team: "core" });
+    expect(service.resolveAccount(created.account.id).metadata).toEqual({ team: "core" });
 
     service.upsertExternalAccount(LOCAL_OWNER, {
       provider: "github",

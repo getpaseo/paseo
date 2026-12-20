@@ -1,5 +1,4 @@
 import { randomBytes as nodeCryptoRandomBytes } from "node:crypto";
-import type { PluginAccount, PluginHookEvents } from "@getpaseo/plugin/server";
 import type { Logger } from "pino";
 import type {
   AccessAccountEntry,
@@ -20,9 +19,11 @@ import type {
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
+  type DaemonAccount,
   OWNER_PERMISSIONS,
-  PRESET_SERVICE_ACCOUNTS,
   PermissionCeilingError,
+  resolvePresetServiceAccount,
+  resolveUnstoredDaemonAccount,
 } from "../authorization/index.js";
 import type { DaemonDatabase } from "../database/index.js";
 import { AccountAvatarStore } from "./internal/avatars.js";
@@ -112,7 +113,7 @@ interface AccountRevocation {
 
 /** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
 export type AccessTransport = "local_ipc" | "direct" | "relay" | "hub";
-export type SessionCloseAuditReason = PluginHookEvents["access.session.close.after"]["reason"];
+export type SessionCloseAuditReason = "disconnect" | "revoked" | "expired" | "policy_changed";
 export type AccessAuditCaller = AccessCallerIdentity & {
   permissions?: readonly DaemonPermission[];
 };
@@ -120,65 +121,27 @@ export type AccessAuditCaller = AccessCallerIdentity & {
 export type AccessAuditEvent =
   | {
       hook: "access.account.change.after";
-      payload: PluginHookEvents["access.account.change.after"];
+      payload: {
+        action: "created" | "updated" | "revoked" | "credential_enrolled" | "credential_revoked";
+        targetAccountId: string;
+        credentialId?: string;
+      };
       caller?: AccessAuditCaller;
     }
   | {
       hook: "access.invitation.change.after";
-      payload: PluginHookEvents["access.invitation.change.after"];
+      payload: {
+        action: "created" | "redeemed" | "revoked";
+        invitationId: string;
+        targetAccountId?: string | null;
+      };
       caller?: AccessAuditCaller;
     }
   | {
       hook: "access.policy.change.after";
-      payload: PluginHookEvents["access.policy.change.after"];
+      payload: { previousPolicy: AccessPolicy; policy: AccessPolicy };
       caller?: AccessAuditCaller;
     };
-
-export function resolvePresetServiceAccount(
-  accountId: string,
-  permissions?: readonly DaemonPermission[],
-): PluginAccount | null {
-  if (Object.hasOwn(PRESET_SERVICE_ACCOUNTS, accountId)) {
-    const builtin = PRESET_SERVICE_ACCOUNTS[accountId as keyof typeof PRESET_SERVICE_ACCOUNTS];
-    return {
-      id: accountId,
-      service: true,
-      label: builtin.label,
-      permissions: permissions ?? builtin.permissions,
-      metadata: {},
-    };
-  }
-  if (accountId.startsWith("plugin:")) {
-    const pluginId = accountId.slice("plugin:".length);
-    return {
-      id: accountId,
-      service: true,
-      label: pluginId ? `Plugin ${pluginId}` : "Plugin",
-      permissions: permissions ?? OWNER_PERMISSIONS,
-      metadata: {},
-    };
-  }
-  return null;
-}
-
-/** Single fallback resolver for preset service accounts, built-in owner, and unstored IDs. */
-export function resolveUnstoredPluginAccount(
-  accountId: string,
-  permissionsOverride?: readonly DaemonPermission[],
-): PluginAccount {
-  const preset = resolvePresetServiceAccount(accountId, permissionsOverride);
-  if (preset) {
-    return preset;
-  }
-  const isOwner = accountId === "owner";
-  return {
-    id: accountId,
-    service: false,
-    label: isOwner ? "Owner" : accountId,
-    permissions: permissionsOverride ?? (isOwner ? OWNER_PERMISSIONS : []),
-    metadata: {},
-  };
-}
 
 export type AccessSessionEvictTarget =
   | { kind: "account"; accountId: string }
@@ -272,7 +235,7 @@ export class AccessService {
   }
 
   private emitAccountAudit(
-    action: PluginHookEvents["access.account.change.after"]["action"],
+    action: Extract<AccessAuditEvent, { hook: "access.account.change.after" }>["payload"]["action"],
     targetAccountId: string,
     caller?: AccessAuditCaller,
     credentialId?: string,
@@ -353,10 +316,10 @@ export class AccessService {
     return account.permissions;
   }
 
-  getPluginAccount(
+  resolveAccount(
     accountId: string,
     permissionsOverride?: readonly DaemonPermission[],
-  ): PluginAccount {
+  ): DaemonAccount {
     const account = this.store.getAccount(accountId);
     if (account) {
       return {
@@ -367,7 +330,7 @@ export class AccessService {
         metadata: account.metadata,
       };
     }
-    return resolveUnstoredPluginAccount(accountId, permissionsOverride);
+    return resolveUnstoredDaemonAccount(accountId, permissionsOverride);
   }
 
   createChallenge(): AccessChallenge {

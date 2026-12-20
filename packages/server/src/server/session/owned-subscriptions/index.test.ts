@@ -206,3 +206,27 @@ test("owned send completion retains source proofs and reports physical failures 
   );
   await delivery.close();
 });
+
+test("rejects plugin-rpc subscriptions without an allow predicate at compile time and runtime", async () => {
+  const source = {};
+  const delivery = new SessionDelivery(() => {});
+  delivery.attach(source, true);
+  await delivery.request(
+    source,
+    {
+      type: "plugin.rpc.subscribe.request",
+      requestId: "sub-1",
+      pluginId: "notes",
+      method: "feed",
+      input: {},
+    },
+    async () => {
+      const stop = () => {};
+      // @ts-expect-error plugin-rpc subscriptions require an allow predicate
+      expect(() => delivery.begin("plugin-rpc", undefined, stop)).toThrow(
+        "plugin-rpc subscriptions require an allow predicate",
+      );
+    },
+  );
+  await delivery.close();
+});

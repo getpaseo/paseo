@@ -298,6 +298,8 @@ export interface SwitchAgentProviderInput {
   providerOptions?: ProviderOptions | null;
   prompt: AgentPromptInput;
   messageId: string;
+  /** The initiating daemon caller for target launch and switch-time resume hooks. */
+  caller?: DaemonCaller;
   /**
    * Cut a running turn for the switch instead of rejecting it. The cut is not a Stop. A target
    * that is disabled or unavailable leaves the turn running.
@@ -2663,7 +2665,26 @@ export class AgentManager {
     }
   }
 
-  private resolveStreamCaller(agentId: string, event: AgentStreamEvent): DaemonCaller | undefined {
+  private retireTurnCaller(
+    agentId: string,
+    turnId: string | undefined,
+    clearActive: boolean,
+  ): DaemonCaller | undefined {
+    const turnKey = turnId ? `${agentId}\0${turnId}` : undefined;
+    const turnCaller = turnKey ? this.turnCallers.get(turnKey) : undefined;
+    if (turnKey) this.turnCallers.delete(turnKey);
+    const caller = turnCaller ?? (clearActive ? this.callerForAgent(agentId) : undefined);
+    if (clearActive && (!caller || this.activeCallers.get(agentId) === caller)) {
+      this.activeCallers.delete(agentId);
+    }
+    return caller;
+  }
+
+  private resolveStreamCaller(
+    agentId: string,
+    event: AgentStreamEvent,
+    capturedCaller?: DaemonCaller,
+  ): DaemonCaller | undefined {
     if (event.type === "permission_resolved") {
       const permKey = `${agentId}\0${event.requestId}`;
       const responder = this.permissionCallers.get(permKey);
@@ -2672,17 +2693,8 @@ export class AgentManager {
         return responder;
       }
     }
-    const turnId = getAgentStreamEventTurnId(event);
-    const caller = this.callerForTurn(agentId, turnId);
-    if (isTurnTerminalEvent(event)) {
-      if (turnId) {
-        this.turnCallers.delete(`${agentId}\0${turnId}`);
-      }
-      if (!caller || this.activeCallers.get(agentId) === caller) {
-        this.activeCallers.delete(agentId);
-      }
-    }
-    return caller;
+    if (capturedCaller) return capturedCaller;
+    return this.callerForTurn(agentId, getAgentStreamEventTurnId(event));
   }
 
   createAgentFromRecord(
@@ -3222,6 +3234,7 @@ export class AgentManager {
     agentId: string,
     scope: TimelineScope,
     storedRecord: StoredAgentRecord | null,
+    caller?: DaemonCaller,
   ): Promise<ActiveManagedAgent | null> {
     if (storedRecord?.archivedAt) {
       throw new Error(`Agent is archived: ${agentId}`);
@@ -3235,13 +3248,14 @@ export class AgentManager {
     if (!storedRecord) {
       throw new AgentNotFoundError(agentId);
     }
-    return await this.prepareDormantAgentForSwitch(agentId, scope, storedRecord);
+    return await this.prepareDormantAgentForSwitch(agentId, scope, storedRecord, caller);
   }
 
   private async prepareDormantAgentForSwitch(
     agentId: string,
     scope: TimelineScope,
     storedRecord: StoredAgentRecord,
+    caller?: DaemonCaller,
   ): Promise<ActiveManagedAgent | null> {
     const existingHead = await this.timeline.describe(scope);
     if (existingHead?.rewind) {
@@ -3271,7 +3285,10 @@ export class AgentManager {
       handle,
       toResumeConfigFromStored(storedRecord),
       agentId,
-      toResumeOptionsFromStored(storedRecord),
+      {
+        ...toResumeOptionsFromStored(storedRecord),
+        ...(caller ? { caller } : {}),
+      },
     );
     return this.requireSessionAgent(agentId);
   }
@@ -3315,6 +3332,7 @@ export class AgentManager {
     agentId: string,
     existingLive: ActiveManagedAgent | null,
     storedRecord: StoredAgentRecord | null,
+    caller?: DaemonCaller,
   ): Promise<ManagedAgent> {
     if (existingLive) {
       return { ...existingLive };
@@ -3327,7 +3345,10 @@ export class AgentManager {
         toPersistenceHandle(storedRecord.persistence),
         toResumeConfigFromStored(storedRecord),
         agentId,
-        toResumeOptionsFromStored(storedRecord),
+        {
+          ...toResumeOptionsFromStored(storedRecord),
+          ...(caller ? { caller } : {}),
+        },
       );
     }
     return await this.createAgentInternal(
@@ -3341,6 +3362,7 @@ export class AgentManager {
         owner: storedRecord.owner,
         background: storedRecord.background,
         env: storedRecord.launchEnv,
+        ...(caller ? { caller } : {}),
       },
       { history: "keep" },
     );
@@ -3370,7 +3392,12 @@ export class AgentManager {
     if (hasPromptInSegment) {
       return null;
     }
-    const agent = await this.ensureSwitchedAgentLiveForRetry(agentId, existingLive, storedRecord);
+    const agent = await this.ensureSwitchedAgentLiveForRetry(
+      agentId,
+      existingLive,
+      storedRecord,
+      input.caller,
+    );
     const markerRow = activeTail.rows.find(
       (row) => row.seq === activeHead.activeSegmentStartSeq && row.item.type === "provider_switch",
     );
@@ -3479,7 +3506,12 @@ export class AgentManager {
     const scope: TimelineScope = { agentId };
     const storedRecord = this.registry ? await this.registry.get(agentId) : null;
     if (input.interruptRunning) await this.interruptRunForSwitch(agentId, input.toProvider);
-    const existingLive = await this.ensureSourceAgentReadyForSwitch(agentId, scope, storedRecord);
+    const existingLive = await this.ensureSourceAgentReadyForSwitch(
+      agentId,
+      scope,
+      storedRecord,
+      input.caller,
+    );
     const source = await this.extractSwitchSourceContext(agentId, existingLive, storedRecord);
     if (input.toProvider === source.fromProvider) {
       const resumed = await this.tryResumeCommittedEmptySegmentSwitch(
@@ -3533,6 +3565,7 @@ export class AgentManager {
           metadata: source.metadata,
           approveProjectResources: true,
           internal: source.internal === true,
+          caller: input.caller,
         },
       );
       const providerLaunchConfig = this.resolveProviderLaunchConfig(
@@ -6042,7 +6075,9 @@ export class AgentManager {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
     }
     mutableAgent.activeForegroundTurnId = null;
-    this.applyActiveTurnTerminal(mutableAgent, turnId);
+    if (this.applyActiveTurnTerminal(mutableAgent, turnId) === "closed_current") {
+      this.retireTurnCaller(mutableAgent.id, turnId, true);
+    }
     const terminalError = mutableAgent.lastError;
     const hasReplacementClaim = mutableAgent.pendingTurnClaim === "replacement" && !terminalError;
     const hasQueuedFollowUpClaim =
@@ -8313,12 +8348,20 @@ export class AgentManager {
     }
 
     let terminalDisposition: ActiveTurnTerminalDisposition = "untracked";
+    let terminalCaller: DaemonCaller | undefined;
     if (isTurnTerminalEvent(event)) {
       terminalDisposition = this.applyActiveTurnTerminal(
         agent,
         eventTurnId,
         options?.fromHistory === true,
       );
+      if (!options?.fromHistory) {
+        terminalCaller = this.retireTurnCaller(
+          agent.id,
+          eventTurnId,
+          terminalDisposition !== "stale",
+        );
+      }
     }
 
     const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
@@ -8345,9 +8388,14 @@ export class AgentManager {
       });
     }
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
-      this.dispatchStream(agent.id, this.withNextTurnPending(agent, event), {
-        timestamp: new Date().toISOString(),
-      });
+      this.dispatchStream(
+        agent.id,
+        this.withNextTurnPending(agent, event),
+        {
+          timestamp: new Date().toISOString(),
+        },
+        terminalCaller,
+      );
     }
     if (wakeQueuedFollowUp) {
       this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -9425,6 +9473,7 @@ export class AgentManager {
       retirementCount?: number;
       timestamp?: string;
     },
+    capturedCaller?: DaemonCaller,
   ): void {
     if (event.type === "timeline") {
       event = {
@@ -9445,12 +9494,16 @@ export class AgentManager {
       "agent.manager.dispatch_stream",
     );
     this.dispatch({ type: "agent_stream", agentId, event, ...metadata });
+    const streamCaller =
+      event.type === "timeline"
+        ? undefined
+        : this.resolveStreamCaller(agentId, event, capturedCaller);
     if (this.pluginLifecycle && agent && !agent.internal && event.type !== "timeline") {
       publishAgentStream(
         this.pluginLifecycle,
         describeHookAgent({ ...agent, title: agent.config.title }),
         event,
-        this.resolveStreamCaller(agentId, event),
+        streamCaller,
       );
     }
   }

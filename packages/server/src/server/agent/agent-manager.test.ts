@@ -21781,7 +21781,6 @@ test("keeps the running turn's initiating caller when two sessions race to answe
   } finally {
     responderGate.resolve();
     await manager.closeAgent(agent.id, { caller: aliceCaller });
-    expect(manager.getActiveCaller(agent.id)).toBeUndefined();
   }
 });
 
@@ -21881,4 +21880,64 @@ test("clears active caller after turn completion, isolates successive callers, a
   } finally {
     await manager.closeAgent(agent.id);
   }
+});
+
+test("clears active caller on turn completion without pluginLifecycle and on close while a turn is active", async () => {
+  class SimpleTurnSession extends TestAgentSession {
+    private nextTurn = 0;
+    override async startTurn(): Promise<{ turnId: string }> {
+      this.nextTurn += 1;
+      return { turnId: `turn-cleanup-${this.nextTurn}` };
+    }
+  }
+  class SimpleTurnClient extends TestAgentClient {
+    sessions: SimpleTurnSession[] = [];
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SimpleTurnSession(config);
+      this.sessions.push(session);
+      return session;
+    }
+  }
+  const client = new SimpleTurnClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    timeline: new AgentTimeline(new DeferredTimelineBackend()),
+  });
+  const aliceCaller = {
+    accountId: "acc_alice",
+    origin: { sessionId: "sess_alice", transport: "direct" as const },
+  };
+  const agent = await manager.createAgent({ provider: "codex", cwd: process.cwd() }, undefined, {
+    workspaceId: undefined,
+    caller: aliceCaller,
+  });
+  const session = client.sessions[0]!;
+
+  // Turn completion without pluginLifecycle still retires active caller.
+  const firstStream = manager.streamAgent(agent.id, "first", { caller: aliceCaller });
+  const firstDrain = (async () => {
+    for await (const _event of firstStream) {
+      // drain
+    }
+  })();
+  await expect.poll(() => Boolean(manager.getAgent(agent.id)?.activeForegroundTurnId)).toBe(true);
+  const firstTurnId = manager.getAgent(agent.id)!.activeForegroundTurnId!;
+  expect(manager.getActiveCaller(agent.id)?.accountId).toBe("acc_alice");
+  session.pushEvent({ type: "turn_completed", provider: "codex", turnId: firstTurnId });
+  await firstDrain;
+  expect(manager.getActiveCaller(agent.id)).toBeUndefined();
+
+  // Closing while a turn is still active clears active caller directly.
+  const secondStream = manager.streamAgent(agent.id, "second", { caller: aliceCaller });
+  const secondDrain = (async () => {
+    for await (const _event of secondStream) {
+      // drain
+    }
+  })();
+  await expect.poll(() => Boolean(manager.getAgent(agent.id)?.activeForegroundTurnId)).toBe(true);
+  expect(manager.getActiveCaller(agent.id)?.accountId).toBe("acc_alice");
+  await manager.closeAgent(agent.id, { caller: aliceCaller });
+  await secondDrain;
+  expect(manager.getActiveCaller(agent.id)).toBeUndefined();
 });

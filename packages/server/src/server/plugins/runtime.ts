@@ -43,8 +43,12 @@ import {
   validateBeforeRequest,
   validateBeforeResult,
 } from "./lifecycle/index.js";
-import type { DaemonCaller, DaemonPermission } from "../authorization/index.js";
-import { resolveUnstoredPluginAccount, type AccessService } from "../access/index.js";
+import {
+  type DaemonAccount,
+  type DaemonCaller,
+  type DaemonPermission,
+  resolveUnstoredDaemonAccount,
+} from "../authorization/index.js";
 import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -434,7 +438,9 @@ export class PluginRuntime {
   private readonly logger: pino.Logger;
   private readonly spawnChild: () => PluginChild;
   private sessionHost: PluginPaseoSessionHost | null;
-  private accessService: AccessService | null = null;
+  private resolveAccount:
+    | ((accountId: string, permissionsOverride?: readonly DaemonPermission[]) => DaemonAccount)
+    | null = null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
@@ -864,22 +870,23 @@ export class PluginRuntime {
     this.logTails.delete(pluginId);
   }
 
-  bindAccessService(accessService: AccessService | null): void {
-    this.accessService = accessService;
+  bindAccountResolver(
+    resolveAccount:
+      | ((accountId: string, permissionsOverride?: readonly DaemonPermission[]) => DaemonAccount)
+      | null,
+  ): void {
+    this.resolveAccount = resolveAccount;
   }
 
-  getPluginRpcPermissions(
-    pluginId: string,
-    method: string,
-  ): readonly DaemonPermission[] | undefined {
-    return this.plugins.get(pluginId)?.methodPermissions.get(method);
+  getPluginRpcPermissions(pluginId: string, method: string): readonly DaemonPermission[] | null {
+    return this.plugins.get(pluginId)?.methodPermissions.get(method) ?? null;
   }
 
   getPluginSubscriptionPermissions(
     pluginId: string,
     method: string,
-  ): readonly DaemonPermission[] | undefined {
-    return this.plugins.get(pluginId)?.subscriptionPermissions.get(method);
+  ): readonly DaemonPermission[] | null {
+    return this.plugins.get(pluginId)?.subscriptionPermissions.get(method) ?? null;
   }
 
   private resolveCallerContext(caller?: DaemonCaller): {
@@ -887,9 +894,9 @@ export class PluginRuntime {
     origin: PluginCallOrigin;
   } {
     const accountId = caller?.accountId ?? "system";
-    const account = this.accessService
-      ? this.accessService.getPluginAccount(accountId, caller?.permissions)
-      : resolveUnstoredPluginAccount(accountId, caller?.permissions);
+    const account = this.resolveAccount
+      ? this.resolveAccount(accountId, caller?.permissions)
+      : resolveUnstoredDaemonAccount(accountId, caller?.permissions);
     return resolveWorkerCallIdentity({ account, origin: caller?.origin });
   }
 

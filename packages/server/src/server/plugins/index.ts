@@ -1,6 +1,5 @@
 import type { PluginSessionsRuntime } from "./agent-tools.js";
 import type { PluginHookCaller, PluginLifecycle } from "./lifecycle/index.js";
-import type { AccessService } from "../access/index.js";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import path from "node:path";
 import { stat, rm } from "node:fs/promises";
@@ -64,9 +63,9 @@ interface PluginRuntimePort {
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
   restoreWorktree?: PluginWorktreeManagerRuntime["restoreWorktree"];
   catalog: PluginRuntime["catalog"];
-  bindAccessService?: PluginRuntime["bindAccessService"];
-  getPluginRpcPermissions?: PluginRuntime["getPluginRpcPermissions"];
-  getPluginSubscriptionPermissions?: PluginRuntime["getPluginSubscriptionPermissions"];
+  bindAccountResolver?: PluginRuntime["bindAccountResolver"];
+  getPluginRpcPermissions: PluginRuntime["getPluginRpcPermissions"];
+  getPluginSubscriptionPermissions: PluginRuntime["getPluginSubscriptionPermissions"];
   invoke(
     pluginId: string,
     method: string,
@@ -826,22 +825,19 @@ export class PluginService {
     });
   }
 
-  bindAccessService(accessService: AccessService | null): void {
-    this.runtime.bindAccessService?.(accessService);
+  bindAccountResolver(resolveAccount: Parameters<PluginRuntime["bindAccountResolver"]>[0]): void {
+    this.runtime.bindAccountResolver?.(resolveAccount);
   }
 
-  getPluginRpcPermissions(
-    pluginId: string,
-    method: string,
-  ): readonly DaemonPermission[] | undefined {
-    return this.runtime.getPluginRpcPermissions?.(pluginId, method);
+  getPluginRpcPermissions(pluginId: string, method: string): readonly DaemonPermission[] | null {
+    return this.runtime.getPluginRpcPermissions(pluginId, method);
   }
 
   getPluginSubscriptionPermissions(
     pluginId: string,
     method: string,
-  ): readonly DaemonPermission[] | undefined {
-    return this.runtime.getPluginSubscriptionPermissions?.(pluginId, method);
+  ): readonly DaemonPermission[] | null {
+    return this.runtime.getPluginSubscriptionPermissions(pluginId, method);
   }
 
   invokePluginRpc(

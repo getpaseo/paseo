@@ -580,6 +580,8 @@ test("routes plugin requests and releases its owned catalog subscription on clea
       return () => releasePluginSubscription(listener);
     },
     catalog: () => [{ id: "example", clientBundle: "bundle" }],
+    getPluginRpcPermissions: () => ["daemon.manage"],
+    getPluginSubscriptionPermissions: () => ["daemon.manage"],
     invokePluginRpc: async () => ({ ok: true }),
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
@@ -692,6 +694,7 @@ test("losing daemon.manage releases the session's plugin subscriptions", async (
   const release = vi.fn();
   const pluginRuntime = {
     subscribe: () => () => {},
+    getPluginSubscriptionPermissions: () => ["daemon.manage"] as const,
     subscribePluginRpc: () => ({ ready: Promise.resolve(), attach: () => {}, release }),
   } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
   const session = createSessionForTest({ messages, pluginRuntime });
@@ -716,6 +719,7 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
   const outputs = new Map<string, (output: unknown) => void>();
   const pluginRuntime = {
     subscribe: () => () => {},
+    getPluginRpcPermissions: () => ["daemon.manage"] as const,
     invokePluginRpc: (_pluginId: string, method: string) =>
       new Promise((resolve) => outputs.set(method, resolve)),
   } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
@@ -768,6 +772,8 @@ function createPluginRuntimeStub(
     removePlugin: async () => undefined,
     subscribe: () => () => {},
     catalog: () => [],
+    getPluginRpcPermissions: () => ["daemon.manage"],
+    getPluginSubscriptionPermissions: () => ["daemon.manage"],
     invokePluginRpc: async () => null,
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
@@ -833,18 +839,29 @@ test("enforces per-RPC and per-subscription plugin permissions and preserves aut
   let collabSink: { event: (event: unknown) => void; closed: (reason?: string) => void } | null =
     null;
 
+  const rpcPermissions = new Map<string, readonly DaemonPermission[] | null>([
+    ["read.notes", ["workspace.read"]],
+    ["unknown.rpc", null],
+  ]);
+  const subscriptionPermissions = new Map<string, readonly DaemonPermission[] | null>([
+    ["stream.notes", ["workspace.read"]],
+    ["unknown.stream", null],
+  ]);
   const pluginRuntime = createPluginRuntimeStub({
     emit: (name: string, payload: unknown, caller?: { accountId: string }) => {
       emittedEvents.push({ name, payload, callerAccountId: caller?.accountId });
     },
     getPluginRpcPermissions: (_pluginId: string, method: string) =>
-      method === "read.notes" ? (["workspace.read"] as const) : (["daemon.manage"] as const),
+      rpcPermissions.has(method) ? rpcPermissions.get(method)! : ["daemon.manage"],
     getPluginSubscriptionPermissions: (_pluginId: string, method: string) =>
-      method === "stream.notes" ? (["workspace.read"] as const) : (["daemon.manage"] as const),
-    invokePluginRpc: async (_pluginId: string, method: string, input: unknown) => ({
-      method,
-      input,
-    }),
+      subscriptionPermissions.has(method)
+        ? subscriptionPermissions.get(method)!
+        : ["daemon.manage"],
+    invokePluginRpc: async (_pluginId: string, method: string, input: unknown) => {
+      if (method === "unknown.rpc")
+        throw new Error("Plugin notes does not contribute RPC unknown.rpc");
+      return { method, input };
+    },
     subscribePluginRpc: (_pluginId: string, method: string) => ({
       ready: Promise.resolve(),
       attach: (sink: { event: (event: unknown) => void; closed: (reason?: string) => void }) => {
@@ -981,6 +998,46 @@ test("enforces per-RPC and per-subscription plugin permissions and preserves aut
     name: "access.denied.after",
     payload: { operation: "notes.admin.reset", reason: "insufficient_permissions" },
     callerAccountId: "acc_collab",
+  });
+
+  await session.handleMessage(
+    {
+      type: "plugin.rpc.invoke.request",
+      requestId: "rpc-unknown-collab",
+      pluginId: "notes",
+      method: "unknown.rpc",
+      input: {},
+    },
+    source,
+  );
+  expect(messages).toContainEqual({
+    type: "rpc_error",
+    payload: {
+      requestId: "rpc-unknown-collab",
+      requestType: "plugin.rpc.invoke.request",
+      error: "Session is not authorized for notes.unknown.rpc",
+      code: "access_denied",
+    },
+  });
+  session.setPermissions(["workspace.read", "daemon.manage"]);
+  await session.handleMessage(
+    {
+      type: "plugin.rpc.invoke.request",
+      requestId: "rpc-unknown-admin",
+      pluginId: "notes",
+      method: "unknown.rpc",
+      input: {},
+    },
+    source,
+  );
+  expect(messages).toContainEqual({
+    type: "rpc_error",
+    payload: {
+      requestId: "rpc-unknown-admin",
+      requestType: "plugin.rpc.invoke.request",
+      error: "Request failed: Plugin notes does not contribute RPC unknown.rpc",
+      code: "handler_error",
+    },
   });
   await session.cleanup();
 });
