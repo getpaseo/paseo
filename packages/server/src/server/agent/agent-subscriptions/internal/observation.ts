@@ -77,7 +77,7 @@ export function createSubscriptionObservation(input: {
           error: live.lastError ?? null,
         };
       },
-      async observe(agentId, handler, signal, onError) {
+      async observe(agentId, handler, signal, onError, onStreamEvent) {
         await input.waitForResume(agentId, signal);
         const stored = await agentStorage.get(agentId);
         let updates = Promise.resolve();
@@ -102,10 +102,12 @@ export function createSubscriptionObservation(input: {
             !streamEvent.item.agentMessage
           ) {
             // Forward tool calls synchronously so they cannot reorder behind async message reads.
-            handler(null, streamEvent);
+            if (onStreamEvent) onStreamEvent(streamEvent);
+            else handler(null, streamEvent);
             return;
           }
           if (streamEvent.type === "turn_started") {
+            onStreamEvent?.(streamEvent);
             updates = updates.then(() => handler(null, streamEvent)).catch(onError);
             return;
           }
@@ -124,6 +126,9 @@ export function createSubscriptionObservation(input: {
             current.lastSettledTurnId
               ? { ...streamEvent, turnId: current.lastSettledTurnId }
               : streamEvent;
+          if (isTerminalTurnStreamEvent(enrichedEvent)) {
+            onStreamEvent?.(enrichedEvent);
+          }
           publish(snapshotWithWaiting(current), enrichedEvent);
         };
         signal.throwIfAborted();

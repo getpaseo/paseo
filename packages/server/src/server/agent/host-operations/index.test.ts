@@ -4,11 +4,14 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
+import { openSubscriptionObservation } from "../agent-subscriptions/internal/observation-stream.js";
+import { createReportTracker } from "../agent-subscriptions/internal/report-tracker.js";
 import {
   createHostObservationResolver,
   createHostResolver,
   createToolHosts,
   HostObservationError,
+  type HostObservation,
   type HostOperations,
 } from "./index.js";
 
@@ -1540,6 +1543,7 @@ function buildTimelineResponse(
 function remoteObservationHarness(
   options: {
     holdTimelineSubscription?: boolean;
+    holdTimelineFetch?: () => Promise<void> | undefined;
     initialAgent?: ReturnType<typeof makeCompatAgentRecord> & {
       waitingOn?: number;
       localWaitingOn?: number;
@@ -1561,6 +1565,7 @@ function remoteObservationHarness(
     waitingOn?: number;
     localWaitingOn?: number;
   } = options.initialAgent ?? makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
+  let timelineEntries: FetchAgentTimelinePayload["entries"] = options.timelineEntries ?? [];
 
   const toolHosts = createToolHosts(
     {
@@ -1638,7 +1643,11 @@ function remoteObservationHarness(
                 },
               });
             } else if (msg.type === "fetch_agent_timeline_request") {
-              reply(buildTimelineResponse(msg, currentAgent, options.timelineEntries ?? []));
+              const gate = options.holdTimelineFetch?.();
+              const sendReply = () =>
+                reply(buildTimelineResponse(msg, currentAgent, timelineEntries));
+              if (gate) void gate.then(sendReply);
+              else sendReply();
             } else if (msg.type === "wait_for_finish_request") {
               if (options.timedOutWaitForFinish && typeof msg.timeoutMs === "number") {
                 reply({
@@ -1690,12 +1699,43 @@ function remoteObservationHarness(
     setAgent: (next: typeof currentAgent) => {
       currentAgent = next;
     },
+    setTimelineEntries: (next: FetchAgentTimelinePayload["entries"]) => {
+      timelineEntries = next;
+    },
     push: (message: object) => sendToClient(message),
     setHostStatus: (next: typeof hostStatus) => {
       hostStatus = next;
     },
     dropRoute: () => dropRoute(),
   };
+}
+
+async function runRemoteObservation(
+  h: ReturnType<typeof remoteObservationHarness>,
+  onFrame: Parameters<HostObservation["observe"]>[1],
+  action: (awaitOrFail: <T>(promise: Promise<T>) => Promise<T>) => Promise<void>,
+): Promise<void> {
+  const lifetime = new AbortController();
+  let rejectOnFailure!: (error: unknown) => void;
+  const failed = new Promise<never>((_resolve, reject) => {
+    rejectOnFailure = reject;
+  });
+  void failed.catch(() => undefined);
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe("ag_remote_1", onFrame, lifetime.signal, (error) =>
+        rejectOnFailure(error),
+      );
+      try {
+        await action((promise) => Promise.race([promise, failed]));
+      } finally {
+        await release();
+      }
+    },
+    lifetime.signal,
+  );
 }
 
 test.each([
@@ -1797,50 +1837,33 @@ test("remote observation delivers turn_completed even when wait_for_finish times
       makeTimelineEntry(1, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
     ],
   });
-  const lifetime = new AbortController();
   const observed: Array<{
     status: string | undefined;
     eventType: string | undefined;
     lastMessage: string | null | undefined;
   }> = [];
   const turnCompletedSeen = Promise.withResolvers<void>();
-  const errors: unknown[] = [];
 
-  await h.resolver.use(
-    "srv_remote",
-    async (host) => {
-      const release = await host.observe(
-        "ag_remote_1",
-        (snapshot, event, lastMessage) => {
-          observed.push({ status: snapshot?.status, eventType: event?.type, lastMessage });
-          if (event?.type === "turn_completed") turnCompletedSeen.resolve();
-        },
-        lifetime.signal,
-        (error) => {
-          errors.push(error);
-        },
-      );
-
-      try {
-        h.push({
-          type: "agent_stream",
-          payload: {
-            subscriptionId: "sub_timeline_1",
-            agentId: "ag_remote_1",
-            event: { type: "turn_completed", provider: "claude", turnId: "turn-1" },
-            timestamp: "2026-05-01T00:00:01.000Z",
-          },
-        });
-
-        await turnCompletedSeen.promise;
-      } finally {
-        await release();
-      }
+  await runRemoteObservation(
+    h,
+    (snapshot, event, lastMessage) => {
+      observed.push({ status: snapshot?.status, eventType: event?.type, lastMessage });
+      if (event?.type === "turn_completed") turnCompletedSeen.resolve();
     },
-    lifetime.signal,
+    async (awaitOrFail) => {
+      h.push({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "sub_timeline_1",
+          agentId: "ag_remote_1",
+          event: { type: "turn_completed", provider: "claude", turnId: "turn-1" },
+          timestamp: "2026-05-01T00:00:01.000Z",
+        },
+      });
+      await awaitOrFail(turnCompletedSeen.promise);
+    },
   );
 
-  expect(errors).toEqual([]);
   expect(observed).toContainEqual({
     status: "idle",
     eventType: "turn_completed",
@@ -1883,49 +1906,33 @@ test("remote observation pages back for a delayed turn_completed across a page b
     makeTimelineEntry(26, { type: "assistant_message", text: "Turn 3 reply" }, "turn-3"),
   ];
   const h = remoteObservationHarness({ timelineEntries });
-  const lifetime = new AbortController();
   const deliveredByTurn = new Map<string, string | null | undefined>();
   const allSeen = Promise.withResolvers<void>();
-  const errors: unknown[] = [];
 
-  await h.resolver.use(
-    "srv_remote",
-    async (host) => {
-      const release = await host.observe(
-        "ag_remote_1",
-        (_snapshot, event, lastMessage) => {
-          if (event?.type === "turn_completed" && event.turnId) {
-            deliveredByTurn.set(event.turnId, lastMessage);
-            if (deliveredByTurn.size === 3) allSeen.resolve();
-          }
-        },
-        lifetime.signal,
-        (error) => {
-          errors.push(error);
-        },
-      );
-
-      try {
-        for (const turnId of ["turn-1", "turn-2", "turn-3"]) {
-          h.push({
-            type: "agent_stream",
-            payload: {
-              subscriptionId: "sub_timeline_1",
-              agentId: "ag_remote_1",
-              event: { type: "turn_completed", provider: "claude", turnId },
-              timestamp: "2026-05-01T00:00:26.000Z",
-            },
-          });
-        }
-        await allSeen.promise;
-      } finally {
-        await release();
+  await runRemoteObservation(
+    h,
+    (_snapshot, event, lastMessage) => {
+      if (event?.type === "turn_completed" && event.turnId) {
+        deliveredByTurn.set(event.turnId, lastMessage);
+        if (deliveredByTurn.size === 3) allSeen.resolve();
       }
     },
-    lifetime.signal,
+    async (awaitOrFail) => {
+      for (const turnId of ["turn-1", "turn-2", "turn-3"]) {
+        h.push({
+          type: "agent_stream",
+          payload: {
+            subscriptionId: "sub_timeline_1",
+            agentId: "ag_remote_1",
+            event: { type: "turn_completed", provider: "claude", turnId },
+            timestamp: "2026-05-01T00:00:26.000Z",
+          },
+        });
+      }
+      await awaitOrFail(allSeen.promise);
+    },
   );
 
-  expect(errors).toEqual([]);
   expect(deliveredByTurn.get("turn-1")).toBe("Turn 1 reply");
   expect(deliveredByTurn.get("turn-2")).toBeNull();
   expect(deliveredByTurn.get("turn-3")).toBe("Turn 3 reply");
@@ -1947,43 +1954,25 @@ test("remote observation delivers idle waitingOn clearing even when wait_for_fin
     timedOutWaitForFinish: true,
     timelineEntries: [makeTimelineEntry(1, { type: "assistant_message", text: "Settled reply" })],
   });
-  const lifetime = new AbortController();
   const settledSeen = Promise.withResolvers<string | null | undefined>();
-  const errors: unknown[] = [];
 
-  await h.resolver.use(
-    "srv_remote",
-    async (host) => {
-      const release = await host.observe(
-        "ag_remote_1",
-        (snapshot, event, lastMessage) => {
-          if (!event && snapshot && (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0) === 0) {
-            settledSeen.resolve(lastMessage);
-          }
-        },
-        lifetime.signal,
-        (error) => {
-          errors.push(error);
-        },
-      );
-
-      try {
-        h.setAgent(settledAgent);
-        h.push({
-          type: "agent_update",
-          payload: { kind: "upsert", agent: settledAgent },
-        });
-
-        const lastMessage = await settledSeen.promise;
-        expect(lastMessage).toBe("Settled reply");
-      } finally {
-        await release();
+  await runRemoteObservation(
+    h,
+    (snapshot, event, lastMessage) => {
+      if (!event && snapshot && (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0) === 0) {
+        settledSeen.resolve(lastMessage);
       }
     },
-    lifetime.signal,
+    async (awaitOrFail) => {
+      h.setAgent(settledAgent);
+      h.push({
+        type: "agent_update",
+        payload: { kind: "upsert", agent: settledAgent },
+      });
+      const lastMessage = await awaitOrFail(settledSeen.promise);
+      expect(lastMessage).toBe("Settled reply");
+    },
   );
-
-  expect(errors).toEqual([]);
 });
 
 test("remote observation does not emit stale closed snapshot at bootstrap", async () => {
@@ -1994,28 +1983,116 @@ test("remote observation does not emit stale closed snapshot at bootstrap", asyn
   const h = remoteObservationHarness({
     initialAgent: closedAgent,
   });
-  const lifetime = new AbortController();
   const observed: unknown[] = [];
-  const errors: unknown[] = [];
 
-  await h.resolver.use(
-    "srv_remote",
-    async (host) => {
-      const release = await host.observe(
-        "ag_remote_1",
-        (snapshot, event) => {
-          observed.push({ status: snapshot?.status, eventType: event?.type });
-        },
-        lifetime.signal,
-        (error) => {
-          errors.push(error);
-        },
-      );
-      await release();
+  await runRemoteObservation(
+    h,
+    (snapshot, event) => {
+      observed.push({ status: snapshot?.status, eventType: event?.type });
     },
-    lifetime.signal,
+    async () => {},
   );
 
-  expect(errors).toEqual([]);
   expect(observed).toEqual([]);
+});
+
+test("delayed turn 1 completion does not consume turn 2 direct report while timeline lookup is held", async () => {
+  const turn1TimelineRequested = Promise.withResolvers<void>();
+  const releaseTurn1Timeline = Promise.withResolvers<void>();
+  let timelineFetches = 0;
+
+  const h = remoteObservationHarness({
+    holdTimelineFetch: () => {
+      if (++timelineFetches === 1) {
+        turn1TimelineRequested.resolve();
+        return releaseTurn1Timeline.promise;
+      }
+      return undefined;
+    },
+    timelineEntries: [
+      makeTimelineEntry(1, { type: "user_message", text: "Task 1" }, "turn-1"),
+      makeTimelineEntry(2, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
+    ],
+  });
+  const tracker = createReportTracker({ remote: true });
+  const controller = new AbortController();
+  const observation = await openSubscriptionObservation({
+    resolver: h.resolver,
+    record: {
+      id: "watch-overlap",
+      subscriberAgentId: "parent",
+      targetAgentId: "ag_remote_1",
+      targetServerId: "srv_remote",
+      boundToParent: true,
+      lastNotifiedTurnId: null,
+      createdAt: "2026-05-01T00:00:00.000Z",
+      updatedAt: "2026-05-01T00:00:00.000Z",
+    },
+    signal: controller.signal,
+    reportTracker: tracker,
+  });
+
+  try {
+    // Consume initial idle baseline before Turn 1 starts.
+    expect(await observation.next()).toMatchObject({ kind: "outcome", fromInitial: true });
+
+    // Turn 1 completes without reporting; its timeline lookup stays held in flight.
+    h.push({
+      type: "agent_stream",
+      payload: {
+        subscriptionId: "sub_timeline_1",
+        agentId: "ag_remote_1",
+        event: { type: "turn_completed", provider: "claude", turnId: "turn-1" },
+        timestamp: "2026-05-01T00:00:02.000Z",
+      },
+    });
+    await turn1TimelineRequested.promise;
+
+    // While Turn 1's timeline lookup is still in flight, Turn 2 starts, reports directly, and finishes.
+    h.push({
+      type: "agent_stream",
+      payload: {
+        subscriptionId: "sub_timeline_1",
+        agentId: "ag_remote_1",
+        event: { type: "turn_started", provider: "claude", turnId: "turn-2" },
+        timestamp: "2026-05-01T00:00:03.000Z",
+      },
+    });
+    tracker.markReported();
+    h.setTimelineEntries([
+      makeTimelineEntry(1, { type: "user_message", text: "Task 1" }, "turn-1"),
+      makeTimelineEntry(2, { type: "assistant_message", text: "Turn 1 reply" }, "turn-1"),
+      makeTimelineEntry(3, { type: "user_message", text: "Task 2" }, "turn-2"),
+      makeTimelineEntry(4, { type: "assistant_message", text: "Turn 2 reply" }, "turn-2"),
+    ]);
+    h.push({
+      type: "agent_stream",
+      payload: {
+        subscriptionId: "sub_timeline_1",
+        agentId: "ag_remote_1",
+        event: { type: "turn_completed", provider: "claude", turnId: "turn-2" },
+        timestamp: "2026-05-01T00:00:04.000Z",
+      },
+    });
+
+    releaseTurn1Timeline.resolve();
+
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "turn-1",
+      lastMessage: "Turn 1 reply",
+      reportedToCaller: false,
+    });
+    expect(await observation.next()).toMatchObject({ kind: "activity", turnId: "turn-2" });
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "turn-2",
+      lastMessage: "Turn 2 reply",
+      reportedToCaller: true,
+    });
+  } finally {
+    await observation.close();
+  }
 });

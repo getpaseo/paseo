@@ -1,5 +1,5 @@
 import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../agent-sdk-types.js";
-import { lastAssistantMessageText } from "../assistant-message.js";
+import { selectLastAssistantMessage } from "../assistant-message.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -103,6 +103,8 @@ export interface HostObservation {
     ) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
+    /** Invoked synchronously on live stream arrival before async snapshot/message reads. */
+    onStreamEvent?: (event: AgentStreamEvent) => void,
   ): Promise<() => Promise<void>>;
 }
 export interface ToolHosts {
@@ -717,89 +719,26 @@ function shouldForwardRemoteUpsert(
 const REMOTE_LAST_MESSAGE_PAGE_LIMIT = 20;
 const REMOTE_LAST_MESSAGE_MAX_PAGES = 10;
 
-function hasCompleteTurnReply(
-  entries: readonly { item: { type: string }; turnId?: string }[],
-  turnId: string,
+function resolveScopedTurnId(
+  entries: readonly { turnId?: string }[],
+  turnId: string | undefined,
+): string | undefined {
+  if (!turnId) return undefined;
+  // Older destinations without turnId stamps on rows use an unscoped lookup.
+  if (entries.length > 0 && !entries.some((entry) => entry.turnId !== undefined)) {
+    return undefined;
+  }
+  return turnId;
+}
+
+function passedScopedTurn(
+  entries: readonly { turnId?: string }[],
+  scopedTurnId: string | undefined,
+  seenRequestedTurn: boolean,
 ): boolean {
-  const index = entries.findLastIndex(
-    (entry) => entry.turnId === turnId && entry.item.type === "assistant_message",
+  return Boolean(
+    scopedTurnId && seenRequestedTurn && entries.length > 0 && entries[0]?.turnId !== scopedTurnId,
   );
-  if (index < 0) return false;
-  for (let i = index - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (
-      entry.turnId !== turnId ||
-      (entry.item.type !== "assistant_message" && entry.item.type !== "notification")
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-type RemoteTimelinePage = Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
-
-async function readLatestTimelineMessage(
-  client: DaemonClient,
-  agentId: string,
-  firstPage: RemoteTimelinePage,
-): Promise<string | null> {
-  let page = firstPage;
-  const collected = [...page.entries];
-  let lastMessage = lastAssistantMessageText(collected);
-  let pages = 1;
-  while (
-    lastMessage === null &&
-    page.hasOlder &&
-    page.startCursor &&
-    pages < REMOTE_LAST_MESSAGE_MAX_PAGES
-  ) {
-    page = await client.fetchAgentTimeline(agentId, {
-      direction: "before",
-      cursor: page.startCursor,
-      limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
-    });
-    collected.unshift(...page.entries);
-    lastMessage = lastAssistantMessageText(collected);
-    pages++;
-  }
-  return lastMessage;
-}
-
-async function readScopedTurnMessage(
-  client: DaemonClient,
-  agentId: string,
-  firstPage: RemoteTimelinePage,
-  turnId: string,
-): Promise<string | null> {
-  const seenAnyTurnId = firstPage.entries.some((entry) => entry.turnId !== undefined);
-  if (!seenAnyTurnId && firstPage.entries.length > 0) {
-    // Destination does not stamp turnId on timeline rows; fall back to unscoped tail lookup.
-    return readLatestTimelineMessage(client, agentId, firstPage);
-  }
-
-  let page = firstPage;
-  const collected = [...page.entries];
-  let seenRequestedTurn = page.entries.some((entry) => entry.turnId === turnId);
-  let pages = 1;
-
-  while (page.hasOlder && page.startCursor && pages < REMOTE_LAST_MESSAGE_MAX_PAGES) {
-    const passedRequestedTurn =
-      seenRequestedTurn && page.entries.length > 0 && page.entries[0]?.turnId !== turnId;
-    if (hasCompleteTurnReply(collected, turnId) || passedRequestedTurn) break;
-    page = await client.fetchAgentTimeline(agentId, {
-      direction: "before",
-      cursor: page.startCursor,
-      limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
-    });
-    collected.unshift(...page.entries);
-    if (page.entries.some((entry) => entry.turnId === turnId)) {
-      seenRequestedTurn = true;
-    }
-    pages++;
-  }
-
-  return lastAssistantMessageText(collected, turnId);
 }
 
 async function readRemoteLastMessage(
@@ -809,15 +748,38 @@ async function readRemoteLastMessage(
   turnId?: string,
 ): Promise<{ snapshot: AgentSnapshotPayload | null; lastMessage: string | null }> {
   try {
-    const firstPage = await client.fetchAgentTimeline(agentId, {
+    let page = await client.fetchAgentTimeline(agentId, {
       direction: "tail",
       limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
     });
-    const snapshot = firstPage.agent ?? fallbackSnapshot;
-    const lastMessage = turnId
-      ? await readScopedTurnMessage(client, agentId, firstPage, turnId)
-      : await readLatestTimelineMessage(client, agentId, firstPage);
-    return { snapshot, lastMessage };
+    const snapshot = page.agent ?? fallbackSnapshot;
+    const collected = [...page.entries];
+    const scopedTurnId = resolveScopedTurnId(page.entries, turnId);
+    let seenRequestedTurn =
+      scopedTurnId !== undefined && page.entries.some((entry) => entry.turnId === scopedTurnId);
+
+    let selected = selectLastAssistantMessage(collected, scopedTurnId);
+    let pages = 1;
+    while (
+      !selected.complete &&
+      page.hasOlder &&
+      page.startCursor &&
+      pages < REMOTE_LAST_MESSAGE_MAX_PAGES &&
+      !passedScopedTurn(page.entries, scopedTurnId, seenRequestedTurn)
+    ) {
+      page = await client.fetchAgentTimeline(agentId, {
+        direction: "before",
+        cursor: page.startCursor,
+        limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
+      });
+      collected.unshift(...page.entries);
+      seenRequestedTurn ||=
+        scopedTurnId !== undefined && page.entries.some((entry) => entry.turnId === scopedTurnId);
+      selected = selectLastAssistantMessage(collected, scopedTurnId);
+      pages++;
+    }
+
+    return { snapshot, lastMessage: selected.text };
   } catch (error) {
     if (error instanceof DaemonConnectionError) throw error;
     // If the remote agent was deleted between fetchAgent and fetchAgentTimeline, report deletion
@@ -832,7 +794,7 @@ async function readRemoteLastMessage(
 
 function remoteObservation(client: DaemonClient): HostObservation {
   return {
-    async observe(agentId, handler, signal, onError) {
+    async observe(agentId, handler, signal, onError, onStreamEvent) {
       let ready = false;
       let disconnectError: DaemonConnectionError | null = null;
       let rejectBootstrap!: (error: DaemonConnectionError) => void;
@@ -930,10 +892,16 @@ function remoteObservation(client: DaemonClient): HostObservation {
             event.item.type === "tool_call" &&
             !event.item.agentMessage
           ) {
-            handler(null, event);
+            if (onStreamEvent) onStreamEvent(event);
+            else handler(null, event);
             return;
           }
-          if (event.type === "turn_started" || event.type === "permission_resolved") {
+          if (event.type === "turn_started") {
+            onStreamEvent?.(event);
+            updates = updates.then(() => handler(null, event)).catch(onError);
+            return;
+          }
+          if (event.type === "permission_resolved") {
             updates = updates.then(() => handler(null, event)).catch(onError);
             return;
           }
@@ -942,8 +910,10 @@ function remoteObservation(client: DaemonClient): HostObservation {
             event.type === "turn_completed" ||
             event.type === "turn_canceled" ||
             event.type === "turn_failed"
-          )
+          ) {
+            if (event.type !== "permission_requested") onStreamEvent?.(event);
             updates = updates.then(() => refresh(event)).catch(onError);
+          }
         },
         error: onError,
       });
@@ -1013,7 +983,7 @@ export function createHostObservationResolver(input: {
             const remote = remoteObservation(client);
             return action({
               wait: (agentId, lifetime) => remote.wait(agentId, lifetime).catch(fail),
-              observe(agentId, handler, lifetime, onError) {
+              observe(agentId, handler, lifetime, onError, onStreamEvent) {
                 async function report(error: unknown): Promise<void> {
                   try {
                     onError(await classify(error));
@@ -1021,7 +991,9 @@ export function createHostObservationResolver(input: {
                     onError(failure);
                   }
                 }
-                return remote.observe(agentId, handler, lifetime, report).catch(fail);
+                return remote
+                  .observe(agentId, handler, lifetime, report, onStreamEvent)
+                  .catch(fail);
               },
             });
           },
