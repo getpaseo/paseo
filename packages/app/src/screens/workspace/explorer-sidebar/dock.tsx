@@ -14,12 +14,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
-import type { WorkspaceRef } from "@/workspace/ref";
+import { useWorkspaceRef } from "@/workspace/context";
 
 interface ExplorerSidebarDockProps {
   pane: SplitPane;
   uiTabs: WorkspaceTab[];
-  workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   paneFocusSuspended: boolean;
   headerAction?: ReactNode;
@@ -29,11 +28,11 @@ interface ExplorerSidebarDockProps {
 export function ExplorerSidebarDock({
   pane,
   uiTabs,
-  workspace,
   isWorkspaceFocused,
   paneFocusSuspended,
   headerAction,
 }: ExplorerSidebarDockProps) {
+  const workspace = useWorkspaceRef();
   const { activeDragTabId, tabDropPreview, externalDndContext } = useWorkspaceTabDrag();
   const isCompact = useIsCompactFormFactor();
   const trailing = useTrailingRegionLayout();

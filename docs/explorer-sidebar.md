@@ -58,9 +58,9 @@ dismisses the sheets above it, since the tab would sit under them. The stack is 
 
 Both kinds render the same `SheetPane` (`packages/app/src/screens/workspace/sheet-pane/`): the
 header (icon, title, Back when there is a list to return to, Open as tab, Close), the pane, its
-bottom inset, and its focus. Only the container differs, a workspace sheet in `sheet-tabs.tsx` or a
-menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands in one place. The
-container owns Android Back; the pane never subscribes to it.
+bottom inset, and its focus. Only the container differs, a workspace sheet in
+`workspace-sheets.tsx` or a menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands
+in one place. The container owns Android Back; the pane never subscribes to it.
 
 Sheets are modal and cover both compact sidebars as well as the workspace. The header drags the
 sheet through `SheetDragArea`, because the panel scrolls on its own and content panning would fight

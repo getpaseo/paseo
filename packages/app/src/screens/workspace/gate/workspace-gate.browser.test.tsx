@@ -9,7 +9,6 @@ import {
   usePostUnarchiveRevealHold,
 } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
-import type { SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -17,9 +16,6 @@ import { workspaceRef } from "@/workspace/ref";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
-const sheetPaneHost: SheetPaneHost = {
-  isWorkspaceFocused: true,
-};
 const noop = () => {};
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
@@ -62,12 +58,7 @@ function render(gate: WorkspaceGateState) {
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
           <WorkspaceProvider workspace={WORKSPACE}>
-            <WorkspaceGate
-              gate={gate}
-              isFocused
-              switchDestination={null}
-              sheetPaneHost={sheetPaneHost}
-            >
+            <WorkspaceGate gate={gate} isFocused switchDestination={null}>
               <Content />
             </WorkspaceGate>
           </WorkspaceProvider>
