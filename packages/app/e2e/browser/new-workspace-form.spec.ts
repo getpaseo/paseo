@@ -11,7 +11,9 @@ import {
 } from "../support/helpers/composer";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
+  assertNewWorkspaceSidebarAndHeader,
   chooseProjectWithKeyboard,
+  connectNewWorkspaceDaemonClient,
   delayBrowserWorkspaceCreatedResponse,
   expectNewWorkspaceControlsEnabled,
   expectNewWorkspaceDraft,
@@ -51,9 +53,9 @@ const DRAFT = `Please investigate the workspace startup failure.
 
 Trace the request from the app through the daemon, preserve the existing behavior, and explain the root cause before making changes.`;
 
-const LATE_DRAFT = `Submit this before the composer has rendered it.
-
-The agent must still receive every line.`;
+const LATE_FIRST_LINE = "Submit this before the composer has rendered it.";
+const LATE_LAST_LINE = "The agent must still receive every line.";
+const LATE_DRAFT = `${LATE_FIRST_LINE}\n\n${LATE_LAST_LINE}`;
 
 const OFFLINE_SERVER_IDS = [
   "srv_e2e_preselect_offline_1",
@@ -69,19 +71,20 @@ function workspaceComposer(page: Page) {
   return page.getByRole("textbox", { name: "Message agent..." });
 }
 
-/** The one checkout other than the seeded directory, which only a worktree adds, is listed. */
-async function expectNewWorktreeInSidebar(page: Page, project: SeededWorkspace): Promise<void> {
-  const otherCheckouts = async () => {
-    const { entries } = await project.client.fetchWorkspaces({
-      filter: { projectId: project.projectId },
+/** The route, sidebar row and header all name one new workspace, checked out elsewhere. */
+async function expectNewWorktreeOpened(page: Page, project: SeededWorkspace): Promise<void> {
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  try {
+    const created = await assertNewWorkspaceSidebarAndHeader(page, {
+      serverId: getServerId(),
+      client,
+      previousWorkspaceId: project.workspaceId,
+      projectDisplayName: project.projectDisplayName,
     });
-    return entries.filter((entry) => entry.workspaceDirectory !== project.workspaceDirectory);
-  };
-  await expect.poll(async () => (await otherCheckouts()).length).toBe(1);
-  const [worktree] = await otherCheckouts();
-  await expect(
-    page.getByTestId(`sidebar-workspace-row-${getServerId()}:${worktree!.id}`),
-  ).toBeVisible({ timeout: 30_000 });
+    expect(created.workspaceDirectory).not.toBe(project.workspaceDirectory);
+  } finally {
+    await client.close();
+  }
 }
 
 async function visitWorkspace(page: Page, project: SeededWorkspace): Promise<void> {
@@ -446,7 +449,7 @@ test.describe("New workspace form", () => {
         await expect(composer).toBeEditable();
         expect(creation.agentRequests).toHaveLength(1);
         await resizeComposerViewport(page, "landscape");
-        await expectNewWorktreeInSidebar(page, project);
+        await expectNewWorktreeOpened(page, project);
       });
 
       await test.step("the next New workspace remembers the worktree and has no draft", async () => {
@@ -466,9 +469,9 @@ test.describe("New workspace form", () => {
 
         await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
         // New workspace also creates with an empty prompt, so the agent must have received the draft.
-        await expect(
-          page.getByTestId("user-message").filter({ hasText: LATE_DRAFT.split("\n")[0] }),
-        ).toBeVisible({ timeout: 30_000 });
+        const delivered = page.getByTestId("user-message").filter({ hasText: LATE_FIRST_LINE });
+        await expect(delivered).toBeVisible({ timeout: 30_000 });
+        await expect(delivered).toContainText(LATE_LAST_LINE);
         await openGlobalNewWorkspaceComposer(page);
         await expectNewWorkspaceDraft(page, "");
       });

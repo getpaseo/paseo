@@ -23,7 +23,7 @@ import {
 } from "../support/helpers/composer";
 import { captureWorkspaceAgentRequest } from "../support/helpers/creation";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
-import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
@@ -32,11 +32,9 @@ import {
   expectRememberedModel,
   expectSavedSelection,
   reselectModel,
-  startWithoutRememberedModel,
 } from "../support/helpers/model-memory";
 import {
   chooseProjectWithKeyboard,
-  delayBrowserAgentCreatedStatus,
   expectNewWorkspaceDraft,
   fillNewWorkspaceDraft,
   openGlobalNewWorkspaceComposer,
@@ -70,7 +68,6 @@ import { escapeRegex } from "../support/helpers/regex";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 // What the New workspace form launches (chat or a terminal profile), which provider, model and
 // mode it starts from, and what the workspace looks like once the daemon answers.
@@ -166,6 +163,30 @@ async function watchPinnedRow(page: Page, rowTestId: string): Promise<() => Prom
     });
 }
 
+/** The fixture reseeds storage on every document load; this skips it for the next one. */
+async function keepStorageOnNextLoad(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
+    if (!nonce) throw new Error("Expected a seeded document before keeping its storage");
+    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
+  });
+}
+
+/** Replaces the saved form preferences the next document load starts from; null clears them. */
+async function savePreferencesForNextLoad(
+  page: Page,
+  preferences: FormPreferences | null,
+): Promise<void> {
+  await page.evaluate(
+    ({ key, value }) => {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    },
+    { key: PREFERENCES_KEY, value: preferences && JSON.stringify(preferences) },
+  );
+  await keepStorageOnNextLoad(page);
+}
+
 /** Saves Codex in Default permissions with thinking on, and returns the model it picked. */
 async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): Promise<string> {
   const client = await connectDaemonClient<DaemonClient>({
@@ -179,29 +200,17 @@ async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): P
       ?.models?.find((candidate) => candidate.thinkingOptions?.length);
     if (!model?.thinkingOptions?.[0])
       throw new Error("Codex catalogue must expose a model with thinking options");
-    await page.addInitScript(
-      ({ preferencesKey, modelId, thinkingOptionId }) => {
-        localStorage.setItem(
-          preferencesKey,
-          JSON.stringify({
-            provider: "codex",
-            providerPreferences: {
-              codex: {
-                model: modelId,
-                mode: "auto",
-                thinkingByModel: { [modelId]: thinkingOptionId },
-              },
-              mock: { model: "ten-second-stream" },
-            },
-          } satisfies FormPreferences),
-        );
+    await savePreferencesForNextLoad(page, {
+      provider: "codex",
+      providerPreferences: {
+        codex: {
+          model: model.id,
+          mode: "auto",
+          thinkingByModel: { [model.id]: model.thinkingOptions[0].id },
+        },
+        mock: { model: "ten-second-stream" },
       },
-      {
-        preferencesKey: PREFERENCES_KEY,
-        modelId: model.id,
-        thinkingOptionId: model.thinkingOptions[0].id,
-      },
-    );
+    });
     return model.id;
   } finally {
     await client.close();
@@ -233,27 +242,13 @@ async function selectMode(page: Page, label: string): Promise<void> {
   await expect(searchInput).not.toBeVisible();
 }
 
-// The draft mode control in New workspace only changes form state; it never sends
-// set_agent_mode_request. Every such request therefore comes from a live agent's control.
-async function recordSetAgentModeRequests(page: Page) {
-  const seen: Array<{ agentId: unknown; modeId: unknown }> = [];
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => {
-      const envelope = parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(
-        message,
-      );
-      if (envelope?.type === "session" && envelope.message?.type === "set_agent_mode_request") {
-        const { agentId, modeId } = envelope.message;
-        seen.push({ agentId, modeId });
-      }
-      server.send(message);
-    });
-    server.onMessage((message) => ws.send(message));
-  });
-  return {
-    requestsForAgent: (agentId: string) => seen.filter((request) => request.agentId === agentId),
-  };
+function setModeRequests(
+  gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>,
+  agentId: string,
+) {
+  return gate
+    .getClientRequests("set_agent_mode_request")
+    .filter((request) => request.agentId === agentId);
 }
 
 async function cycleNewWorkspaceMode(page: Page, presses: number): Promise<void> {
@@ -278,18 +273,6 @@ async function expectProviderStatus(
       { timeout: 30_000 },
     )
     .toBe(status);
-}
-
-async function rememberRecoveryModel(page: Page): Promise<void> {
-  await page.addInitScript(
-    ({ key, provider, model }) => {
-      localStorage.setItem(
-        key,
-        JSON.stringify({ provider, providerPreferences: { [provider]: { model } } }),
-      );
-    },
-    { key: PREFERENCES_KEY, provider: RECOVERY_PROVIDER, model: RECOVERY_MODEL },
-  );
 }
 
 async function setRecoveryProviderAvailability(
@@ -536,8 +519,10 @@ test.describe("New workspace launch targets", () => {
   // The creation response carries the descriptor captured at provisioning, and with an initial
   // agent it arrives only after the agent starts. A pin made in between (plugin hook, another
   // client, the CLI) reaches the app first; the late response must not put the old row back.
-  test("keeps a pin made before the creation response arrives", async ({ page }) => {
-    const creation = await delayBrowserAgentCreatedStatus(page);
+  test("keeps a pin made before the creation response arrives", async ({
+    page,
+    delayedCreation: creation,
+  }) => {
     const seeded = await seedWorkspace({ repoPrefix: "new-workspace-live-pin-" });
 
     try {
@@ -571,7 +556,6 @@ test.describe("New workspace launch targets", () => {
       expect(await countDepartures()).toBe(0);
       await expect(pinnedRow).toBeVisible();
     } finally {
-      creation.release();
       await seeded.cleanup();
     }
   });
@@ -588,8 +572,9 @@ test.describe("New workspace provider defaults", () => {
     const createAgentRecorder = await captureWorkspaceAgentRequest(page, { block: false });
     const prompt = "Keep Codex full access selected globally.";
     try {
-      await seedCodexDefaultPermissionPreferences(page, seeded.repoPath);
       await gotoAppShell(page);
+      await seedCodexDefaultPermissionPreferences(page, seeded.repoPath);
+      await page.reload();
       await waitForSidebarHydration(page);
       await openGlobalNewWorkspaceComposer(page);
       await selectNewWorkspaceProject(page, seeded);
@@ -619,8 +604,9 @@ test.describe("New workspace provider defaults", () => {
     page,
   }) => {
     const seeded = await seedWorkspace({ repoPrefix: "codex-live-mode-preferences-" });
-    const modeRequests = await recordSetAgentModeRequests(page);
+    const gate = await installDaemonWebSocketGate(page);
     try {
+      await gotoAppShell(page);
       const model = await seedCodexDefaultPermissionPreferences(page, seeded.repoPath);
       const agent = await seeded.client.createAgent({
         provider: "codex",
@@ -649,8 +635,9 @@ test.describe("New workspace provider defaults", () => {
 
         // A real daemon round-trip: a mode change the presses caused would have landed by now.
         expect(await readAgentMode(seeded, agent.id)).toBe("full-access");
-        expect(modeRequests.requestsForAgent(agent.id)).toEqual([
-          { agentId: agent.id, modeId: "full-access" },
+        // The draft mode control only changes form state, so requests come from the live agent.
+        expect(setModeRequests(gate, agent.id)).toEqual([
+          expect.objectContaining({ modeId: "full-access" }),
         ]);
       });
     } finally {
@@ -672,12 +659,18 @@ test.describe("New workspace provider defaults", () => {
     });
     const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "model-recovery" });
     try {
-      await rememberRecoveryModel(page);
+      await gotoAppShell(page);
+      await savePreferencesForNextLoad(page, {
+        provider: RECOVERY_PROVIDER,
+        providerPreferences: { [RECOVERY_PROVIDER]: { model: RECOVERY_MODEL } },
+      });
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForSidebarHydration(page);
       await openGlobalNewWorkspaceComposer(page);
       await expectRememberedModel(page, RECOVERY_LABEL);
 
+      // The next load starts from what the app saved, not from re-injected preferences.
+      await keepStorageOnNextLoad(page);
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForSidebarHydration(page);
       await setRecoveryProviderAvailability(client, workspace.repoPath, false);
@@ -718,7 +711,8 @@ test.describe("New workspace provider defaults", () => {
       try {
         await prepareCatalogState(client, executable, workspace.repoPath, hostStatus);
 
-        await startWithoutRememberedModel(page);
+        await gotoAppShell(page);
+        await savePreferencesForNextLoad(page, null);
         await gotoWorkspace(page, workspace.workspaceId);
         await waitForSidebarHydration(page);
         await openGlobalNewWorkspaceComposer(page);
