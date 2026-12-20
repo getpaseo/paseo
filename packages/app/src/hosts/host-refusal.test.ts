@@ -545,7 +545,57 @@ describe("resolveHostRefusal", () => {
     });
   });
 
+  it("renders open_url as primary action with retry secondary and fallback label", () => {
+    const withLabel = resolveHostRefusal({
+      rejection: {
+        reason: "sso_required",
+        accepts: [],
+        message: "Sign in with Tailscale SSO",
+        action: { type: "open_url", url: "https://idp.example.com/login", label: "Open SSO" },
+      },
+      hostName: "devbox",
+      t,
+    });
+    expect(withLabel.primaryAction).toEqual({
+      kind: "open_url",
+      url: "https://idp.example.com/login",
+      label: "Open SSO",
+    });
+    expect(withLabel.secondaryActions).toEqual([{ kind: "retry" }]);
+    expect(getHostRefusalActionLabel(withLabel.primaryAction, t)).toBe("Open SSO");
+
+    const withoutLabel = resolveHostRefusal({
+      rejection: {
+        reason: "auth_required",
+        accepts: [],
+        action: { type: "open_url", url: "https://idp.example.com/login" },
+      },
+      hostName: "devbox",
+      t,
+    });
+    expect(getHostRefusalActionLabel(withoutLabel.primaryAction, t)).toBe("Sign in");
+  });
+
+  it("ignores unsafe non-http(s) open_url actions and leaves stock refusals unchanged", () => {
+    for (const url of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd"]) {
+      const presentation = resolveHostRefusal({
+        rejection: {
+          reason: "auth_required",
+          accepts: ["password"],
+          action: { type: "open_url", url, label: "Bad" },
+        },
+        hostName: "devbox",
+        t,
+      });
+      expect(presentation.primaryAction).toEqual({ kind: "enter_password" });
+      expect(presentation.secondaryActions).toEqual([]);
+    }
+  });
+
   it("maps every HostRefusalAction to a localized label", () => {
+    expect(getHostRefusalActionLabel({ kind: "open_url", url: "https://example.com" }, t)).toBe(
+      "Sign in",
+    );
     expect(getHostRefusalActionLabel({ kind: "enter_password" }, t)).toBe("Enter password");
     expect(getHostRefusalActionLabel({ kind: "pair_link" }, t)).toBe("Paste invite link");
     expect(getHostRefusalActionLabel({ kind: "scan_qr" }, t)).toBe("Scan QR code");

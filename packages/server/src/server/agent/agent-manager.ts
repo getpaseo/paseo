@@ -16,6 +16,7 @@ import {
 } from "./agent-prompt.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
+import { combinePermissionDecisions } from "../plugins/access-policy.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import {
@@ -8859,6 +8860,11 @@ export class AgentManager {
       flags.shouldNotifyWaiters = false;
       return;
     }
+    if (!options?.fromHistory && (await this.answerWithPermissionHook(agent, event.request))) {
+      flags.shouldDispatchEvent = false;
+      flags.shouldNotifyWaiters = false;
+      return;
+    }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
@@ -8867,6 +8873,54 @@ export class AgentManager {
       this.broadcastAgentAttention(agent, "permission");
     }
     this.emitState(agent);
+  }
+
+  private async answerWithPermissionHook(
+    agent: ActiveManagedAgent,
+    request: AgentPermissionRequest,
+  ): Promise<boolean> {
+    if (
+      agent.internal ||
+      !this.pluginLifecycle?.evaluatePermissionBefore ||
+      !this.pluginLifecycle.hasHook?.("agent.permission.before")
+    ) {
+      return false;
+    }
+    const caller = agent.permissionCallers.get(request.id) ?? SYSTEM_PLUGIN_CALLER;
+    const decisions = await this.pluginLifecycle.evaluatePermissionBefore(
+      {
+        agent: describeHookAgent({ ...agent, title: agent.config.title }),
+        request,
+      },
+      caller,
+    );
+    const combined = combinePermissionDecisions(decisions);
+    if (combined.type === "passthrough") {
+      return false;
+    }
+    const response: AgentPermissionResponse =
+      combined.type === "allow"
+        ? { behavior: "allow" }
+        : {
+            behavior: "deny",
+            ...(combined.message !== undefined ? { message: combined.message } : {}),
+          };
+    agent.policyAnsweredPermissions.add(request.id);
+    try {
+      await agent.session.respondToPermission(request.id, response);
+      this.logger.info(
+        { agentId: agent.id, requestId: request.id, behavior: response.behavior },
+        "Answered permission request from agent.permission.before hook",
+      );
+      return true;
+    } catch (error) {
+      agent.policyAnsweredPermissions.delete(request.id);
+      this.logger.warn(
+        { agentId: agent.id, requestId: request.id, err: error },
+        "Failed to answer permission request from agent.permission.before hook",
+      );
+      return this.agents.get(agent.id) !== agent;
+    }
   }
 
   /**

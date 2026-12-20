@@ -19,13 +19,15 @@ import {
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
-import type {
-  DaemonPermission,
-  McpServerAccess,
-  McpServerConfigureAuthPatch,
-  McpServerCredential,
-  McpServerStatus,
-  ProjectRemoveBlockedWorkspace,
+import {
+  parseHelloRejectedAction,
+  type DaemonPermission,
+  type HelloRejectedAction,
+  type McpServerAccess,
+  type McpServerConfigureAuthPatch,
+  type McpServerCredential,
+  type McpServerStatus,
+  type ProjectRemoveBlockedWorkspace,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
@@ -341,12 +343,14 @@ type HelloAuth =
   | { kind: "password"; password: string }
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   | { kind: "localCredential"; token: string }
+  | { kind: "plugin"; pluginId?: string; payload?: Record<string, unknown> }
   | undefined;
 
 export interface DaemonHelloRejection {
   readonly reason: string;
   readonly accepts: readonly string[];
   readonly message?: string;
+  readonly action?: HelloRejectedAction;
 }
 
 export type DaemonAuthFailureReason = "password_required" | "incorrect_password";
@@ -430,6 +434,7 @@ export function normalizeHelloRejection(raw: {
   reason: string;
   accepts?: readonly string[];
   message?: string;
+  action?: unknown;
 }): DaemonHelloRejection {
   const reason = sanitizeHelloRejectionToken(raw.reason) || "connection_refused";
   const accepts: string[] = [];
@@ -445,7 +450,13 @@ export function normalizeHelloRejection(raw: {
     }
   }
   const message = sanitizeHelloRejectionMessage(raw.message);
-  return message !== undefined ? { reason, accepts, message } : { reason, accepts };
+  const action = parseHelloRejectedAction(raw.action);
+  return {
+    reason,
+    accepts,
+    ...(message !== undefined ? { message } : {}),
+    ...(action !== undefined ? { action } : {}),
+  };
 }
 
 function describeHelloRejection(rejection: DaemonHelloRejection): string {
@@ -567,6 +578,12 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
   if (password) helloAuth = { kind: "password", password };
   else if (legacyLocalCredential)
     helloAuth = { kind: "localCredential", token: legacyLocalCredential };
+  else if (config.pluginAuth)
+    helloAuth = {
+      kind: "plugin",
+      ...(config.pluginAuth.pluginId ? { pluginId: config.pluginAuth.pluginId } : {}),
+      ...(config.pluginAuth.payload ? { payload: config.pluginAuth.payload } : {}),
+    };
   const headers: Record<string, string> = {};
   const compatibleBearer = compatibleBearerPassword(password);
   // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
@@ -727,6 +744,8 @@ export interface DaemonClientConfig {
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   // Client-only upgrade auth for already-running pre-IPC password-protected daemons.
   legacyLocalCredential?: string;
+  /** Optional plugin-defined credential payload sent as `hello.auth` with `kind: "plugin"`. */
+  pluginAuth?: { pluginId?: string; payload?: Record<string, unknown> };
   authHeader?: string;
   suppressSendErrors?: boolean;
   transportFactory?: DaemonTransportFactory;
@@ -9519,7 +9538,7 @@ export class DaemonClientCore {
       this.traceInstant("paseo.connection.rejected", { reason: rejection.reason });
       this.helloRejectionValue = rejection;
       this.lastErrorValue = describeHelloRejection(rejection);
-      if (NON_RETRYABLE_HELLO_REJECTION_REASONS.has(rejection.reason)) {
+      if (NON_RETRYABLE_HELLO_REJECTION_REASONS.has(rejection.reason) || rejection.action) {
         this.setReconnectEnabled(false);
       }
       return;

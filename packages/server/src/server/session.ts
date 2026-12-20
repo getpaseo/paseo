@@ -17,7 +17,12 @@ import {
   type TunnelManager,
 } from "./tunnels/index.js";
 import type { AccessCallerContext, AccessService } from "./access/index.js";
-import { type AccessPolicyAppliedEvent, AccessSession } from "./access/session.js";
+import {
+  type AccessPolicyAppliedEvent,
+  AccessSession,
+  type AccessSessionOptions,
+} from "./access/session.js";
+import { AccessPolicyError, combinePolicyGateDecisions } from "./plugins/access-policy.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { McpServerSession } from "./mcp-server/session.js";
@@ -603,6 +608,8 @@ export interface SessionOptions {
     target: import("./access/index.js").AccessSessionEvictTarget,
   ) => Promise<number> | number;
   onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
+  beforeAccessPolicyChange?: AccessSessionOptions["beforePolicyChange"];
+  beforeAccessInvitationCreate?: AccessSessionOptions["beforeInvitationCreate"];
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   mcpServer?: PaseoMcpServer;
@@ -724,6 +731,13 @@ export interface SessionOptions {
       reportIds?: string[];
     }): Promise<UsageReportEntry[]>;
     listLegacyUsage(): Promise<{ fetchedAt: string; providers: ProviderUsage[] }>;
+    hasHook?: (name: string) => boolean;
+    hasAccessAuthenticators?: () => boolean;
+    authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
+    checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
+    checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
+    checkAccessInvitationBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessInvitationBefore"];
+    checkAgentMessageBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAgentMessageBefore"];
   };
   orchestrationSkills?: import("./orchestration-skills/index.js").OrchestrationSkills;
   mcpBaseUrl?: string | null;
@@ -11350,6 +11364,60 @@ export class Session {
     }
   }
 
+  private async describeAgentForMessagePolicy(agentId: string) {
+    const agent = this.agentManager.getAgent(agentId);
+    if (agent) {
+      return {
+        id: agentId,
+        workspaceId: agent.workspaceId ?? null,
+        provider: agent.provider,
+        cwd: agent.cwd,
+        title: agent.config.title ?? null,
+      };
+    }
+    const stored = await this.agentStorage.get(agentId);
+    return {
+      id: agentId,
+      workspaceId: stored?.workspaceId ?? null,
+      provider: stored?.provider ?? "unknown",
+      cwd: stored?.cwd ?? "",
+      title: stored?.title ?? null,
+    };
+  }
+
+  private async enforceAgentMessagePolicy(input: {
+    agentId: string;
+    text: string;
+    source: "user" | "agent" | "queue";
+    activeTurnBehavior?: string;
+    messageId?: string;
+    caller?: DaemonCaller;
+  }): Promise<void> {
+    if (
+      !this.pluginRuntime?.checkAgentMessageBefore ||
+      !this.pluginRuntime.hasHook?.("agent.message.before")
+    ) {
+      return;
+    }
+    const agent = await this.describeAgentForMessagePolicy(input.agentId);
+    const decisions = await this.pluginRuntime.checkAgentMessageBefore(
+      {
+        agent,
+        text: input.text,
+        source: input.source,
+        ...(input.activeTurnBehavior !== undefined
+          ? { activeTurnBehavior: input.activeTurnBehavior }
+          : {}),
+        ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+      },
+      input.caller,
+    );
+    const combined = combinePolicyGateDecisions(decisions, "Message blocked by policy");
+    if (!combined.allowed) {
+      throw new AccessPolicyError(combined.message);
+    }
+  }
+
   private async prepareAgentMessage(
     agentId: string,
     text: string,
@@ -11664,6 +11732,14 @@ export class Session {
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: msg.sourceAgentId ? "agent" : "queue",
+          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          messageId,
+          caller: identity?.caller,
+        });
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
@@ -11695,6 +11771,14 @@ export class Session {
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: msg.sourceAgentId ? "agent" : "user",
+          activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
+          messageId,
+          caller: identity?.caller,
+        });
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
@@ -12464,6 +12548,8 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
     }),
     logger: options.logger,
     onPolicyApplied: options.onAccessPolicyApplied,
+    beforePolicyChange: options.beforeAccessPolicyChange,
+    beforeInvitationCreate: options.beforeAccessInvitationCreate,
     onSessionEvict: options.onAccessSessionEvict,
     onAccessDenied: (event) =>
       session.emitAccessDenied({

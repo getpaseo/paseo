@@ -508,6 +508,10 @@ export class AccessService {
     hello: WSHelloMessage;
     transport?: "direct" | "relay";
     provenDevice?: ProvenDeviceIdentity;
+    beforeInvitationRedeem?: (invitation: {
+      targetKind: AccessInvitationTargetKind;
+      targetAccountId: string | null;
+    }) => Promise<{ allowed: true } | { allowed: false; message: string }>;
   }): Promise<AccessHelloResolution> {
     const policy = this.getPolicy();
     const transport = input.transport ?? "direct";
@@ -518,7 +522,11 @@ export class AccessService {
     const versionBefore = passwordStore?.getVersion() ?? 0;
 
     if (input.hello.invite !== undefined) {
-      return this.resolveInviteHello(input.hello, input.provenDevice);
+      return await this.resolveInviteHello(
+        input.hello,
+        input.provenDevice,
+        input.beforeInvitationRedeem,
+      );
     }
 
     if (input.provenDevice) {
@@ -542,10 +550,14 @@ export class AccessService {
     });
   }
 
-  private resolveInviteHello(
+  private async resolveInviteHello(
     hello: WSHelloMessage,
     provenDevice: ProvenDeviceIdentity | undefined,
-  ): AccessHelloResolution {
+    beforeInvitationRedeem?: (invitation: {
+      targetKind: AccessInvitationTargetKind;
+      targetAccountId: string | null;
+    }) => Promise<{ allowed: true } | { allowed: false; message: string }>,
+  ): Promise<AccessHelloResolution> {
     if (!provenDevice || hello.invite === undefined) {
       return {
         kind: "rejected",
@@ -553,6 +565,20 @@ export class AccessService {
         message: "Device authentication is required to redeem an invitation",
         authMethod: "invite",
       };
+    }
+    if (beforeInvitationRedeem) {
+      const pendingInvite = this.store.peekInvitationByToken(hello.invite);
+      if (pendingInvite) {
+        const decision = await beforeInvitationRedeem(pendingInvite);
+        if (!decision.allowed) {
+          return {
+            kind: "rejected",
+            reason: "auth_required",
+            message: decision.message,
+            authMethod: "invite",
+          };
+        }
+      }
     }
     const redemption = this.store.redeemInvitation({
       token: hello.invite,
@@ -837,6 +863,109 @@ export class AccessService {
       : toPublicAccountEntry(result.account, caller.accountId);
     this.emitAccountUpdated(targetAccountId, result, callerIdentityOf(caller));
     return { account, permissionsChanged: result.permissionsChanged };
+  }
+
+  /**
+   * Resolves an identity asserted by a pluggable access authenticator against live account state.
+   * External identities reuse the unique `(external_provider, external_subject)` upsert path.
+   */
+  resolvePluginAuthenticatedAccount(
+    identity:
+      | { type: "account"; accountId: string }
+      | {
+          type: "external";
+          provider: string;
+          subject: string;
+          label?: string;
+          permissions?: readonly DaemonPermission[];
+          service?: boolean;
+          metadata?: Readonly<Record<string, JsonValue>>;
+        },
+  ): AccessHelloResolution {
+    if (identity.type === "account") {
+      return this.resolvePluginAccountById(identity.accountId);
+    }
+    return this.resolvePluginExternalIdentity(identity);
+  }
+
+  private resolvePluginAccountById(accountId: string): AccessHelloResolution {
+    const account = this.store.getAccount(accountId);
+    if (!account) return this.rejectPluginAuth("invalid_credential", "Account not found");
+    if (account.revokedAt !== null)
+      return this.rejectPluginAuth("account_revoked", "Account is revoked");
+    return this.admitPluginAccount(account);
+  }
+
+  private rejectPluginAuth(
+    reason: KnownHelloRejectedReason,
+    message: string,
+  ): AccessHelloResolution {
+    return { kind: "rejected", reason, message, authMethod: "plugin" };
+  }
+
+  private admitPluginAccount(account: {
+    id: string;
+    label: string;
+    permissions?: readonly DaemonPermission[];
+  }): AccessHelloResolution {
+    return {
+      kind: "admitted",
+      admission: {
+        principalId: account.id,
+        accountId: account.id,
+        accountLabel: account.label,
+        credentialId: null,
+        permissions: account.permissions ?? [],
+        authMethod: "plugin",
+      },
+    };
+  }
+
+  private resolvePluginExternalIdentity(identity: {
+    provider: string;
+    subject: string;
+    label?: string;
+    permissions?: readonly DaemonPermission[];
+    service?: boolean;
+    metadata?: Readonly<Record<string, JsonValue>>;
+  }): AccessHelloResolution {
+    const existing = this.store.getAccountByExternalIdentity(identity.provider, identity.subject);
+    if (existing !== null && existing.revokedAt !== null) {
+      return this.rejectPluginAuth("account_revoked", "Account is revoked");
+    }
+    const effectivePermissions = identity.permissions ?? existing?.permissions;
+    if (!effectivePermissions || effectivePermissions.length === 0) {
+      return this.rejectPluginAuth(
+        "invalid_credential",
+        "External identity requires at least one permission",
+      );
+    }
+    try {
+      const result = this.store.upsertExternalAccount({
+        provider: identity.provider,
+        subject: identity.subject,
+        label: identity.label ?? existing?.label ?? identity.subject,
+        permissions: effectivePermissions,
+        ...(identity.service !== undefined ? { service: identity.service } : {}),
+        ...(identity.metadata !== undefined ? { metadata: identity.metadata } : {}),
+      });
+      if (result.created) {
+        this.emit({ kind: "account_created", accountId: result.account.id });
+        this.emit({ kind: "accounts_changed" });
+      } else {
+        this.emitAccountUpdated(result.account.id, result);
+      }
+      return this.admitPluginAccount(result.account);
+    } catch (error) {
+      const reason =
+        error instanceof AccessError && error.code === "account_revoked"
+          ? "account_revoked"
+          : "invalid_credential";
+      return this.rejectPluginAuth(
+        reason,
+        error instanceof Error ? error.message : "Failed to resolve external account",
+      );
+    }
   }
 
   upsertExternalAccount(

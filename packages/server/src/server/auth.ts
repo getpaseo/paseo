@@ -1,5 +1,7 @@
 import { compare, hash, hashSync } from "bcryptjs";
 import type { RequestHandler } from "express";
+import type { IncomingHttpHeaders } from "node:http";
+import type { HelloRejectedAction } from "@getpaseo/protocol/access";
 import type { AccessService } from "./access/index.js";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
@@ -12,6 +14,11 @@ export interface DaemonPasswordVerification {
   throttled: boolean;
 }
 
+export type HttpPluginAccessResult =
+  | { kind: "abstain" }
+  | { kind: "admitted"; accountId: string }
+  | { kind: "rejected"; status: number; message: string; action?: HelloRejectedAction };
+
 export interface DaemonAuthConfig {
   password?: string;
   managedByEnv?: boolean;
@@ -19,6 +26,18 @@ export interface DaemonAuthConfig {
   accessService?: AccessService;
   getPasswordHash?: () => string | undefined;
   verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
+  authorizeHttpWithPlugins?: (input: {
+    headers: IncomingHttpHeaders;
+    remoteAddress?: string;
+    peer: "loopback" | "external";
+  }) => Promise<HttpPluginAccessResult>;
+  checkHttpAdmitWithPlugins?: (input: {
+    accountId: string;
+    authMethod: "unprotected" | "header_bearer";
+    peer: "loopback" | "external";
+  }) => Promise<
+    { allowed: true } | { allowed: false; message: string; action?: HelloRejectedAction }
+  >;
 }
 
 export interface BearerAuthRejectContext {
@@ -123,12 +142,49 @@ export function createRequireBearerMiddleware(
 
     const accessService = auth?.accessService;
     if (accessService) {
-      if (!accessService.isProtected() && !resolveDaemonPasswordHash(auth)) {
-        next();
-        return;
-      }
+      const peer: "loopback" | "external" = isLoopbackRemoteAddress(req.socket.remoteAddress)
+        ? "loopback"
+        : "external";
       void (async () => {
         try {
+          if (auth.authorizeHttpWithPlugins) {
+            const pluginResult = await auth.authorizeHttpWithPlugins({
+              headers: req.headers,
+              ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+              peer,
+            });
+            if (pluginResult.kind === "rejected") {
+              res.status(pluginResult.status).json({
+                error: pluginResult.message,
+                ...(pluginResult.action ? { action: pluginResult.action } : {}),
+              });
+              return;
+            }
+            if (pluginResult.kind === "admitted") {
+              next();
+              return;
+            }
+          }
+          const isProtected =
+            accessService.isProtected() || Boolean(resolveDaemonPasswordHash(auth));
+          if (!isProtected) {
+            if (auth.checkHttpAdmitWithPlugins) {
+              const admit = await auth.checkHttpAdmitWithPlugins({
+                accountId: "owner",
+                authMethod: "unprotected",
+                peer,
+              });
+              if (!admit.allowed) {
+                res.status(403).json({
+                  error: admit.message,
+                  ...(admit.action ? { action: admit.action } : {}),
+                });
+                return;
+              }
+            }
+            next();
+            return;
+          }
           const token = extractHttpBearerToken(req.header("authorization"));
           const admission = await accessService.admitHttpRequest({
             localIpc,
@@ -146,6 +202,20 @@ export function createRequireBearerMiddleware(
               res.status(401).json({ error: "Unauthorized" });
             }
             return;
+          }
+          if (auth.checkHttpAdmitWithPlugins) {
+            const admit = await auth.checkHttpAdmitWithPlugins({
+              accountId: admission.accountId,
+              authMethod: "header_bearer",
+              peer,
+            });
+            if (!admit.allowed) {
+              res.status(403).json({
+                error: admit.message,
+                ...(admit.action ? { action: admit.action } : {}),
+              });
+              return;
+            }
           }
           next();
         } catch (error) {
@@ -185,6 +255,11 @@ export function createRequireBearerMiddleware(
       }
     })();
   };
+}
+
+function isLoopbackRemoteAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
 const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);

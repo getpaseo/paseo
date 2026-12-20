@@ -16,8 +16,20 @@ import type { AgentStreamEvent } from "../../agent/agent-sdk-types.js";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
+import {
+  parseAccessAdmitDecision,
+  parseAccessPolicyDecision,
+  parseAgentPermissionDecision,
+} from "../access-policy.js";
 import type {
+  PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccessPolicyDecision,
   PluginAccount,
+  PluginAgentMessageBeforeRequest,
+  PluginAgentPermissionDecision,
   PluginCallOrigin,
   PluginHookAgent,
   PluginHookPayload,
@@ -305,7 +317,16 @@ export interface PluginLifecycleEmitContext {
   origin?: PluginCallOrigin;
 }
 
+const decisionHookParsers: Readonly<Record<string, (raw: unknown) => unknown>> = {
+  "access.admit.before": parseAccessAdmitDecision,
+  "access.policy.before": parseAccessPolicyDecision,
+  "access.invitation.before": parseAccessPolicyDecision,
+  "agent.permission.before": parseAgentPermissionDecision,
+  "agent.message.before": parseAccessPolicyDecision,
+};
+
 export interface PluginLifecycle {
+  hasHook?(name: keyof PluginHookEvents | keyof typeof decisionHookParsers): boolean;
   wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
@@ -321,6 +342,26 @@ export interface PluginLifecycle {
     request: PluginWireBeforeRequests[Name],
     context?: PluginLifecycleEmitContext,
   ): Promise<PluginWireBeforeRequests[Name]>;
+  checkAccessAdmitBefore?(
+    request: PluginAccessAdmitRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessAdmitDecision[]>;
+  checkAccessPolicyBefore?(
+    request: PluginAccessPolicyChangeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessPolicyDecision[]>;
+  checkAccessInvitationBefore?(
+    request: PluginAccessInvitationRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessPolicyDecision[]>;
+  evaluatePermissionBefore?(
+    payload: PluginHookPayload<"agent.permission.before">,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAgentPermissionDecision[]>;
+  checkAgentMessageBefore?(
+    request: PluginAgentMessageBeforeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessPolicyDecision[]>;
 }
 
 export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequests>(
@@ -428,8 +469,6 @@ export function publishAgentStream(
       },
       context,
     );
-  } else if (event.type === "permission_requested") {
-    lifecycle.emit("agent.permission.before", { agent, request: event.request }, context);
   } else if (event.type === "permission_resolved") {
     lifecycle.emit(
       "agent.permission.after",
@@ -615,6 +654,19 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     try {
       if (name === "workspace.archive.before") {
         return await this.checkArchive(input, context);
+      }
+      if (Object.hasOwn(decisionHookParsers, name)) {
+        const parse = decisionHookParsers[name]!;
+        const decisions: unknown[] = [];
+        for (const handler of this.handlers.get(name) ?? []) {
+          controller.signal.throwIfAborted();
+          const result = await handler(structuredClone(input), context);
+          const parsed = parse(result);
+          if (parsed !== undefined) {
+            decisions.push(parsed);
+          }
+        }
+        return decisions;
       }
       if (Object.hasOwn(beforeSchemas, name)) {
         const hookName = name as keyof PluginHookRequests;

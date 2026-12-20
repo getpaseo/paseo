@@ -22,6 +22,14 @@ import {
   createWorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import {
+  authenticateAndResolve,
+  evaluatePluginAdmission,
+  sanitizeAccessHeaders,
+} from "./plugins/access-policy.js";
+import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import type { DaemonCaller } from "./authorization/index.js";
 import express from "express";
@@ -986,13 +994,84 @@ async function assemblePaseoDaemon({
     passwordStore,
     logger: logger.child({ module: "access" }),
   });
+  const admitHttp = async (input: {
+    accountId: string;
+    authMethod: "unprotected" | "header_bearer" | "plugin";
+    permissions: readonly DaemonPermission[];
+    expiresAt?: number;
+    sessionMetadata?: Readonly<Record<string, JsonValue>>;
+  }) => {
+    if (!pluginRuntime.hasHook("access.admit.before")) return { allowed: true as const };
+    const combined = await evaluatePluginAdmission({
+      check: (req, ctx) => pluginRuntime.checkAccessAdmitBefore(req, ctx),
+      authMethod: input.authMethod,
+      transport: "http",
+      account: resolvePluginActorAccount(accessService, input.accountId),
+      origin: { transport: "direct" },
+      permissions: input.permissions,
+      expiresAt: input.expiresAt,
+      sessionMetadata: input.sessionMetadata,
+    });
+    if (combined.kind === "deny") {
+      return {
+        allowed: false as const,
+        message: combined.message ?? combined.reason,
+        ...(combined.action ? { action: combined.action } : {}),
+      };
+    }
+    return { allowed: true as const };
+  };
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),
-
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
     accessService,
+    authorizeHttpWithPlugins: async ({ headers, remoteAddress, peer }) => {
+      if (!pluginRuntime.hasAccessAuthenticators()) return { kind: "abstain" };
+      const sanitizedHeaders = sanitizeAccessHeaders(headers);
+      const auth = await authenticateAndResolve({
+        connection: {
+          transport: "http",
+          peer,
+          ...(remoteAddress ? { remoteAddress } : {}),
+          ...(typeof headers.host === "string" ? { host: headers.host } : {}),
+          ...(typeof headers.origin === "string" ? { origin: headers.origin } : {}),
+          ...(typeof headers["user-agent"] === "string"
+            ? { userAgent: headers["user-agent"] }
+            : {}),
+          ...(sanitizedHeaders ? { headers: sanitizedHeaders } : {}),
+        },
+        authenticate: (conn) => pluginRuntime.authenticateAccess(conn),
+        resolveIdentity: (identity) => accessService.resolvePluginAuthenticatedAccount(identity),
+      });
+      if (auth.kind === "abstain") return auth;
+      if (auth.kind === "rejected") {
+        return {
+          kind: "rejected",
+          status: auth.status,
+          message: auth.message ?? auth.reason,
+          ...(auth.action ? { action: auth.action } : {}),
+        };
+      }
+      const accountId = auth.admission.accountId ?? auth.admission.principalId;
+      const admit = await admitHttp({ ...auth.admission, accountId, authMethod: "plugin" });
+      if (!admit.allowed) {
+        return {
+          kind: "rejected",
+          status: 403,
+          message: admit.message,
+          ...(admit.action ? { action: admit.action } : {}),
+        };
+      }
+      return { kind: "admitted", accountId };
+    },
+    checkHttpAdmitWithPlugins: ({ accountId, authMethod }) =>
+      admitHttp({
+        accountId,
+        authMethod,
+        permissions: accessService.resolveAccount(accountId)?.permissions ?? [],
+      }),
   };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {

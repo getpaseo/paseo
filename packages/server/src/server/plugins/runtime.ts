@@ -30,7 +30,24 @@ import {
   type ProviderStatus,
   type ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
+import {
+  combineAdmissionDecisions,
+  parseAccessAdmitDecision,
+  parseAccessAuthenticatorResult,
+  parseAccessPolicyDecision,
+  parseExpiryMs,
+  parseAgentPermissionDecision,
+} from "./access-policy.js";
 import type {
+  PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
+  PluginAccessAuthResult,
+  PluginAccessConnection,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccessPolicyDecision,
+  PluginAgentMessageBeforeRequest,
+  PluginAgentPermissionDecision,
   PluginHookEvents,
   PluginHookAgent,
   PluginHookWorkspace,
@@ -239,6 +256,7 @@ interface LoadedPlugin {
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
+  accessAuthenticators: string[];
   providers: readonly PluginProviderMetadata[];
   usageSources: readonly PluginUsageSourceMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
@@ -308,6 +326,7 @@ interface PluginRuntimeDependencies {
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
+  isPluginRequired?: (pluginId: string) => boolean;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
 }
@@ -1069,9 +1088,225 @@ export class PluginRuntime {
     };
   }
 
-  hasHook(name: keyof PluginHookEvents): boolean {
+  hasHook(name: string): boolean {
     for (const loaded of this.plugins.values()) if (loaded.hooks.includes(name)) return true;
     return false;
+  }
+
+  hasAccessAuthenticators(): boolean {
+    for (const loaded of this.plugins.values()) {
+      if (loaded.accessAuthenticators.length > 0) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Invokes registered access authenticators in deterministic `(pluginId, authenticatorId)` order.
+   * Returns the first non-`abstain` result. Required plugin errors fail closed; optional plugins
+   * log and abstain.
+   */
+  async authenticateAccess(connection: PluginAccessConnection): Promise<PluginAccessAuthResult> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.accessAuthenticators.length > 0)
+      .sort((left, right) => left.id.localeCompare(right.id));
+    for (const loaded of plugins) {
+      const ids = [...loaded.accessAuthenticators].sort();
+      for (const authenticatorId of ids) {
+        try {
+          const output = await this.request(loaded, {
+            type: "access.authenticate",
+            requestId: randomUUID(),
+            authenticatorId,
+            connection,
+          });
+          const result = parseAccessAuthenticatorResult(output);
+          if (result.type !== "abstain") {
+            return result;
+          }
+        } catch (error) {
+          const detail = describeError(error);
+          this.appendLog(
+            loaded.id,
+            "stderr",
+            `Access authenticator ${authenticatorId} failed: ${detail}`,
+          );
+          if (this.dependencies.isPluginRequired?.(loaded.id)) {
+            return {
+              type: "rejected",
+              reason: "auth_required",
+              message: `Required access authenticator failed: ${detail}`,
+            };
+          }
+        }
+      }
+    }
+    return { type: "abstain" };
+  }
+
+  private async requestPluginDecisions<TDecision>(
+    loaded: LoadedPlugin,
+    name: string,
+    input: unknown,
+    context: PluginLifecycleEmitContext | undefined,
+    parse: (raw: unknown) => TDecision,
+  ): Promise<TDecision[]> {
+    const output = await this.request(loaded, {
+      type: "hook",
+      requestId: randomUUID(),
+      name,
+      input,
+      ...callerFields(context),
+    });
+    const items = Array.isArray(output) ? output : [output];
+    const parsedList: TDecision[] = [];
+    for (const item of items) {
+      const parsed = parse(item);
+      if (parsed !== undefined) parsedList.push(parsed);
+    }
+    return parsedList;
+  }
+
+  private async collectDecisionHook<TDecision>(
+    name: string,
+    input: unknown,
+    context: PluginLifecycleEmitContext | undefined,
+    parse: (raw: unknown) => TDecision,
+    onRequiredError: (detail: string) => TDecision,
+  ): Promise<TDecision[]> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes(name))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const decisions: TDecision[] = [];
+    for (const loaded of plugins) {
+      try {
+        decisions.push(...(await this.requestPluginDecisions(loaded, name, input, context, parse)));
+      } catch (error) {
+        const detail = describeError(error);
+        this.appendLog(loaded.id, "stderr", `Lifecycle hook ${name} failed: ${detail}`);
+        if (this.dependencies.isPluginRequired?.(loaded.id)) {
+          decisions.push(onRequiredError(detail));
+        }
+      }
+    }
+    return decisions;
+  }
+
+  async checkAccessAdmitBefore(
+    request: PluginAccessAdmitRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessAdmitDecision[]> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes("access.admit.before"))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    let state = {
+      permissions: request.permissions,
+      expiresAt: parseExpiryMs(request.expiresAt),
+      sessionMetadata: request.sessionMetadata ? { ...request.sessionMetadata } : undefined,
+    };
+    const decisions: PluginAccessAdmitDecision[] = [];
+    for (const loaded of plugins) {
+      const currentRequest: PluginAccessAdmitRequest = {
+        ...request,
+        permissions: state.permissions,
+        ...(state.expiresAt !== undefined
+          ? { expiresAt: new Date(state.expiresAt).toISOString() }
+          : {}),
+        ...(state.sessionMetadata !== undefined ? { sessionMetadata: state.sessionMetadata } : {}),
+      };
+      try {
+        const pluginDecisions = await this.requestPluginDecisions(
+          loaded,
+          "access.admit.before",
+          { request: currentRequest },
+          context,
+          parseAccessAdmitDecision,
+        );
+        decisions.push(...pluginDecisions);
+        const combined = combineAdmissionDecisions(state, pluginDecisions);
+        if (combined.kind === "deny") return decisions;
+        state = {
+          permissions: combined.permissions,
+          expiresAt: combined.expiresAt,
+          sessionMetadata: combined.sessionMetadata,
+        };
+      } catch (error) {
+        const detail = describeError(error);
+        this.appendLog(loaded.id, "stderr", `Lifecycle hook access.admit.before failed: ${detail}`);
+        if (this.dependencies.isPluginRequired?.(loaded.id)) {
+          decisions.push({
+            type: "deny",
+            reason: "auth_required",
+            message: `Required access admission hook failed: ${detail}`,
+          });
+          return decisions;
+        }
+      }
+    }
+    return decisions;
+  }
+
+  checkAccessPolicyBefore(
+    request: PluginAccessPolicyChangeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessPolicyDecision[]> {
+    return this.collectDecisionHook(
+      "access.policy.before",
+      { request },
+      context,
+      parseAccessPolicyDecision,
+      (detail) => ({
+        type: "deny",
+        message: `Required access policy hook failed: ${detail}`,
+      }),
+    );
+  }
+
+  checkAccessInvitationBefore(
+    request: PluginAccessInvitationRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessPolicyDecision[]> {
+    return this.collectDecisionHook(
+      "access.invitation.before",
+      { request },
+      context,
+      parseAccessPolicyDecision,
+      (detail) => ({
+        type: "deny",
+        message: `Required invitation policy hook failed: ${detail}`,
+      }),
+    );
+  }
+
+  evaluatePermissionBefore(
+    payload: PluginHookPayload<"agent.permission.before">,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAgentPermissionDecision[]> {
+    return this.collectDecisionHook(
+      "agent.permission.before",
+      payload,
+      context,
+      parseAgentPermissionDecision,
+      (detail) => ({
+        type: "deny",
+        message: `Required permission policy hook failed: ${detail}`,
+      }),
+    );
+  }
+
+  checkAgentMessageBefore(
+    request: PluginAgentMessageBeforeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<PluginAccessPolicyDecision[]> {
+    return this.collectDecisionHook(
+      "agent.message.before",
+      { request },
+      context,
+      parseAccessPolicyDecision,
+      (detail) => ({
+        type: "deny",
+        message: `Required message policy hook failed: ${detail}`,
+      }),
+    );
   }
 
   emit<Name extends keyof PluginHookEvents>(
@@ -1552,6 +1787,7 @@ export class PluginRuntime {
         subscriptions: new Map(),
         hooks: [],
         worktreeManager: null,
+        accessAuthenticators: [],
         providers: [],
         usageSources: [],
         tunnelProviders: [],
@@ -1706,6 +1942,7 @@ export class PluginRuntime {
       subscriptions: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,
+      accessAuthenticators: ready.accessAuthenticators ?? [],
       providers: ready.providers ?? [],
       usageSources: ready.usageSources ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
@@ -1849,6 +2086,10 @@ export class PluginRuntime {
     }
     if (message.type === "worktree_manager.changed") {
       loaded.worktreeManager = message.worktreeManager;
+      return;
+    }
+    if (message.type === "access_authenticators.changed") {
+      loaded.accessAuthenticators = message.ids;
       return;
     }
     if (this.handleTunnelMessage(loaded, message)) return;

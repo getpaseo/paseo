@@ -311,6 +311,11 @@ function HostRefusalSheet({
         }
         return;
       }
+      if (action.kind === "open_url") {
+        // Keep the refusal sheet open so the user can tap Retry after finishing sign-in.
+        runRefusalAction(action);
+        return;
+      }
       dismissHostRefusalSheet(serverId, episode);
       runRefusalAction(action);
     },

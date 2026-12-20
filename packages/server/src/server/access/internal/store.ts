@@ -886,6 +886,40 @@ export class AccessStore {
     });
   }
 
+  getAccountByExternalIdentity(provider: string, subject: string): ResolvedAccountRecord | null {
+    const row = this.database.read((sql) =>
+      sql.get<AccountRow>(
+        `${SELECT_ACCOUNTS} WHERE external_provider = ? AND external_subject = ?`,
+        provider.trim(),
+        subject.trim(),
+      ),
+    );
+    return row ? toResolvedAccount(row) : null;
+  }
+
+  peekInvitationByToken(token: string): {
+    targetKind: AccessInvitationTargetKind;
+    targetAccountId: string | null;
+  } | null {
+    const tokenHash = sha256Hex(token);
+    const nowMs = this.now().getTime();
+    const row = this.database.read((sql) =>
+      sql.get<{
+        target_kind: AccessInvitationTargetKind;
+        target_account_id: string | null;
+        consumed_at: string | null;
+        expires_at: string;
+      }>(
+        "SELECT target_kind, target_account_id, consumed_at, expires_at FROM pairing_invitations WHERE token_hash = ?",
+        tokenHash,
+      ),
+    );
+    if (!row || row.consumed_at !== null) return null;
+    const expiresAtMs = Date.parse(row.expires_at);
+    if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) return null;
+    return { targetKind: row.target_kind, targetAccountId: row.target_account_id };
+  }
+
   redeemInvitation(input: {
     token: string;
     alg: "ed25519";

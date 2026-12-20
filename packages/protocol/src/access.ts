@@ -5,6 +5,7 @@ import {
   type DaemonPermission,
 } from "./daemon-permissions.js";
 import { EntityMetadataSchema } from "./entity-metadata.js";
+import { classifyLink } from "./link-classification.js";
 
 export const AccessModeSchema = z.enum(["open", "protected"]);
 export type AccessMode = z.infer<typeof AccessModeSchema>;
@@ -347,4 +348,33 @@ export type AccessAccountUpsertExternalResponse = z.infer<
   typeof AccessAccountUpsertExternalResponseSchema
 >;
 export type AccessSessionEvictRequest = z.infer<typeof AccessSessionEvictRequestSchema>;
+export const HelloRejectedOpenUrlActionSchema = z.object({
+  type: z.literal("open_url"),
+  url: z.string().min(1).max(2048),
+  label: z.string().min(1).max(120).optional(),
+});
+
+export const HelloRejectedActionSchema = z.discriminatedUnion("type", [
+  HelloRejectedOpenUrlActionSchema,
+]);
+export type HelloRejectedAction = z.infer<typeof HelloRejectedActionSchema>;
+
+/** Validates a refusal action at a boundary, allowing only `http:` and `https:` destinations. */
+export function parseHelloRejectedAction(raw: unknown): HelloRejectedAction | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const candidate = raw as { type?: unknown; url?: unknown; label?: unknown };
+  if (candidate.type !== "open_url" || typeof candidate.url !== "string") return undefined;
+  const trimmedUrl = candidate.url.trim();
+  if (trimmedUrl.length === 0 || trimmedUrl.length > 2048) return undefined;
+  const classified = classifyLink(trimmedUrl);
+  if (classified.kind !== "web") return undefined;
+  const trimmedLabel =
+    typeof candidate.label === "string" && candidate.label.trim().length > 0
+      ? candidate.label.trim().slice(0, 120)
+      : undefined;
+  return trimmedLabel !== undefined
+    ? { type: "open_url", url: classified.url, label: trimmedLabel }
+    : { type: "open_url", url: classified.url };
+}
+
 export type AccessSessionEvictResponse = z.infer<typeof AccessSessionEvictResponseSchema>;
