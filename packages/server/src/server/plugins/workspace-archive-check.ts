@@ -4,7 +4,7 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import type { WorkspaceArchiveCheck } from "../workspace-archive/index.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import { describeHookWorkspace } from "./lifecycle/index.js";
-import type { DaemonCaller } from "./access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export interface PluginWorkspaceArchiveChecks {
   checkWorkspaceArchive(

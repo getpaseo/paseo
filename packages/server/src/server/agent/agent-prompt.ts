@@ -5,7 +5,7 @@ import {
   type AgentPromptSource,
   type QueuedMessageSender,
 } from "./agent-messages/index.js";
-import type { DaemonCaller } from "../plugins/access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 

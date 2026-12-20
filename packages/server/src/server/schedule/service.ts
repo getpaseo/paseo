@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { PluginAccount } from "@getpaseo/plugin/server";
-import type { DaemonCaller } from "../plugins/access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -304,7 +304,6 @@ function defaultScheduleCaller(scheduleId: string): DaemonCaller {
   return { account: SCHEDULE_PLUGIN_ACCOUNT, origin: { scheduleId } };
 }
 export interface ScheduleServiceOptions {
-  resolveCaller?: (scheduleId: string) => DaemonCaller;
   paseoHome: string;
   logger: Logger;
   agentManager: ScheduleAgentManager;
@@ -343,7 +342,6 @@ export class ScheduleService {
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
   private readonly now: () => Date;
-  private readonly resolveCaller: (scheduleId: string) => DaemonCaller;
   private readonly runner: (
     schedule: StoredSchedule,
     runId: string,
@@ -370,7 +368,6 @@ export class ScheduleService {
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
     this.now = options.now ?? (() => new Date());
-    this.resolveCaller = options.resolveCaller ?? defaultScheduleCaller;
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
 
@@ -1081,7 +1078,7 @@ export class ScheduleService {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} is archived`);
       }
 
-      const caller = this.resolveCaller(schedule.id);
+      const caller = defaultScheduleCaller(schedule.id);
       const agent = await ensureAgentLoaded(schedule.target.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
@@ -1120,7 +1117,7 @@ export class ScheduleService {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
     await this.assertNewAgentCwdDirectory(config.cwd);
-    const caller = this.resolveCaller(schedule.id);
+    const caller = defaultScheduleCaller(schedule.id);
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     try {

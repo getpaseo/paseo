@@ -22,7 +22,7 @@ import {
   intersectDaemonCallers,
   SYSTEM_PLUGIN_CALLER,
   type DaemonCaller,
-} from "../plugins/access-audit.js";
+} from "../authorization/index.js";
 import { applyRecordPatch } from "../record-patch.js";
 import type {
   PluginSessionOpenCapabilities,
@@ -824,6 +824,7 @@ function resolveInitialAttention(input: AttentionState | undefined): AttentionSt
 interface StreamEventFlags {
   shouldDispatchEvent: boolean;
   shouldNotifyWaiters: boolean;
+  caller?: DaemonCaller;
 }
 
 type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
@@ -4234,7 +4235,7 @@ export class AgentManager {
       await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
       await this.deleteAgentState(agentId);
       this.retireInternalAgent({ record, lastMessage });
-      await this.cascadeArchiveChildren(record);
+      await this.cascadeArchiveChildren(record, options?.caller);
       return { archivedAt };
     }
     if (!this.registry) {
@@ -4261,7 +4262,7 @@ export class AgentManager {
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
-    await this.cascadeArchiveChildren(archivedRecord);
+    await this.cascadeArchiveChildren(archivedRecord, options?.caller);
     this.runs.discardAgentHistory(agentId);
 
     return { archivedAt };
@@ -4312,11 +4313,13 @@ export class AgentManager {
   // handoff agents omit this label, so they stand outside the cascade.
   private async cascadeArchiveChildren(
     parent: Pick<ArchivedStoredAgentRecord, "id" | "workspaceId" | "archivedAt">,
+    caller?: DaemonCaller,
   ): Promise<void> {
     const registry = this.registry;
     if (!registry) {
       return;
     }
+    const childOptions = caller ? { caller } : undefined;
     const parentAgentId = parent.id;
     const records = await registry.listActive();
     for (const record of records) {
@@ -4345,9 +4348,9 @@ export class AgentManager {
             this.dispatchStoredAgentState(detached.record);
           }
         } else if (this.agents.has(currentChild.id)) {
-          await this.archiveAgentUnlocked(currentChild.id, parent.archivedAt);
+          await this.archiveAgentUnlocked(currentChild.id, parent.archivedAt, childOptions);
         } else {
-          await this.archiveSnapshotUnlocked(currentChild.id, parent.archivedAt);
+          await this.archiveSnapshotUnlocked(currentChild.id, parent.archivedAt, childOptions);
         }
       });
     }
@@ -4363,7 +4366,7 @@ export class AgentManager {
         if (!current || getParentAgentIdFromLabels(current.labels) !== parentAgentId) {
           return;
         }
-        await this.archiveAgentUnlocked(current.id, parent.archivedAt);
+        await this.archiveAgentUnlocked(current.id, parent.archivedAt, childOptions);
       });
     }
   }
@@ -5080,7 +5083,7 @@ export class AgentManager {
       wasActive: preClosure.wasActive,
       hasQueuedMessageFrom: preClosure.hasQueuedMessageFrom,
     });
-    await this.cascadeArchiveChildren(nextRecord);
+    await this.cascadeArchiveChildren(nextRecord, options?.caller);
 
     return nextRecord;
   }
@@ -8387,7 +8390,7 @@ export class AgentManager {
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
       this.dispatchStream(agent.id, this.withNextTurnPending(agent, event), {
         timestamp: new Date().toISOString(),
-        caller: streamCaller,
+        caller: flags.caller ?? streamCaller,
       });
     }
     if (wakeQueuedFollowUp) {
@@ -8639,7 +8642,7 @@ export class AgentManager {
       case "permission_requested":
         return this.onStreamPermissionRequested({ agent, event, options, flags });
       case "permission_resolved":
-        this.onStreamPermissionResolved({ agent, event, options, flags });
+        this.onStreamPermissionResolved({ agent, event, eventTurnId, options, flags });
         return undefined;
       default:
         return undefined;
@@ -8943,10 +8946,11 @@ export class AgentManager {
   private onStreamPermissionResolved(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "permission_resolved" }>;
+    eventTurnId: string | undefined;
     options: { fromHistory?: boolean } | undefined;
     flags: StreamEventFlags;
   }): void {
-    const { agent, event, options, flags } = params;
+    const { agent, event, eventTurnId, options, flags } = params;
     agent.pendingPermissions.delete(event.requestId);
     this.refreshSessionPersistence(agent);
     if (agent.policyAnsweredPermissions.delete(event.requestId)) {
@@ -8959,6 +8963,13 @@ export class AgentManager {
       agent.bufferedPermissionResolutions.set(event.requestId, event);
       flags.shouldDispatchEvent = false;
       return;
+    }
+    if (!options?.fromHistory) {
+      flags.caller = this.consumePermissionCaller(
+        agent,
+        event.requestId,
+        this.getTurnCaller(agent, eventTurnId),
+      );
     }
     this.emitState(agent);
   }
@@ -8974,16 +8985,6 @@ export class AgentManager {
       const turnCaller = this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;
       agent.permissionCallers.set(event.request.id, turnCaller);
       return turnCaller;
-    }
-    if (event.type === "permission_resolved") {
-      if (agent.inFlightPermissionResponses.has(event.requestId)) {
-        return undefined;
-      }
-      return this.consumePermissionCaller(
-        agent,
-        event.requestId,
-        this.getTurnCaller(agent, eventTurnId),
-      );
     }
     if (event.type === "turn_started" || isTurnTerminalEvent(event)) {
       return this.getTurnCaller(agent, eventTurnId) ?? SYSTEM_PLUGIN_CALLER;

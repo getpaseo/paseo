@@ -1,5 +1,5 @@
 import { commandRunHook } from "./command-run-hook.js";
-import type { DaemonCaller } from "./plugins/access-audit.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { Logger } from "pino";

@@ -7,7 +7,7 @@ import type {
   PluginLifecycleEmitContext,
   PluginWireBeforeRequests,
 } from "./lifecycle/index.js";
-import type { DaemonCaller } from "./access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import type { AccessAuthMethod, AccessTransport, ProvenDeviceIdentity } from "../access/index.js";
 import { SessionAttachments, type SessionOpenPlugin } from "./session-attachments.js";
 import {

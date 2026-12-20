@@ -1,7 +1,7 @@
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
-import type { DaemonCaller } from "../../plugins/access-audit.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { mkdir, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";

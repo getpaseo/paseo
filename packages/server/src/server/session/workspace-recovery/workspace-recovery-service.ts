@@ -23,7 +23,7 @@ import {
   type WorktreeSource,
 } from "../../../utils/worktree.js";
 import type { PluginWorktreeManagerRuntime } from "../../plugins/runtime.js";
-import type { DaemonCaller } from "../../plugins/access-audit.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import type { PluginWorktreeRestoreTarget } from "@getpaseo/plugin/server";
 import { WorktreeRequestError, toWorktreeRequestError } from "../../worktree-errors.js";
 import {

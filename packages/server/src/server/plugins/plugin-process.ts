@@ -32,7 +32,7 @@ import type {
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
-import { toDaemonCaller } from "./access-audit.js";
+import { toDaemonCaller } from "../authorization/index.js";
 import { randomUUID } from "node:crypto";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {

@@ -1,3 +1,4 @@
+import type { PluginAccount, PluginCallOrigin } from "@getpaseo/plugin/server";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/messages";
 import {
@@ -51,6 +52,60 @@ export function intersectPermissions(
 ): DaemonPermission[] {
   if (!ceiling) return [...permissions];
   return permissions.filter((permission) => ceiling.includes(permission));
+}
+
+/** Fallback account for daemon-initiated operations and plugin hooks without a human/service actor. */
+export const SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
+  id: "system",
+  service: true,
+  label: "System",
+  permissions: Object.freeze([] as DaemonPermission[]),
+  metadata: Object.freeze({}),
+});
+
+export const EMPTY_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});
+
+/** Concrete caller identity carried through daemon operations to plugin hooks and managers. */
+export interface DaemonCaller {
+  readonly account: PluginAccount;
+  readonly origin: PluginCallOrigin;
+}
+
+export const SYSTEM_PLUGIN_CALLER: DaemonCaller = Object.freeze({
+  account: SYSTEM_PLUGIN_ACCOUNT,
+  origin: EMPTY_PLUGIN_ORIGIN,
+});
+
+/** Normalizes an optional lifecycle emit context into a concrete `DaemonCaller`. */
+export function toDaemonCaller(
+  context: { account?: PluginAccount; origin?: PluginCallOrigin } | undefined,
+): DaemonCaller {
+  return {
+    account: context?.account ?? SYSTEM_PLUGIN_ACCOUNT,
+    origin: context?.origin ?? EMPTY_PLUGIN_ORIGIN,
+  };
+}
+
+/**
+ * Combines two callers monotonically. Matching accounts retain the account with intersected
+ * permissions; distinct accounts downgrade to `"system"` with the intersection of permissions.
+ */
+export function intersectDaemonCallers(left: DaemonCaller, right: DaemonCaller): DaemonCaller {
+  const permissions = intersectPermissions(left.account.permissions, right.account.permissions);
+  if (left.account.id === right.account.id) {
+    const origin =
+      left.origin.sessionId === right.origin.sessionId
+        ? left.origin
+        : { ...left.origin, sessionId: undefined };
+    return {
+      account: { ...left.account, permissions },
+      origin,
+    };
+  }
+  return {
+    account: { ...SYSTEM_PLUGIN_ACCOUNT, permissions },
+    origin: EMPTY_PLUGIN_ORIGIN,
+  };
 }
 
 export class SessionAuthorization {

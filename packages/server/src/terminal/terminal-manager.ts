@@ -17,7 +17,7 @@ import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
-import type { DaemonCaller } from "../server/plugins/access-audit.js";
+import type { DaemonCaller } from "../server/authorization/index.js";
 
 export interface TerminalListItem {
   id: string;

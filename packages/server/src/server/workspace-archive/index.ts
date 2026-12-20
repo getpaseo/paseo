@@ -8,11 +8,12 @@ import {
   archiveWorkspaceContents,
   WorkspaceArchiveCanceledError,
   type ActiveWorkspaceRef,
+  type ArchiveActorOptions,
   type ArchiveDependencies,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
 import type { UntrustedWorkspaceSource } from "../workspace-automation-gate.js";
-import type { DaemonCaller } from "../plugins/access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import {
   backingKeyForPath,
   createBackingFromDescriptor,
@@ -334,6 +335,13 @@ export function createWorkspaceArchive(
         }
         checkpoint();
 
+        const actor: ArchiveActorOptions | undefined =
+          request.actorAgentId || request.caller
+            ? {
+                ...(request.actorAgentId ? { actorAgentId: request.actorAgentId } : {}),
+                ...(request.caller ? { caller: request.caller } : {}),
+              }
+            : undefined;
         const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
           dependencies,
           targetWorkspaceIds,
@@ -341,8 +349,7 @@ export function createWorkspaceArchive(
             requestId: request.requestId,
             checkpoint,
             archivedAt,
-            ...(request.actorAgentId ? { actorAgentId: request.actorAgentId } : {}),
-            ...(request.caller ? { caller: request.caller } : {}),
+            actor,
           },
         );
         checkpoint();
@@ -730,8 +737,7 @@ async function archiveTargetRecords(
     requestId: string;
     checkpoint: () => void;
     archivedAt: string;
-    actorAgentId?: string;
-    caller?: DaemonCaller;
+    actor?: ArchiveActorOptions;
   },
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();
@@ -743,21 +749,12 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
-        options.actorAgentId || options.caller
-          ? {
-              ...(options.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
-              ...(options.caller ? { caller: options.caller } : {}),
-            }
-          : undefined,
+        options.actor,
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.
       options.checkpoint();
-      await dependencies.archiveWorkspaceRecord(
-        workspaceId,
-        options.archivedAt,
-        options.caller ? { caller: options.caller } : undefined,
-      );
+      await dependencies.archiveWorkspaceRecord(workspaceId, options.archivedAt, options.actor);
       return { workspaceId, agents: contents };
     }),
   );

@@ -377,11 +377,8 @@ import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
 import { PluginAccessDeniedError } from "./plugins/runtime.js";
 import type { PluginRpcCaller } from "./plugins/index.js";
-import {
-  EMPTY_PLUGIN_ORIGIN,
-  resolvePluginActorAccount,
-  type DaemonCaller,
-} from "./plugins/access-audit.js";
+import { resolvePluginActorAccount } from "./plugins/access-audit.js";
+import { EMPTY_PLUGIN_ORIGIN, type DaemonCaller } from "./authorization/index.js";
 import { toQueuedSender, type QueuedMessageSender } from "./agent/agent-messages/index.js";
 
 function resolveWorkspaceSetupRuntime(

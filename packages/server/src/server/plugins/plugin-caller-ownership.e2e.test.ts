@@ -152,6 +152,9 @@ export default function contribute(server) {
   server.addHook("agent.turn.after", ({ agent }, ctx) => {
     record("agent.turn.after", { agentId: agent.id, provider: agent.provider }, ctx);
   });
+  server.addHook("agent.archive.after", ({ agent }, ctx) => {
+    record("agent.archive.after", { agentId: agent.id }, ctx);
+  });
   server.addHook("terminal.create.before", ({ request }, ctx) => {
     record("terminal.create.before", { name: request.name }, ctx);
     return {
@@ -515,6 +518,26 @@ export default function contribute(server) {
             row.hook === "agent.turn.before" &&
             row.agentId === agent.id &&
             row.provider === "codex" &&
+            row.account.id === aliceId,
+        ),
+    );
+
+    // 5d. Archiving parent as Alice cascades Alice's caller to the child's agent.archive.after.
+    await alice.archiveAgent(agent.id);
+    await waitForHookRecords(
+      owner,
+      "caller-guard",
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.hook === "agent.archive.after" &&
+            row.agentId === agent.id &&
+            row.account.id === aliceId,
+        ) &&
+        rows.some(
+          (row) =>
+            row.hook === "agent.archive.after" &&
+            row.agentId === childId &&
             row.account.id === aliceId,
         ),
     );

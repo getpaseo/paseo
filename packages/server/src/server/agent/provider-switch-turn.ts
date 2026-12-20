@@ -1,7 +1,7 @@
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
-import type { DaemonCaller } from "../plugins/access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import {
   AgentAlreadyOnProviderError,
   AgentProviderSwitchStartError,

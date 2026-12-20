@@ -3,7 +3,7 @@ import { changeRequestStatusSchema } from "../../../services/change-request-sour
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
 import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
-import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../plugins/access-audit.js";
+import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   describeSubscribedUpdates,

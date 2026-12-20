@@ -25,7 +25,7 @@ import {
   setPaseoWorktreeUntrustedSource,
 } from "../../../utils/worktree-metadata.js";
 import { commandRunHook } from "../../command-run-hook.js";
-import type { DaemonCaller } from "../../plugins/access-audit.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import type { ActiveWorkspaceRef, ArchiveDependencies } from "../../workspace-archive-service.js";
 import {
   WorkspaceAutomationBlockedError,

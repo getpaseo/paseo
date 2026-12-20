@@ -7,7 +7,7 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
-import type { DaemonCaller } from "./plugins/access-audit.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import type { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
@@ -138,6 +138,11 @@ export async function archiveByScope(
   return createWorkspaceArchive(dependencies).archive(request);
 }
 
+export interface ArchiveActorOptions {
+  actorAgentId?: string;
+  caller?: DaemonCaller;
+}
+
 export type ArchiveWorkspaceContentsDependencies = Pick<
   ArchiveDependencies,
   "agentManager" | "agentStorage" | "killTerminalsForWorkspace" | "sessionLogger"
@@ -151,7 +156,7 @@ export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
   archivedAt = new Date().toISOString(),
-  options?: { actorAgentId?: string; caller?: DaemonCaller },
+  options?: ArchiveActorOptions,
 ): Promise<Set<string>> {
   const archivedAgents = new Set<string>();
 
@@ -185,21 +190,10 @@ export async function archiveWorkspaceContents(
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
       agentIdsToArchive.map((agentId) => {
-        const archiveOptions =
-          options?.actorAgentId || options?.caller
-            ? {
-                ...(options.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
-                ...(options.caller ? { caller: options.caller } : {}),
-              }
-            : undefined;
         if (dependencies.agentManager.getAgent(agentId)) {
-          return archiveOptions
-            ? dependencies.agentManager.archiveAgent(agentId, archivedAt, archiveOptions)
-            : dependencies.agentManager.archiveAgent(agentId, archivedAt);
+          return dependencies.agentManager.archiveAgent(agentId, archivedAt, options);
         }
-        return archiveOptions
-          ? dependencies.agentManager.archiveSnapshot(agentId, archivedAt, archiveOptions)
-          : dependencies.agentManager.archiveSnapshot(agentId, archivedAt);
+        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options);
       }),
     ),
     Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),

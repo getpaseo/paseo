@@ -7,7 +7,7 @@ import type {
   PluginSessionOpenRequest,
   PluginHookAgent,
 } from "@getpaseo/plugin/server";
-import type { DaemonCaller } from "./access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 
 export const agentToolMetadataSchema = z

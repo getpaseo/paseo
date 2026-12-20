@@ -69,7 +69,7 @@ import {
 import { terminateWithTreeKill } from "./tree-kill.js";
 import { validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
-import type { DaemonCaller } from "../server/plugins/access-audit.js";
+import type { DaemonCaller } from "../server/authorization/index.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 

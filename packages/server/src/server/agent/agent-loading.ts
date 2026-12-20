@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
-import type { DaemonCaller } from "../plugins/access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import {
   buildConfigOverrides,
   buildSessionConfig,

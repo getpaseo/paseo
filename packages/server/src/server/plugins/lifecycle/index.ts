@@ -24,7 +24,7 @@ import type {
   PluginHookContext,
   PluginLifecycleRegistration,
 } from "@getpaseo/plugin/server";
-import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../access-audit.js";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../../authorization/index.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
   PluginArchiveWarning,

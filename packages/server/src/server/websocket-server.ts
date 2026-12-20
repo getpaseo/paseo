@@ -159,15 +159,17 @@ import type {
   PluginCallOrigin,
 } from "@getpaseo/plugin/server";
 import {
-  EMPTY_PLUGIN_ORIGIN,
-  intersectDaemonCallers,
   mapAccessChangeToAuditHook,
   resolvePluginActorAccount,
+  toPluginAccount,
+} from "./plugins/access-audit.js";
+import {
+  EMPTY_PLUGIN_ORIGIN,
+  intersectDaemonCallers,
   SYSTEM_PLUGIN_ACCOUNT,
   SYSTEM_PLUGIN_CALLER,
-  toPluginAccount,
   type DaemonCaller,
-} from "./plugins/access-audit.js";
+} from "./authorization/index.js";
 import type { QueuedMessageSender } from "./agent/agent-messages/index.js";
 import type { PluginScopedSessionIdentity } from "./plugins/runtime.js";
 import type { PluginRpcCaller } from "./plugins/index.js";

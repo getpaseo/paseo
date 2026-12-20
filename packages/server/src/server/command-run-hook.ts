@@ -1,6 +1,6 @@
 import type { PrepareWorktreeLifecycleCommand } from "../utils/worktree.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
-import type { DaemonCaller } from "./plugins/access-audit.js";
+import type { DaemonCaller } from "./authorization/index.js";
 
 /** Runs plugins' `command.run.before` hooks for each setup or teardown command. */
 export function commandRunHook(

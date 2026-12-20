@@ -7,7 +7,7 @@ import {
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
-import type { DaemonCaller } from "../plugins/access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
@@ -110,13 +110,7 @@ export async function archiveAgentCommand(
   agentId: string,
   options?: { actorAgentId?: string; caller?: DaemonCaller },
 ): Promise<ArchiveAgentResult> {
-  const { archivedAt } =
-    options?.actorAgentId || options?.caller
-      ? await dependencies.agentManager.archiveAgentForClient(agentId, {
-          ...(options.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
-          ...(options.caller ? { caller: options.caller } : {}),
-        })
-      : await dependencies.agentManager.archiveAgentForClient(agentId);
+  const { archivedAt } = await dependencies.agentManager.archiveAgentForClient(agentId, options);
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }

@@ -1,4 +1,4 @@
-import type { DaemonCaller } from "../server/plugins/access-audit.js";
+import type { DaemonCaller } from "../server/authorization/index.js";
 import type {
   OwnedSubscription,
   SessionDelivery,

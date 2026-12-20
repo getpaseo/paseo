@@ -9,7 +9,7 @@ import type {
   PluginWorktreeCreateRequest,
 } from "@getpaseo/plugin/server";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
-import type { DaemonCaller } from "./plugins/access-audit.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import { createNameId } from "mnemonic-id";
 

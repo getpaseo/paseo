@@ -7,7 +7,7 @@ import type {
   SessionOpenAgentFacts,
   SessionOpenWireRequest,
 } from "./agent-tools.js";
-import type { DaemonCaller } from "./access-audit.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 /** A running plugin that declares `agent.open.before`. */
 export interface SessionOpenPlugin {
