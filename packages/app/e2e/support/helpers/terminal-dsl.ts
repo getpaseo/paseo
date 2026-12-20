@@ -3,7 +3,12 @@ import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import { expect, type Page } from "@playwright/test";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { createTempGitRepo } from "./workspace";
-import { navigateToTerminal, setupDeterministicPrompt } from "./terminal-perf";
+import {
+  getTerminalBufferText,
+  navigateToTerminal,
+  setupDeterministicPrompt,
+} from "./terminal-perf";
+import { clickNewTerminal } from "./launcher";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
 
 interface TempRepo {
@@ -26,6 +31,18 @@ interface CreateTerminalInput {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** The terminal on screen. Inactive tabs keep their surfaces mounted but hidden. */
+export function visibleTerminal(page: Page) {
+  return page.getByTestId("terminal-surface").filter({ visible: true });
+}
+
+export async function expectTerminalBufferLine(page: Page, line: string): Promise<void> {
+  // A whole line, so the echo of the command that prints it cannot satisfy the wait.
+  await expect
+    .poll(async () => (await getTerminalBufferText(page)).split("\n"), { timeout: 10_000 })
+    .toContain(line);
 }
 
 export class TerminalE2EHarness {
@@ -89,6 +106,30 @@ export class TerminalE2EHarness {
       throw new Error(`Failed to create terminal: ${result.error}`);
     }
     return result.terminal;
+  }
+
+  async listTerminalIds(): Promise<string[]> {
+    const listed = await this.client.listTerminals(this.tempRepo.path, undefined, {
+      workspaceId: this.workspaceId,
+    });
+    return listed.terminals.map((terminal) => terminal.id);
+  }
+
+  /** Opens a terminal from the New tab menu and returns the id the daemon gave it. */
+  async openNewTerminal(page: Page): Promise<string> {
+    const known = new Set(await this.listTerminalIds());
+    await clickNewTerminal(page);
+    let created: string[] = [];
+    await expect
+      .poll(
+        async () => {
+          created = (await this.listTerminalIds()).filter((id) => !known.has(id));
+          return created.length;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(1);
+    return created[0]!;
   }
 
   async waitForTerminalActivity(input: {

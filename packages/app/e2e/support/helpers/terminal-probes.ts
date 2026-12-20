@@ -3,18 +3,9 @@ import type { Page } from "@playwright/test";
 export interface TerminalRenderProbeSnapshot {
   setCount: number;
   unsetCount: number;
-  writeCount: number;
   resetWrites: number;
-  clearScreenWrites: number;
   altEnterWrites: number;
   altExitWrites: number;
-  events: TerminalRenderProbeEvent[];
-}
-
-export interface TerminalRenderProbeEvent {
-  at: number;
-  type: "set" | "unset" | "reset-write" | "clear-write" | "alt-enter-write" | "alt-exit-write";
-  preview?: string;
 }
 
 export interface TerminalKeystrokeStressReport {
@@ -77,12 +68,9 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
       term: ProbeTerm | undefined;
       setCount: number;
       unsetCount: number;
-      writeCount: number;
       resetWrites: number;
-      clearScreenWrites: number;
       altEnterWrites: number;
       altExitWrites: number;
-      events: TerminalRenderProbeEvent[];
       reset: () => void;
       snapshot: () => TerminalRenderProbeSnapshot;
     }
@@ -99,32 +87,23 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
       term: getExisting(),
       setCount: 0,
       unsetCount: 0,
-      writeCount: 0,
       resetWrites: 0,
-      clearScreenWrites: 0,
       altEnterWrites: 0,
       altExitWrites: 0,
-      events: [],
       reset() {
         this.setCount = 0;
         this.unsetCount = 0;
-        this.writeCount = 0;
         this.resetWrites = 0;
-        this.clearScreenWrites = 0;
         this.altEnterWrites = 0;
         this.altExitWrites = 0;
-        this.events = [];
       },
       snapshot() {
         return {
           setCount: this.setCount,
           unsetCount: this.unsetCount,
-          writeCount: this.writeCount,
           resetWrites: this.resetWrites,
-          clearScreenWrites: this.clearScreenWrites,
           altEnterWrites: this.altEnterWrites,
           altExitWrites: this.altExitWrites,
-          events: this.events,
         };
       },
     };
@@ -142,41 +121,20 @@ export async function installTerminalRenderProbe(page: Page): Promise<void> {
       set(next: ProbeTerm | undefined) {
         if (next === undefined) {
           probe.unsetCount += 1;
-          probe.events.push({ at: performance.now(), type: "unset" });
           probe.term = next;
           return;
         }
 
         probe.setCount += 1;
-        probe.events.push({ at: performance.now(), type: "set" });
         probe.term = next;
 
         if (next?.write && !next.__paseoRenderProbeWriteWrapped) {
           const originalWrite = next.write.bind(next);
           next.write = (data: string | Uint8Array, callback?: () => void) => {
             const text = typeof data === "string" ? data : new TextDecoder().decode(data);
-            probe.writeCount += 1;
-            const preview = text
-              .replaceAll("\u001b", "\\x1b")
-              .replace(/\r/g, "\\r")
-              .replace(/\n/g, "\\n")
-              .slice(0, 160);
-            if (text.includes("\u001bc")) {
-              probe.resetWrites += 1;
-              probe.events.push({ at: performance.now(), type: "reset-write", preview });
-            }
-            if (text.includes("\u001b[2J")) {
-              probe.clearScreenWrites += 1;
-              probe.events.push({ at: performance.now(), type: "clear-write", preview });
-            }
-            if (text.includes("\u001b[?1049h")) {
-              probe.altEnterWrites += 1;
-              probe.events.push({ at: performance.now(), type: "alt-enter-write", preview });
-            }
-            if (text.includes("\u001b[?1049l")) {
-              probe.altExitWrites += 1;
-              probe.events.push({ at: performance.now(), type: "alt-exit-write", preview });
-            }
+            if (text.includes("\u001bc")) probe.resetWrites += 1;
+            if (text.includes("\u001b[?1049h")) probe.altEnterWrites += 1;
+            if (text.includes("\u001b[?1049l")) probe.altExitWrites += 1;
             return originalWrite(data, callback);
           };
           next.__paseoRenderProbeWriteWrapped = true;
@@ -202,14 +160,6 @@ export async function resetTerminalRenderProbe(page: Page): Promise<void> {
 export async function readTerminalRenderProbe(page: Page): Promise<TerminalRenderProbeSnapshot> {
   return page.evaluate(() =>
     (window as unknown as TerminalRenderProbeWindow).__terminalRenderProbe.snapshot(),
-  );
-}
-
-export async function terminalVisibleText(page: Page): Promise<string> {
-  return page.evaluate(() =>
-    Array.from(document.querySelectorAll(".xterm-rows > div"))
-      .map((row) => row.textContent ?? "")
-      .join("\n"),
   );
 }
 

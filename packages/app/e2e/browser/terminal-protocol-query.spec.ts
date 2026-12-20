@@ -4,10 +4,14 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { holdFileUploadResponse } from "../support/helpers/file-upload-gate";
-import { clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
+import { gotoWorkspace } from "../support/helpers/launcher";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
-import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
+import {
+  TerminalE2EHarness,
+  expectTerminalBufferLine,
+  visibleTerminal,
+} from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, waitForTerminalContent } from "../support/helpers/terminal-perf";
 
 const OSC11_CAPTURE_SCRIPT = `
@@ -155,28 +159,6 @@ function collectBrowserOsc11Replies(page: Page): string[] {
   return replies;
 }
 
-async function waitForCreatedTerminal(
-  harness: TerminalE2EHarness,
-  knownTerminalIds: Set<string>,
-): Promise<string> {
-  let createdTerminalId: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        const result = await harness.client.listTerminals(harness.tempRepo.path, undefined, {
-          workspaceId: harness.workspaceId,
-        });
-        createdTerminalId = result.terminals.find(
-          (terminal) => !knownTerminalIds.has(terminal.id),
-        )?.id;
-        return createdTerminalId;
-      },
-      { timeout: 10_000 },
-    )
-    .toBeTruthy();
-  return createdTerminalId!;
-}
-
 // A TUI stand-in: turns on bracketed paste, reads every quoted path in each
 // bracketed paste, and echoes typed lines, so the PTY output proves what reached
 // the terminal and where the file was read from.
@@ -225,14 +207,8 @@ function fileRead(bytes: Buffer, location: "upload" | "local"): string {
   return `FILE_READ:${digest}:${location}`;
 }
 
-// Inactive terminal tabs retain their surfaces, and another page opening a terminal in
-// the same workspace adds a tab here too. Only the selected tab's surface is visible.
-function terminalSurface(page: Page) {
-  return page.getByTestId("terminal-surface").filter({ visible: true });
-}
-
 function terminalInput(page: Page) {
-  return terminalSurface(page).locator(".xterm-helper-textarea");
+  return visibleTerminal(page).locator(".xterm-helper-textarea");
 }
 
 async function pasteImage(page: Page, bytes: Buffer): Promise<void> {
@@ -285,7 +261,7 @@ async function dropFiles(page: Page, files: DroppedFile[]): Promise<void> {
 
 /** The shared "Drop files here" overlay of the zone around the terminal. */
 function terminalDropOverlay(page: Page) {
-  return terminalSurface(page)
+  return visibleTerminal(page)
     .locator("xpath=ancestor::*[.//*[@data-testid='file-drop-backdrop']][1]")
     .getByTestId("file-drop-backdrop");
 }
@@ -321,9 +297,7 @@ test.describe("Terminal protocol queries", () => {
   // ahead of it, so it would be on screen by the time the command's output is.
   async function expectShellCaughtUp(page: Page, marker: string): Promise<void> {
     await harness.terminalSurface(page).pressSequentially(`echo ${marker}\n`, { delay: 0 });
-    await expect
-      .poll(async () => (await getTerminalBufferText(page)).split("\n"), { timeout: 10_000 })
-      .toContain(marker);
+    await expectTerminalBufferLine(page, marker);
   }
 
   async function runCaptureScript(page: Page, script: string, label: string): Promise<string> {
@@ -363,13 +337,8 @@ test.describe("Terminal protocol queries", () => {
     page,
   }) => {
     const createAppTerminal = async (): Promise<string> => {
-      const existing = await harness.client.listTerminals(harness.tempRepo.path, undefined, {
-        workspaceId: harness.workspaceId,
-      });
-      const knownIds = new Set(existing.terminals.map((entry) => entry.id));
-      await clickNewTerminal(page);
-      const terminalId = await waitForCreatedTerminal(harness, knownIds);
-      const surface = terminalSurface(page);
+      const terminalId = await harness.openNewTerminal(page);
+      const surface = visibleTerminal(page);
       await expect(surface).toBeVisible({ timeout: 20_000 });
       await surface.click();
       const readyTag = `READY_${Date.now()}`;
@@ -390,8 +359,8 @@ test.describe("Terminal protocol queries", () => {
       terminalId: string,
       scenario: TerminalPaletteScenario,
     ): Promise<void> => {
-      await terminalSurface(page).click();
-      await terminalSurface(page).pressSequentially('echo "CFGBG=$COLORFGBG"\n', { delay: 0 });
+      await visibleTerminal(page).click();
+      await visibleTerminal(page).pressSequentially('echo "CFGBG=$COLORFGBG"\n', { delay: 0 });
       await expectTerminalOutput(terminalId, `CFGBG=${scenario.colorFgBg}`);
     };
 
@@ -399,7 +368,7 @@ test.describe("Terminal protocol queries", () => {
       terminalId: string,
       scenario: TerminalPaletteScenario,
     ): Promise<void> => {
-      await terminalSurface(page).click();
+      await visibleTerminal(page).click();
       for (const code of [10, 11, 12] as const) {
         await runProbe(`osc ${code}`);
         await expectTerminalOutput(
@@ -431,8 +400,8 @@ test.describe("Terminal protocol queries", () => {
       await expectTerminalOutput(lightTerminalId, "WATCH2031_EVENT:2");
 
       // Stop watcher, toggle to Dark, and verify live OSC 10/11/12 + DSR 996 update on the same PTY.
-      await terminalSurface(page).click();
-      await terminalSurface(page).pressSequentially("Q", { delay: 0 });
+      await visibleTerminal(page).click();
+      await visibleTerminal(page).pressSequentially("Q", { delay: 0 });
       await expectTerminalOutput(lightTerminalId, "WATCH2031_DONE");
       // One report per switch: a second responder would deliver each switch twice.
       expect(watch2031Events(await terminalOutput(lightTerminalId))).toEqual(["1", "2"]);

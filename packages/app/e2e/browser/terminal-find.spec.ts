@@ -3,7 +3,7 @@ import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
-import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
+import { TerminalE2EHarness, visibleTerminal } from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, buildTerminalWorkspaceUrl } from "../support/helpers/terminal-perf";
 
 function query(page: Page) {
@@ -13,10 +13,7 @@ function status(page: Page) {
   return page.getByRole("status", { name: "Find matches" }).filter({ visible: true });
 }
 function input(page: Page) {
-  return page
-    .getByTestId("terminal-surface")
-    .filter({ visible: true })
-    .locator(".xterm-helper-textarea");
+  return visibleTerminal(page).locator(".xterm-helper-textarea");
 }
 async function openFind(page: Page, text?: string) {
   await input(page).press("ControlOrMeta+f");
@@ -57,7 +54,7 @@ async function viewport(page: Page) {
 // Switches tabs inside the loaded app: a page load per program outgrows the test timeout.
 async function switchToTerminal(page: Page, terminalId: string) {
   await page.getByTestId(`workspace-tab-terminal_${terminalId}`).first().click();
-  await page.getByTestId("terminal-surface").filter({ visible: true }).click();
+  await visibleTerminal(page).click();
 }
 
 async function openControlCharacterTerminal(page: Page) {
@@ -540,7 +537,7 @@ async function expectTerminalModes(
 }
 
 function terminalScreen(page: Page) {
-  return page.getByTestId("terminal-surface").filter({ visible: true }).locator(".xterm-screen");
+  return visibleTerminal(page).locator(".xterm-screen");
 }
 
 async function tapTerminalScreen(page: Page) {
@@ -559,7 +556,7 @@ async function openPhoneTerminal(page: Page) {
   await page.getByRole("button", { name: "Open menu", exact: true }).click();
   await page.getByTestId(`sidebar-workspace-row-${getServerId()}:${harness.workspaceId}`).click();
   await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeVisible();
-  await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toBeVisible();
+  await expect(visibleTerminal(page)).toBeVisible();
   // The terminal stays mounted while the sidebar's closing backdrop still intercepts input.
   // A trial click waits until the screen is the thing under the pointer.
   await terminalScreen(page).click({ trial: true });

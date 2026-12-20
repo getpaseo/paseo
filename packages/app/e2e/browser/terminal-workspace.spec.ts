@@ -7,15 +7,19 @@ import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { expectExplorerEntryVisible, expectFileTabOpen } from "../support/helpers/file-explorer";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
-import { clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
+import { gotoWorkspace } from "../support/helpers/launcher";
 import { openNewWorkspaceComposer } from "../support/helpers/new-workspace";
 import { openLaunchMenu } from "../support/helpers/new-workspace-launch";
 import { renameModalInput, renameModalSubmit } from "../support/helpers/rename";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { selectWorkspaceInSidebar } from "../support/helpers/sidebar";
-import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
-import { getTerminalBufferText } from "../support/helpers/terminal-perf";
+import {
+  expectTerminalBufferLine,
+  TerminalE2EHarness,
+  visibleTerminal,
+} from "../support/helpers/terminal-dsl";
+import { getTerminalBufferSnapshot, getTerminalBufferText } from "../support/helpers/terminal-perf";
 import {
   installTerminalRenderProbe,
   readTerminalRenderProbe,
@@ -81,42 +85,15 @@ interface TerminalSize {
   cols: number;
 }
 
-function visibleTerminal(page: Page) {
-  return page.getByTestId("terminal-surface").filter({ visible: true });
-}
-
 function terminalTab(page: Page, terminalId: string) {
   // Terminal tab chips have no tab role; their persistent identity survives title loading.
   return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
 }
 
-async function listTerminalIds(harness: TerminalE2EHarness): Promise<string[]> {
-  const listed = await harness.client.listTerminals(harness.tempRepo.path, undefined, {
-    workspaceId: harness.workspaceId,
-  });
-  return listed.terminals.map((terminal) => terminal.id);
-}
-
-/** Opens a terminal from the New tab menu and returns the id the daemon gave it. */
-async function openNewTerminal(page: Page, harness: TerminalE2EHarness): Promise<string> {
-  const known = new Set(await listTerminalIds(harness));
-  await clickNewTerminal(page);
-  const created = async () => (await listTerminalIds(harness)).filter((id) => !known.has(id));
-  await expect.poll(async () => (await created()).length, { timeout: 15_000 }).toBe(1);
-  return (await created())[0]!;
-}
-
-async function expectBufferLine(page: Page, line: string): Promise<void> {
-  // A whole line, so the echo of the command that prints it cannot satisfy the wait.
-  await expect
-    .poll(async () => (await getTerminalBufferText(page)).split("\n"), { timeout: 10_000 })
-    .toContain(line);
-}
-
 async function countRowsWithoutTilde(page: Page): Promise<number> {
-  const lines = (await getTerminalBufferText(page)).split("\n");
-  const tildeRows = lines.filter((line) => line.startsWith("~")).length;
-  return (await readRenderedSize(page)).rows - tildeRows;
+  // One snapshot, so a refit cannot pair old `~` rows with a new height.
+  const { text, rows } = await getTerminalBufferSnapshot(page);
+  return rows - text.split("\n").filter((line) => line.startsWith("~")).length;
 }
 
 // An empty buffer shows `~` on every row but the first and the command line, so the count
@@ -200,7 +177,7 @@ async function readPtySize(
  */
 async function openTerminalWhileBlurredAndExpectClaim(page: Page, harness: TerminalE2EHarness) {
   await setWindowFocused(page, false);
-  const terminalId = await openNewTerminal(page, harness);
+  const terminalId = await harness.openNewTerminal(page);
   await expect(page.getByTestId("terminal-surface")).toHaveCount(2);
   // Run the whole mount-time refit ladder, which reaches 2s, while the window is still blurred.
   await page.clock.runFor(2_500);
@@ -298,7 +275,7 @@ test.describe("Workspace terminals", () => {
   });
 
   test.afterEach(async () => {
-    for (const terminalId of await listTerminalIds(harness)) {
+    for (const terminalId of await harness.listTerminalIds()) {
       await harness.killTerminal(terminalId);
     }
     await harness.cleanup();
@@ -308,7 +285,7 @@ test.describe("Workspace terminals", () => {
     const other = await harness.createOtherWorkspace();
     const title = "My named terminal";
     await gotoWorkspace(page, harness.workspaceId);
-    const namedId = await openNewTerminal(page, harness);
+    const namedId = await harness.openNewTerminal(page);
 
     await test.step("rename the terminal from its tab menu", async () => {
       await renameTerminalTab(page, namedId, title);
@@ -342,7 +319,7 @@ test.describe("Workspace terminals", () => {
       args: ["-e", ACTIVITY_REPORTER_SCRIPT, triggerDir],
     });
     await harness.openTerminal(page, { terminalId: source.id });
-    await openNewTerminal(page, harness);
+    await harness.openNewTerminal(page);
 
     for (const activity of ACTIVITY_STEPS) {
       await test.step(`background terminal reports ${activity.report}`, async () => {
@@ -374,7 +351,7 @@ test.describe("Workspace terminals", () => {
     // Lets the test run the refit ladder on demand; time otherwise passes normally.
     await page.clock.install();
     await page.goto(buildHostWorkspaceRoute(getServerId(), harness.workspaceId));
-    await openNewTerminal(page, harness);
+    await harness.openNewTerminal(page);
     await expect(visibleTerminal(page)).toBeVisible({ timeout: 30_000 });
 
     const terminalId =
@@ -388,7 +365,7 @@ test.describe("Workspace terminals", () => {
         type: "input",
         data: 'printf "\\nOUTPUT_AFTER_FOCUS\\n"\n',
       });
-      await expectBufferLine(page, "OUTPUT_AFTER_FOCUS");
+      await expectTerminalBufferLine(page, "OUTPUT_AFTER_FOCUS");
     });
 
     await test.step("splitting the pane down resizes the unfocused terminal's PTY", () =>
@@ -406,7 +383,7 @@ test.describe("Workspace terminals", () => {
 
     await test.step("fill the scrollback", async () => {
       await input.pressSequentially("for i in $(seq 1 80); do echo HISTORY_$i; done\n");
-      await expectBufferLine(page, "HISTORY_80");
+      await expectTerminalBufferLine(page, "HISTORY_80");
     });
 
     await test.step("leaving the alternate screen restores history without a replay", async () => {
@@ -414,9 +391,9 @@ test.describe("Workspace terminals", () => {
       await input.pressSequentially(
         "printf '\\033[?1049h\\033[2J\\033[HALT_SCREEN_TOP\\n'; sleep 0.25; printf '\\033[?1049l'; echo AFTER_ALT\n",
       );
-      await expectBufferLine(page, "AFTER_ALT");
-      await expectBufferLine(page, "HISTORY_1");
-      await expectBufferLine(page, "HISTORY_80");
+      await expectTerminalBufferLine(page, "AFTER_ALT");
+      await expectTerminalBufferLine(page, "HISTORY_1");
+      await expectTerminalBufferLine(page, "HISTORY_80");
       const probe = await readTerminalRenderProbe(page);
       expect(probe.altEnterWrites).toBeGreaterThan(0);
       expect(probe.altExitWrites).toBeGreaterThan(0);
@@ -433,7 +410,7 @@ test.describe("Workspace terminals", () => {
 
     await test.step("quitting vim gives the history back", async () => {
       await input.pressSequentially(":q!\n");
-      await expectBufferLine(page, "HISTORY_80");
+      await expectTerminalBufferLine(page, "HISTORY_80");
     });
   });
 
@@ -483,7 +460,8 @@ test("terminal profiles show bundled artwork while unknown icons keep the Bot fa
     await expectBundledArtwork(page, "Antigravity", ACP_PROVIDER_ICON_SVGS.agy);
     await expectBundledArtwork(page, "Cursor", ACP_PROVIDER_ICON_SVGS.cursor);
     const unknown = page.getByRole("menuitem", { name: /^Unknown artwork/ }).locator("svg");
-    await expect(unknown.locator('path[d="M12 8V4H8"]')).toHaveCount(1);
+    // Lucide names each icon on its SVG.
+    await expect(unknown).toHaveClass(/\blucide-bot\b/);
   } finally {
     await workspace.cleanup();
   }
