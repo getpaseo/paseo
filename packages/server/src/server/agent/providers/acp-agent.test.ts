@@ -4297,15 +4297,20 @@ describe("ACPAgentSession", () => {
     const prompt = vi.fn(
       () =>
         new Promise((resolve) => {
-          resolvePrompt = resolve;
+          resolvePrompt = (value) => setImmediate(resolve, value);
         }),
     );
 
     asInternals<ACPSessionInternals>(session).sessionId = "session-1";
     asInternals<ACPSessionInternals>(session).connection = openPromptConnection(prompt);
 
-    session.subscribe((event) => {
-      events.push(event);
+    const completed = new Promise<AgentStreamEvent>((resolve) => {
+      session.subscribe((event) => {
+        events.push(event);
+        if (event.type === "turn_completed") {
+          resolve(event);
+        }
+      });
     });
 
     const { turnId } = await session.startTurn("hello");
@@ -4328,10 +4333,7 @@ describe("ACPAgentSession", () => {
         thoughtTokens: 2,
       },
     });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(events.find((event) => event.type === "turn_completed")).toMatchObject({
+    expect(await completed).toMatchObject({
       type: "turn_completed",
       usage: {
         inputTokens: 11,
