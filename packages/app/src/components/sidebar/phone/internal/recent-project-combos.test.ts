@@ -307,6 +307,259 @@ describe("selectRecentProjectCombos", () => {
 
     expect(result.map((c) => c.projectId)).toEqual(["p-live"]);
   });
+
+  it("breaks activity ties deterministically by projectName, hostLabel, serverId, and projectId for limit=3 and limit=20", () => {
+    const hosts: RecentProjectHostSummary[] = [
+      { serverId: "srv-b", label: "Shared" },
+      { serverId: "srv-a", label: "Shared" },
+      { serverId: "srv-c", label: "alpha-host" },
+    ];
+
+    const projects: WorkspaceStructureProject[] = [];
+    const workspaces: RecentProjectWorkspaceRecord[] = [];
+
+    for (let i = 0; i < 30; i += 1) {
+      const serverId = hosts[i % hosts.length]!.serverId;
+      const projectId = `proj-${String(30 - i).padStart(2, "0")}`;
+      // Group into shared project names and identical activity timestamps to exercise all tie-breakers.
+      const projectName = i % 3 === 0 ? "SameName" : `Project-${i % 7}`;
+      projects.push(
+        makeProject({
+          viewKey: `vk-${i}`,
+          projectName,
+          hosts: [{ serverId, projectId, iconWorkingDir: `/repo/${i}` }],
+        }),
+      );
+      workspaces.push({
+        serverId,
+        workspaceId: i % 5 === 0 ? "   " : `ws-${i}`,
+        projectId,
+        // All non-whitespace workspaces share one of two timestamps; whitespace-id ones must be ignored even with empty MRU.
+        activityAtMs: i < 15 ? 5000 : 1000,
+      });
+    }
+
+    const top3NoMru = selectRecentProjectCombos({
+      mru: [],
+      projects,
+      workspaces,
+      hosts,
+      supportsWorkspaceMultiplicityByServerId: NO_MULTIPLICITY,
+      limit: 3,
+    });
+    const top20NoMru = selectRecentProjectCombos({
+      mru: [],
+      projects,
+      workspaces,
+      hosts,
+      supportsWorkspaceMultiplicityByServerId: NO_MULTIPLICITY,
+      limit: 20,
+    });
+
+    expect(top3NoMru).toHaveLength(3);
+    expect(top20NoMru).toHaveLength(20);
+    // Whitespace-id workspaces (i % 5 === 0) must not get activityAtMs = 5000, so proj-30 (i=0) cannot beat active 5000 entries in top 3.
+    expect(top3NoMru.some((c) => c.projectId === "proj-30")).toBe(false);
+    // With limit=3 and ties at 5000, "Project-0" (i=14 on alpha-host, i=7 on Shared) and "Project-1" (i=8 on alpha-host) win.
+    expect(
+      top3NoMru.map((c) => `${c.projectName}@${c.hostLabel}:${c.serverId}:${c.projectId}`),
+    ).toEqual([
+      "Project-0@alpha-host:srv-c:proj-16",
+      "Project-0@Shared:srv-a:proj-23",
+      "Project-1@alpha-host:srv-c:proj-22",
+    ]);
+  });
+
+  it("matches baseline identically across randomized datasets, limits (3, 20, 32, 33, 45), MRU, and ties", () => {
+    const textCollator = new Intl.Collator();
+    const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    const compareBaseline = (
+      left: { projectName: string; hostLabel: string; serverId: string; projectId: string },
+      right: { projectName: string; hostLabel: string; serverId: string; projectId: string },
+    ): number =>
+      nameCollator.compare(left.projectName, right.projectName) ||
+      nameCollator.compare(left.hostLabel, right.hostLabel) ||
+      textCollator.compare(left.serverId, right.serverId) ||
+      textCollator.compare(left.projectId, right.projectId);
+
+    function baselineCollectEligible(input: {
+      projects: readonly WorkspaceStructureProject[];
+      hosts: readonly RecentProjectHostSummary[];
+      supportsWorkspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
+    }) {
+      const hostLabels = new Map(
+        input.hosts.map((h) => [h.serverId, h.label.trim() || h.serverId]),
+      );
+      const eligible = new Map<string, ReturnType<typeof selectRecentProjectCombos>[number]>();
+      for (const project of input.projects) {
+        for (const host of project.hosts) {
+          const hostLabel = hostLabels.get(host.serverId);
+          const sourceDirectory = host.iconWorkingDir.trim();
+          if (!hostLabel || !sourceDirectory) continue;
+          const allowAll =
+            input.supportsWorkspaceMultiplicityByServerId.get(host.serverId) === true;
+          if (!allowAll && host.worktreeSupport === "unsupported") continue;
+          const pKey = `${host.serverId}\u0000${host.projectId}`;
+          if (eligible.has(pKey)) continue;
+          eligible.set(pKey, {
+            key: `${host.serverId}:${host.projectId}`,
+            serverId: host.serverId,
+            hostLabel,
+            projectId: host.projectId,
+            projectViewKey: project.viewKey,
+            projectName: project.projectName,
+            sourceDirectory,
+            customIconRevision: host.customIconRevision,
+            iconRevision: host.iconRevision,
+          });
+        }
+      }
+      return eligible;
+    }
+
+    function baselineIndexWorkspaces(workspaces: readonly RecentProjectWorkspaceRecord[]) {
+      const wsByKey = new Map<string, RecentProjectWorkspaceRecord>();
+      const latestActivity = new Map<string, number>();
+      for (const ws of workspaces) {
+        const trimmed = ws.workspaceId.trim();
+        if (!trimmed) continue;
+        wsByKey.set(`${ws.serverId}\u0000${trimmed}`, ws);
+        if (ws.background || ws.archivingAt) continue;
+        const pKey = `${ws.serverId}\u0000${ws.projectId}`;
+        if (ws.activityAtMs > (latestActivity.get(pKey) ?? -1)) {
+          latestActivity.set(pKey, ws.activityAtMs);
+        }
+      }
+      return { wsByKey, latestActivity };
+    }
+
+    function baselineSelect(input: {
+      mru: readonly ActiveWorkspaceSelection[];
+      projects: readonly WorkspaceStructureProject[];
+      workspaces: readonly RecentProjectWorkspaceRecord[];
+      hosts: readonly RecentProjectHostSummary[];
+      supportsWorkspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
+      limit?: number;
+    }) {
+      const limit = Math.max(0, input.limit ?? 3);
+      if (limit === 0) return [];
+      const eligible = baselineCollectEligible(input);
+      if (eligible.size === 0) return [];
+
+      const { wsByKey, latestActivity } = baselineIndexWorkspaces(input.workspaces);
+      const selected: Array<ReturnType<typeof selectRecentProjectCombos>[number]> = [];
+      const selectedKeys = new Set<string>();
+      for (const visit of input.mru) {
+        if (selected.length >= limit) break;
+        const ws = wsByKey.get(`${visit.serverId}\u0000${visit.workspaceId.trim()}`);
+        if (!ws) continue;
+        const pKey = `${visit.serverId}\u0000${ws.projectId}`;
+        if (selectedKeys.has(pKey)) continue;
+        const combo = eligible.get(pKey);
+        if (!combo) continue;
+        selectedKeys.add(pKey);
+        selected.push(combo);
+      }
+
+      if (selected.length < limit) {
+        const remaining = [];
+        for (const [pKey, combo] of eligible) {
+          if (selectedKeys.has(pKey)) continue;
+          remaining.push({ combo, activityAtMs: latestActivity.get(pKey) ?? -1 });
+        }
+        remaining.sort(
+          (a, b) => b.activityAtMs - a.activityAtMs || compareBaseline(a.combo, b.combo),
+        );
+        for (const item of remaining) {
+          if (selected.length >= limit) break;
+          selected.push(item.combo);
+        }
+      }
+      return selected.sort(compareBaseline);
+    }
+
+    let state = 0x12345678;
+    const rand = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const hosts: RecentProjectHostSummary[] = [
+      { serverId: "srv-1", label: "alpha" },
+      { serverId: "srv-2", label: "Beta" },
+      { serverId: "srv-3", label: "alpha" },
+      { serverId: "srv-4", label: "   " },
+    ];
+    const mult = new Map<string, boolean>([
+      ["srv-1", true],
+      ["srv-2", false],
+      ["srv-3", true],
+    ]);
+
+    const limits = [0, 1, 3, 20, 32, 33, 45, 200];
+    for (let trial = 0; trial < 12; trial += 1) {
+      const placementCount = 80;
+      const projects: WorkspaceStructureProject[] = [];
+      const placements: Array<{ serverId: string; projectId: string }> = [];
+      for (let i = 0; i < placementCount; i += 1) {
+        const serverId = hosts[Math.floor(rand() * hosts.length)]!.serverId;
+        const projectId = `p-${i}`;
+        placements.push({ serverId, projectId });
+        projects.push(
+          makeProject({
+            viewKey: `vk-${i}`,
+            projectName: ["alpha", "Alpha", "beta", "repo-2", "repo-10"][Math.floor(rand() * 5)]!,
+            hosts: [
+              {
+                serverId,
+                projectId,
+                iconWorkingDir: rand() < 0.05 ? "  " : `/dir/${i}`,
+                worktreeSupport: rand() < 0.2 ? "unsupported" : "supported",
+              },
+            ],
+          }),
+        );
+      }
+
+      const tieHeavy = trial % 2 === 0;
+      const workspaces: RecentProjectWorkspaceRecord[] = [];
+      for (let w = 0; w < 140; w += 1) {
+        const pl = placements[Math.floor(rand() * placements.length)]!;
+        workspaces.push({
+          serverId: pl.serverId,
+          workspaceId: rand() < 0.08 ? "  " : `ws-${w}`,
+          projectId: pl.projectId,
+          activityAtMs: tieHeavy ? Math.floor(rand() * 4) * 100 : Math.floor(rand() * 100_000),
+          background: rand() < 0.15,
+          archivingAt: rand() < 0.1 ? "2026-12-01T00:00:00Z" : null,
+        });
+      }
+
+      const withMru = trial % 3 !== 0;
+      const mru: ActiveWorkspaceSelection[] = [];
+      if (withMru) {
+        const mruLen = Math.floor(rand() * 15) + 1;
+        for (let m = 0; m < mruLen; m += 1) {
+          const ws = workspaces[Math.floor(rand() * workspaces.length)]!;
+          mru.push({ serverId: ws.serverId, workspaceId: ` ${ws.workspaceId} ` });
+        }
+      }
+
+      for (const limit of limits) {
+        const input = {
+          mru,
+          projects,
+          workspaces,
+          hosts,
+          supportsWorkspaceMultiplicityByServerId: mult,
+          limit,
+        };
+        expect(selectRecentProjectCombos(input)).toEqual(baselineSelect(input));
+      }
+    }
+  });
 });
 
 describe("host badge visibility via shouldShowSidebarHostLabels", () => {

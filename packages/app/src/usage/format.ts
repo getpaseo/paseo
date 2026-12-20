@@ -4,6 +4,104 @@ import { formatTimeOfDay, localCalendarDaysBetween } from "@/utils/time";
 import type { UsageDisplayAs } from "./preferences";
 import type { UsageBalanceUnit, UsageReportEntry } from "./types";
 
+const MAX_FORMATTER_CACHE_SIZE = 32;
+
+interface LocaleCache<T> {
+  defaultValue?: T;
+  byLocale: Map<string, T>;
+}
+
+function createLocaleCache<T>(): LocaleCache<T> {
+  return { byLocale: new Map() };
+}
+
+function getNumberFormatter(
+  cache: LocaleCache<Intl.NumberFormat>,
+  locale: string | undefined,
+  options?: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+  if (locale === undefined) {
+    return (cache.defaultValue ??= new Intl.NumberFormat(undefined, options));
+  }
+  const existing = cache.byLocale.get(locale);
+  if (existing !== undefined) return existing;
+  const created = new Intl.NumberFormat(locale, options);
+  if (cache.byLocale.size >= MAX_FORMATTER_CACHE_SIZE) {
+    const oldest = cache.byLocale.keys().next().value;
+    if (oldest !== undefined) cache.byLocale.delete(oldest);
+  }
+  cache.byLocale.set(locale, created);
+  return created;
+}
+
+const PCT_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  style: "percent",
+  maximumFractionDigits: 0,
+};
+const USD_SUB_DOLLAR_OPTIONS: Intl.NumberFormatOptions = {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 4,
+};
+const USD_OPTIONS: Intl.NumberFormatOptions = {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2,
+};
+const COMPACT_OPTIONS: Intl.NumberFormatOptions = {
+  notation: "compact",
+  maximumFractionDigits: 1,
+};
+const DECIMAL_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 2,
+};
+const SHORT_USD_COMPACT_OPTIONS: Intl.NumberFormatOptions = {
+  style: "currency",
+  currency: "USD",
+  notation: "compact",
+  maximumFractionDigits: 1,
+};
+const SHORT_USD_INT_OPTIONS: Intl.NumberFormatOptions = {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+};
+const SHORT_USD_FRAC_OPTIONS: Intl.NumberFormatOptions = {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+};
+const SHORT_INT_OPTIONS: Intl.NumberFormatOptions = {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+};
+const SHORT_FRAC_OPTIONS: Intl.NumberFormatOptions = {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+};
+const WEEKDAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: "short",
+};
+const WEEKDAY_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+};
+
+const pctFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const countFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const usdSubDollarFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const usdFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const compactFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const decimalFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const shortUsdCompactFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const shortUsdIntFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const shortUsdFracFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const shortIntFormatterCache = createLocaleCache<Intl.NumberFormat>();
+const shortFracFormatterCache = createLocaleCache<Intl.NumberFormat>();
+
 const providerUsageLabels = {
   session: { label: "Session", key: "providerUsage.labels.session" },
   weekly: { label: "Weekly", key: "providerUsage.labels.weekly" },
@@ -37,10 +135,9 @@ export function clampPct(value: number): number {
 
 export function formatPct(value: number, locale?: string): string {
   const resolvedLocale = locale ?? i18n.resolvedLanguage;
-  return new Intl.NumberFormat(resolvedLocale, {
-    style: "percent",
-    maximumFractionDigits: 0,
-  }).format(clampPct(value) / 100);
+  return getNumberFormatter(pctFormatterCache, resolvedLocale, PCT_FORMAT_OPTIONS).format(
+    clampPct(value) / 100,
+  );
 }
 
 /** A localized percentage that says whether it is used or remaining. */
@@ -69,7 +166,7 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
 function formatCount(value: number): string {
-  return new Intl.NumberFormat(i18n.resolvedLanguage).format(value);
+  return getNumberFormatter(countFormatterCache, i18n.resolvedLanguage).format(value);
 }
 
 function relativeDuration(iso: string, now: number): RelativeDuration | null {
@@ -157,10 +254,10 @@ export function formatResetTime(
   const dayDiff = localCalendarDaysBetween(new Date(now), at);
   if (dayDiff === 0) return time;
   if (dayDiff <= 6) {
-    const weekday = at.toLocaleDateString(locale, { weekday: "short" });
+    const weekday = at.toLocaleDateString(locale, WEEKDAY_OPTIONS);
     return t("providerUsage.timing.resetsAtWeekday", { weekday, time });
   }
-  const date = at.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
+  const date = at.toLocaleDateString(locale, WEEKDAY_DATE_OPTIONS);
   return t("providerUsage.timing.resetsAtDate", { date, time });
 }
 
@@ -211,19 +308,16 @@ export function formatAmount(
 ): string {
   switch (unit) {
     case "usd":
-      return new Intl.NumberFormat(locale, {
-        style: "currency",
-        currency: "USD",
-        // A spend under a dollar keeps the cents rounding would erase: "$0.0123".
-        maximumFractionDigits: value !== 0 && Math.abs(value) < 1 ? 4 : 2,
-      }).format(value);
+      // A spend under a dollar keeps the cents rounding would erase: "$0.0123".
+      return value !== 0 && Math.abs(value) < 1
+        ? getNumberFormatter(usdSubDollarFormatterCache, locale, USD_SUB_DOLLAR_OPTIONS).format(
+            value,
+          )
+        : getNumberFormatter(usdFormatterCache, locale, USD_OPTIONS).format(value);
     case "tokens":
-      return new Intl.NumberFormat(locale, {
-        notation: "compact",
-        maximumFractionDigits: 1,
-      }).format(value);
+      return getNumberFormatter(compactFormatterCache, locale, COMPACT_OPTIONS).format(value);
     default:
-      return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+      return getNumberFormatter(decimalFormatterCache, locale, DECIMAL_OPTIONS).format(value);
   }
 }
 
@@ -236,19 +330,23 @@ export function formatShortAmount(
   unit: UsageBalanceUnit,
   locale: string | undefined = i18n.resolvedLanguage,
 ): string {
-  const currency: Intl.NumberFormatOptions =
-    unit === "usd" ? { style: "currency", currency: "USD" } : {};
+  const isUsd = unit === "usd";
   if (unit === "tokens" || Math.abs(value) >= 1000) {
-    return new Intl.NumberFormat(locale, {
-      ...currency,
-      notation: "compact",
-      maximumFractionDigits: 1,
-    }).format(value);
+    return isUsd
+      ? getNumberFormatter(shortUsdCompactFormatterCache, locale, SHORT_USD_COMPACT_OPTIONS).format(
+          value,
+        )
+      : getNumberFormatter(compactFormatterCache, locale, COMPACT_OPTIONS).format(value);
   }
-  const fractionDigits = Number.isInteger(value) ? 0 : 2;
-  return new Intl.NumberFormat(locale, {
-    ...currency,
-    minimumFractionDigits: unit === "usd" ? fractionDigits : 0,
-    maximumFractionDigits: fractionDigits,
-  }).format(value);
+  const isInt = Number.isInteger(value);
+  if (isUsd) {
+    return isInt
+      ? getNumberFormatter(shortUsdIntFormatterCache, locale, SHORT_USD_INT_OPTIONS).format(value)
+      : getNumberFormatter(shortUsdFracFormatterCache, locale, SHORT_USD_FRAC_OPTIONS).format(
+          value,
+        );
+  }
+  return isInt
+    ? getNumberFormatter(shortIntFormatterCache, locale, SHORT_INT_OPTIONS).format(value)
+    : getNumberFormatter(shortFracFormatterCache, locale, SHORT_FRAC_OPTIONS).format(value);
 }

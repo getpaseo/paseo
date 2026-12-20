@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
+  clampPct,
   formatDisplayPct,
   formatAgo,
   formatAmount,
@@ -254,4 +255,228 @@ it("preserves provider-defined labels even when their IDs match a standard perio
   expect(formatProviderUsageLabel("code_review:weekly", "Custom review allowance")).toBe(
     "Custom review allowance",
   );
+});
+
+describe("cached Intl formatter equivalence", () => {
+  const locales = ["en", "fr", "ja"] as const;
+
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  it("matches uncached Intl.NumberFormat for formatPct across en, fr, ja and edge values", async () => {
+    const values = [-10, 0, 0.4, 7, 42, 99.6, 100, 150, Number.NaN, Infinity, -Infinity];
+    for (const locale of locales) {
+      await i18n.changeLanguage(locale);
+      for (const value of values) {
+        const expected = new Intl.NumberFormat(locale, {
+          style: "percent",
+          maximumFractionDigits: 0,
+        }).format(clampPct(value) / 100);
+        expect(formatPct(value, locale)).toBe(expected);
+        expect(formatPct(value)).toBe(expected);
+      }
+    }
+  });
+
+  it("matches uncached Intl.NumberFormat for formatAmount across en, fr, ja and all units", () => {
+    const units = ["usd", "tokens", "credits", "requests"] as const;
+    const values = [
+      0,
+      -0,
+      0.0004,
+      0.0123,
+      -0.0123,
+      0.5,
+      -0.5,
+      1,
+      14,
+      12.5,
+      999.99,
+      1000,
+      1234.5,
+      -2500.75,
+      1_234_567,
+      Number.NaN,
+      Infinity,
+      -Infinity,
+    ];
+
+    for (const locale of locales) {
+      for (const unit of units) {
+        for (const value of values) {
+          let expected: string;
+          if (unit === "usd") {
+            expected = new Intl.NumberFormat(locale, {
+              style: "currency",
+              currency: "USD",
+              maximumFractionDigits: value !== 0 && Math.abs(value) < 1 ? 4 : 2,
+            }).format(value);
+          } else if (unit === "tokens") {
+            expected = new Intl.NumberFormat(locale, {
+              notation: "compact",
+              maximumFractionDigits: 1,
+            }).format(value);
+          } else {
+            expected = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+          }
+          expect(formatAmount(value, unit, locale)).toBe(expected);
+        }
+      }
+    }
+  });
+
+  it("matches uncached Intl.NumberFormat for formatShortAmount across en, fr, ja and all units", () => {
+    const units = ["usd", "tokens", "credits", "requests"] as const;
+    const values = [
+      0,
+      0.0123,
+      -0.5,
+      12.5,
+      14,
+      -14,
+      420,
+      999,
+      999.95,
+      1000,
+      -1000,
+      1234.5,
+      12_345,
+      1_234_567,
+      Number.NaN,
+      Infinity,
+      -Infinity,
+    ];
+
+    for (const locale of locales) {
+      for (const unit of units) {
+        for (const value of values) {
+          const currency: Intl.NumberFormatOptions =
+            unit === "usd" ? { style: "currency", currency: "USD" } : {};
+          const expected =
+            unit === "tokens" || Math.abs(value) >= 1000
+              ? new Intl.NumberFormat(locale, {
+                  ...currency,
+                  notation: "compact",
+                  maximumFractionDigits: 1,
+                }).format(value)
+              : (() => {
+                  const fractionDigits = Number.isInteger(value) ? 0 : 2;
+                  return new Intl.NumberFormat(locale, {
+                    ...currency,
+                    minimumFractionDigits: unit === "usd" ? fractionDigits : 0,
+                    maximumFractionDigits: fractionDigits,
+                  }).format(value);
+                })();
+          expect(formatShortAmount(value, unit, locale)).toBe(expected);
+        }
+      }
+    }
+  });
+
+  it("matches uncached toLocaleDateString for formatResetTime across en, fr, ja and day ranges", async () => {
+    const now = new Date(2026, 9, 29, 12, 0).getTime();
+    const dates = [
+      new Date(2026, 9, 29, 15, 0), // dayDiff = 0
+      new Date(2026, 9, 30, 11, 59), // dayDiff = 1
+      new Date(2026, 10, 4, 15, 0), // dayDiff = 6
+      new Date(2026, 10, 5, 10, 0), // dayDiff = 7
+      new Date(2026, 10, 20, 18, 30), // dayDiff = 22
+    ];
+
+    for (const locale of locales) {
+      await i18n.changeLanguage(locale);
+      for (const target of dates) {
+        const result = formatResetTime(target.toISOString(), now);
+        expect(result).not.toBeNull();
+        const dayDiff =
+          (Date.UTC(target.getFullYear(), target.getMonth(), target.getDate()) -
+            Date.UTC(2026, 9, 29)) /
+          (24 * 60 * 60 * 1000);
+        if (dayDiff >= 1 && dayDiff <= 6) {
+          const expectedWeekday = target.toLocaleDateString(locale, { weekday: "short" });
+          expect(result).toContain(expectedWeekday);
+        } else if (dayDiff >= 7) {
+          const expectedDate = target.toLocaleDateString(locale, {
+            weekday: "short",
+            month: "short",
+            day: "numeric",
+          });
+          expect(result).toContain(expectedDate);
+        }
+      }
+      expect(formatResetTime("invalid-date", now)).toBeNull();
+      expect(formatResetTime(new Date(now).toISOString(), now)).toBeNull();
+    }
+  });
+
+  it("matches uncached Intl.NumberFormat for relative counts across en, fr, ja", async () => {
+    const days = 1_234;
+    const futureIso = new Date(NOW + days * 24 * 60 * 60 * 1000).toISOString();
+    const pastIso = new Date(NOW - days * 24 * 60 * 60 * 1000).toISOString();
+
+    for (const locale of locales) {
+      await i18n.changeLanguage(locale);
+      const expectedCount = new Intl.NumberFormat(locale).format(days);
+      expect(formatResetLabel(futureIso, false, NOW)).toContain(expectedCount);
+      expect(formatAgo(pastIso, NOW)).toContain(expectedCount);
+    }
+  });
+
+  it("preserves RangeError for invalid locales and evicts cleanly when cache limit is exceeded", () => {
+    expect(() => formatPct(50, "")).toThrow(RangeError);
+    expect(() => formatPct(50, "not_a_valid_locale")).toThrow(RangeError);
+    expect(() => formatPct(50, "not_a_valid_locale")).toThrow(RangeError);
+    expect(() => formatAmount(10, "usd", "not_a_valid_locale")).toThrow(RangeError);
+    expect(() => formatShortAmount(10, "credits", "not_a_valid_locale")).toThrow(RangeError);
+
+    // Exercise more than 32 distinct valid locale tags to verify bounded eviction preserves results.
+    const regions = [
+      "US",
+      "GB",
+      "CA",
+      "AU",
+      "NZ",
+      "IE",
+      "ZA",
+      "SG",
+      "IN",
+      "PH",
+      "FR",
+      "BE",
+      "CH",
+      "LU",
+      "MC",
+      "DE",
+      "AT",
+      "ES",
+      "MX",
+      "AR",
+      "CO",
+      "CL",
+      "IT",
+      "PT",
+      "BR",
+      "NL",
+      "SE",
+      "NO",
+      "DK",
+      "FI",
+      "PL",
+      "CZ",
+      "JP",
+      "KR",
+      "TW",
+      "HK",
+    ];
+    for (const region of regions) {
+      const tag = `en-${region}`;
+      const expected = new Intl.NumberFormat(tag, {
+        style: "percent",
+        maximumFractionDigits: 0,
+      }).format(0.42);
+      expect(formatPct(42, tag)).toBe(expected);
+    }
+    expect(formatPct(42, "en-US")).toBe("42%");
+  });
 });
