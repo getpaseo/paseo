@@ -75,7 +75,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   );
 
   const named = useNamedWorkspace(fields);
-  const subtitle = useHeaderProjectRow(named.serverId, named.fields);
+  const subtitle = useHeaderProjectRow(named.serverId, named.labels);
   const hostNotice = useMemo(() => <HostRefusalHeaderButton serverId={serverId} />, [serverId]);
   const tabSwitcher = useMemo(
     () =>
@@ -138,8 +138,8 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   return (
     <CompactWorkspaceHeader
       headerVariant={headerVariant}
-      isLoading={named.fields.isLoading}
-      title={named.fields.title}
+      isLoading={named.labels.isLoading}
+      title={named.labels.title}
       subtitle={subtitle}
       inDesktopTitlebar={inDesktopTitlebar}
       hostNotice={hostNotice}

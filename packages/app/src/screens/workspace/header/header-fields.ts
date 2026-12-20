@@ -5,12 +5,16 @@ import {
 } from "@/screens/workspace/workspace-header-source";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 
-/** What the headers say about a workspace. Its checkout half also drives the screen's git actions. */
-export interface WorkspaceHeaderFields {
+/** How a header names a workspace. The workspace's descriptor is all it takes. */
+export interface WorkspaceHeaderLabels {
   isLoading: boolean;
   title: string;
   subtitle: string | null;
   isSubtitleDistinct: boolean;
+}
+
+/** What the headers say about a workspace. Its checkout half also drives the screen's git actions. */
+export interface WorkspaceHeaderFields extends WorkspaceHeaderLabels {
   isGitCheckout: boolean;
   currentBranchName: string | null;
 }
@@ -60,4 +64,18 @@ export function deriveWorkspaceHeaderFields(input: {
     isGitCheckout: renderState.isGitCheckout,
     currentBranchName: renderState.currentBranchName,
   };
+}
+
+export function deriveWorkspaceHeaderLabels(
+  workspace: WorkspaceDescriptor | null,
+): WorkspaceHeaderLabels {
+  const renderState = resolveWorkspaceHeaderRenderState({
+    workspace,
+    checkoutState: { kind: "pending" },
+  });
+  if (renderState.kind !== "ready") {
+    return { isLoading: true, title: "", subtitle: null, isSubtitleDistinct: false };
+  }
+  const { title, subtitle, isSubtitleDistinct } = renderState;
+  return { isLoading: false, title, subtitle, isSubtitleDistinct };
 }

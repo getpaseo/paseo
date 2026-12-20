@@ -4,16 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import {
-  useWorkspaceSwitchControllerForTest,
-  WorkspaceSwitchProvider,
-  type SwitchDestination,
-} from "@/mobile-panels/switch-cover";
-import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
+import type { SwitchDestination } from "@/mobile-panels/switch-cover";
+import { createSwitchFixture } from "@/mobile-panels/testing";
 import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
 } from "@/screens/workspace/post-unarchive-reveal-holds";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
@@ -22,23 +20,29 @@ import { workspaceRef } from "@/workspace/ref";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
+const NEXT_WORKSPACE = workspaceRef("srv-gate", "ws-next");
+const NEXT_DESCRIPTOR: WorkspaceDescriptor = {
+  id: NEXT_WORKSPACE.workspaceId,
+  name: "Next workspace",
+  projectId: "project-next",
+  projectDisplayName: "Next project",
+  projectRootPath: "/repo/next",
+  workspaceDirectory: "/repo/next",
+  projectKind: "git",
+  workspaceKind: "worktree",
+  createdAt: null,
+  lastUserMessageAt: null,
+  status: "done",
+  statusEnteredAt: null,
+  archivingAt: null,
+  diffStat: null,
+  scripts: [],
+};
 const noop = () => {};
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
 
-const SWITCH_OVERRIDES = { prepare: () => noop, exists: () => true, navigate: noop };
-let switchController: WorkspaceSwitchController | null = null;
-
-function CaptureSwitchController() {
-  switchController = useWorkspaceSwitchControllerForTest();
-  return null;
-}
-
-function beginSwitchAway() {
-  act(() => {
-    switchController!.begin({ serverId: "srv-gate", workspaceId: "ws-next" }, () => 1);
-  });
-}
+const switching = createSwitchFixture();
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -82,14 +86,13 @@ function render(
     root?.render(
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
-          <WorkspaceSwitchProvider bindNavigation={false} overrides={SWITCH_OVERRIDES}>
-            <CaptureSwitchController />
+          <switching.Provider>
             <WorkspaceProvider workspace={workspace}>
               <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
                 <Content />
               </WorkspaceGate>
             </WorkspaceProvider>
-          </WorkspaceSwitchProvider>
+          </switching.Provider>
         </CoreRegistriesProvider>
       </QueryClientProvider>,
     ),
@@ -107,7 +110,10 @@ function unmount() {
   container = null;
 }
 
-afterEach(unmount);
+afterEach(() => {
+  unmount();
+  useSessionStore.getState().clearSession(NEXT_WORKSPACE.serverId);
+});
 
 const READY: WorkspaceRouteState = { kind: "ready" };
 const LOADING: WorkspaceRouteState = { kind: "loading", hostName: "Laptop", waitingFor: "cache" };
@@ -158,15 +164,28 @@ describe("WorkspaceGate", () => {
     expect(query("workspace-content")).toBeNull();
   });
 
-  it("covers only what is under the gate's header while a switch is in flight", async () => {
+  it("names the destination over its own cover while a switch leaves a gated workspace", async () => {
+    useSessionStore.getState().initializeSession(NEXT_WORKSPACE.serverId, null, 1);
+    seedSessionWorkspaces(
+      NEXT_WORKSPACE.serverId,
+      new Map([[NEXT_WORKSPACE.workspaceId, NEXT_DESCRIPTOR]]),
+    );
     render(gateState(LOADING));
-    beginSwitchAway();
+    expect(query("composer-dock-header")!.textContent).not.toContain("Next workspace");
+
+    switching.begin(NEXT_WORKSPACE);
+    await expect.poll(() => query("composer-dock-header")!.textContent).toContain("Next workspace");
     const mask = query("workspace-switch-mask")!;
     await expect.poll(() => getComputedStyle(mask).opacity).toBe("1");
 
     const header = query("composer-dock-header")!.getBoundingClientRect();
     expect(header.height).toBeGreaterThan(0);
     expect(mask.getBoundingClientRect().top).toBeGreaterThanOrEqual(header.bottom);
+
+    switching.cancel();
+    await expect
+      .poll(() => query("composer-dock-header")!.textContent)
+      .not.toContain("Next workspace");
   });
 
   it("answers a switch for a rebound workspace with that workspace's own layout", async () => {
@@ -176,7 +195,7 @@ describe("WorkspaceGate", () => {
 
     const second = switchDestinationProbe(2);
     render(gateState(READY), {
-      workspace: workspaceRef("srv-gate", "ws-next"),
+      workspace: NEXT_WORKSPACE,
       switchDestination: second,
     });
     // Not from the layout the previous workspace left behind.
@@ -185,7 +204,7 @@ describe("WorkspaceGate", () => {
   });
 
   it("leaves nothing of a covered workspace behind when rebound", async () => {
-    const next = workspaceRef("srv-gate", "ws-next");
+    const next = NEXT_WORKSPACE;
     render(gateState(READY), { workspace: next });
     const mountedForNext = container?.innerHTML;
     unmount();

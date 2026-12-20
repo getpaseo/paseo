@@ -455,36 +455,23 @@ function SwitchDeck({
 
 /**
  * Hides a workspace's body while a switch is in flight. The workspace screen places it under its
- * header, so the header stays on screen. The deck blocks touches for the same span.
+ * header, so the header stays on screen.
  */
 export function WorkspaceSwitchBodyMask() {
   const runtime = useContext(SwitchContext);
   return runtime ? <BodyMask maskVisible={runtime.maskVisible} /> : null;
 }
 
+// Paint only: the deck already blocks touches and hides this subtree from screen readers for as
+// long as the mask shows.
 function BodyMask({ maskVisible }: { maskVisible: SharedValue<boolean> }) {
-  const maskStyle = useAnimatedStyle(
-    () => ({
-      opacity: maskVisible.value ? 1 : 0,
-      pointerEvents: maskVisible.value ? ("auto" as const) : ("none" as const),
-    }),
-    [maskVisible],
-  );
-  const maskProps = useAnimatedProps(
-    () => ({
-      accessibilityViewIsModal: maskVisible.value,
-      accessibilityElementsHidden: !maskVisible.value,
-      importantForAccessibility: maskVisible.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
-    null,
-    undefined,
-  );
+  const maskStyle = useAnimatedStyle(() => ({ opacity: maskVisible.value ? 1 : 0 }), [maskVisible]);
   return (
     <Animated.View
       testID="workspace-switch-mask"
-      animatedProps={maskProps}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       style={[rnStyles.overlay, maskStyle]}
       collapsable={false}
     >

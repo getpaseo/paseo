@@ -8,11 +8,7 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
-import {
-  useWorkspaceSwitchControllerForTest,
-  WorkspaceSwitchProvider,
-} from "@/mobile-panels/switch-cover";
-import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
+import { createSwitchFixture } from "@/mobile-panels/testing";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import { usePanelStore } from "@/stores/panel-store";
@@ -91,6 +87,7 @@ function draftTarget() {
 
 function noop() {}
 
+const switching = createSwitchFixture();
 const queryClient = new QueryClient();
 const core = createCoreRegistries();
 const models = new Map(
@@ -100,13 +97,6 @@ const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
 const initialPanel = usePanelStore.getState();
-const SWITCH_OVERRIDES = { prepare: () => noop, exists: () => true, navigate: noop };
-let switchController: WorkspaceSwitchController | null = null;
-
-function CaptureSwitchController() {
-  switchController = useWorkspaceSwitchControllerForTest();
-  return null;
-}
 
 // Panel presentation only hides window actions on a phone-sized window.
 beforeEach(() => page.viewport(PHONE.width, PHONE.height));
@@ -114,6 +104,7 @@ beforeEach(() => page.viewport(PHONE.width, PHONE.height));
 afterEach(async () => {
   await act(async () => root.render(null));
   usePanelStore.setState(initialPanel, true);
+  useSessionStore.getState().clearSession(NEXT_WORKSPACE.serverId);
 });
 
 /** Mirrors the app: the window action host sits above the workspace providers. */
@@ -132,11 +123,10 @@ function App({
         <ToastProvider>
           <PortalProvider>
             <WindowLayoutContext.Provider value={layout}>
-              <WorkspaceSwitchProvider bindNavigation={false} overrides={SWITCH_OVERRIDES}>
-                <CaptureSwitchController />
+              <switching.Provider>
                 <WindowLayoutActionsHost />
                 <Workspace workspace={workspace}>{children}</Workspace>
-              </WorkspaceSwitchProvider>
+              </switching.Provider>
             </WindowLayoutContext.Provider>
           </PortalProvider>
         </ToastProvider>
@@ -250,7 +240,7 @@ it("closes its menu when rebound to another workspace", async () => {
 });
 
 it("names the workspace a switch is heading to before the screen gets there", async () => {
-  useSessionStore.getState().initializeSession(NEXT_WORKSPACE.serverId, null as never, 1);
+  useSessionStore.getState().initializeSession(NEXT_WORKSPACE.serverId, null, 1);
   seedSessionWorkspaces(
     NEXT_WORKSPACE.serverId,
     new Map([[NEXT_WORKSPACE.workspaceId, nextWorkspaceDescriptor()]]),
@@ -261,20 +251,15 @@ it("names the workspace a switch is heading to before the screen gets there", as
   await expect.element(title).toHaveTextContent("Fix login");
 
   // The route and this screen's workspace have not changed yet: the drawer is still closing.
-  await act(async () => {
-    switchController!.begin(NEXT_WORKSPACE, () => 1);
-  });
+  switching.begin(NEXT_WORKSPACE);
   await expect.element(title).toHaveTextContent("Next workspace");
   await expect.element(page.getByText("Next project")).toBeVisible();
 
-  await act(async () => switchController!.cancel());
+  switching.cancel();
   await expect.element(title).toHaveTextContent("Fix login");
 
   // Once the screen is rebound, the header says what that screen reads for itself.
-  await act(async () => {
-    switchController!.begin(NEXT_WORKSPACE, () => 2);
-  });
+  switching.begin(NEXT_WORKSPACE);
   await renderHeader({ workspace: NEXT_WORKSPACE });
   await expect.element(title).toHaveTextContent("Fix login");
-  await act(async () => switchController!.cancel());
 });

@@ -1,7 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
   SwitchDestinationProvider,
@@ -10,6 +9,7 @@ import {
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
+import { WorkspaceGateHeader } from "@/screens/workspace/header";
 import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
@@ -117,7 +117,7 @@ export function WorkspaceGate({
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
-                  <MenuHeader />
+                  <WorkspaceGateHeader />
                   <GateContent>
                     {renderWorkspaceRouteGate({
                       serverId,

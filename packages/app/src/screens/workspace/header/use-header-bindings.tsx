@@ -11,7 +11,11 @@ import {
 } from "@/screens/workspace/workspace-selectors";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
-import { deriveWorkspaceHeaderFields, type WorkspaceHeaderFields } from "./header-fields";
+import {
+  deriveWorkspaceHeaderLabels,
+  type WorkspaceHeaderFields,
+  type WorkspaceHeaderLabels,
+} from "./header-fields";
 
 /** The workspace actions both header menus list. */
 export function useHeaderMenuActions({
@@ -53,33 +57,42 @@ export function useHeaderMenuActions({
 }
 
 /**
- * Which workspace a header names, and what it says about it: its own, or the one a switch is taking
- * the screen to. The switch names it before the route changes, so the title does not wait for the
- * next workspace's panes. The header's actions stay with its own workspace.
+ * How a header names the workspace a switch is taking the screen to, when that is not its own. The
+ * switch says so before the route changes, so the title does not wait for the next workspace's panes.
  */
-export function useNamedWorkspace(fields: WorkspaceHeaderFields) {
+function useIncomingHeader(): { serverId: string; labels: WorkspaceHeaderLabels } | null {
   const workspace = useWorkspaceRef();
   const destination = useIncomingWorkspace();
   const incoming = destination === workspace ? null : destination;
   const descriptor = useWorkspace(incoming?.serverId ?? null, incoming?.workspaceId ?? null);
-  const incomingFields = useMemo(
+  return useMemo(
     () =>
-      deriveWorkspaceHeaderFields({
-        workspace: descriptor,
-        // Titles come from the descriptor. Its checkout is read once the screen gets there.
-        checkoutStatus: { isLoading: true, isError: false, data: undefined },
-      }),
-    [descriptor],
+      incoming
+        ? { serverId: incoming.serverId, labels: deriveWorkspaceHeaderLabels(descriptor) }
+        : null,
+    [incoming, descriptor],
   );
-  return incoming
-    ? { serverId: incoming.serverId, fields: incomingFields }
-    : { serverId: workspace.serverId, fields };
+}
+
+/**
+ * Which workspace a header names: its own, or the one a switch is heading to. The header's actions
+ * stay with its own workspace.
+ */
+export function useNamedWorkspace(fields: WorkspaceHeaderFields) {
+  const { serverId } = useWorkspaceRef();
+  const incoming = useIncomingHeader();
+  return incoming ?? { serverId, labels: fields };
+}
+
+/** The title a switch gives a header that shows none of its own. */
+export function useIncomingTitle(): string | undefined {
+  return useIncomingHeader()?.labels.title;
 }
 
 /** The project row under both headers' titles. */
 export function useHeaderProjectRow(
   serverId: string,
-  { subtitle, isSubtitleDistinct }: WorkspaceHeaderFields,
+  { subtitle, isSubtitleDistinct }: WorkspaceHeaderLabels,
 ) {
   return useMemo(
     () => (
