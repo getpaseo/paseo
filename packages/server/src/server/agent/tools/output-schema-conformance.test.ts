@@ -13,11 +13,12 @@ import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-d
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
-import type {
-  PersistedProjectRecord,
-  PersistedWorkspaceRecord,
-  ProjectRegistry,
-  WorkspaceRegistry,
+import {
+  createPersistedWorkspaceRecord,
+  type PersistedProjectRecord,
+  type PersistedWorkspaceRecord,
+  type ProjectRegistry,
+  type WorkspaceRegistry,
 } from "../../workspace-registry.js";
 import type { WorkspaceArchive } from "../../workspace-archive/index.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
@@ -100,18 +101,15 @@ function createAgent(id: string, overrides: Partial<ManagedAgent> = {}): Managed
 }
 
 function createWorkspaceRecord(
-  overrides: Partial<PersistedWorkspaceRecord> = {},
+  overrides: Partial<Parameters<typeof createPersistedWorkspaceRecord>[0]> = {},
 ): PersistedWorkspaceRecord {
-  return {
+  return createPersistedWorkspaceRecord({
     workspaceId: WORKSPACE_ID,
     projectId: PROJECT_ID,
-    placement: {
-      kind: "directory",
-      cwd: REPO_CWD,
-    },
-    title: "Conformance Workspace",
     cwd: REPO_CWD,
     kind: "directory",
+    displayName: "Conformance Workspace",
+    title: "Conformance Workspace",
     isPaseoOwnedDirectory: false,
     background: false,
     metadata: {},
@@ -119,7 +117,7 @@ function createWorkspaceRecord(
     updatedAt: NOW_ISO,
     archivedAt: null,
     ...overrides,
-  } as unknown as PersistedWorkspaceRecord;
+  });
 }
 
 function createStoredSchedule(overrides: Partial<StoredSchedule> = {}): StoredSchedule {
@@ -603,43 +601,31 @@ const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
   unsubscribe_change_request: { url: "https://github.com/getpaseo/paseo/pull/1" },
 };
 
+const EXPECTED_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
+  .filter(([, meta]) => meta.group !== "browser")
+  .map(([name]) => name)
+  .sort();
+
+const conformanceAjv = new AjvJsonSchemaValidator();
+
 describe("Paseo built-in tool output schema conformance", () => {
-  test("every non-browser built-in tool returns structuredContent valid under both Zod and AJV", async () => {
-    const expectedNames = Object.entries(BUILTIN_TOOL_METADATA)
-      .filter(([, meta]) => meta.group !== "browser")
-      .map(([name]) => name)
-      .sort();
-    expect(Object.keys(TOOL_INPUTS).sort()).toEqual(expectedNames);
+  test("fixture table covers every non-browser built-in tool", () => {
+    expect(Object.keys(TOOL_INPUTS).sort()).toEqual(EXPECTED_TOOL_NAMES);
+  });
 
-    const ajv = new AjvJsonSchemaValidator();
-    const failures: string[] = [];
-
-    for (const name of expectedNames) {
+  test.each(EXPECTED_TOOL_NAMES)(
+    "%s returns structuredContent valid under both Zod and AJV",
+    async (name) => {
       const catalog = createPaseoToolCatalog(createConformanceDeps());
       const tool = catalog.getTool(name);
-      if (!tool) {
-        failures.push(`${name}: missing from catalog`);
-        continue;
-      }
-      if (!tool.outputSchema) {
-        failures.push(`${name}: missing outputSchema`);
-        continue;
-      }
+      expect(tool, `${name} missing from catalog`).toBeDefined();
+      expect(tool?.outputSchema, `${name} missing outputSchema`).toBeDefined();
 
-      let result;
-      try {
-        result = await catalog.executeTool(name, TOOL_INPUTS[name]);
-      } catch (error) {
-        failures.push(`${name}: threw ${error instanceof Error ? error.message : String(error)}`);
-        continue;
-      }
-
-      if (result.isError) {
-        failures.push(
-          `${name}: returned unexpected isError=true (${JSON.stringify(result.structuredContent ?? result.content)})`,
-        );
-        continue;
-      }
+      const result = await catalog.executeTool(name, TOOL_INPUTS[name]);
+      expect(
+        result.isError,
+        `${name} returned unexpected isError=true (${JSON.stringify(result.structuredContent ?? result.content)})`,
+      ).not.toBe(true);
 
       if (name === "update_workspace") {
         expect(result.structuredContent).toMatchObject({ title: "Updated WS" });
@@ -648,28 +634,22 @@ describe("Paseo built-in tool output schema conformance", () => {
         expect(result.structuredContent).toMatchObject({ title: "Renamed WS" });
       }
 
-      const zodSchema = toPaseoToolOutputZodSchema(tool.outputSchema);
+      const zodSchema = toPaseoToolOutputZodSchema(tool!.outputSchema!);
       const zodCheck = zodSchema.safeParse(result.structuredContent);
-      if (!zodCheck.success) {
-        failures.push(`${name}: Zod failed: ${zodCheck.error.message}`);
-      }
+      expect(
+        zodCheck.success,
+        zodCheck.success ? undefined : `${name}: Zod failed: ${zodCheck.error.message}`,
+      ).toBe(true);
 
-      const serialized = serializePaseoToolOutputSchema(tool);
-      if (!serialized) {
-        failures.push(`${name}: serialized outputSchema was undefined`);
-        continue;
-      }
-      const validate = ajv.getValidator(
+      const serialized = serializePaseoToolOutputSchema(tool!);
+      expect(serialized, `${name}: serialized outputSchema was undefined`).toBeDefined();
+      const validate = conformanceAjv.getValidator(
         serialized as Parameters<AjvJsonSchemaValidator["getValidator"]>[0],
       );
       const ajvCheck = validate(result.structuredContent);
-      if (!ajvCheck.valid) {
-        failures.push(`${name}: AJV failed: ${ajvCheck.errorMessage}`);
-      }
-    }
-
-    expect(failures).toEqual([]);
-  });
+      expect(ajvCheck.valid, `${name}: AJV failed: ${ajvCheck.errorMessage}`).toBe(true);
+    },
+  );
 
   test("list_providers explicitly declares status and error in its serialized outputSchema", async () => {
     const catalog = createPaseoToolCatalog(createConformanceDeps());
