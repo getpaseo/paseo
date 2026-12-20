@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
+import type { ToastApi } from "@/components/toast-host";
+import { ToastApiProvider } from "@/contexts/toast-context";
 import { DiffSurface } from "./surface.gpui";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
 
@@ -53,6 +55,8 @@ const GREETING_FILE: ParsedDiffFile = {
   ],
 };
 
+const SILENT_TOASTS: ToastApi = { show: () => () => {}, copied: () => {}, error: () => {} };
+
 function renderSurface(overrides: Partial<DiffSurfaceProps> = {}): string {
   const props = {
     files: [GREETING_FILE],
@@ -71,7 +75,11 @@ function renderSurface(overrides: Partial<DiffSurfaceProps> = {}): string {
     onSelectPath: () => {},
     ...overrides,
   } as DiffSurfaceProps;
-  return renderToStaticMarkup(<DiffSurface {...props} />);
+  return renderToStaticMarkup(
+    <ToastApiProvider api={SILENT_TOASTS}>
+      <DiffSurface {...props} />
+    </ToastApiProvider>,
+  );
 }
 
 describe("GPUI DiffSurface", () => {
