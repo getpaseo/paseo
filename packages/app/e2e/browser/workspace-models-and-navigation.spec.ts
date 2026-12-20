@@ -36,6 +36,7 @@ import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
+  beginWorkspaceRouteObservation,
   delayBrowserHistoryGo,
   expectRootLayoutUnbroken,
   expectRouteStaysOnWorkspace,
@@ -63,7 +64,6 @@ import {
   type NodeWebSocketFactory,
 } from "../support/helpers/node-ws-factory";
 import {
-  readReactCommits,
   readReactRenders,
   recordReactRenders,
   resetReactRenders,
@@ -99,6 +99,7 @@ import {
   expectWorkspaceDeckEntryCount,
   expectWorkspaceHeader,
   expectWorkspaceHeaderAbsent,
+  recordPanelToasts,
   switchWorkspaceViaSidebar,
   waitForSidebarHydration,
   waitForWorkspaceInSidebar,
@@ -731,7 +732,12 @@ function observePortWebSocketClose(page: Page, port: number): () => Promise<void
       });
     }
   });
-  return () => closedPromise ?? Promise.resolve();
+  return async () => {
+    if (!closedPromise) {
+      throw new Error(`Expected an open WebSocket connection on port ${port}`);
+    }
+    await closedPromise;
+  };
 }
 
 async function waitForTwoAnimationFrames(page: Page): Promise<void> {
@@ -1416,14 +1422,7 @@ test.describe("Workspace navigation regression", () => {
       timeout: 30_000,
     });
 
-    await page.evaluate((data) => {
-      globalThis.dispatchEvent(
-        new CustomEvent("paseo:web-notification-click", {
-          detail: { data: { ...data, reason: "finished" } },
-          cancelable: true,
-        }),
-      );
-    }, target);
+    await dispatchWebNotificationClick(page, target);
 
     await expectAppRoute(page, buildHostAgentDetailRoute(target.serverId, target.agentId), {
       timeout: 30_000,
@@ -1555,6 +1554,7 @@ test.describe("Workspace navigation regression", () => {
         }),
       ]);
 
+      const toasts = await recordPanelToasts(page);
       const waitForSecondarySocketClose = observePortWebSocketClose(page, secondaryHost.port);
 
       await gotoAppShell(page);
@@ -1584,6 +1584,7 @@ test.describe("Workspace navigation regression", () => {
       await waitForSecondarySocketClose();
       await waitForTwoAnimationFrames(page);
 
+      await toasts.expectNeverShown("agent-reconnecting-toast");
       await expectReconnectingToastGone(page, { timeout: 100 });
     } finally {
       await secondaryHost.close();
@@ -1870,6 +1871,7 @@ test.describe("Workspace navigation regression", () => {
       await test.step("Schedules -> workspace B stays on workspace B without remounting root layout", async () => {
         await page.getByTestId("sidebar-schedules").click();
         await expect(page).toHaveURL(/\/schedules$/, { timeout: 30_000 });
+        await beginWorkspaceRouteObservation(page);
         await switchWorkspaceViaSidebar({
           page,
           serverId,
@@ -1894,6 +1896,7 @@ test.describe("Workspace navigation regression", () => {
       await test.step("/new -> create workspace stays on new workspace above 1000ms wait without remounting root layout", async () => {
         await setBrowserHistoryGoDelay(page, 1_200);
         await openNewWorkspaceComposer(page, secondWorkspace);
+        await beginWorkspaceRouteObservation(page);
         await submitNewWorkspaceEmpty(page);
         const created = await assertNewWorkspaceSidebarAndHeader(page, {
           serverId,
@@ -1955,42 +1958,30 @@ test.describe("Updates to agents in other workspaces", () => {
   test("do not re-render the open workspace screen", async ({ page }) => {
     open = await seedWorkspace({ repoPrefix: "unrelated-update-open-", title: "Open" });
     other = await seedWorkspace({ repoPrefix: "unrelated-update-other-", title: "Other" });
-    const openAgent = await open.client.createAgent({
-      provider: "mock",
+    const openAgent = await createMockIdleAgent(open.client, {
       cwd: open.repoPath,
       workspaceId: open.workspaceId,
       title: "Open agent",
-      modeId: "load-test",
-      model: "e2e-fast-stream",
     });
-    const otherAgent = await other.client.createAgent({
-      provider: "mock",
+    const otherAgent = await createMockIdleAgent(other.client, {
       cwd: other.repoPath,
       workspaceId: other.workspaceId,
       title: "Other agent",
-      modeId: "load-test",
-      model: "e2e-fast-stream",
     });
+    await open.client.sendAgentMessage(openAgent.id, "Open baseline ready");
+    await open.client.waitForFinish(openAgent.id, 30_000);
 
+    const gate = await installDaemonWebSocketGate(page);
     await recordReactRenders(page);
     await openAgentRoute(page, { workspaceId: open.workspaceId, agentId: openAgent.id });
+    await gate.waitForServerMessage("fetch_agent_timeline_response");
     await waitForSidebarHydration(page);
-    await expect(
-      page.getByTestId(`workspace-tab-agent_${openAgent.id}`).filter({ visible: true }).first(),
-    ).toBeVisible({ timeout: 60_000 });
+    await expectWorkspaceTabVisible(page, openAgent.id);
+    await expect(page.getByText("Open baseline ready").first()).toBeVisible({ timeout: 30_000 });
     await expectComposerEditable(page);
     await expect(page.getByTestId("agent-loading").filter({ visible: true })).toHaveCount(0);
-
-    // Wait for initial mount/hydration commits to quiesce before measuring updates.
-    let previousCommits = await readReactCommits(page);
-    await expect
-      .poll(async () => {
-        const current = await readReactCommits(page);
-        const settled = current === previousCommits;
-        previousCommits = current;
-        return settled;
-      })
-      .toBe(true);
+    await expect(page.getByTestId("agent-initial-fill").filter({ visible: true })).toHaveCount(0);
+    await waitForTwoAnimationFrames(page);
     await resetReactRenders(page);
 
     await other.client.sendAgentMessage(otherAgent.id, "update");
