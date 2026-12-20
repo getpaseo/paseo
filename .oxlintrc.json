@@ -471,7 +471,6 @@
               ],
               "server/agent/providers/pi/extensions/index.test.ts": ["mkdtemp", "rm"],
               "server/agent/providers/pi/extensions/pi-subagents/index.test.ts": ["mkdtemp", "rm"],
-              "server/agent/providers/pi/host-tools.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/providers/pi/session-descriptor.test.ts": ["mkdtemp", "rm"],
               "server/agent/providers/provider-availability.posix.test.ts": [
                 "mkdtempSync",
@@ -540,11 +539,6 @@
                 "rmSync"
               ],
               "server/daemon-e2e/change-request-watch.github.real.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/daemon-e2e/checkout-diff-content.e2e.test.ts": [
-                "mkdtempSync",
-                "rm",
-                "rmSync"
-              ],
               "server/daemon-e2e/checkout-diff-subscription.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/checkout-pr-merge.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/checkout-ship.e2e.test.ts": ["mkdtempSync", "rmSync"],
@@ -604,10 +598,8 @@
               "server/daemon-e2e/daemon-shutdown.e2e.test.ts": ["mkdtemp", "rm"],
               "server/daemon-e2e/empty-project-persists.e2e.test.ts": ["mkdtempSync", "rm"],
               "server/daemon-e2e/file-download.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/filesystem.e2e.test.ts": ["mkdtempSync", "rm", "rmSync"],
               "server/daemon-e2e/fork-background-work.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/git-diff-bottleneck.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/git-operations.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/images.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/live-preferences.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/mcp-server.e2e.test.ts": ["mkdtemp", "rm"],
@@ -746,7 +738,6 @@
               "server/file-observer/native-recursive.test.ts": ["mkdtemp", "rm"],
               "server/file-upload/index.test.ts": ["mkdtempSync", "rmSync"],
               "server/git-config-sections.test.ts": ["mkdtempSync", "rmSync"],
-              "server/git-filename-diffs.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/hub/provider-policy.real.e2e.test.ts": ["mkdtemp", "rmSync"],
               "server/hub/relationship-controller.test.ts": ["mkdtemp", "rm", "rmSync"],
               "server/hub/relationship-liveness.test.ts": ["mkdtemp", "rm"],
@@ -873,7 +864,6 @@
               "server/websocket-server.notifications.test.ts": ["mkdtempSync", "rmSync"],
               "server/websocket-server.terminal-notifications.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive-record-scoped.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/workspace-archive-service.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive-undo.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive/index.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-archive/workspace-archive-safety.e2e.test.ts": [
@@ -883,21 +873,9 @@
               "server/workspace-automation-gate.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-create-errors.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-create-git-fanout.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/workspace-create-worktree-source.e2e.test.ts": [
-                "mkdtempSync",
-                "rm",
-                "rmSync"
-              ],
               "server/workspace-directory.test.ts": ["mkdtemp", "rm"],
-              "server/workspace-git-fetch.test.ts": ["mkdtemp", "rm"],
               "server/workspace-git-metadata.test.ts": ["mkdtempSync", "rmSync"],
               "server/workspace-git-noop-fetch.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/workspace-git-service.primitive.test.ts": [
-                "mkdtempSync",
-                "rmSync",
-                "rmdirSync"
-              ],
-              "server/workspace-git-service.test.ts": ["mkdtemp", "rm"],
               "server/workspace-git-service.worktree-list.integration.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -915,7 +893,6 @@
               "server/worktree-bootstrap.test.ts": ["mkdtempSync", "rmSync"],
               "server/worktree-branch-name-generator.test.ts": ["mkdtempSync", "rmSync"],
               "server/worktree-core.posix.test.ts": ["mkdtempSync", "rmSync"],
-              "server/worktree-session.test.ts": ["mkdtempSync", "rmSync"],
               "services/forge-cli-command.test.ts": ["mkdtempSync", "rmSync"],
               "services/gitea-change-requests.test.ts": ["mkdtemp", "rm"],
               "services/gitea-service.test.ts": ["mkdtempSync", "rmSync"],
@@ -934,14 +911,10 @@
               "terminal/terminal-worker-runtime.test.ts": ["mkdtempSync", "rmSync"],
               "terminal/terminal-worker-socket-path.test.ts": ["mkdtempSync", "rmSync"],
               "terminal/terminal.posix.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git-batching.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git-identity.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git-ref-derived.test.ts": ["mkdtempSync", "rmSync"],
               "utils/checkout-git-rev-parse.test.ts": ["mkdtempSync", "rmSync"],
               "utils/checkout-git.commit-file-diff.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git.commits.test.ts": ["mkdtempSync", "rmSync"],
               "utils/checkout-git.patch-format.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/checkout-git.test.ts": ["mkdtempSync", "rmSync"],
+              "utils/checkout-git.test.ts": ["mkdtempSync"],
               "utils/directory-suggestions.test.ts": ["mkdtempSync", "rmSync"],
               "utils/git-config-snapshot.test.ts": ["mkdtempSync", "rmSync"],
               "utils/git-file-contents.test.ts": ["mkdtempSync", "rmSync"],
@@ -961,8 +934,7 @@
               "utils/watch-directory.test.ts": ["mkdtemp", "rm"],
               "utils/worktree-base-ref.test.ts": ["mkdtempSync", "rm"],
               "utils/worktree-shell-selection.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/worktree.posix.test.ts": ["mkdtempSync", "rmSync"],
-              "utils/worktree.test.ts": ["mkdtempSync", "rm", "rmSync"]
+              "utils/worktree.posix.test.ts": ["mkdtempSync", "rmSync"]
             }
           }
         ],

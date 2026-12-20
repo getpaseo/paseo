@@ -12,7 +12,7 @@ import {
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { providerSubagentTabLabel } from "@/panels/tab-labels";
@@ -210,7 +210,9 @@ function useProviderSubagentTimelineState(input: {
 
 function ProviderSubagentPanel() {
   const { t } = useTranslation();
-  const { workspace, tabId, target, openFileInWorkspace, openTab } = usePaneContext();
+  const { workspace, tabId, commands } = usePaneContext();
+  const { openFileInWorkspace, openTab } = commands;
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
   const key = providerSubagentKey(serverId, target.parentAgentId, target.subagentId);
