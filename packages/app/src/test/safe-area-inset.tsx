@@ -72,9 +72,12 @@ function measureSafeArea({
 export function expectClearsBottomInset(
   options: SafeAreaProbeOptions & { insets: EdgeInsets; expectedDescendantInsets: string },
 ): void {
-  const baseline = measureSafeArea({ ...options, insets: ZERO_INSETS });
+  const baseline = measureSafeArea({
+    ...options,
+    insets: { ...options.insets, bottom: 0 },
+  });
   const padded = measureSafeArea({ ...options, insets: options.insets });
-  expect(padded.clearance).toBeGreaterThan(baseline.clearance);
+  expect(padded.clearance - baseline.clearance).toBeCloseTo(options.insets.bottom, 0);
   expect(padded.descendantInsets).toBe(options.expectedDescendantInsets);
 }
 

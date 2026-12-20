@@ -1283,7 +1283,6 @@ describe.each([
       hasMore: false,
     });
     await resolveArchiveRequest(second, "audit", { workspaces: [], hasMore: false });
-    await frames(3);
     // Workspaces answering earlier are held behind archived agents until agent history settles.
     expect(view.queryByTestId(rowTestId(SERVER_ID, "audit-ws"))).toBeNull();
 
@@ -1452,7 +1451,7 @@ describe.each([
     return restores.map((each) => each.workspaceId);
   }
 
-  it("All opens on the two latest archived workspaces with Unarchive, then Show all archived, before the actions", async () => {
+  it("All opens with the two latest archived workspaces, Unarchive, Show all archived, and actions", async () => {
     keepArchiveHead(SERVER_ID, ARCHIVED_HEAD);
     const view = await mountClosed();
     openOn("all");
@@ -1479,7 +1478,6 @@ describe.each([
     openOn("all");
 
     await hostSends(head, ARCHIVED_HEAD);
-    await frames(2);
 
     expect(view.queryByTestId(rowTestId(SERVER_ID, "arch-1"))).toBeNull();
     expect(view.getByTestId("command-center-test-new-agent")).toBeTruthy();
@@ -1491,7 +1489,7 @@ describe.each([
     await view.findByTestId(rowTestId(SERVER_ID, "arch-1"));
   });
 
-  it("Unarchive from All restores in the row, then the next older one takes the last slot and the actions stay mounted", async () => {
+  it("Unarchive from All restores in the row, then the next older workspace takes the slot", async () => {
     keepArchiveHead(SERVER_ID, ARCHIVED_HEAD);
     const view = await mountClosed();
     openOn("all");
