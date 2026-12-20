@@ -11,17 +11,14 @@ import {
   BrowserAutomationForwardResultSchema,
   BrowserAutomationHoverResultSchema,
   BrowserAutomationKeypressResultSchema,
-  BrowserAutomationListTabsResultSchema,
   BrowserAutomationLogsResultSchema,
   BrowserAutomationNavigateResultSchema,
-  BrowserAutomationNewTabResultSchema,
   BrowserAutomationReloadResultSchema,
   BrowserAutomationResizeResultSchema,
   BrowserAutomationScreenshotResultSchema,
   BrowserAutomationScrollResultSchema,
   BrowserAutomationSelectResultSchema,
   BrowserAutomationSnapshotResultSchema,
-  BrowserAutomationTabInfoSchema,
   BrowserAutomationTypeResultSchema,
   BrowserAutomationUploadResultSchema,
   BrowserAutomationWaitResultSchema,
@@ -30,6 +27,8 @@ import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
 import {
   BrowserHostTargetSchema,
   BrowserToolsErrorSchema,
+  BrowserToolsListTabsResultSchema,
+  BrowserToolsNewTabResultSchema,
   type BrowserHostTarget,
   type BrowserToolsResponsePayload,
 } from "./errors.js";
@@ -99,14 +98,6 @@ const BrowserListHostsOutputSchema = {
   browserHosts: z.array(BrowserHostTargetSchema),
 };
 
-const BrowserListTabsStructuredResultSchema = BrowserAutomationListTabsResultSchema.extend({
-  tabs: z.array(BrowserAutomationTabInfoSchema.extend({ browserHost: BrowserHostTargetSchema })),
-});
-
-const BrowserNewTabStructuredResultSchema = BrowserAutomationNewTabResultSchema.extend({
-  browserHost: BrowserHostTargetSchema,
-});
-
 const BrowserScreenshotStructuredResultSchema = BrowserAutomationScreenshotResultSchema.omit({
   dataBase64: true,
 });
@@ -171,7 +162,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "List open Paseo browser tabs for this agent's workspace across connected browser automation hosts. Use returned browserId values with tab-scoped tools.",
       inputSchema: {},
-      resultSchema: BrowserListTabsStructuredResultSchema,
+      resultSchema: BrowserToolsListTabsResultSchema,
     },
     async () =>
       executeWorkspaceBrowserTool(options, {
@@ -199,7 +190,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
           .optional()
           .describe("Destination ID from browser_list_hosts."),
       },
-      resultSchema: BrowserNewTabStructuredResultSchema,
+      resultSchema: BrowserToolsNewTabResultSchema,
     },
     async ({ url, browserHostId }) =>
       executeWorkspaceBrowserTool(options, {
