@@ -24,11 +24,7 @@ import {
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import {
-  authenticateAndResolve,
-  evaluatePluginAdmission,
-  sanitizeAccessHeaders,
-} from "./plugins/access-policy.js";
+import { authenticateAndResolve, sanitizeAccessHeaders } from "./plugins/access-policy.js";
 import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import type { DaemonCaller } from "./authorization/index.js";
@@ -1001,17 +997,23 @@ async function assemblePaseoDaemon({
     expiresAt?: number;
     sessionMetadata?: Readonly<Record<string, JsonValue>>;
   }) => {
-    if (!pluginRuntime.hasHook("access.admit.before")) return { allowed: true as const };
-    const combined = await evaluatePluginAdmission({
-      check: (req, ctx) => pluginRuntime.checkAccessAdmitBefore(req, ctx),
-      authMethod: input.authMethod,
-      transport: "http",
-      account: resolvePluginActorAccount(accessService, input.accountId),
-      origin: { transport: "direct" },
-      permissions: input.permissions,
-      expiresAt: input.expiresAt,
-      sessionMetadata: input.sessionMetadata,
-    });
+    const combined = await pluginRuntime.checkAccessAdmitBefore(
+      {
+        authMethod: input.authMethod,
+        transport: "http",
+        credentialId: null,
+        resumed: false,
+        permissions: input.permissions,
+        ...(input.expiresAt !== undefined
+          ? { expiresAt: new Date(input.expiresAt).toISOString() }
+          : {}),
+        ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
+      },
+      {
+        account: resolvePluginActorAccount(accessService, input.accountId),
+        origin: { transport: "direct" },
+      },
+    );
     if (combined.kind === "deny") {
       return {
         allowed: false as const,
@@ -1028,7 +1030,6 @@ async function assemblePaseoDaemon({
     passwordStore,
     accessService,
     authorizeHttpWithPlugins: async ({ headers, remoteAddress, peer }) => {
-      if (!pluginRuntime.hasAccessAuthenticators()) return { kind: "abstain" };
       const sanitizedHeaders = sanitizeAccessHeaders(headers);
       const auth = await authenticateAndResolve({
         connection: {

@@ -36,7 +36,7 @@ import { accessSchema } from "./internal/schema.js";
 import { AccessStore, type ResolvedAccountRecord, toPublicAccountEntry } from "./internal/store.js";
 
 // Only what code outside access/ needs. Everything else stays behind AccessService.
-export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
+export { AccessError, accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
 export type { AccessDenialRequirement, ResolvedAccountRecord };
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -303,6 +303,10 @@ export class AccessService {
       permissions: input.permissions,
       metadata: input.metadata ?? {},
     });
+  }
+
+  isCredentialActive(credentialId: string): boolean {
+    return this.store.isCredentialActive(credentialId);
   }
 
   getAccountPermissions(accountId: string): DaemonPermission[] | null {
@@ -949,12 +953,7 @@ export class AccessService {
         ...(identity.service !== undefined ? { service: identity.service } : {}),
         ...(identity.metadata !== undefined ? { metadata: identity.metadata } : {}),
       });
-      if (result.created) {
-        this.emit({ kind: "account_created", accountId: result.account.id });
-        this.emit({ kind: "accounts_changed" });
-      } else {
-        this.emitAccountUpdated(result.account.id, result);
-      }
+      this.publishExternalUpsertResult(result);
       return this.admitPluginAccount(result.account);
     } catch (error) {
       const reason =
@@ -975,18 +974,33 @@ export class AccessService {
     this.requireManagePermission(caller);
     this.enforcePermissionCeiling(caller.permissions, input.permissions);
     const result = this.store.upsertExternalAccount(input);
-    const actor = callerIdentityOf(caller);
-    if (result.created) {
-      this.emit({ kind: "account_created", accountId: result.account.id, actor });
-      this.emit({ kind: "accounts_changed" });
-    } else {
-      this.emitAccountUpdated(result.account.id, result, actor);
-    }
+    this.publishExternalUpsertResult(result, callerIdentityOf(caller));
     return {
       account: result.account,
       created: result.created,
       permissionsChanged: result.permissionsChanged,
     };
+  }
+
+  private publishExternalUpsertResult(
+    result: {
+      account: AccessAccountEntry;
+      created: boolean;
+      labelChanged: boolean;
+      permissionsChanged: boolean;
+    },
+    actor?: AccessCallerIdentity,
+  ): void {
+    if (result.created) {
+      this.emit({
+        kind: "account_created",
+        accountId: result.account.id,
+        ...(actor ? { actor } : {}),
+      });
+      this.emit({ kind: "accounts_changed" });
+    } else {
+      this.emitAccountUpdated(result.account.id, result, actor);
+    }
   }
 
   private emitAccountUpdated(

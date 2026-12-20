@@ -3,6 +3,7 @@ import type { RequestHandler } from "express";
 import type { IncomingHttpHeaders } from "node:http";
 import type { HelloRejectedAction } from "@getpaseo/protocol/access";
 import type { AccessService } from "./access/index.js";
+import { isLoopbackRemoteAddress } from "./loopback-agent-endpoint.js";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 
@@ -255,11 +256,6 @@ export function createRequireBearerMiddleware(
       }
     })();
   };
-}
-
-function isLoopbackRemoteAddress(address: string | undefined): boolean {
-  if (!address) return false;
-  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
 const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);

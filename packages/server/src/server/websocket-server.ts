@@ -47,10 +47,8 @@ import {
   type WSHelloRejectedMessage,
 } from "@getpaseo/protocol/messages";
 import {
-  AccessPolicyError,
   authenticateAndResolve,
-  combinePolicyGateDecisions,
-  evaluatePluginAdmission,
+  intersectOptionalCeilings,
   sanitizeAccessHeaders,
 } from "./plugins/access-policy.js";
 import type {
@@ -216,6 +214,7 @@ import {
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
+  AccessError,
   isValidEd25519PublicKeyB64,
   type AccessCallerContext,
   type AccessCallerIdentity,
@@ -288,6 +287,7 @@ export interface SessionAdmission {
   accountLabel?: string;
   credentialId?: string | null;
   permissions: readonly DaemonPermission[];
+  permissionCeiling?: readonly DaemonPermission[];
   authMethod?: SessionAuthMethod;
   hubExecutionAgents?: HubExecutionAgents;
   provenDevice?: ProvenDeviceIdentity;
@@ -2291,21 +2291,7 @@ export class VoiceAssistantWebSocketServer {
       beforeAccessPolicyChange: (input) =>
         this.enforceAccessPolicyBefore({ kind: "policy", ...input }, connection ?? undefined),
       beforeAccessInvitationCreate: (input) =>
-        this.enforceAccessInvitationBefore(
-          {
-            kind: "create",
-            targetKind: input.targetKind,
-            ...(input.targetAccountId !== undefined
-              ? { targetAccountId: input.targetAccountId }
-              : {}),
-            ...(input.targetLabel !== undefined ? { targetLabel: input.targetLabel } : {}),
-            ...(input.targetPermissions !== undefined
-              ? { targetPermissions: input.targetPermissions as readonly DaemonPermission[] }
-              : {}),
-            ...(input.expiresInMs !== undefined ? { expiresInMs: input.expiresInMs } : {}),
-          },
-          connection ?? undefined,
-        ),
+        this.enforceAccessInvitationBefore({ kind: "create", ...input }, connection ?? undefined),
       onMessage: (msg) => {
         if (!connection) {
           return;
@@ -2687,7 +2673,8 @@ export class VoiceAssistantWebSocketServer {
       }
     }
 
-    await this.finalizeHello({ ws, message, pending });
+    const finalizing = this.finalizeHello({ ws, message, pending });
+    if (finalizing) await finalizing;
   }
 
   private hasAcceptableClientId(
@@ -2727,17 +2714,23 @@ export class VoiceAssistantWebSocketServer {
     return true;
   }
 
-  private async finalizeHello(params: {
+  private findReconnectableSession(
+    pluginRegistration: PluginSocketRegistration | undefined,
+    sessionKey: string,
+  ): ReconnectableSessionConnection | undefined {
+    return pluginRegistration ? undefined : this.externalSessionsByKey.get(sessionKey);
+  }
+
+  private finalizeHello(params: {
     ws: WebSocketLike;
     message: WSHelloMessage;
     pending: PendingConnection;
-  }): Promise<void> {
+  }): Promise<void> | void {
     const { ws, message, pending } = params;
     const clientId = message.clientId.trim();
     const pluginRegistration = this.pluginSockets.get(ws);
     const isCallerScopedPlugin = pluginRegistration?.kind === "caller";
 
-    this.clearPendingConnection(ws);
     const admitted = applySessionPermissionCeiling(
       pending.admission,
       isCallerScopedPlugin ? undefined : message.sessionPermissions,
@@ -2754,21 +2747,76 @@ export class VoiceAssistantWebSocketServer {
       admitted.credentialId,
       admitted.provenDevice,
     );
-    const existing = pluginRegistration ? undefined : this.externalSessionsByKey.get(sessionKey);
-    const shouldCheckAdmit = !pluginRegistration && admitted.authMethod !== "local_credential";
-    if (
-      shouldCheckAdmit &&
-      !(await this.applyAccessAdmitBefore(
+    const needsAdmitCheck =
+      Boolean(this.pluginRuntime?.checkAccessAdmitBefore) &&
+      Boolean(
+        this.pluginRuntime?.hasHook?.("access.admit.before") ||
+        this.pluginRuntime?.hasPendingRequiredPlugins?.(),
+      );
+    const shouldCheckAdmit =
+      !pluginRegistration && admitted.authMethod !== "local_credential" && needsAdmitCheck;
+    if (!shouldCheckAdmit) {
+      this.finishFinalizeHello({
         ws,
         message,
         pending,
-        admitted,
-        existing !== undefined,
-        existing?.session.getSessionId(),
-      ))
-    ) {
+        pluginRegistration,
+        isCallerScopedPlugin,
+        clientId,
+        sessionKey,
+      });
       return;
     }
+    const existingBeforeAdmit = this.findReconnectableSession(pluginRegistration, sessionKey);
+    return this.admitAndFinishFinalizeHello({
+      ws,
+      message,
+      pending,
+      admitted,
+      existingBeforeAdmit,
+      pluginRegistration,
+      isCallerScopedPlugin,
+      clientId,
+      sessionKey,
+    });
+  }
+
+  private async admitAndFinishFinalizeHello(params: {
+    ws: WebSocketLike;
+    message: WSHelloMessage;
+    pending: PendingConnection;
+    admitted: SessionAdmission;
+    existingBeforeAdmit: ReconnectableSessionConnection | undefined;
+    pluginRegistration: PluginSocketRegistration | undefined;
+    isCallerScopedPlugin: boolean;
+    clientId: string;
+    sessionKey: string;
+  }): Promise<void> {
+    const allowed = await this.applyAccessAdmitBefore(
+      params.ws,
+      params.message,
+      params.pending,
+      params.admitted,
+      params.existingBeforeAdmit !== undefined,
+      params.existingBeforeAdmit?.session.getSessionId(),
+    );
+    if (!allowed) return;
+    this.finishFinalizeHello(params);
+  }
+
+  private finishFinalizeHello(params: {
+    ws: WebSocketLike;
+    message: WSHelloMessage;
+    pending: PendingConnection;
+    pluginRegistration: PluginSocketRegistration | undefined;
+    isCallerScopedPlugin: boolean;
+    clientId: string;
+    sessionKey: string;
+  }): void {
+    const { ws, message, pending, pluginRegistration, isCallerScopedPlugin, clientId, sessionKey } =
+      params;
+    this.clearPendingConnection(ws);
+    const existing = this.findReconnectableSession(pluginRegistration, sessionKey);
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
       return;
@@ -2790,12 +2838,12 @@ export class VoiceAssistantWebSocketServer {
       admission: finalAdmitted,
       identity: pending.identity,
     });
-    this.applyInitialSessionPolicy(connection, finalAdmitted, pluginRegistration, message);
+    this.applyInitialSessionPolicy(connection, finalAdmitted, pluginRegistration);
     connection.session.setRouted(message.routed === true);
     this.assignHostSource(
       connection,
       message,
-      admitted.principalId,
+      finalAdmitted.principalId,
       pluginRegistration?.kind === "service" ? pluginRegistration.pluginId : undefined,
     );
     this.sessions.set(ws, connection);
@@ -2808,11 +2856,11 @@ export class VoiceAssistantWebSocketServer {
     if (!isCallerScopedPlugin) {
       this.emitAdmitAuditHook({
         outcome: "admitted",
-        authMethod: admitted.authMethod ?? "unprotected",
+        authMethod: finalAdmitted.authMethod ?? "unprotected",
         sessionId: connection.session.getSessionId(),
-        credentialId: admitted.credentialId ?? null,
+        credentialId: finalAdmitted.credentialId ?? null,
         resumed: false,
-        accountId: admitted.accountId,
+        accountId: finalAdmitted.accountId,
         origin: this.auditOriginOf(connection),
       });
     }
@@ -2830,12 +2878,11 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     admission: SessionAdmission,
     pluginRegistration: PluginSocketRegistration | undefined,
-    message: WSHelloMessage,
   ): void {
     connection.permissionCeiling =
       pluginRegistration?.kind === "caller"
         ? pluginRegistration.permissionCeiling
-        : this.resolveAdmissionPermissionCeiling(admission, message.sessionPermissions);
+        : admission.permissionCeiling;
     connection.session.setPermissions(
       intersectPermissions(admission.permissions, connection.permissionCeiling),
     );
@@ -2935,15 +2982,15 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private canTryPluginAccessAuthenticator(ws: WebSocketLike, message: WSHelloMessage): boolean {
-    return (
-      Boolean(this.pluginRuntime?.hasAccessAuthenticators?.()) &&
-      Boolean(this.pluginRuntime?.authenticateAccess) &&
-      Boolean(this.accessService) &&
-      !this.pluginSockets.has(ws) &&
-      message.auth?.kind !== "password" &&
-      message.device === undefined &&
-      message.invite === undefined
-    );
+    if (
+      !this.pluginRuntime?.authenticateAccess ||
+      !this.accessService ||
+      this.pluginSockets.has(ws)
+    ) {
+      return false;
+    }
+    if (message.auth?.kind === "plugin") return true;
+    return message.auth?.kind !== "password" && message.invite === undefined;
   }
 
   private async tryPluginAccessAuthenticator(
@@ -2978,15 +3025,51 @@ export class VoiceAssistantWebSocketServer {
     await this.handleHelloResolutionRejection(ws, message, rejection);
   }
 
-  private resolveAdmissionPermissionCeiling(
-    admission: SessionAdmission,
-    requestedPermissions: readonly DaemonPermission[] | undefined,
-  ): readonly DaemonPermission[] | undefined {
-    const narrowed = admission.permissions;
-    if (requestedPermissions === undefined) {
-      return [...narrowed];
+  private async recheckAdmissionAfterAsyncGate(
+    ws: WebSocketLike,
+    message: WSHelloMessage,
+    pending: PendingConnection,
+  ): Promise<boolean> {
+    const admission = pending.admission;
+    if (!admission) return false;
+    const authMethod = admission.authMethod ?? "unprotected";
+    if (
+      admission.credentialId &&
+      this.accessService &&
+      !this.accessService.isCredentialActive(admission.credentialId)
+    ) {
+      await this.rejectPendingHello(ws, message, {
+        reason: "invalid_credential",
+        message: "Credential revoked",
+        authMethod,
+      });
+      return false;
     }
-    return intersectPermissions(narrowed, requestedPermissions);
+    if (admission.accountId && this.accessService) {
+      const liveAccount = this.accessService.resolveAccount(admission.accountId);
+      if (!liveAccount || liveAccount.revokedAt !== null) {
+        await this.rejectPendingHello(ws, message, {
+          reason: "account_revoked",
+          message: "Account is revoked",
+          authMethod,
+        });
+        return false;
+      }
+      pending.admission = {
+        ...admission,
+        accountLabel: liveAccount.label,
+        permissions: intersectPermissions(liveAccount.permissions, admission.permissionCeiling),
+      };
+    }
+    if (admission.expiresAt !== undefined && admission.expiresAt <= Date.now()) {
+      await this.rejectPendingHello(ws, message, {
+        reason: "auth_required",
+        message: "Session expired",
+        authMethod,
+      });
+      return false;
+    }
+    return this.pendingConnections.get(ws) === pending;
   }
 
   private async applyAccessAdmitBefore(
@@ -2997,32 +3080,37 @@ export class VoiceAssistantWebSocketServer {
     resumed: boolean,
     sessionId?: string,
   ): Promise<boolean> {
-    if (
-      !this.pluginRuntime?.checkAccessAdmitBefore ||
-      !this.pluginRuntime.hasHook?.("access.admit.before")
-    ) {
+    if (!this.pluginRuntime?.checkAccessAdmitBefore) {
       return true;
     }
     const authMethod = admitted.authMethod ?? "unprotected";
-    const combined = await evaluatePluginAdmission({
-      check: (req, ctx) => this.pluginRuntime!.checkAccessAdmitBefore!(req, ctx),
-      authMethod,
-      transport: this.classifyAccessTransport(pending.identity),
-      account: resolvePluginActorAccount(this.accessService, admitted.accountId),
-      origin: {
+    const combined = await this.pluginRuntime.checkAccessAdmitBefore(
+      {
+        authMethod,
+        transport: this.classifyAccessTransport(pending.identity),
         ...(sessionId !== undefined ? { sessionId } : {}),
-        transport: pending.identity.transport === "relay" ? "relay" : "direct",
+        credentialId: admitted.credentialId ?? null,
+        resumed,
+        permissions: admitted.permissions,
+        ...(admitted.expiresAt !== undefined
+          ? { expiresAt: new Date(admitted.expiresAt).toISOString() }
+          : {}),
         ...(admitted.sessionMetadata !== undefined
           ? { sessionMetadata: admitted.sessionMetadata }
           : {}),
       },
-      permissions: admitted.permissions,
-      credentialId: admitted.credentialId,
-      sessionId,
-      resumed,
-      expiresAt: admitted.expiresAt,
-      sessionMetadata: admitted.sessionMetadata,
-    });
+      {
+        account: resolvePluginActorAccount(this.accessService, admitted.accountId),
+        origin: {
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          transport: pending.identity.transport === "relay" ? "relay" : "direct",
+          ...(admitted.sessionMetadata !== undefined
+            ? { sessionMetadata: admitted.sessionMetadata }
+            : {}),
+        },
+      },
+    );
+    if (this.pendingConnections.get(ws) !== pending) return false;
     if (combined.kind === "deny") {
       await this.rejectPendingHello(ws, message, {
         reason: combined.reason,
@@ -3032,15 +3120,20 @@ export class VoiceAssistantWebSocketServer {
       });
       return false;
     }
+    const permissionCeiling = intersectOptionalCeilings(
+      admitted.permissionCeiling,
+      combined.permissionCeiling,
+    );
     pending.admission = {
       ...admitted,
       permissions: combined.permissions,
+      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
       ...(combined.expiresAt !== undefined ? { expiresAt: combined.expiresAt } : {}),
       ...(combined.sessionMetadata !== undefined
         ? { sessionMetadata: combined.sessionMetadata }
         : {}),
     };
-    return true;
+    return this.recheckAdmissionAfterAsyncGate(ws, message, pending);
   }
 
   private scheduleSessionExpiry(connection: SessionConnection): void {
@@ -3083,22 +3176,15 @@ export class VoiceAssistantWebSocketServer {
     request: PluginAccessPolicyChangeRequest,
     connection: SessionConnection | undefined,
   ): Promise<void> {
-    if (
-      !this.pluginRuntime?.checkAccessPolicyBefore ||
-      !this.pluginRuntime.hasHook?.("access.policy.before")
-    ) {
+    if (!this.pluginRuntime?.checkAccessPolicyBefore) {
       return;
     }
-    const decisions = await this.pluginRuntime.checkAccessPolicyBefore(request, {
+    const combined = await this.pluginRuntime.checkAccessPolicyBefore(request, {
       account: resolvePluginActorAccount(this.accessService, connection?.accountId),
       origin: connection ? this.auditOriginOf(connection) : EMPTY_PLUGIN_ORIGIN,
     });
-    const combined = combinePolicyGateDecisions(
-      decisions,
-      "Access policy change blocked by policy",
-    );
     if (!combined.allowed) {
-      throw new AccessPolicyError(combined.message);
+      throw new AccessError("policy_denied", combined.message);
     }
   }
 
@@ -3106,22 +3192,15 @@ export class VoiceAssistantWebSocketServer {
     request: PluginAccessInvitationRequest,
     connection: SessionConnection | undefined,
   ): Promise<void> {
-    if (
-      !this.pluginRuntime?.checkAccessInvitationBefore ||
-      !this.pluginRuntime.hasHook?.("access.invitation.before")
-    ) {
+    if (!this.pluginRuntime?.checkAccessInvitationBefore) {
       return;
     }
-    const decisions = await this.pluginRuntime.checkAccessInvitationBefore(request, {
+    const combined = await this.pluginRuntime.checkAccessInvitationBefore(request, {
       account: resolvePluginActorAccount(this.accessService, connection?.accountId),
       origin: connection ? this.auditOriginOf(connection) : EMPTY_PLUGIN_ORIGIN,
     });
-    const combined = combinePolicyGateDecisions(
-      decisions,
-      "Invitation operation blocked by policy",
-    );
     if (!combined.allowed) {
-      throw new AccessPolicyError(combined.message);
+      throw new AccessError("policy_denied", combined.message);
     }
   }
 
@@ -3129,13 +3208,10 @@ export class VoiceAssistantWebSocketServer {
     targetKind: "existing_account" | "new_account";
     targetAccountId: string | null;
   }): Promise<{ allowed: true } | { allowed: false; message: string }> {
-    if (
-      !this.pluginRuntime?.checkAccessInvitationBefore ||
-      !this.pluginRuntime.hasHook?.("access.invitation.before")
-    ) {
+    if (!this.pluginRuntime?.checkAccessInvitationBefore) {
       return { allowed: true };
     }
-    const decisions = await this.pluginRuntime.checkAccessInvitationBefore(
+    return this.pluginRuntime.checkAccessInvitationBefore(
       {
         kind: "redeem",
         targetKind: invitation.targetKind,
@@ -3143,7 +3219,6 @@ export class VoiceAssistantWebSocketServer {
       },
       { account: SYSTEM_PLUGIN_ACCOUNT, origin: EMPTY_PLUGIN_ORIGIN },
     );
-    return combinePolicyGateDecisions(decisions, "Invitation redemption blocked by policy");
   }
 
   private async admitPendingHello(
@@ -3427,13 +3502,10 @@ export class VoiceAssistantWebSocketServer {
   }): void {
     const { ws, existing, message, pending } = params;
     const admission = pending.admission!;
-    const requestedCeiling = this.resolveAdmissionPermissionCeiling(
-      admission,
-      message.sessionPermissions,
+    existing.permissionCeiling = intersectOptionalCeilings(
+      existing.permissionCeiling,
+      admission.permissionCeiling,
     );
-    existing.permissionCeiling = existing.permissionCeiling
-      ? intersectPermissions(existing.permissionCeiling, requestedCeiling)
-      : requestedCeiling;
     existing.session.setPermissions(
       intersectPermissions(admission.permissions, existing.permissionCeiling),
     );
@@ -3462,7 +3534,6 @@ export class VoiceAssistantWebSocketServer {
     if (message.hostLink) existing.servesHostLink = true;
     existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
-    existing.session.setPermissions(admission.permissions);
     existing.session.setRouted(message.routed === true);
     this.assignHostSource(existing, message, admission.principalId);
   }
@@ -5771,9 +5842,14 @@ function applySessionPermissionCeiling(
 ): SessionAdmission {
   if (!admission) throw new Error("Admitted hello has no session admission");
   if (!sessionPermissions) return admission;
+  const permissionCeiling = intersectOptionalCeilings(
+    admission.permissionCeiling,
+    sessionPermissions,
+  );
   return {
     ...admission,
     permissions: intersectPermissions(admission.permissions, sessionPermissions),
+    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
   };
 }
 

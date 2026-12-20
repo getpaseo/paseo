@@ -247,6 +247,24 @@ class InviteRollbackError extends Error {
   }
 }
 
+function checkInvitationEligibility(
+  row: { consumed_at: string | null; expires_at: string } | undefined,
+  nowMs: number,
+): { ok: true } | { ok: false; reason: "invalid_invite" | "invite_expired"; message: string } {
+  if (!row || row.consumed_at !== null) {
+    return {
+      ok: false,
+      reason: "invalid_invite",
+      message: "Invitation is invalid or already used",
+    };
+  }
+  const expiresAtMs = Date.parse(row.expires_at);
+  if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
+    return { ok: false, reason: "invite_expired", message: "Invitation has expired" };
+  }
+  return { ok: true };
+}
+
 export class AccessStore {
   constructor(
     private readonly database: DaemonDatabase,
@@ -897,6 +915,16 @@ export class AccessStore {
     return row ? toResolvedAccount(row) : null;
   }
 
+  isCredentialActive(credentialId: string): boolean {
+    const row = this.database.read((sql) =>
+      sql.get<{ revoked_at: string | null }>(
+        "SELECT revoked_at FROM device_credentials WHERE id = ?",
+        credentialId,
+      ),
+    );
+    return row !== undefined && row.revoked_at === null;
+  }
+
   peekInvitationByToken(token: string): {
     targetKind: AccessInvitationTargetKind;
     targetAccountId: string | null;
@@ -914,9 +942,7 @@ export class AccessStore {
         tokenHash,
       ),
     );
-    if (!row || row.consumed_at !== null) return null;
-    const expiresAtMs = Date.parse(row.expires_at);
-    if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) return null;
+    if (!checkInvitationEligibility(row, nowMs).ok || !row) return null;
     return { targetKind: row.target_kind, targetAccountId: row.target_account_id };
   }
 
@@ -939,12 +965,12 @@ export class AccessStore {
             "FROM pairing_invitations WHERE token_hash = ?",
           tokenHash,
         );
-        if (!invitation || invitation.consumed_at !== null) {
-          throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
-        }
-        const expiresAtMs = Date.parse(invitation.expires_at);
-        if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
-          throw new InviteRollbackError("invite_expired", "Invitation has expired");
+        const eligibility = checkInvitationEligibility(invitation, nowMs);
+        if (!eligibility.ok || !invitation) {
+          throw new InviteRollbackError(
+            eligibility.ok ? "invalid_invite" : eligibility.reason,
+            eligibility.ok ? "Invitation is invalid or already used" : eligibility.message,
+          );
         }
 
         const consumed = sql.run(

@@ -58,7 +58,6 @@ interface PluginRuntimePort {
   authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
   hasHook?: (name: string) => boolean;
-  hasAccessAuthenticators?: PluginRuntime["hasAccessAuthenticators"];
   authenticateAccess?: PluginRuntime["authenticateAccess"];
   checkAccessAdmitBefore?: PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: PluginLifecycle["checkAccessPolicyBefore"];
@@ -216,8 +215,8 @@ export class PluginService {
     return this.runtime.hasHook?.(name) ?? false;
   }
 
-  hasAccessAuthenticators(): boolean {
-    return this.runtime.hasAccessAuthenticators?.() ?? false;
+  hasPendingRequiredPlugins(): boolean {
+    return this.requiredRestarts.size > 0 || this.requiredFailureReported;
   }
 
   readonly authenticateAccess: PluginRuntime["authenticateAccess"] = async (connection) => {
@@ -231,32 +230,49 @@ export class PluginService {
     context,
   ) => {
     await this.waitForRequiredPluginsReady();
-    return (await this.runtime.checkAccessAdmitBefore?.(request, context)) ?? [];
+    if (this.runtime.checkAccessAdmitBefore) {
+      return this.runtime.checkAccessAdmitBefore(request, context);
+    }
+    const expiresAt = request.expiresAt ? Date.parse(request.expiresAt) : undefined;
+    return {
+      kind: "allow",
+      permissions: request.permissions,
+      ...(expiresAt !== undefined && Number.isFinite(expiresAt) ? { expiresAt } : {}),
+      ...(request.sessionMetadata !== undefined
+        ? { sessionMetadata: { ...request.sessionMetadata } }
+        : {}),
+    };
   };
 
   readonly checkAccessPolicyBefore: NonNullable<PluginLifecycle["checkAccessPolicyBefore"]> =
     async (request, context) => {
       await this.waitForRequiredPluginsReady();
-      return (await this.runtime.checkAccessPolicyBefore?.(request, context)) ?? [];
+      return (await this.runtime.checkAccessPolicyBefore?.(request, context)) ?? { allowed: true };
     };
 
   readonly checkAccessInvitationBefore: NonNullable<
     PluginLifecycle["checkAccessInvitationBefore"]
   > = async (request, context) => {
     await this.waitForRequiredPluginsReady();
-    return (await this.runtime.checkAccessInvitationBefore?.(request, context)) ?? [];
+    return (
+      (await this.runtime.checkAccessInvitationBefore?.(request, context)) ?? { allowed: true }
+    );
   };
 
   readonly evaluatePermissionBefore: NonNullable<PluginLifecycle["evaluatePermissionBefore"]> =
     async (payload, context) => {
       await this.waitForRequiredPluginsReady();
-      return (await this.runtime.evaluatePermissionBefore?.(payload, context)) ?? [];
+      return (
+        (await this.runtime.evaluatePermissionBefore?.(payload, context)) ?? {
+          type: "passthrough",
+        }
+      );
     };
 
   readonly checkAgentMessageBefore: NonNullable<PluginLifecycle["checkAgentMessageBefore"]> =
     async (request, context) => {
       await this.waitForRequiredPluginsReady();
-      return (await this.runtime.checkAgentMessageBefore?.(request, context)) ?? [];
+      return (await this.runtime.checkAgentMessageBefore?.(request, context)) ?? { allowed: true };
     };
 
   readonly emit: PluginLifecycle["emit"] = (name, event, context) => {

@@ -17,21 +17,23 @@ import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import {
+  type CombinedAdmissionDenied,
+  type CombinedAdmissionResult,
+  type CombinedPermissionDecisionResult,
+  type CombinedPolicyGateResult,
   parseAccessAdmitDecision,
   parseAccessPolicyDecision,
   parseAgentPermissionDecision,
 } from "../access-policy.js";
 import type {
-  PluginAccessAdmitDecision,
   PluginAccessAdmitRequest,
   PluginAccessInvitationRequest,
   PluginAccessPolicyChangeRequest,
-  PluginAccessPolicyDecision,
   PluginAccount,
   PluginAgentMessageBeforeRequest,
-  PluginAgentPermissionDecision,
   PluginCallOrigin,
   PluginHookAgent,
+  PluginHookChecks,
   PluginHookPayload,
   PluginHookContext,
   PluginLifecycleRegistration,
@@ -317,16 +319,20 @@ export interface PluginLifecycleEmitContext {
   origin?: PluginCallOrigin;
 }
 
-const decisionHookParsers: Readonly<Record<string, (raw: unknown) => unknown>> = {
+export type PluginDecisionHookName = Exclude<keyof PluginHookChecks, "workspace.archive.before">;
+
+const decisionHookParsers = {
   "access.admit.before": parseAccessAdmitDecision,
   "access.policy.before": parseAccessPolicyDecision,
   "access.invitation.before": parseAccessPolicyDecision,
   "agent.permission.before": parseAgentPermissionDecision,
   "agent.message.before": parseAccessPolicyDecision,
+} satisfies {
+  [Name in PluginDecisionHookName]: (raw: unknown) => PluginHookChecks[Name]["result"];
 };
 
 export interface PluginLifecycle {
-  hasHook?(name: keyof PluginHookEvents | keyof typeof decisionHookParsers): boolean;
+  hasHook?(name: keyof PluginHookEvents | PluginDecisionHookName): boolean;
   wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
@@ -345,23 +351,23 @@ export interface PluginLifecycle {
   checkAccessAdmitBefore?(
     request: PluginAccessAdmitRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessAdmitDecision[]>;
+  ): Promise<CombinedAdmissionResult | CombinedAdmissionDenied>;
   checkAccessPolicyBefore?(
     request: PluginAccessPolicyChangeRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessPolicyDecision[]>;
+  ): Promise<CombinedPolicyGateResult>;
   checkAccessInvitationBefore?(
     request: PluginAccessInvitationRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessPolicyDecision[]>;
+  ): Promise<CombinedPolicyGateResult>;
   evaluatePermissionBefore?(
     payload: PluginHookPayload<"agent.permission.before">,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAgentPermissionDecision[]>;
+  ): Promise<CombinedPermissionDecisionResult>;
   checkAgentMessageBefore?(
     request: PluginAgentMessageBeforeRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessPolicyDecision[]>;
+  ): Promise<CombinedPolicyGateResult>;
 }
 
 export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequests>(
@@ -656,7 +662,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
         return await this.checkArchive(input, context);
       }
       if (Object.hasOwn(decisionHookParsers, name)) {
-        const parse = decisionHookParsers[name]!;
+        const parse = decisionHookParsers[name as PluginDecisionHookName];
         const decisions: unknown[] = [];
         for (const handler of this.handlers.get(name) ?? []) {
           controller.signal.throwIfAborted();

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
@@ -79,8 +80,14 @@ export default function contribute(server: PluginServerContext) {
         return {
           type: "authenticated",
           identity: { type: "external", provider: "tailscale", subject: "alice@example.ts.net", label: "Alice", permissions: ["daemon.read", "workspace.read", "workspace.write"] },
-          ...(token === "alice-expiring" ? { expiresAt: new Date(Date.now() + 600).toISOString() } : {}),
-          sessionMetadata: { ssoProvider: "tailscale", authTier: "a" },
+          ...(token === "alice-expiring"
+            ? { expiresAt: new Date(Date.now() + 2_000).toISOString() }
+            : {}),
+          sessionMetadata: {
+            ssoProvider: "tailscale",
+            authTier: "a",
+            ...(token === "alice-expiring" ? { expiring: true } : {}),
+          },
         };
       }
       return { type: "abstain" };
@@ -149,6 +156,7 @@ export default function contribute(server: PluginServerContext) {
     });
     const unsafeClient = makeClient(wsUrl, { pluginAuth: { payload: { token: "unsafe" } } });
     await expect(unsafeClient.connect()).rejects.toThrow();
+    expect(unsafeClient.helloRejection?.reason).toBe("sso_denied");
     expect(unsafeClient.helloRejection?.action).toBeUndefined();
 
     // 4. Abstain falls through cleanly to built-in auth.
@@ -171,19 +179,46 @@ export default function contribute(server: PluginServerContext) {
     });
     await alice.close();
 
-    // 6. Live expiresAt eviction emits access.session.close.after with reason "evicted".
+    // 5b. Device-enabled client still invokes the plugin authenticator.
+    const aliceDevice = makeClient(wsUrl, {
+      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+      pluginAuth: { payload: { token: "alice" } },
+    });
+    await aliceDevice.connect();
+    const deviceInspected = (await aliceDevice.invokePluginRpc("sso-auth", "inspect", {})) as {
+      permissions: string[];
+      origin: { sessionMetadata?: Record<string, unknown> };
+    };
+    expect(deviceInspected.permissions).toEqual(["workspace.read"]);
+    expect(deviceInspected.origin.sessionMetadata?.ssoProvider).toBe("tailscale");
+    await aliceDevice.close();
+
+    // 6. Live expiresAt eviction emits access.session.close.after matching that exact sessionId.
     const expiring = makeClient(wsUrl, { pluginAuth: { payload: { token: "alice-expiring" } } });
     await expiring.connect();
+    const expiringInfo = (await expiring.invokePluginRpc("sso-auth", "inspect", {})) as {
+      origin: { sessionId?: string };
+    };
+    expect(typeof expiringInfo.origin.sessionId).toBe("string");
     await waitFor(
       async () =>
         (
           (await owner.invokePluginRpc("sso-auth", "events", {})) as {
-            events: Array<{ hook: string; event: { reason?: string; outcome?: string } }>;
+            events: Array<{
+              hook: string;
+              event: { reason?: string; outcome?: string; sessionId?: string };
+              origin?: { sessionId?: string };
+            }>;
           }
         ).events,
       (rows) =>
-        rows.some((r) => r.hook === "close.after" && r.event.reason === "evicted") &&
-        rows.some((r) => r.hook === "admit.after" && r.event.outcome === "rejected"),
+        rows.some(
+          (r) =>
+            r.hook === "close.after" &&
+            r.event.reason === "evicted" &&
+            (r.event.sessionId === expiringInfo.origin.sessionId ||
+              r.origin?.sessionId === expiringInfo.origin.sessionId),
+        ) && rows.some((r) => r.hook === "admit.after" && r.event.outcome === "rejected"),
     );
     await expiring.close();
 
@@ -237,10 +272,15 @@ export default function contribute(server: PluginServerContext) {
   );
   const optErrDir = await writePlugin(
     "opt-err",
-    `import type { PluginServerContext } from "@getpaseo/plugin/server";
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+const attempts = { auth: 0, admit: 0 };
+const getAttempts = defineRpc({ name: "attempts", permissions: ["daemon.manage"], input: z.object({}), output: z.object({ auth: z.number(), admit: z.number() }) });
 export default function contribute(server: PluginServerContext) {
-  server.registerAccessAuthenticator({ id: "boom", async authenticate() { throw new Error("optional boom"); } });
-  server.addHook("access.admit.before", async () => { throw new Error("optional admit boom"); });
+  server.registerAccessAuthenticator({ id: "boom", async authenticate() { attempts.auth += 1; throw new Error("optional boom"); } });
+  server.addHook("access.admit.before", async () => { attempts.admit += 1; throw new Error("optional admit boom"); });
+  server.handle(getAttempts, async () => ({ ...attempts }));
   return () => {};
 }`,
   );
@@ -257,10 +297,16 @@ export default function contribute(server: PluginServerContext) {
   const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
   const owner = makeOwnerClient(daemon.ownerEndpoint!);
   try {
-    // Optional plugin errors do not block admission.
+    // Optional plugin errors run and do not block admission.
     await owner.connect();
     const remote = makeClient(wsUrl);
     await remote.connect();
+    const attempts = (await owner.invokePluginRpc("opt-err", "attempts", {})) as {
+      auth: number;
+      admit: number;
+    };
+    expect(attempts.auth).toBeGreaterThanOrEqual(1);
+    expect(attempts.admit).toBeGreaterThanOrEqual(1);
     await remote.close();
 
     // access.policy.before blocks and then allows.
@@ -299,7 +345,10 @@ export default function contribute(server: PluginServerContext) {
     await bob.connect();
     await bob.close();
 
-    // agent.message.before blocks and then allows; blocking agent.permission.before covers deny/allow/pass.
+    // agent.message.before blocks createAgent({ initialPrompt }) and sendAgentMessage, then allows.
+    await expect(
+      owner.createAgent({ provider: "claude", cwd: workspaceDir, initialPrompt: "hi" }),
+    ).rejects.toThrow(/prompt blocked/);
     const agent = await owner.createAgent({ provider: "claude", cwd: workspaceDir });
     await expect(owner.sendAgentMessage(agent.id, "hi")).rejects.toThrow(/prompt blocked/);
     await owner.invokePluginRpc("gates", "configure", { blockMessage: false });
@@ -311,32 +360,50 @@ export default function contribute(server: PluginServerContext) {
       'create a file named "perm-deny.txt" with the content "no"',
     );
     await owner.waitForFinish(agent.id, 10_000);
+    expect(existsSync(path.join(workspaceDir, "perm-deny.txt"))).toBe(false);
+
     await owner.invokePluginRpc("gates", "configure", { permMode: "allow" });
     await owner.sendAgentMessage(
       agent.id,
       'create a file named "perm-allow.txt" with the content "yes"',
     );
     await owner.waitForFinish(agent.id, 10_000);
-    await owner.invokePluginRpc("gates", "configure", { permMode: "pass" });
-    await owner.sendAgentMessage(
-      agent.id,
-      'create a file named "perm-pass.txt" with the content "ask"',
-    );
-    const seen = await waitFor(
-      async () =>
-        (
-          (await owner.invokePluginRpc("gates", "seen", {})) as {
-            seen: Array<{ hook: string; accountId: string; requestId?: string }>;
-          }
-        ).seen,
-      (rows) => rows.filter((s) => s.hook === "permission").length >= 3,
-    );
-    await owner.respondToPermission(
-      agent.id,
-      seen.findLast((s) => s.hook === "permission")!.requestId!,
-      { behavior: "allow" },
-    );
-    await owner.waitForFinish(agent.id, 10_000);
+    expect(existsSync(path.join(workspaceDir, "perm-allow.txt"))).toBe(true);
+
+    const permissionEvents = owner.observeEvents(["agent_permission_request"]);
+    await permissionEvents.ready;
+    const publishedPermissions: Array<{ agentId: string; requestId: string }> = [];
+    const unsubscribePermissions = owner.on("agent_permission_request", (event) => {
+      if (event.type === "agent_permission_request") {
+        publishedPermissions.push({
+          agentId: event.payload.agentId,
+          requestId: event.payload.request.id,
+        });
+      }
+    });
+    try {
+      await owner.invokePluginRpc("gates", "configure", { permMode: "pass" });
+      await owner.sendAgentMessage(
+        agent.id,
+        'create a file named "perm-pass.txt" with the content "ask"',
+      );
+      const published = await waitFor(
+        () => publishedPermissions.find((entry) => entry.agentId === agent.id),
+        (entry) => entry !== undefined,
+      );
+      await owner.respondToPermission(agent.id, published!.requestId, { behavior: "allow" });
+      await owner.waitForFinish(agent.id, 10_000);
+      expect(existsSync(path.join(workspaceDir, "perm-pass.txt"))).toBe(true);
+    } finally {
+      unsubscribePermissions();
+      await permissionEvents.release();
+    }
+
+    const seen = (
+      (await owner.invokePluginRpc("gates", "seen", {})) as {
+        seen: Array<{ hook: string; accountId: string; requestId?: string }>;
+      }
+    ).seen;
 
     expect(seen.some((s) => s.hook === "message" && s.accountId === "owner")).toBe(true);
     expect(seen.some((s) => s.hook === "policy" && s.accountId === "owner")).toBe(true);

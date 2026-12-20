@@ -32,6 +32,12 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import {
   combineAdmissionDecisions,
+  combinePermissionDecisions,
+  combinePolicyGateDecisions,
+  type CombinedAdmissionDenied,
+  type CombinedAdmissionResult,
+  type CombinedPermissionDecisionResult,
+  type CombinedPolicyGateResult,
   parseAccessAdmitDecision,
   parseAccessAuthenticatorResult,
   parseAccessPolicyDecision,
@@ -39,15 +45,12 @@ import {
   parseAgentPermissionDecision,
 } from "./access-policy.js";
 import type {
-  PluginAccessAdmitDecision,
   PluginAccessAdmitRequest,
   PluginAccessAuthResult,
   PluginAccessConnection,
   PluginAccessInvitationRequest,
   PluginAccessPolicyChangeRequest,
-  PluginAccessPolicyDecision,
   PluginAgentMessageBeforeRequest,
-  PluginAgentPermissionDecision,
   PluginHookEvents,
   PluginHookAgent,
   PluginHookWorkspace,
@@ -1093,13 +1096,6 @@ export class PluginRuntime {
     return false;
   }
 
-  hasAccessAuthenticators(): boolean {
-    for (const loaded of this.plugins.values()) {
-      if (loaded.accessAuthenticators.length > 0) return true;
-    }
-    return false;
-  }
-
   /**
    * Invokes registered access authenticators in deterministic `(pluginId, authenticatorId)` order.
    * Returns the first non-`abstain` result. Required plugin errors fail closed; optional plugins
@@ -1194,16 +1190,20 @@ export class PluginRuntime {
   async checkAccessAdmitBefore(
     request: PluginAccessAdmitRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessAdmitDecision[]> {
+  ): Promise<CombinedAdmissionResult | CombinedAdmissionDenied> {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.hooks.includes("access.admit.before"))
       .sort((left, right) => left.id.localeCompare(right.id));
-    let state = {
+    let state: CombinedAdmissionResult = {
+      kind: "allow",
       permissions: request.permissions,
-      expiresAt: parseExpiryMs(request.expiresAt),
-      sessionMetadata: request.sessionMetadata ? { ...request.sessionMetadata } : undefined,
+      ...(parseExpiryMs(request.expiresAt) !== undefined
+        ? { expiresAt: parseExpiryMs(request.expiresAt) }
+        : {}),
+      ...(request.sessionMetadata !== undefined
+        ? { sessionMetadata: { ...request.sessionMetadata } }
+        : {}),
     };
-    const decisions: PluginAccessAdmitDecision[] = [];
     for (const loaded of plugins) {
       const currentRequest: PluginAccessAdmitRequest = {
         ...request,
@@ -1221,92 +1221,93 @@ export class PluginRuntime {
           context,
           parseAccessAdmitDecision,
         );
-        decisions.push(...pluginDecisions);
         const combined = combineAdmissionDecisions(state, pluginDecisions);
-        if (combined.kind === "deny") return decisions;
-        state = {
-          permissions: combined.permissions,
-          expiresAt: combined.expiresAt,
-          sessionMetadata: combined.sessionMetadata,
-        };
+        if (combined.kind === "deny") return combined;
+        state = combined;
       } catch (error) {
         const detail = describeError(error);
         this.appendLog(loaded.id, "stderr", `Lifecycle hook access.admit.before failed: ${detail}`);
         if (this.dependencies.isPluginRequired?.(loaded.id)) {
-          decisions.push({
-            type: "deny",
+          return {
+            kind: "deny",
             reason: "auth_required",
             message: `Required access admission hook failed: ${detail}`,
-          });
-          return decisions;
+          };
         }
       }
     }
-    return decisions;
+    if (state.expiresAt !== undefined && state.expiresAt <= Date.now()) {
+      return { kind: "deny", reason: "auth_required", message: "Session expired" };
+    }
+    return state;
   }
 
-  checkAccessPolicyBefore(
+  async checkAccessPolicyBefore(
     request: PluginAccessPolicyChangeRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessPolicyDecision[]> {
-    return this.collectDecisionHook(
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
       "access.policy.before",
       { request },
       context,
       parseAccessPolicyDecision,
       (detail) => ({
-        type: "deny",
+        type: "deny" as const,
         message: `Required access policy hook failed: ${detail}`,
       }),
     );
+    return combinePolicyGateDecisions(decisions, "Access policy change blocked by policy");
   }
 
-  checkAccessInvitationBefore(
+  async checkAccessInvitationBefore(
     request: PluginAccessInvitationRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessPolicyDecision[]> {
-    return this.collectDecisionHook(
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
       "access.invitation.before",
       { request },
       context,
       parseAccessPolicyDecision,
       (detail) => ({
-        type: "deny",
+        type: "deny" as const,
         message: `Required invitation policy hook failed: ${detail}`,
       }),
     );
+    return combinePolicyGateDecisions(decisions, "Invitation operation blocked by policy");
   }
 
-  evaluatePermissionBefore(
+  async evaluatePermissionBefore(
     payload: PluginHookPayload<"agent.permission.before">,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAgentPermissionDecision[]> {
-    return this.collectDecisionHook(
+  ): Promise<CombinedPermissionDecisionResult> {
+    const decisions = await this.collectDecisionHook(
       "agent.permission.before",
       payload,
       context,
       parseAgentPermissionDecision,
       (detail) => ({
-        type: "deny",
+        type: "deny" as const,
         message: `Required permission policy hook failed: ${detail}`,
       }),
     );
+    return combinePermissionDecisions(decisions);
   }
 
-  checkAgentMessageBefore(
+  async checkAgentMessageBefore(
     request: PluginAgentMessageBeforeRequest,
     context?: PluginLifecycleEmitContext,
-  ): Promise<PluginAccessPolicyDecision[]> {
-    return this.collectDecisionHook(
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
       "agent.message.before",
       { request },
       context,
       parseAccessPolicyDecision,
       (detail) => ({
-        type: "deny",
+        type: "deny" as const,
         message: `Required message policy hook failed: ${detail}`,
       }),
     );
+    return combinePolicyGateDecisions(decisions, "Message blocked by policy");
   }
 
   emit<Name extends keyof PluginHookEvents>(
@@ -1694,6 +1695,8 @@ export class PluginRuntime {
           void send(child, { type: "provider.installation.cancel", requestId }).catch(() => {});
         if (message.type === "tunnel.status")
           void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
+        if (message.type === "access.authenticate")
+          void send(child, { type: "access.authenticate.cancel", requestId }).catch(() => {});
         signal?.removeEventListener("abort", cancel);
         reject(signal?.reason ?? new Error("Plugin request canceled"));
       };
@@ -1723,6 +1726,8 @@ export class PluginRuntime {
                 );
               if (message.type === "tunnel.status")
                 void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
+              if (message.type === "access.authenticate")
+                void send(child, { type: "access.authenticate.cancel", requestId }).catch(() => {});
               const operation =
                 message.type === "invoke" || message.type === "subscribe"
                   ? message.method

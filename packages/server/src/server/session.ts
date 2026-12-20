@@ -22,7 +22,7 @@ import {
   AccessSession,
   type AccessSessionOptions,
 } from "./access/session.js";
-import { AccessPolicyError, combinePolicyGateDecisions } from "./plugins/access-policy.js";
+import { AccessPolicyError } from "./plugins/access-policy.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { McpServerSession } from "./mcp-server/session.js";
@@ -732,7 +732,7 @@ export interface SessionOptions {
     }): Promise<UsageReportEntry[]>;
     listLegacyUsage(): Promise<{ fetchedAt: string; providers: ProviderUsage[] }>;
     hasHook?: (name: string) => boolean;
-    hasAccessAuthenticators?: () => boolean;
+    hasPendingRequiredPlugins?: () => boolean;
     authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
     checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
     checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
@@ -6169,6 +6169,7 @@ export class Session {
       }
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
+      await this.enforceInitialPromptPolicy(msg, agentId, trimmedPrompt, requestedCwd);
       // Reject attachments before provisioning a workspace or worktree.
       const resolvedPrompt =
         preResolvedPrompt ??
@@ -11385,22 +11386,48 @@ export class Session {
     };
   }
 
+  private async enforceInitialPromptPolicy(
+    msg: CreateAgentRequestMessage,
+    agentId: string | undefined,
+    trimmedPrompt: string | undefined,
+    requestedCwd: string,
+  ): Promise<void> {
+    if (!trimmedPrompt) return;
+    await this.enforceAgentMessagePolicy({
+      agentId: agentId ?? "",
+      agent: {
+        id: agentId ?? "",
+        workspaceId: msg.workspaceId ?? null,
+        provider: msg.config.provider,
+        cwd: requestedCwd,
+        title: msg.config.title ?? null,
+      },
+      text: trimmedPrompt,
+      source: msg.callerAgentId ? "agent" : "user",
+      caller: this.currentCaller(msg.callerAgentId),
+    });
+  }
+
   private async enforceAgentMessagePolicy(input: {
     agentId: string;
+    agent?: {
+      id: string;
+      workspaceId: string | null;
+      provider: string;
+      cwd: string;
+      title: string | null;
+    };
     text: string;
     source: "user" | "agent" | "queue";
     activeTurnBehavior?: string;
     messageId?: string;
     caller?: DaemonCaller;
   }): Promise<void> {
-    if (
-      !this.pluginRuntime?.checkAgentMessageBefore ||
-      !this.pluginRuntime.hasHook?.("agent.message.before")
-    ) {
+    if (!this.pluginRuntime?.checkAgentMessageBefore) {
       return;
     }
-    const agent = await this.describeAgentForMessagePolicy(input.agentId);
-    const decisions = await this.pluginRuntime.checkAgentMessageBefore(
+    const agent = input.agent ?? (await this.describeAgentForMessagePolicy(input.agentId));
+    const combined = await this.pluginRuntime.checkAgentMessageBefore(
       {
         agent,
         text: input.text,
@@ -11412,7 +11439,6 @@ export class Session {
       },
       input.caller,
     );
-    const combined = combinePolicyGateDecisions(decisions, "Message blocked by policy");
     if (!combined.allowed) {
       throw new AccessPolicyError(combined.message);
     }

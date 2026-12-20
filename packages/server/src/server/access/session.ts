@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AccessCredentialSummary,
+  AccessInvitationRequest,
   AccessPolicy,
   SessionInboundMessage,
   SessionOutboundMessage,
@@ -51,13 +52,7 @@ export interface AccessSessionOptions {
     previousRelayRequiresAuth: boolean;
     relayRequiresAuth: boolean;
   }) => Promise<void>;
-  beforeInvitationCreate?: (input: {
-    targetKind: "existing_account" | "new_account";
-    targetAccountId?: string;
-    targetLabel?: string;
-    targetPermissions?: readonly string[];
-    expiresInMs?: number;
-  }) => Promise<void>;
+  beforeInvitationCreate?: (input: AccessInvitationRequest) => Promise<void>;
   onSessionEvict?: (
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
@@ -138,29 +133,16 @@ export class AccessSession {
         reason: error.message,
       });
     }
-    const isPolicyDenied =
-      error instanceof Error &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "policy_denied";
-    if (!(error instanceof AccessError) && !isPolicyDenied) {
+    if (!(error instanceof AccessError)) {
       this.logger.error({ err: error, requestType: message.type }, "Access request failed");
-    }
-    let code = "access_error";
-    let errorMessage = "Access request failed";
-    if (error instanceof AccessError) {
-      code = error.code;
-      errorMessage = error.message;
-    } else if (isPolicyDenied) {
-      code = "policy_denied";
-      errorMessage = error.message;
     }
     this.emit({
       type: "rpc_error",
       payload: {
         requestId: message.requestId,
         requestType: message.type,
-        code,
-        error: errorMessage,
+        code: error instanceof AccessError ? error.code : "access_error",
+        error: error instanceof AccessError ? error.message : "Access request failed",
       },
     });
   }
@@ -333,30 +315,15 @@ export class AccessSession {
     message: AccessRequest<"access.invitation.create.request">,
     caller: AccessCallerContext,
   ): Promise<void> {
+    const { type: _type, requestId, ...request } = message;
     if (this.beforeInvitationCreate) {
-      await this.beforeInvitationCreate({
-        targetKind: message.targetKind,
-        ...(message.targetAccountId !== undefined
-          ? { targetAccountId: message.targetAccountId }
-          : {}),
-        ...(message.targetLabel !== undefined ? { targetLabel: message.targetLabel } : {}),
-        ...(message.targetPermissions !== undefined
-          ? { targetPermissions: message.targetPermissions }
-          : {}),
-        ...(message.expiresInMs !== undefined ? { expiresInMs: message.expiresInMs } : {}),
-      });
+      await this.beforeInvitationCreate(request);
     }
-    const created = this.accessService.createInvitation(caller, {
-      targetKind: message.targetKind,
-      targetAccountId: message.targetAccountId,
-      targetLabel: message.targetLabel,
-      targetPermissions: message.targetPermissions,
-      expiresInMs: message.expiresInMs,
-    });
+    const created = this.accessService.createInvitation(caller, request);
     this.emit({
       type: "access.invitation.create.response",
       payload: {
-        requestId: message.requestId,
+        requestId,
         ...created,
       },
     });

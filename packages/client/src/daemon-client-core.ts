@@ -19,15 +19,15 @@ import {
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
-import {
-  parseHelloRejectedAction,
-  type DaemonPermission,
-  type HelloRejectedAction,
-  type McpServerAccess,
-  type McpServerConfigureAuthPatch,
-  type McpServerCredential,
-  type McpServerStatus,
-  type ProjectRemoveBlockedWorkspace,
+import { parseHelloRejectedAction } from "@getpaseo/protocol/hello-rejected-action";
+import type {
+  DaemonPermission,
+  HelloRejectedAction,
+  McpServerAccess,
+  McpServerConfigureAuthPatch,
+  McpServerCredential,
+  McpServerStatus,
+  ProjectRemoveBlockedWorkspace,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";

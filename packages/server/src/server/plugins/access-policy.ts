@@ -4,20 +4,21 @@ import {
   DaemonPermissionSchema,
   type DaemonPermission,
 } from "@getpaseo/protocol/daemon-permissions";
-import { parseHelloRejectedAction, type HelloRejectedAction } from "@getpaseo/protocol/access";
+import {
+  HELLO_REJECTED_ACTION_LABEL_MAX,
+  HELLO_REJECTED_ACTION_URL_MAX,
+  parseHelloRejectedAction,
+  type HelloRejectedAction,
+} from "@getpaseo/protocol/access";
 import type {
   PluginAccessAdmitDecision,
-  PluginAccessAdmitRequest,
   PluginAccessAuthMethod,
   PluginAccessAuthResult,
   PluginAccessConnection,
   PluginAccessIdentity,
   PluginAccessPolicyDecision,
   PluginAccessRefusalAction,
-  PluginAccessTransport,
-  PluginAccount,
   PluginAgentPermissionDecision,
-  PluginCallOrigin,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { intersectPermissions } from "../authorization/index.js";
@@ -35,8 +36,8 @@ export class AccessPolicyError extends Error {
 const refusalActionSchema = z
   .object({
     type: z.literal("open_url"),
-    url: z.string().min(1).max(2048),
-    label: z.string().min(1).max(120).optional(),
+    url: z.string().min(1).max(HELLO_REJECTED_ACTION_URL_MAX),
+    label: z.string().min(1).max(HELLO_REJECTED_ACTION_LABEL_MAX).optional(),
   })
   .strict();
 
@@ -161,6 +162,7 @@ export function parseAgentPermissionDecision(raw: unknown): PluginAgentPermissio
 export interface CombinedAdmissionResult {
   readonly kind: "allow";
   readonly permissions: readonly DaemonPermission[];
+  readonly permissionCeiling?: readonly DaemonPermission[];
   readonly expiresAt?: number;
   readonly sessionMetadata?: Record<string, JsonValue>;
 }
@@ -172,6 +174,23 @@ export interface CombinedAdmissionDenied {
   readonly action?: HelloRejectedAction;
 }
 
+export type CombinedPolicyGateResult = { allowed: true } | { allowed: false; message: string };
+
+export type CombinedPermissionDecisionResult =
+  | { type: "passthrough" }
+  | { type: "allow" }
+  | { type: "deny"; message?: string };
+
+/** Intersects two optional permission ceilings, leaving unrestricted sessions undefined. */
+export function intersectOptionalCeilings(
+  current: readonly DaemonPermission[] | undefined,
+  next: readonly DaemonPermission[] | undefined,
+): readonly DaemonPermission[] | undefined {
+  if (current === undefined) return next === undefined ? undefined : [...next];
+  if (next === undefined) return [...current];
+  return intersectPermissions(current, next);
+}
+
 /**
  * Single server-side combiner for `access.admit.before`:
  * first deny rejects; permissions narrow monotonically; earliest `expiresAt` wins;
@@ -180,12 +199,14 @@ export interface CombinedAdmissionDenied {
 export function combineAdmissionDecisions(
   base: {
     permissions: readonly DaemonPermission[];
+    permissionCeiling?: readonly DaemonPermission[];
     expiresAt?: number;
     sessionMetadata?: Readonly<Record<string, JsonValue>>;
   },
   decisions: readonly PluginAccessAdmitDecision[],
 ): CombinedAdmissionResult | CombinedAdmissionDenied {
   let permissions = [...base.permissions];
+  let permissionCeiling = base.permissionCeiling ? [...base.permissionCeiling] : undefined;
   let expiresAt = base.expiresAt;
   let sessionMetadata: Record<string, JsonValue> | undefined = base.sessionMetadata
     ? { ...base.sessionMetadata }
@@ -204,6 +225,9 @@ export function combineAdmissionDecisions(
     }
     if (decision.permissions !== undefined) {
       permissions = intersectPermissions(permissions, decision.permissions);
+      permissionCeiling = intersectOptionalCeilings(permissionCeiling, decision.permissions) as
+        | DaemonPermission[]
+        | undefined;
     }
     const candidateExpiry = parseExpiryMs(decision.expiresAt);
     if (candidateExpiry !== undefined) {
@@ -218,6 +242,7 @@ export function combineAdmissionDecisions(
   return {
     kind: "allow",
     permissions,
+    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
   };
@@ -227,7 +252,7 @@ export function combineAdmissionDecisions(
 export function combinePolicyGateDecisions(
   decisions: readonly PluginAccessPolicyDecision[],
   defaultMessage: string,
-): { allowed: true } | { allowed: false; message: string } {
+): CombinedPolicyGateResult {
   for (const decision of decisions) {
     if (decision?.type === "deny") {
       return { allowed: false, message: decision.message?.trim() || defaultMessage };
@@ -239,7 +264,7 @@ export function combinePolicyGateDecisions(
 /** Combines `agent.permission.before` decisions: deny beats allow beats passthrough. */
 export function combinePermissionDecisions(
   decisions: readonly PluginAgentPermissionDecision[],
-): { type: "passthrough" } | { type: "allow" } | { type: "deny"; message?: string } {
+): CombinedPermissionDecisionResult {
   let allow = false;
   for (const decision of decisions) {
     if (!decision || decision.type === "passthrough") continue;
@@ -272,6 +297,7 @@ export interface PluginAuthAdmission {
   readonly accountLabel?: string;
   readonly credentialId?: string | null;
   readonly permissions: readonly DaemonPermission[];
+  readonly permissionCeiling?: readonly DaemonPermission[];
   readonly authMethod?: Exclude<PluginAccessAuthMethod, "invite">;
   readonly expiresAt?: number;
   readonly sessionMetadata?: Record<string, JsonValue>;
@@ -342,56 +368,20 @@ export async function authenticateAndResolve(input: {
       authMethod: "plugin",
     };
   }
+  const permissionCeiling = intersectOptionalCeilings(
+    resolved.admission.permissionCeiling,
+    result.permissions,
+  );
   return {
     kind: "admitted",
     admission: {
       ...resolved.admission,
       permissions: intersectPermissions(resolved.admission.permissions, result.permissions),
+      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       ...(result.sessionMetadata !== undefined
         ? { sessionMetadata: { ...result.sessionMetadata } }
         : {}),
     },
   };
-}
-
-/** Shared WS/HTTP `access.admit.before` evaluation using the single admission combiner. */
-export async function evaluatePluginAdmission(input: {
-  check: (
-    request: PluginAccessAdmitRequest,
-    context: { account: PluginAccount; origin: PluginCallOrigin },
-  ) => Promise<PluginAccessAdmitDecision[]>;
-  authMethod: PluginAccessAuthMethod;
-  transport: PluginAccessTransport;
-  account: PluginAccount;
-  origin: PluginCallOrigin;
-  permissions: readonly DaemonPermission[];
-  credentialId?: string | null;
-  sessionId?: string;
-  resumed?: boolean;
-  expiresAt?: number;
-  sessionMetadata?: Readonly<Record<string, JsonValue>>;
-  now?: number;
-}): Promise<CombinedAdmissionResult | CombinedAdmissionDenied> {
-  const decisions = await input.check(
-    {
-      authMethod: input.authMethod,
-      transport: input.transport,
-      ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-      credentialId: input.credentialId ?? null,
-      resumed: input.resumed === true,
-      permissions: input.permissions,
-      ...(input.expiresAt !== undefined
-        ? { expiresAt: new Date(input.expiresAt).toISOString() }
-        : {}),
-      ...(input.sessionMetadata !== undefined ? { sessionMetadata: input.sessionMetadata } : {}),
-    },
-    { account: input.account, origin: input.origin },
-  );
-  const combined = combineAdmissionDecisions(input, decisions);
-  if (combined.kind === "deny") return combined;
-  if (combined.expiresAt !== undefined && combined.expiresAt <= (input.now ?? Date.now())) {
-    return { kind: "deny", reason: "auth_required", message: "Session expired" };
-  }
-  return combined;
 }
