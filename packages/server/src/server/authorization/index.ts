@@ -22,6 +22,21 @@ export function parseDaemonPermissions(values: readonly string[]): DaemonPermiss
 
 export const OWNER_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS;
 
+export const PRESET_SERVICE_ACCOUNTS = Object.freeze({
+  system: Object.freeze({
+    label: "System",
+    permissions: Object.freeze([...OWNER_PERMISSIONS]),
+  }),
+  schedule: Object.freeze({
+    label: "Schedule",
+    permissions: Object.freeze([...OWNER_PERMISSIONS]),
+  }),
+  hub: Object.freeze({
+    label: "Paseo Hub",
+    permissions: Object.freeze(["hub.execute"] as const),
+  }),
+});
+
 export type DaemonCallerTransport = "local_ipc" | "direct" | "relay" | "hub";
 
 export interface DaemonCallOrigin {

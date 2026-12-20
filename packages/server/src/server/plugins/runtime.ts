@@ -181,9 +181,7 @@ interface LoadedPlugin {
   clientBundle: string;
   /** Lets a client that already holds this bundle skip downloading it again. */
   clientBundleHash: string;
-  methods: ReadonlySet<string>;
   methodPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
-  subscriptionMethods: ReadonlySet<string>;
   subscriptionPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
@@ -903,7 +901,7 @@ export class PluginRuntime {
   ): Promise<unknown> {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
-    if (!loaded.methods.has(method))
+    if (!loaded.methodPermissions.has(method))
       throw new Error(`Plugin ${pluginId} does not contribute RPC ${method}`);
     return this.request(loaded, {
       type: "invoke",
@@ -923,7 +921,7 @@ export class PluginRuntime {
   ): PluginRuntimeSubscription {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
-    if (!loaded.subscriptionMethods.has(method))
+    if (!loaded.subscriptionPermissions.has(method))
       throw new Error(`Plugin ${pluginId} does not contribute subscription ${method}`);
     const subscriptionId = randomUUID();
     const subscription = new BufferedPluginSubscription();
@@ -1412,9 +1410,7 @@ export class PluginRuntime {
         clientBundle,
         clientBundleHash: hashClientBundle(clientBundle),
         requirements: manifest.requirements,
-        methods: new Set(),
         methodPermissions: new Map(),
-        subscriptionMethods: new Set(),
         subscriptionPermissions: new Map(),
         subscriptions: new Map(),
         hooks: [],
@@ -1559,9 +1555,7 @@ export class PluginRuntime {
       clientBundle,
       clientBundleHash: hashClientBundle(clientBundle),
       requirements,
-      methods: new Set(ready.methods),
       methodPermissions: buildPermissionMap(ready.methods, ready.methodPermissions),
-      subscriptionMethods: new Set(ready.subscriptions ?? []),
       subscriptionPermissions: buildPermissionMap(
         ready.subscriptions ?? [],
         ready.subscriptionPermissions,

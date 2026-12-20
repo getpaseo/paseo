@@ -3228,9 +3228,12 @@ export class Session {
         );
     }
     void this.delivery
-      .releaseFamily("plugin-rpc", (owner) =>
-        owner.allow ? !owner.allow() : !this.authorization.allowsPermission("daemon.manage"),
-      )
+      .releaseFamily("plugin-rpc", (owner) => {
+        if (!owner.allow) {
+          throw new Error("plugin-rpc subscription owner is missing its allow predicate");
+        }
+        return !owner.allow();
+      })
       .catch((error) =>
         this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
       );
@@ -3759,12 +3762,13 @@ export class Session {
       request.input,
       this.getPluginHookCaller(),
     );
+    const allow = () => this.authorization.allowsRequirement(required);
     const owner = this.delivery.begin(
       "plugin-rpc",
       undefined,
       () => subscription.release(),
       "plugin-rpc",
-      () => this.authorization.allowsRequirement(required),
+      allow,
     );
     try {
       await subscription.ready;
@@ -3772,7 +3776,7 @@ export class Session {
       await owner.release();
       throw error;
     }
-    if (owner.signal.aborted || !this.authorization.allowsRequirement(required)) {
+    if (owner.signal.aborted || !allow()) {
       await owner.release();
       return;
     }

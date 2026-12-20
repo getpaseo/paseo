@@ -1,7 +1,7 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { DEFAULT_PLUGIN_RPC_PERMISSIONS } from "@getpaseo/plugin";
 import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import { OWNER_PERMISSIONS, parseDaemonPermissions } from "../authorization/index.js";
+import { PRESET_SERVICE_ACCOUNTS, parseDaemonPermissions } from "../authorization/index.js";
 import type {
   PluginAccount,
   PluginCallOrigin,
@@ -99,8 +99,8 @@ export interface PluginAuthenticationSourceMetadata extends Omit<AuthSource, "st
 const DEFAULT_SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
   id: "system",
   service: true,
-  label: "System",
-  permissions: Object.freeze([...OWNER_PERMISSIONS]),
+  label: PRESET_SERVICE_ACCOUNTS.system.label,
+  permissions: PRESET_SERVICE_ACCOUNTS.system.permissions,
   metadata: Object.freeze({}),
 });
 const DEFAULT_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});

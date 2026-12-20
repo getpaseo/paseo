@@ -747,6 +747,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
+    caller: _caller,
     ...providerOptions
   } = options;
   return providerOptions;
@@ -758,6 +759,7 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
+    caller: _caller,
     allowReplace: _allowReplace,
     ...providerOptions
   } = options;
@@ -2635,7 +2637,13 @@ export class AgentManager {
     caller?: DaemonCaller,
     turnId?: string,
   ): DaemonCaller | undefined {
-    if (!caller) return this.callerForAgent(agentId);
+    if (!caller) {
+      if (turnId) {
+        this.activeCallers.delete(agentId);
+        this.turnCallers.delete(`${agentId}\0${turnId}`);
+      }
+      return this.callerForAgent(agentId);
+    }
     const scoped = this.scopeCaller(agentId, caller);
     this.activeCallers.set(agentId, scoped);
     if (turnId) {
@@ -2666,13 +2674,13 @@ export class AgentManager {
     }
     const turnId = getAgentStreamEventTurnId(event);
     const caller = this.callerForTurn(agentId, turnId);
-    if (
-      turnId &&
-      (event.type === "turn_completed" ||
-        event.type === "turn_failed" ||
-        event.type === "turn_canceled")
-    ) {
-      this.turnCallers.delete(`${agentId}\0${turnId}`);
+    if (isTurnTerminalEvent(event)) {
+      if (turnId) {
+        this.turnCallers.delete(`${agentId}\0${turnId}`);
+      }
+      if (!caller || this.activeCallers.get(agentId) === caller) {
+        this.activeCallers.delete(agentId);
+      }
     }
     return caller;
   }

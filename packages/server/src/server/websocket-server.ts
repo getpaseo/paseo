@@ -15,6 +15,7 @@ import {
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createArchiveHeads, type ArchiveHeads } from "./archive/index.js";
 import {
+  resolveQueuedBatchCaller,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
   waitForQueuedRunStart,
@@ -1108,6 +1109,12 @@ export class VoiceAssistantWebSocketServer {
       onStop: (notify) => agentManager.onStop(notify),
       onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       dispatch: async (batch) => {
+        const caller = resolveQueuedBatchCaller(
+          batch,
+          this.accessService
+            ? (accountId) => this.accessService!.getPluginAccount(accountId).permissions
+            : undefined,
+        );
         const send = {
           agentManager,
           agentStorage,
@@ -1120,6 +1127,7 @@ export class VoiceAssistantWebSocketServer {
           ...(batch.authorsByMessageId.size > 0
             ? { authorsByMessageId: batch.authorsByMessageId }
             : {}),
+          ...(caller ? { caller } : {}),
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,

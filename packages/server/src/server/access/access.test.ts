@@ -97,6 +97,7 @@ describe("AccessService", () => {
     password?: string;
     passwordFromEnv?: boolean;
     now?: () => Date;
+    onAudit?: (event: AccessAuditEvent) => void;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
     const realDatabase: DaemonDatabase = openDaemonDatabase({
@@ -129,6 +130,7 @@ describe("AccessService", () => {
       daemonPublicKeyB64,
       passwordStore,
       now: options?.now,
+      onAudit: options?.onAudit,
     });
     cleanups.push(async () => {
       realDatabase.close();
@@ -1857,125 +1859,104 @@ describe("AccessService", () => {
   });
 
   test("resolves plugin account metadata, preset service accounts, and emits access.*.after audit hooks", async () => {
-    const dir = await createTempDir("paseo-access-audit-");
-    try {
-      const database = openDaemonDatabase({
-        path: path.join(dir, "state.db"),
-        modules: [accessSchema],
-        logger: pino({ level: "silent" }),
-      });
-      const audits: AccessAuditEvent[] = [];
-      const passwordStore = new DaemonPasswordStore({
-        initialHash: await hashDaemonPasswordAsync("secret"),
-      });
-      const service = new AccessService({
-        database,
-        paseoHome: dir,
-        serverId: "srv_audit",
-        daemonPublicKeyB64: Buffer.from(ed25519.getPublicKey(Buffer.alloc(32, 7))).toString(
-          "base64",
-        ),
-        passwordStore,
-        logger: pino({ level: "silent" }),
-        onAudit: (event) => audits.push(event),
-      });
+    const audits: AccessAuditEvent[] = [];
+    const { service } = await createHarness({
+      serverId: "srv_audit",
+      password: "secret",
+      onAudit: (event) => audits.push(event),
+    });
 
-      const created = service.upsertExternalAccount(LOCAL_OWNER, {
-        provider: "github",
-        subject: "42",
-        label: "Ada",
-        permissions: ["workspace.read"],
-        metadata: { team: "core" },
-      });
-      expect(service.getPluginAccount(created.account.id).metadata).toEqual({ team: "core" });
+    const created = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada",
+      permissions: ["workspace.read"],
+      metadata: { team: "core" },
+    });
+    expect(service.getPluginAccount(created.account.id).metadata).toEqual({ team: "core" });
 
-      service.upsertExternalAccount(LOCAL_OWNER, {
-        provider: "github",
-        subject: "42",
-        label: "Ada Lovelace",
-        permissions: ["workspace.read"],
-        metadata: { team: "platform" },
-      });
-      await service.revokeAccount(LOCAL_OWNER, created.account.id);
-      service.upsertExternalAccount(LOCAL_OWNER, {
-        provider: "github",
-        subject: "42",
-        label: "Ada Back",
-        permissions: ["workspace.read"],
-        allowReactivate: true,
-      });
+    service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read"],
+      metadata: { team: "platform" },
+    });
+    await service.revokeAccount(LOCAL_OWNER, created.account.id);
+    service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Back",
+      permissions: ["workspace.read"],
+      allowReactivate: true,
+    });
 
-      const pluginStatus = service.getStatus("plugin:scim", OWNER_PERMISSIONS);
-      expect(pluginStatus.currentAccount.id).toBe("plugin:scim");
-      expect(pluginStatus.currentAccount.service).toBe(true);
-      const invite = service.createInvitation(
-        { accountId: "plugin:scim", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
-        {
-          targetKind: "new_account",
-          targetLabel: "Provisioned",
-          targetPermissions: ["workspace.read"],
-          expiresInMs: 60_000,
+    const pluginStatus = service.getStatus("plugin:scim", OWNER_PERMISSIONS);
+    expect(pluginStatus.currentAccount.id).toBe("plugin:scim");
+    expect(pluginStatus.currentAccount.service).toBe(true);
+    const invite = service.createInvitation(
+      { accountId: "plugin:scim", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
+      {
+        targetKind: "new_account",
+        targetLabel: "Provisioned",
+        targetPermissions: ["workspace.read"],
+        expiresInMs: 60_000,
+      },
+    );
+    expect(invite.invitation.targetLabel).toBe("Provisioned");
+    // Restricted session caller preserves its session permission ceiling on audit events
+    service.updateAccount(
+      {
+        accountId: created.account.id,
+        permissions: ["workspace.read"],
+        transport: "direct",
+      },
+      { label: "Ada Self-Edit" },
+    );
+
+    expect(audits).toEqual([
+      {
+        hook: "access.account.change.after",
+        payload: { action: "created", targetAccountId: created.account.id },
+        caller: LOCAL_OWNER,
+      },
+      {
+        hook: "access.account.change.after",
+        payload: { action: "updated", targetAccountId: created.account.id },
+        caller: LOCAL_OWNER,
+      },
+      {
+        hook: "access.account.change.after",
+        payload: { action: "revoked", targetAccountId: created.account.id },
+        caller: LOCAL_OWNER,
+      },
+      {
+        hook: "access.account.change.after",
+        payload: { action: "updated", targetAccountId: created.account.id },
+        caller: LOCAL_OWNER,
+      },
+      {
+        hook: "access.invitation.change.after",
+        payload: {
+          action: "created",
+          invitationId: invite.invitation.id,
+          targetAccountId: null,
         },
-      );
-      expect(invite.invitation.targetLabel).toBe("Provisioned");
-      // Restricted session caller preserves its session permission ceiling on audit events
-      service.updateAccount(
-        {
+        caller: {
+          accountId: "plugin:scim",
+          permissions: OWNER_PERMISSIONS,
+          transport: "local_ipc",
+        },
+      },
+      {
+        hook: "access.account.change.after",
+        payload: { action: "updated", targetAccountId: created.account.id },
+        caller: {
           accountId: created.account.id,
           permissions: ["workspace.read"],
           transport: "direct",
         },
-        { label: "Ada Self-Edit" },
-      );
-
-      expect(audits).toEqual([
-        {
-          hook: "access.account.change.after",
-          payload: { action: "created", targetAccountId: created.account.id },
-          caller: LOCAL_OWNER,
-        },
-        {
-          hook: "access.account.change.after",
-          payload: { action: "updated", targetAccountId: created.account.id },
-          caller: LOCAL_OWNER,
-        },
-        {
-          hook: "access.account.change.after",
-          payload: { action: "revoked", targetAccountId: created.account.id },
-          caller: LOCAL_OWNER,
-        },
-        {
-          hook: "access.account.change.after",
-          payload: { action: "updated", targetAccountId: created.account.id },
-          caller: LOCAL_OWNER,
-        },
-        {
-          hook: "access.invitation.change.after",
-          payload: {
-            action: "created",
-            invitationId: invite.invitation.id,
-            targetAccountId: null,
-          },
-          caller: {
-            accountId: "plugin:scim",
-            permissions: OWNER_PERMISSIONS,
-            transport: "local_ipc",
-          },
-        },
-        {
-          hook: "access.account.change.after",
-          payload: { action: "updated", targetAccountId: created.account.id },
-          caller: {
-            accountId: created.account.id,
-            permissions: ["workspace.read"],
-            transport: "direct",
-          },
-        },
-      ]);
-
-      database.close();
-    } finally {
-      await removeTempDir(dir);
-    }
+      },
+    ]);
   });
 });

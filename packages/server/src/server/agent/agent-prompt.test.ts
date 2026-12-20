@@ -8,6 +8,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import {
   AgentModeUnavailableError,
+  resolveQueuedBatchCaller,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
@@ -305,4 +306,86 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
     await agentManager.closeAgent(snapshot.id);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test("resolveQueuedBatchCaller attributes single-author turns and isolates mixed batches", () => {
+  const permissionsByAccount = new Map([
+    ["acc_alice", ["workspace.read", "agent.read"] as const],
+    ["acc_bob", ["workspace.read", "terminal.write"] as const],
+  ]);
+  const lookup = (accountId: string) => permissionsByAccount.get(accountId) ?? [];
+
+  expect(
+    resolveQueuedBatchCaller(
+      {
+        recipientId: "agent-1",
+        messageIds: ["m-alice"],
+        authorsByMessageId: new Map([["m-alice", { accountId: "acc_alice", label: "Alice" }]]),
+      },
+      lookup,
+    ),
+  ).toEqual({
+    accountId: "acc_alice",
+    permissions: ["workspace.read", "agent.read"],
+    origin: { agentId: "agent-1" },
+  });
+
+  expect(
+    resolveQueuedBatchCaller(
+      {
+        recipientId: "agent-1",
+        messageIds: ["m-bob"],
+        authorsByMessageId: new Map([["m-bob", { accountId: "acc_bob", label: "Bob" }]]),
+      },
+      lookup,
+    ),
+  ).toEqual({
+    accountId: "acc_bob",
+    permissions: ["workspace.read", "terminal.write"],
+    origin: { agentId: "agent-1" },
+  });
+
+  expect(
+    resolveQueuedBatchCaller(
+      {
+        recipientId: "agent-1",
+        messageIds: ["m-alice", "m-bob"],
+        authorsByMessageId: new Map([
+          ["m-alice", { accountId: "acc_alice", label: "Alice" }],
+          ["m-bob", { accountId: "acc_bob", label: "Bob" }],
+        ]),
+      },
+      lookup,
+    ),
+  ).toEqual({
+    accountId: "system",
+    permissions: ["workspace.read"],
+    origin: { agentId: "agent-1" },
+  });
+
+  expect(
+    resolveQueuedBatchCaller(
+      {
+        recipientId: "agent-1",
+        messageIds: ["m-alice", "m-agent"],
+        authorsByMessageId: new Map([["m-alice", { accountId: "acc_alice", label: "Alice" }]]),
+      },
+      lookup,
+    ),
+  ).toEqual({
+    accountId: "system",
+    permissions: [],
+    origin: { agentId: "agent-1" },
+  });
+
+  expect(
+    resolveQueuedBatchCaller(
+      {
+        recipientId: "agent-1",
+        messageIds: ["m-agent"],
+        authorsByMessageId: new Map(),
+      },
+      lookup,
+    ),
+  ).toBeUndefined();
 });

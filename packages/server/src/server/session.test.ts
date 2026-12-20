@@ -901,15 +901,12 @@ test("enforces per-RPC and per-subscription plugin permissions and preserves aut
 
   // Unrelated permission change while a workspace.read subscription is awaiting ready keeps it alive,
   // whereas removing workspace.read cancels it immediately.
-  let resolvePendingReady!: () => void;
   let pendingReleased = 0;
-  const pendingReady = new Promise<void>((resolve) => {
-    resolvePendingReady = resolve;
-  });
+  const pendingReady = deferred<void>();
   const pendingRuntime = createPluginRuntimeStub({
     getPluginSubscriptionPermissions: () => ["workspace.read"] as const,
     subscribePluginRpc: () => ({
-      ready: pendingReady,
+      ready: pendingReady.promise,
       attach: () => {},
       release: () => {
         pendingReleased += 1;
@@ -936,7 +933,7 @@ test("enforces per-RPC and per-subscription plugin permissions and preserves aut
   // Grant unrelated permission without daemon.manage while ready is still pending.
   pendingSession.setPermissions(["workspace.read", "agent.read"]);
   expect(pendingReleased).toBe(0);
-  resolvePendingReady();
+  pendingReady.resolve();
   await pendingSubscribePromise;
   expect(messages).toContainEqual({
     type: "plugin.rpc.subscribe.response",

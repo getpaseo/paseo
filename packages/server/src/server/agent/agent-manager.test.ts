@@ -21771,6 +21771,7 @@ test("keeps the running turn's initiating caller when two sessions race to answe
       turnId: "turn-race-1",
     });
     await drainTurn;
+    expect(manager.getActiveCaller(agent.id)).toBeUndefined();
     expect(emitted).toEqual(
       expect.arrayContaining([
         { name: "agent.permission.after", callerAccountId: "acc_bob" },
@@ -21781,5 +21782,103 @@ test("keeps the running turn's initiating caller when two sessions race to answe
     responderGate.resolve();
     await manager.closeAgent(agent.id, { caller: aliceCaller });
     expect(manager.getActiveCaller(agent.id)).toBeUndefined();
+  }
+});
+
+test("clears active caller after turn completion, isolates successive callers, and strips caller from provider options", async () => {
+  let turnCounter = 0;
+  const seenRunOptions: Array<Record<string, unknown>> = [];
+  const seenSteerOptions: Array<Record<string, unknown>> = [];
+  class CallerTrackingSession extends TestAgentSession {
+    override async startTurn(
+      _prompt: AgentPromptInput,
+      options?: Record<string, unknown>,
+    ): Promise<{ turnId: string }> {
+      seenRunOptions.push({ ...options });
+      turnCounter += 1;
+      return { turnId: `turn-seq-${turnCounter}` };
+    }
+    override async steerActiveTurn(
+      _prompt: AgentPromptInput,
+      options: { expectedTurnId: string } & Record<string, unknown>,
+    ) {
+      seenSteerOptions.push({ ...options });
+      return { status: "accepted" as const };
+    }
+  }
+  class CallerTrackingClient extends TestAgentClient {
+    sessions: CallerTrackingSession[] = [];
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new CallerTrackingSession(config);
+      this.sessions.push(session);
+      return session;
+    }
+  }
+  const client = new CallerTrackingClient();
+  const emitted: Array<{ name: string; callerAccountId?: string }> = [];
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    pluginLifecycle: {
+      before: async (_name, request) => request,
+      emit: (name, _event, caller) => {
+        emitted.push({ name, callerAccountId: caller?.accountId });
+      },
+    },
+  });
+  const aliceCaller = {
+    accountId: "acc_alice",
+    origin: { sessionId: "sess_alice", transport: "direct" as const },
+  };
+  const bobCaller = {
+    accountId: "acc_bob",
+    origin: { sessionId: "sess_bob", transport: "direct" as const },
+  };
+  const agent = await manager.createAgent({ provider: "codex", cwd: process.cwd() }, undefined, {
+    workspaceId: undefined,
+    caller: aliceCaller,
+  });
+  try {
+    const session = client.sessions[0]!;
+    const runTurn = async (prompt: string, caller?: typeof aliceCaller) => {
+      const stream = manager.streamAgent(agent.id, prompt, caller ? { caller } : undefined);
+      const drain = (async () => {
+        for await (const _event of stream) {
+          // Consume until terminal event
+        }
+      })();
+      await expect
+        .poll(() => Boolean(manager.getAgent(agent.id)?.activeForegroundTurnId))
+        .toBe(true);
+      const activeTurnId = manager.getAgent(agent.id)!.activeForegroundTurnId!;
+      if (caller === aliceCaller) {
+        await manager.steerOrReplaceActiveTurn(agent.id, "steer note", { caller: bobCaller });
+      }
+      expect(manager.getActiveCaller(agent.id)?.accountId).toBe(caller?.accountId);
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId: activeTurnId });
+      await drain;
+      expect(manager.getActiveCaller(agent.id)).toBeUndefined();
+    };
+
+    await runTurn("alice prompt", aliceCaller);
+    await runTurn("bob queued prompt", bobCaller);
+    await runTurn("unattributed prompt");
+
+    expect(emitted.filter((entry) => entry.name === "agent.turn.after")).toEqual([
+      { name: "agent.turn.after", callerAccountId: "acc_alice" },
+      { name: "agent.turn.after", callerAccountId: "acc_bob" },
+      { name: "agent.turn.after", callerAccountId: undefined },
+    ]);
+    expect(seenRunOptions).toHaveLength(3);
+    for (const opts of seenRunOptions) {
+      expect(opts).not.toHaveProperty("caller");
+    }
+    expect(seenSteerOptions).toHaveLength(1);
+    for (const opts of seenSteerOptions) {
+      expect(opts).not.toHaveProperty("caller");
+    }
+  } finally {
+    await manager.closeAgent(agent.id);
   }
 });

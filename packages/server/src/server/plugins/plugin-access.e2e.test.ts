@@ -396,6 +396,11 @@ export default function contribute(server) {
         payload: { operation: "access-e2e.admin.only", reason: "insufficient_permissions" },
       }),
       expect.objectContaining({
+        hook: "access.denied.after",
+        accountId: aliceAccountId,
+        payload: { operation: "access-e2e.admin.feed", reason: "insufficient_permissions" },
+      }),
+      expect.objectContaining({
         hook: "access.account.change.after",
         accountId: "plugin:access-e2e",
         payload: { action: "created", targetAccountId: aliceAccountId },

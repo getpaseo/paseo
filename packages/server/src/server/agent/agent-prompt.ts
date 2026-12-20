@@ -15,7 +15,11 @@ import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
-import type { DaemonCaller } from "../authorization/index.js";
+import {
+  OWNER_PERMISSIONS,
+  type DaemonCaller,
+  type DaemonPermission,
+} from "../authorization/index.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -568,6 +572,69 @@ export async function sendPromptToAgent(
           : send.runOptions,
       }),
   );
+}
+
+function intersectDaemonPermissions(
+  lists: readonly (readonly DaemonPermission[])[],
+): DaemonPermission[] {
+  if (lists.length === 0) return [];
+  const [first, ...rest] = lists;
+  return first!.filter((permission) => rest.every((list) => list.includes(permission)));
+}
+
+/**
+ * Attribute a delivered queued batch from its entries:
+ * - Single human account across every entry -> that account (with its current permissions).
+ * - Multiple distinct accounts -> "system" with permissions intersected across the batch.
+ * - Mixed human and unauthored entries -> "system" with empty permissions.
+ * - No human authors -> undefined.
+ */
+export function resolveQueuedBatchCaller(
+  batch: {
+    recipientId: string;
+    messageIds: readonly string[];
+    authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+  },
+  getAccountPermissions?: (accountId: string) => readonly DaemonPermission[],
+): DaemonCaller | undefined {
+  if (batch.messageIds.length === 0 || batch.authorsByMessageId.size === 0) {
+    return undefined;
+  }
+  const accountIds = new Set<string>();
+  let hasUnauthored = false;
+  for (const id of batch.messageIds) {
+    const author = batch.authorsByMessageId.get(id);
+    if (!author) {
+      hasUnauthored = true;
+      break;
+    }
+    accountIds.add(author.accountId);
+  }
+  const origin = { agentId: batch.recipientId };
+  if (hasUnauthored) {
+    return { accountId: "system", permissions: [], origin };
+  }
+  const permissionsFor = (accountId: string): readonly DaemonPermission[] | undefined => {
+    if (getAccountPermissions) return getAccountPermissions(accountId);
+    if (accountId === "owner") return OWNER_PERMISSIONS;
+    return undefined;
+  };
+  const uniqueAccountIds = [...accountIds];
+  if (uniqueAccountIds.length === 1) {
+    const accountId = uniqueAccountIds[0]!;
+    const permissions = permissionsFor(accountId);
+    return {
+      accountId,
+      ...(permissions !== undefined ? { permissions } : {}),
+      origin,
+    };
+  }
+  const permissionLists = uniqueAccountIds.map((accountId) => permissionsFor(accountId) ?? []);
+  return {
+    accountId: "system",
+    permissions: intersectDaemonPermissions(permissionLists),
+    origin,
+  };
 }
 
 /** Dispatch daemon-prepared context without reclassifying it as human input. */

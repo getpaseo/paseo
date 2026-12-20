@@ -282,12 +282,29 @@ export class SessionDelivery {
   }
 
   begin(
+    family: "plugin-rpc",
+    requestedId: string | undefined,
+    stop: (id: string) => void | Promise<void>,
+    legacySlot: string,
+    allow: () => boolean,
+  ): OwnedSubscription;
+  begin(
+    family: string,
+    requestedId: string | undefined,
+    stop: (id: string) => void | Promise<void>,
+    legacySlot?: string,
+    allow?: () => boolean,
+  ): OwnedSubscription;
+  begin(
     family: string,
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot = family,
     allow?: () => boolean,
   ): OwnedSubscription {
+    if (family === "plugin-rpc" && !allow) {
+      throw new Error("plugin-rpc subscriptions require an allow predicate");
+    }
     const request = this.currentRequest;
     if (!request?.active || !request.source.active)
       throw new Error("Subscription source is closed");
@@ -330,22 +347,26 @@ export class SessionDelivery {
       source: source.socket,
       signal: owner.cancellation.signal,
       emit: (message) => {
-        if (!owner.active || !source.active) return;
+        if (!owner.active || !source.active || (owner.allow && !owner.allow())) return;
         this.sendOwned(owner, tagForSource(message));
       },
       emitBinary: (frame) => {
-        if (!owner.active || !source.active) return;
+        if (!owner.active || !source.active || (owner.allow && !owner.allow())) return;
         this.proofs.set(frame, owner);
         void Promise.resolve(this.sendBinary(source.socket, frame)).catch(() => {});
       },
       emitAndWait: async (message) => {
-        if (!owner.active || !source.active) throw new Error("Subscription source is closed");
+        if (!owner.active || !source.active || (owner.allow && !owner.allow())) {
+          throw new Error("Subscription source is closed");
+        }
         const projected = this.project(source.socket, tagForSource(message));
         this.proofs.set(projected, owner);
         await this.send(source.socket, projected);
       },
       emitBinaryAndWait: async (frame) => {
-        if (!owner.active || !source.active) throw new Error("Subscription source is closed");
+        if (!owner.active || !source.active || (owner.allow && !owner.allow())) {
+          throw new Error("Subscription source is closed");
+        }
         this.proofs.set(frame, owner);
         await this.sendBinary(source.socket, frame);
       },

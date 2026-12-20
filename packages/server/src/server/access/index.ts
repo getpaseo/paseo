@@ -21,6 +21,7 @@ import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
   OWNER_PERMISSIONS,
+  PRESET_SERVICE_ACCOUNTS,
   PermissionCeilingError,
 } from "../authorization/index.js";
 import type { DaemonDatabase } from "../database/index.js";
@@ -133,21 +134,12 @@ export type AccessAuditEvent =
       caller?: AccessAuditCaller;
     };
 
-const PRESET_SERVICE_ACCOUNTS: Record<
-  string,
-  { label: string; permissions: readonly DaemonPermission[] }
-> = {
-  system: { label: "System", permissions: OWNER_PERMISSIONS },
-  schedule: { label: "Schedule", permissions: OWNER_PERMISSIONS },
-  hub: { label: "Paseo Hub", permissions: ["hub.execute"] },
-};
-
 export function resolvePresetServiceAccount(
   accountId: string,
   permissions?: readonly DaemonPermission[],
 ): PluginAccount | null {
-  const builtin = PRESET_SERVICE_ACCOUNTS[accountId];
-  if (builtin) {
+  if (Object.hasOwn(PRESET_SERVICE_ACCOUNTS, accountId)) {
+    const builtin = PRESET_SERVICE_ACCOUNTS[accountId as keyof typeof PRESET_SERVICE_ACCOUNTS];
     return {
       id: accountId,
       service: true,
