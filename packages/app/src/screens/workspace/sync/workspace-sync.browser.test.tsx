@@ -93,6 +93,7 @@ function Harness(scenario: Scenario) {
       agentVisibility={agentVisibility}
       agentsHydrated={false}
       branchName={null}
+      lastMainPaneId={null}
       markdownPathOpener={markdownPathOpener}
     />
   );

@@ -9,6 +9,7 @@ import type {
   ExplorerSidebarQuery,
 } from "@/workspace-tabs/explorer-sidebar";
 import type {
+  OpenPreferredWorkspacePreviewInput,
   OpenPreferredWorkspaceTargetInput,
   OpenWorkspaceTargetInput,
 } from "@/workspace-tabs/open-beside";
@@ -20,6 +21,7 @@ import type { TerminalCreateQueue } from "./terminal-create-queue";
 export type WorkspaceLayoutStoreSnapshot = Pick<
   WorkspaceLayoutStore,
   | "layoutByWorkspace"
+  | "explorerSidebarPaneIdByWorkspace"
   | "focusRestorationByWorkspace"
   | "openTab"
   | "replaceTab"
@@ -192,6 +194,8 @@ export interface WorkspaceHostPort {
   openTarget: {
     preferred(input: OpenPreferredWorkspaceTargetInput): string | null;
     beside(input: OpenWorkspaceTargetInput): string | null;
+    /** Like `preferred`, reusing the destination pane's unmodified preview tab. */
+    preview(input: OpenPreferredWorkspacePreviewInput): string | null;
   };
 }
 
@@ -204,6 +208,8 @@ export interface WorkspaceScreenLive {
   branchName: string | null;
   providers: ProviderCommandProviders;
   openInSidePane: OpenInSidePanePreferences;
+  /** The pane outside the Explorer sidebar that the user focused last. */
+  lastMainPaneId: string | null;
 }
 
 /** What a command group needs from the model that builds it. */

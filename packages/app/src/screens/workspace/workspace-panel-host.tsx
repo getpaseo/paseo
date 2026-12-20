@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { RetainedPanel } from "@/components/retained-panel";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import {
+  useTabPanelRevision,
   WorkspacePaneContent,
-  type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
@@ -20,10 +21,7 @@ interface WorkspacePanelHostProps {
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   onFocusPane?: (paneId: string) => void;
-  buildPaneContentModel: (input: {
-    paneId: string;
-    tab: WorkspaceTabDescriptor;
-  }) => WorkspacePaneContentModel;
+  host: "main" | "explorer";
 }
 
 interface MountedTabProps {
@@ -33,7 +31,8 @@ interface MountedTabProps {
   interactive: boolean;
   isWorkspaceFocused: boolean;
   onFocusPane?: (paneId: string) => void;
-  buildPaneContentModel: WorkspacePanelHostProps["buildPaneContentModel"];
+  host: WorkspacePanelHostProps["host"];
+  workspaceKey: string;
 }
 
 const MountedTab = memo(function MountedTab({
@@ -43,18 +42,21 @@ const MountedTab = memo(function MountedTab({
   interactive,
   isWorkspaceFocused,
   onFocusPane,
-  buildPaneContentModel,
+  host,
+  workspaceKey,
 }: MountedTabProps) {
-  const content = useMemo(
-    () => buildPaneContentModel({ paneId, tab }),
-    [buildPaneContentModel, paneId, tab],
-  );
+  const panelRevision = useTabPanelRevision(workspaceKey, tab.tabId);
+  const isCompact = useIsCompactFormFactor();
   const handleFocusPane = useCallback(() => onFocusPane?.(paneId), [onFocusPane, paneId]);
   return (
     <RenderProfile id={`DesktopMountedTab:${tab.kind}:${tab.tabId}`}>
       <RetainedPanel active={visible}>
         <WorkspacePaneContent
-          content={content}
+          tab={tab}
+          panelRevision={panelRevision}
+          paneId={paneId}
+          host={host}
+          focusPaneBeforeOpen={!isCompact}
           isWorkspaceFocused={isWorkspaceFocused}
           isPaneFocused={interactive}
           onFocusPane={onFocusPane ? handleFocusPane : undefined}
@@ -98,7 +100,7 @@ export function WorkspacePanelHost({
   isWorkspaceFocused,
   isPaneFocused,
   onFocusPane,
-  buildPaneContentModel,
+  host,
 }: WorkspacePanelHostProps) {
   const tabIds = useMemo(() => tabs.map((tab) => tab.tabId), [tabs]);
   const retainedTabIds = useModifiedPanelTabIds({
@@ -127,7 +129,8 @@ export function WorkspacePanelHost({
         interactive={isPaneFocused && visible}
         isWorkspaceFocused={isWorkspaceFocused}
         onFocusPane={onFocusPane}
-        buildPaneContentModel={buildPaneContentModel}
+        host={host}
+        workspaceKey={workspace.key}
       />
     );
   });

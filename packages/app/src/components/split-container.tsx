@@ -43,11 +43,9 @@ import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface"
 import { type TabDropPreview } from "@/components/split-container-tab-drop-preview";
 import { SplitDropZone, type SplitDropZoneHover } from "@/components/split-drop-zone";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
-import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useWorkspaceNewTabKeyboardAction, WorkspaceTabs } from "@/screens/workspace/tabs";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   collectAllPanes,
   createDefaultLayout,
@@ -77,10 +75,6 @@ interface SplitContainerProps {
   workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   uiTabs: WorkspaceTab[];
-  buildPaneContentModel: (input: {
-    paneId: string;
-    tab: WorkspaceTabDescriptor;
-  }) => WorkspacePaneContentModel;
   focusModeEnabled?: boolean;
   compact?: boolean;
   hideCompactHeader?: boolean;
@@ -133,7 +127,6 @@ export function SplitContainer({
   workspace,
   isWorkspaceFocused,
   uiTabs,
-  buildPaneContentModel,
   focusModeEnabled,
   compact = false,
   hideCompactHeader = false,
@@ -229,7 +222,6 @@ export function SplitContainer({
                 uiTabs={uiTabs}
                 focusedPaneId={layout.focusedPaneId}
                 isWorkspaceFocused={isWorkspaceFocused}
-                buildPaneContentModel={buildPaneContentModel}
                 activeDragTabId={activeDragTabId}
                 showDropZones={activeDragTabId !== null}
                 dropPreview={dropPreview}
@@ -347,7 +339,6 @@ function SplitNodeView({
   uiTabs,
   focusedPaneId,
   isWorkspaceFocused,
-  buildPaneContentModel,
   activeDragTabId,
   showDropZones,
   dropPreview,
@@ -433,7 +424,6 @@ function SplitNodeView({
             isFocused={node.pane.id === focusedPaneId}
             workspace={workspace}
             isWorkspaceFocused={isWorkspaceFocused}
-            buildPaneContentModel={buildPaneContentModel}
             activeDragTabId={activeDragTabId}
             showDropZones={showDropZones}
             dropPreview={dropPreview}
@@ -481,7 +471,6 @@ function SplitNodeView({
                 uiTabs={uiTabs}
                 focusedPaneId={focusedPaneId}
                 isWorkspaceFocused={isWorkspaceFocused}
-                buildPaneContentModel={buildPaneContentModel}
                 activeDragTabId={activeDragTabId}
                 showDropZones={showDropZones}
                 dropPreview={dropPreview}
@@ -537,7 +526,6 @@ const SplitPaneView = memo(function SplitPaneView({
   isFocused,
   workspace,
   isWorkspaceFocused,
-  buildPaneContentModel,
   activeDragTabId,
   showDropZones,
   dropPreview,
@@ -727,7 +715,7 @@ const SplitPaneView = memo(function SplitPaneView({
             isWorkspaceFocused={isWorkspaceFocused}
             isPaneFocused={isFocused}
             onFocusPane={stableOnFocusPane}
-            buildPaneContentModel={buildPaneContentModel}
+            host="main"
           />
           <SplitDropZone paneId={pane.id} active={showDropZones} preview={dropPreview} />
         </View>

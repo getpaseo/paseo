@@ -50,16 +50,11 @@ import { useToast } from "@/contexts/toast-context";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { usePanelStore } from "@/stores/panel-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
-import {
-  openPreferredWorkspacePreview,
-  openWorkspaceTargetBeside,
-} from "@/workspace-tabs/open-beside";
 import { traceInstant } from "@/performance/native-trace";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   findPaneById,
   FOCUSED_PANE_PLACEMENT,
-  paneLocalPlacement,
   selectExplorerSidebarPaneId,
   selectFocusedPaneId,
   type WorkspaceLayout,
@@ -83,7 +78,6 @@ import {
   useWorkspaceAgentVisibility,
   useWorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
-import { useSettings } from "@/hooks/use-settings";
 import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { shouldShowWorkspaceSetup } from "@/stores/workspace-setup-store";
@@ -104,17 +98,19 @@ import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-expl
 import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
-  buildWorkspacePaneContentModel,
+  useTabPanelRevision,
   WorkspacePaneContent,
-  type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
 import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { SheetTabs } from "@/screens/workspace/sheet-tabs";
-import type { PaneHost } from "@/panels/panel-manifest";
 import { WorkspaceActions } from "@/workspace/actions";
-import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import {
+  useWorkspaceRef,
+  WorkspaceProvider,
+  WorkspaceScreenModelProvider,
+} from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -122,11 +118,7 @@ import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
 import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
-import {
-  type OpenFileDisposition,
-  type WorkspaceFileLocation,
-  type WorkspaceFileOpenRequest,
-} from "@/workspace/file-open";
+import { type OpenFileDisposition, type WorkspaceFileLocation } from "@/workspace/file-open";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
 import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request/discovery";
@@ -200,11 +192,8 @@ interface MobileMountedTabSlotProps {
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   paneId: string | null;
+  host: "main" | "explorer";
   onFocusPane: (paneId: string) => void;
-  buildPaneContentModel: (input: {
-    paneId: string | null;
-    tab: WorkspaceTabDescriptor;
-  }) => WorkspacePaneContentModel;
   switchDestination: SwitchDestination | null;
 }
 
@@ -214,23 +203,16 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
   isWorkspaceFocused,
   isPaneFocused,
   paneId,
+  host,
   onFocusPane,
-  buildPaneContentModel,
   switchDestination,
 }: MobileMountedTabSlotProps) {
+  const panelRevision = useTabPanelRevision(useWorkspaceRef().key, tabDescriptor.tabId);
   const isConversationTab =
     tabDescriptor.target.kind === "agent" || tabDescriptor.target.kind === "draft";
   useSwitchDestinationReport(
     isConversationTab ? null : switchDestination,
     isConversationTab ? null : SWITCH_NON_CHAT_USABLE,
-  );
-  const content = useMemo(
-    () =>
-      buildPaneContentModel({
-        paneId,
-        tab: tabDescriptor,
-      }),
-    [buildPaneContentModel, paneId, tabDescriptor],
   );
   const handleTouch = useCallback(() => {
     if (paneId) onFocusPane(paneId);
@@ -243,7 +225,10 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
         <View style={styles.mobileMountedTabSlot} onStartShouldSetResponderCapture={handleTouch}>
           <SwitchDestinationProvider value={isConversationTab ? switchDestination : null}>
             <WorkspacePaneContent
-              content={content}
+              tab={tabDescriptor}
+              panelRevision={panelRevision}
+              paneId={paneId}
+              host={host}
               isWorkspaceFocused={isWorkspaceFocused}
               isPaneFocused={isPaneFocused}
             />
@@ -322,12 +307,9 @@ interface RenderWorkspaceContentInput {
   focusedPaneTabDescriptorMap: Map<string, WorkspaceTabDescriptor>;
   isRouteFocused: boolean;
   focusedPaneId: string | null;
+  focusedPaneHost: "main" | "explorer";
   paneFocusSuspended: boolean;
   onFocusPane: (paneId: string) => void;
-  buildMobilePaneContentModel: (input: {
-    paneId: string | null;
-    tab: WorkspaceTabDescriptor;
-  }) => WorkspacePaneContentModel;
   contentSwitchDestination: SwitchDestination | null;
   activeTabSwitchDestination: SwitchDestination | null;
 }
@@ -343,9 +325,9 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
     focusedPaneTabDescriptorMap,
     isRouteFocused,
     focusedPaneId,
+    focusedPaneHost,
     paneFocusSuspended,
     onFocusPane,
-    buildMobilePaneContentModel,
     contentSwitchDestination,
     activeTabSwitchDestination,
   } = input;
@@ -398,8 +380,8 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
         isWorkspaceFocused={isRouteFocused}
         isPaneFocused={!paneFocusSuspended && tabId === activeTabDescriptor.tabId}
         paneId={focusedPaneId}
+        host={focusedPaneHost}
         onFocusPane={onFocusPane}
-        buildPaneContentModel={buildMobilePaneContentModel}
         switchDestination={isActiveTab ? activeTabSwitchDestination : null}
       />
     );
@@ -551,11 +533,8 @@ function WorkspaceScreenContent({
   const isConnected = useHostRuntimeIsConnected(normalizedServerId);
   const workspaceDirectory = getWorkspaceDirectory(workspaceDescriptor);
   const isMissingWorkspaceDirectory = isWorkspaceDirectoryMissing(workspaceDescriptor);
-  const { openImportSheet, openRenameTab } = model.dialogs;
+  const { openRenameTab } = model.dialogs;
 
-  const panelRevisions = useWorkspaceLayoutStore(
-    (state) => state.panelRevisionByWorkspace[workspaceKey],
-  );
   const scriptOperations = useSyncExternalStore(model.scripts.subscribe, model.scripts.getSnapshot);
   const terminals = useWorkspaceTerminals({
     client,
@@ -629,7 +608,6 @@ function WorkspaceScreenContent({
     workspaceSetupStatus,
     supportsSetupObservation,
   );
-  const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const sheets = useWorkspaceLayoutStore(
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
   );
@@ -680,86 +658,6 @@ function WorkspaceScreenContent({
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);
   const shouldRenderDesktopPaneFallback = layoutMode === "single-pane";
-  const buildPaneContentModel = useCallback(
-    (input: {
-      tab: WorkspaceTabDescriptor;
-      paneId?: string | null;
-      focusPaneBeforeOpen?: boolean;
-      host?: PaneHost;
-      /** Overrides the guarded tab close, for a host that closes the tab its own way. */
-      onCloseCurrentTab?: () => void;
-    }) =>
-      buildWorkspacePaneContentModel({
-        tab: input.tab,
-        workspace,
-        host:
-          input.host ??
-          (input.paneId !== null && input.paneId === explorerSidebarPaneId ? "explorer" : "main"),
-        panelRevision: panelRevisions?.[input.tab.tabId] ?? 0,
-        onOpenTab: (target) => {
-          const tabId = commands.tabs.open(target, {
-            parentTabId: input.tab.tabId,
-            placement: paneLocalPlacement(input.focusPaneBeforeOpen ? input.paneId : null),
-          });
-          if (tabId) {
-            commands.tabs.reveal(tabId);
-          }
-        },
-        onOpenPreferredTarget: (target, source) => {
-          openPreferredWorkspacePreview({
-            workspaceKey,
-            explorerSidebarPaneId,
-            lastMainPaneId,
-            target,
-            source,
-            preferences: openInSidePane,
-          });
-        },
-        onOpenTargetToSide:
-          canRenderDesktopPaneSplits &&
-          input.paneId !== null &&
-          input.paneId === explorerSidebarPaneId
-            ? (target) => {
-                openWorkspaceTargetBeside({
-                  workspaceKey,
-                  target,
-                  parentTabId: input.tab.tabId,
-                });
-              }
-            : undefined,
-        onCloseCurrentTab:
-          input.onCloseCurrentTab ??
-          (() => {
-            void commands.tabs.close(input.tab.tabId);
-          }),
-        onRetargetCurrentTab: (target) => {
-          commands.tabs.replace(input.tab.tabId, target);
-        },
-        onSetCurrentTabState: (state) => {
-          commands.tabs.setState(input.tab.tabId, state);
-        },
-        onOpenWorkspaceFile: (request: WorkspaceFileOpenRequest) => {
-          commands.files.openFromPane({
-            request,
-            paneId: input.paneId,
-            parentTabId: input.tab.tabId,
-            focusPaneBeforeOpen: input.focusPaneBeforeOpen,
-          });
-        },
-        onOpenImportSheet: openImportSheet,
-      }),
-    [
-      commands,
-      panelRevisions,
-      canRenderDesktopPaneSplits,
-      openImportSheet,
-      openInSidePane,
-      workspace,
-      workspaceKey,
-      explorerSidebarPaneId,
-      lastMainPaneId,
-    ],
-  );
   const focusedPaneId = useMemo(
     () => focusedPaneTabState.pane?.id ?? null,
     [focusedPaneTabState.pane],
@@ -776,37 +674,9 @@ function WorkspaceScreenContent({
     retainedTabIds: modifiedFocusedPaneTabIds,
     cap: 3,
   });
-  const buildMobilePaneContentModel = useCallback(
-    function buildMobilePaneContentModel(input: {
-      paneId: string | null;
-      tab: WorkspaceTabDescriptor;
-    }) {
-      return buildPaneContentModel({
-        tab: input.tab,
-        paneId: input.paneId,
-        focusPaneBeforeOpen: false,
-      });
-    },
-    [buildPaneContentModel],
-  );
-  const buildSheetPaneContentModel = useCallback(
-    function buildSheetPaneContentModel(tab: WorkspaceTabDescriptor, closeCurrentTab: () => void) {
-      return buildPaneContentModel({
-        tab,
-        paneId: null,
-        focusPaneBeforeOpen: false,
-        host: "sheet",
-        onCloseCurrentTab: closeCurrentTab,
-      });
-    },
-    [buildPaneContentModel],
-  );
   const sheetPaneHost = useMemo<SheetPaneHost>(
-    () => ({
-      isWorkspaceFocused: gate.isPaneRouteFocused,
-      buildContent: buildSheetPaneContentModel,
-    }),
-    [buildSheetPaneContentModel, gate.isPaneRouteFocused],
+    () => ({ isWorkspaceFocused: gate.isPaneRouteFocused }),
+    [gate.isPaneRouteFocused],
   );
   const { contentSwitchDestination, scopedActiveTabSwitchDestination } =
     useWorkspaceSwitchContentScopes({
@@ -829,23 +699,13 @@ function WorkspaceScreenContent({
     focusedPaneTabDescriptorMap,
     isRouteFocused: gate.isPaneRouteFocused,
     focusedPaneId,
+    focusedPaneHost:
+      focusedPaneId !== null && focusedPaneId === explorerSidebarPaneId ? "explorer" : "main",
     paneFocusSuspended: gate.paneFocusSuspended,
     onFocusPane: commands.panes.focus,
-    buildMobilePaneContentModel,
     contentSwitchDestination,
     activeTabSwitchDestination: scopedActiveTabSwitchDestination,
   });
-
-  const buildDesktopPaneContentModel = useCallback(
-    function buildDesktopPaneContentModel(input: { paneId: string; tab: WorkspaceTabDescriptor }) {
-      return buildPaneContentModel({
-        tab: input.tab,
-        paneId: input.paneId,
-        focusPaneBeforeOpen: !isMobile,
-      });
-    },
-    [buildPaneContentModel, isMobile],
-  );
 
   const containerStyle = useMemo(() => [styles.container, styles.containerWorkspaceBackground], []);
 
@@ -954,7 +814,6 @@ function WorkspaceScreenContent({
         workspace={workspace}
         isWorkspaceFocused={gate.isPaneRouteFocused}
         uiTabs={uiTabs}
-        buildPaneContentModel={buildDesktopPaneContentModel}
       />
     );
   }, [
@@ -969,7 +828,6 @@ function WorkspaceScreenContent({
     workspace,
     gate.isPaneRouteFocused,
     uiTabs,
-    buildDesktopPaneContentModel,
   ]);
   const rendersDesktopSplitContent = desktopSplitContent !== null;
   const workspaceBody = desktopSplitContent ?? content;
@@ -1068,7 +926,6 @@ function WorkspaceScreenContent({
         workspace={workspace}
         isWorkspaceFocused={gate.isPaneRouteFocused}
         paneFocusSuspended={gate.paneFocusSuspended}
-        buildPaneContentModel={buildDesktopPaneContentModel}
         headerAction={explorerControls.dockAction}
       />
     );
@@ -1085,7 +942,6 @@ function WorkspaceScreenContent({
     isRouteFocused,
     gate.isPaneRouteFocused,
     gate.paneFocusSuspended,
-    buildDesktopPaneContentModel,
     explorerControls.dockAction,
   ]);
 
@@ -1210,6 +1066,7 @@ function WorkspaceScreenContent({
         agentVisibility={agentVisibility}
         agentsHydrated={agentsHydratedForTabs}
         branchName={currentBranchName}
+        lastMainPaneId={lastMainPaneId}
         markdownPathOpener={markdownPathOpener}
       />
     </>

@@ -91,6 +91,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     (
       | ({ kind: "preferred" } & Parameters<WorkspaceHostPort["openTarget"]["preferred"]>[0])
       | ({ kind: "beside" } & Parameters<WorkspaceHostPort["openTarget"]["beside"]>[0])
+      | ({ kind: "preview" } & Parameters<WorkspaceHostPort["openTarget"]["preview"]>[0])
     ) & { focusedPaneId: string | null }
   > = [];
   // Terminal creates are held until the test settles them, in request order.
@@ -282,6 +283,15 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       beside(input) {
         openTargetCalls.push({
           kind: "beside",
+          ...input,
+          focusedPaneId:
+            layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
+        });
+        return null;
+      },
+      preview(input) {
+        openTargetCalls.push({
+          kind: "preview",
           ...input,
           focusedPaneId:
             layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
@@ -751,6 +761,7 @@ function createBoundModel(
     branchName: "feature/x",
     providers: undefined,
     openInSidePane: { ...DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES, chatFiles: true },
+    lastMainPaneId: null,
     ...liveOverrides,
   };
   const unbind = model.bindScreen(live);
@@ -964,6 +975,56 @@ describe("WorkspaceScreenModel files commands", () => {
   });
 });
 
+describe("WorkspaceScreenModel open target commands", () => {
+  it("opens a preview with the screen's preferences and last main pane, and the Explorer pane", () => {
+    const { ws, fake, model, live } = createBoundModel("wks-1", createTestLayoutStore(), {
+      lastMainPaneId: "pane-last-main",
+    });
+    const explorerSidebarPaneId = fake.layout.getState().ensureExplorerSidebar(ws.key);
+    const target = { kind: "file", path: "a.ts" } as const;
+
+    model.commands.tabs.openPreview(target, "explorerFiles");
+
+    expect(explorerSidebarPaneId).not.toBeNull();
+    expect(fake.openTargetCalls).toEqual([
+      expect.objectContaining({
+        kind: "preview",
+        workspaceKey: ws.key,
+        target,
+        source: "explorerFiles",
+        preferences: live.openInSidePane,
+        lastMainPaneId: "pane-last-main",
+        explorerSidebarPaneId,
+      }),
+    ]);
+  });
+
+  it("opens no preview before the screen binds", () => {
+    const fake = createFakeWorkspaceHost();
+    const model = createWorkspaceScreenModel(workspaceRef("srv-1", "wks-unbound"), fake.host);
+
+    model.commands.tabs.openPreview({ kind: "file", path: "a.ts" }, "explorerFiles");
+
+    expect(fake.openTargetCalls).toEqual([]);
+  });
+
+  it("opens to the side as a child of the requesting tab", () => {
+    const { ws, fake, model } = createBoundModel();
+    const target = { kind: "file", path: "a.ts" } as const;
+
+    model.commands.tabs.openBeside(target, "tab-parent");
+
+    expect(fake.openTargetCalls).toEqual([
+      expect.objectContaining({
+        kind: "beside",
+        workspaceKey: ws.key,
+        target,
+        parentTabId: "tab-parent",
+      }),
+    ]);
+  });
+});
+
 describe("WorkspaceScreenModel explorer commands", () => {
   it("passes the caller's layout fact and the model's workspace to the explorer", () => {
     const { ws, fake, model } = createBoundModel();
@@ -1008,6 +1069,7 @@ describe("WorkspaceScreenModel copy commands", () => {
       branchName: null,
       providers: undefined,
       openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
+      lastMainPaneId: null,
     });
     await model.commands.copy.branchName();
     unbind();

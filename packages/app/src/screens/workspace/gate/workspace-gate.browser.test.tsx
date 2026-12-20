@@ -19,9 +19,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const WORKSPACE = workspaceRef("srv-gate", "ws-gate");
 const sheetPaneHost: SheetPaneHost = {
   isWorkspaceFocused: true,
-  buildContent: () => {
-    throw new Error("no sheet is open");
-  },
 };
 const noop = () => {};
 const queryClient = new QueryClient();
