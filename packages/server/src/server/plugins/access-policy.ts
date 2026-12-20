@@ -344,7 +344,8 @@ export async function authenticateAndResolve(input: {
       kind: "rejected",
       status: result.type === "challenge" ? 401 : 403,
       authMethod: "plugin",
-      reason: result.reason ?? (result.type === "challenge" ? "auth_required" : "access_denied"),
+      reason:
+        result.reason ?? (result.type === "challenge" ? "plugin_auth_required" : "access_denied"),
       ...normalizeReasonPayload({ ...result, reason: undefined }),
     };
   }

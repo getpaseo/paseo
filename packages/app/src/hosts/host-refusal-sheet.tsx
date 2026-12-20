@@ -148,6 +148,17 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   );
 }
 
+function isOpenUrlWithRetryRefusal(
+  presentation: ReturnType<typeof resolveHostRefusal> | null,
+  showPasswordForm: boolean,
+): boolean {
+  return (
+    !showPasswordForm &&
+    presentation?.primaryAction.kind === "open_url" &&
+    presentation.secondaryActions.some((action) => action.kind === "retry")
+  );
+}
+
 interface HostRefusalSheetProps {
   serverId: string;
   rejection: DaemonHelloRejection | null;
@@ -327,6 +338,12 @@ function HostRefusalSheet({
     void executeNonPasswordAction(presentation.primaryAction);
   }, [executeNonPasswordAction, presentation]);
 
+  const handleRetryPress = useCallback(() => {
+    void executeNonPasswordAction({ kind: "retry" });
+  }, [executeNonPasswordAction]);
+
+  const isOpenUrlWithRetry = isOpenUrlWithRetryRefusal(presentation, showPasswordForm);
+
   const handleFollowUpPress = useCallback(
     (action: HostRefusalAction) => {
       if (action.kind === "enter_password") {
@@ -346,40 +363,27 @@ function HostRefusalSheet({
 
   const footer = useMemo(
     () => (
-      <View style={styles.footer}>
-        <Button
-          style={FLEX_ONE_STYLE}
-          variant="secondary"
-          size={controlSize}
-          onPress={handleDismiss}
-          disabled={isSubmitting}
-          testID="host-refusal-sheet-dismiss"
-        >
-          {t("common.actions.dismiss")}
-        </Button>
-        <Button
-          style={FLEX_ONE_STYLE}
-          variant="default"
-          size={controlSize}
-          onPress={showPasswordForm ? handleSubmitPress : handlePrimaryPress}
-          disabled={isSubmitting}
-          testID={
-            showPasswordForm ? "host-refusal-sheet-submit" : "host-refusal-sheet-primary-action"
-          }
-        >
-          {primaryButtonLabel}
-        </Button>
-      </View>
+      <HostRefusalFooter
+        controlSize={controlSize}
+        isOpenUrlWithRetry={isOpenUrlWithRetry}
+        isSubmitting={isSubmitting}
+        showPasswordForm={showPasswordForm}
+        primaryButtonLabel={primaryButtonLabel}
+        onDismiss={handleDismiss}
+        onRetry={handleRetryPress}
+        onPrimary={showPasswordForm ? handleSubmitPress : handlePrimaryPress}
+      />
     ),
     [
       controlSize,
       handleDismiss,
       handlePrimaryPress,
+      handleRetryPress,
       handleSubmitPress,
+      isOpenUrlWithRetry,
       isSubmitting,
       primaryButtonLabel,
       showPasswordForm,
-      t,
     ],
   );
 
@@ -439,7 +443,7 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {showPasswordForm ? null : (
+        {showPasswordForm || isOpenUrlWithRetry ? null : (
           <HostRefusalFollowUps
             presentation={presentation}
             size={controlSize}
@@ -450,6 +454,55 @@ function HostRefusalSheet({
         )}
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+function HostRefusalFooter({
+  controlSize,
+  isOpenUrlWithRetry,
+  isSubmitting,
+  showPasswordForm,
+  primaryButtonLabel,
+  onDismiss,
+  onRetry,
+  onPrimary,
+}: {
+  controlSize: "sm" | "md";
+  isOpenUrlWithRetry: boolean;
+  isSubmitting: boolean;
+  showPasswordForm: boolean;
+  primaryButtonLabel: string;
+  onDismiss: () => void;
+  onRetry: () => void;
+  onPrimary: () => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <View style={styles.footer}>
+      <Button
+        style={FLEX_ONE_STYLE}
+        variant="secondary"
+        size={controlSize}
+        onPress={isOpenUrlWithRetry ? onRetry : onDismiss}
+        disabled={isSubmitting}
+        testID={isOpenUrlWithRetry ? "host-refusal-sheet-retry" : "host-refusal-sheet-dismiss"}
+      >
+        {isOpenUrlWithRetry ? t("common.actions.retry") : t("common.actions.dismiss")}
+      </Button>
+      <Button
+        style={FLEX_ONE_STYLE}
+        variant="default"
+        size={controlSize}
+        onPress={onPrimary}
+        disabled={isSubmitting}
+        testID={
+          showPasswordForm ? "host-refusal-sheet-submit" : "host-refusal-sheet-primary-action"
+        }
+      >
+        {primaryButtonLabel}
+      </Button>
+    </View>
   );
 }
 

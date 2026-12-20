@@ -439,4 +439,62 @@ export default function contribute(server: PluginServerContext) {
   } finally {
     await reqDaemon.close();
   }
+
+  // Open daemon + unenrolled device client must still run registerAccessAuthenticator (never bypass to owner).
+  const openAuthDir = await writePlugin(
+    "open-sso",
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+let mode: "challenge" | "auth" = "challenge";
+const setMode = defineRpc({ name: "set_mode", permissions: ["daemon.manage"], input: z.object({ mode: z.enum(["challenge", "auth"]) }), output: z.object({ ok: z.boolean() }) });
+const who = defineRpc({ name: "who", permissions: ["workspace.read"], input: z.object({}), output: z.object({ accountId: z.string() }) });
+export default function contribute(server: PluginServerContext) {
+  server.registerAccessAuthenticator({
+    id: "open-sso",
+    async authenticate() {
+      if (mode === "challenge") {
+        return { type: "challenge", message: "Sign in with Acme SSO", action: { type: "open_url", url: "https://idp.example.com/acme", label: "Sign in with Acme SSO" } };
+      }
+      return {
+        type: "authenticated",
+        identity: { type: "external", provider: "oidc", subject: "carol@example.com", label: "Carol", permissions: ["workspace.read"] },
+      };
+    },
+  });
+  server.handle(setMode, async (input) => { mode = input.mode; return { ok: true }; });
+  server.handle(who, async (_input, ctx) => ({ accountId: ctx.account.id }));
+  return () => {};
+}`,
+  );
+  const openDaemon = await createTestPaseoDaemon({
+    daemonVersion: VERSION,
+    pluginsEnabled: true,
+    plugins: { "open-sso": { source: "directory", path: openAuthDir, enabled: true } },
+  });
+  const openOwner = makeOwnerClient(openDaemon.ownerEndpoint!);
+  try {
+    await openOwner.connect();
+    const challenged = makeClient(`ws://127.0.0.1:${openDaemon.port}/ws`, {
+      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+    });
+    await expect(challenged.connect()).rejects.toThrow();
+    expect(challenged.helloRejection).toMatchObject({
+      reason: "plugin_auth_required",
+      message: "Sign in with Acme SSO",
+      action: { type: "open_url", url: "https://idp.example.com/acme" },
+    });
+
+    await openOwner.invokePluginRpc("open-sso", "set_mode", { mode: "auth" });
+    const carol = makeClient(`ws://127.0.0.1:${openDaemon.port}/ws`, {
+      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+    });
+    await carol.connect();
+    const who = (await carol.invokePluginRpc("open-sso", "who", {})) as { accountId: string };
+    expect(who.accountId).not.toBe("owner");
+    await carol.close();
+  } finally {
+    await openOwner.close();
+    await openDaemon.close();
+  }
 }, 60_000);

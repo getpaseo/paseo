@@ -568,12 +568,29 @@ describe("resolveHostRefusal", () => {
       rejection: {
         reason: "auth_required",
         accepts: [],
+        message: "Sign in with Acme SSO",
         action: { type: "open_url", url: "https://idp.example.com/login" },
       },
       hostName: "devbox",
       t,
     });
     expect(getHostRefusalActionLabel(withoutLabel.primaryAction, t)).toBe("Sign in");
+    expect(withoutLabel.hostMessage).toBe("Message from devbox: “Sign in with Acme SSO”");
+    expect(withoutLabel.description).toBeNull();
+
+    const defaultPluginReason = resolveHostRefusal({
+      rejection: {
+        reason: "plugin_auth_required",
+        accepts: [],
+        message: "Sign in with Acme SSO",
+        action: { type: "open_url", url: "https://idp.example.com/login" },
+      },
+      hostName: "devbox",
+      t,
+    });
+    expect(defaultPluginReason.hostMessage).toBe("Message from devbox: “Sign in with Acme SSO”");
+    expect(defaultPluginReason.description).toBeNull();
+    expect(defaultPluginReason.secondaryActions).toEqual([{ kind: "retry" }]);
   });
 
   it("ignores unsafe non-http(s) open_url actions and leaves stock refusals unchanged", () => {

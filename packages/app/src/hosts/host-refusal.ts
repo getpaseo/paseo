@@ -286,10 +286,13 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     canRecoverWithPassword(rejection, supportedCredentials);
   const lead = showsPasswordEntry ? "password" : ownLead;
 
-  // A reason the app knows renders only trusted client copy. Only an unknown reason may quote the host.
+  const safeOpenUrlAction = parseHelloRejectedAction(rejection.action);
+  // A reason the app knows renders only trusted client copy unless a valid open_url plugin refusal carries a message.
   const isKnownReason = KNOWN_REASONS.has(rejection.reason);
   const hostMessage =
-    !isKnownReason && !showsPasswordEntry && rejection.message
+    (!isKnownReason || safeOpenUrlAction?.type === "open_url") &&
+    !showsPasswordEntry &&
+    rejection.message
       ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
       : null;
   const copy = resolveCopy(
@@ -306,7 +309,6 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     hostMessage,
     shortStatus: copy.shortStatus,
   };
-  const safeOpenUrlAction = parseHelloRejectedAction(rejection.action);
   if (safeOpenUrlAction?.type === "open_url" && !showsPasswordEntry) {
     return {
       ...base,
