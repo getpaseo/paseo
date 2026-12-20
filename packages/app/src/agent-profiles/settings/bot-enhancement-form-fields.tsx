@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from "re
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import Plus from "lucide-react-native/icons/plus";
-import Trash2 from "lucide-react-native/icons/trash-2";
+import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet } from "react-native-unistyles";
 import type {
   AgentProfile,
