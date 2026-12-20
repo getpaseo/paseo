@@ -1077,10 +1077,14 @@ describe("bundled Paseo skill", () => {
         new Set([...text.matchAll(/`([a-zA-Z]+)`/g)].map((match) => match[1]!));
       const { tools } = await client.listTools();
       const tool = tools.find((entry) => entry.name === "list_profiles")!;
-      // The description names the fields to copy between "copy its" and "into create_agent".
-      const copyClause = tool.description!.split("copy its")[1]!.split("into create_agent")[0]!;
-      const advertised = [...fieldNames(copyClause)];
+      // The description's mapping clause runs from "parameter):" to the end of that sentence.
+      const mapClause = tool.description!.split("parameter): ")[1]!.split(". ")[0]!;
+      const advertised = [...fieldNames(mapClause)];
       expect([...fieldNames(bullets)].sort()).toEqual(advertised.sort());
+      // Profile fields that create_agent only accepts under settings must not be sent top-level.
+      expect(mapClause).toContain("`modeId` to `settings.modeId`");
+      expect(mapClause).toContain("`thinkingOptionId` to `settings.thinkingOptionId`");
+      expect(mapClause).toContain("combined as `provider/model` go to `provider`");
       // Every `settings.X` destination must be a setting create_agent accepts.
       const createAgent = tools.find((entry) => entry.name === "create_agent")!;
       const settingsSchema = (
