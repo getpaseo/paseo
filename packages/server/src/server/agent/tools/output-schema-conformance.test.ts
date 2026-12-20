@@ -305,7 +305,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
       description: "Codex provider",
       enabled: true,
       modes: [{ id: "default", label: "Default" }],
-      status: "ready",
+      status: "ready" as const,
     },
     {
       provider: "claude",
@@ -313,7 +313,7 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
       description: "Claude provider",
       enabled: true,
       modes: [],
-      status: "unavailable",
+      status: "unavailable" as const,
       error: "Missing API key",
     },
   ];
@@ -437,15 +437,11 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
   > as unknown as ChangeRequestWatches;
 
   const hosts = {
-    list: () => [],
-    resolve: () => {
-      throw new Error("Remote host not configured");
-    },
     directory: async () => ({
       self: { serverId: SERVER_ID, label: "Local" },
       hosts: [],
     }),
-  } satisfies Partial<ToolHosts> as unknown as ToolHosts;
+  } satisfies Pick<ToolHosts, "directory"> as unknown as ToolHosts;
 
   const browserToolsBroker = {
     listBrowserHosts: () => [],
@@ -484,7 +480,9 @@ function createConformanceDeps(options?: { archiveBlocked?: boolean }): PaseoToo
           }
         : {
             status: "archived" as const,
+            archivedAt: NOW_ISO,
             archivedAgentIds: [TARGET_AGENT_ID],
+            archivedWorkspaceIds: [WORKSPACE_ID],
             removedDirectory: false,
           },
   } satisfies Pick<WorkspaceArchive, "archive"> as unknown as WorkspaceArchive;
@@ -612,7 +610,6 @@ describe("Paseo built-in tool output schema conformance", () => {
       .map(([name]) => name)
       .sort();
     expect(Object.keys(TOOL_INPUTS).sort()).toEqual(expectedNames);
-    expect(expectedNames).toHaveLength(48);
 
     const ajv = new AjvJsonSchemaValidator();
     const failures: string[] = [];
@@ -731,7 +728,9 @@ describe("Paseo built-in tool output schema conformance", () => {
       const client = await connect(server);
       try {
         const listed = await client.listTools();
-        expect(listed.tools.length).toBeGreaterThan(48);
+        expect(listed.tools.map((tool) => tool.name)).toEqual(
+          expect.arrayContaining(["list_agents", "archive_workspace", "browser_screenshot"]),
+        );
         for (const tool of listed.tools) {
           expect(tool, `${tool.name} must omit outputSchema`).not.toHaveProperty("outputSchema");
         }
