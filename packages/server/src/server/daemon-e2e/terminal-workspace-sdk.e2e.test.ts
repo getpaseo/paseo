@@ -1,34 +1,33 @@
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, onTestFinished, test } from "vitest";
 import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { runPaseoCli } from "../test-utils/cli.js";
 
-let daemon: TestPaseoDaemon | undefined;
-let client: DaemonClient | undefined;
+let daemon: TestPaseoDaemon;
+let client: DaemonClient;
 let cwd: string;
-let sdk: PaseoClient | undefined;
+let sdk: PaseoClient;
 
 beforeEach(async () => {
-  daemon = undefined;
-  client = undefined;
-  sdk = undefined;
   cwd = await createTempDir("terminal-workspace-sdk-");
-  daemon = await createTestPaseoDaemon();
-  client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  await client.connect();
-  sdk = createPaseoClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  await sdk.connect();
-});
+  const nextDaemon = await createTestPaseoDaemon();
+  onTestFinished(() => nextDaemon.close());
+  daemon = nextDaemon;
 
-afterEach(async () => {
-  await client?.close();
-  await sdk?.close();
-  await daemon?.close();
+  const nextClient = new DaemonClient({ url: `ws://127.0.0.1:${nextDaemon.port}/ws` });
+  onTestFinished(() => nextClient.close());
+  await nextClient.connect();
+  client = nextClient;
+
+  const nextSdk = createPaseoClient({ url: `ws://127.0.0.1:${nextDaemon.port}/ws` });
+  onTestFinished(() => nextSdk.close());
+  await nextSdk.connect();
+  sdk = nextSdk;
 });
 
 async function createQuietTerminal() {

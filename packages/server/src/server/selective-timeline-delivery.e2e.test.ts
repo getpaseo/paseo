@@ -215,7 +215,7 @@ async function connect(input: {
 }
 
 async function startDaemonWithMockAgents(
-  home: { paseoHomeRoot: string; cleanup: boolean } | Record<string, never> = {},
+  home: { paseoHomeRoot: string; workDir: string; cleanup: boolean } | Record<string, never> = {},
 ): Promise<void> {
   await daemon.close();
   daemon = await createTestPaseoDaemon({
@@ -285,12 +285,13 @@ test("subscribing with a cursor answers whether each chat is at its head", async
 
 test("subscribing with a cursor answers behind for a stored agent and leaves it unloaded", async () => {
   const paseoHomeRoot = await createTempDir("paseo-freshness-");
-  await startDaemonWithMockAgents({ paseoHomeRoot, cleanup: false });
+  const workDir = await createTempDir("paseo-freshness-work-");
+  await startDaemonWithMockAgents({ paseoHomeRoot, workDir, cleanup: false });
   const before = await connectForFreshness("freshness-before-restart");
   const stored = await createChatAtHead(before, "Stored");
   before.close();
   await before.client.close();
-  await startDaemonWithMockAgents({ paseoHomeRoot, cleanup: true });
+  await startDaemonWithMockAgents({ paseoHomeRoot, workDir, cleanup: true });
   expect(daemon.daemon.agentManager.getAgent(stored.agentId)).toBeNull();
 
   const connected = await connectForFreshness("freshness-after-restart");

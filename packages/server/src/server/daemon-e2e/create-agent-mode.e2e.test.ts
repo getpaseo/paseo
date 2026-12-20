@@ -204,11 +204,13 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
 
 test("a resumed Antigravity agent cannot raise its own mode after a daemon restart", async () => {
   const root = await createTempDir("antigravity-restart-self-mode-");
+  const workDir = await createTempDir("antigravity-restart-self-mode-work-");
   const agy = path.join(root, "agy.cjs");
   await writeFile(agy, FAKE_AGY);
   const startDaemon = () =>
     createDaemonTestContext({
       paseoHomeRoot: root,
+      workDir,
       cleanup: false,
       mcpEnabled: true,
       builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
