@@ -1,13 +1,18 @@
+import { z } from "zod";
 import type {
   BrowserAutomationErrorCode,
   BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 
-export interface BrowserHostTarget {
-  readonly browserHostId: string;
-  readonly label: string;
-  readonly canOpenTabs: boolean;
-}
+export const BrowserHostTargetSchema = z
+  .object({
+    browserHostId: z.string(),
+    label: z.string(),
+    canOpenTabs: z.boolean(),
+  })
+  .readonly();
+
+export type BrowserHostTarget = z.infer<typeof BrowserHostTargetSchema>;
 
 type BrowserHostResponse = BrowserAutomationExecuteResponse["payload"];
 type BrowserHostSuccess = Extract<BrowserHostResponse, { ok: true }>;

@@ -8,6 +8,7 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { BUILTIN_TOOL_METADATA } from "./tool-metadata.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
 import { serializePaseoToolOutputSchema } from "./paseo-tool-serialization.js";
 
@@ -298,7 +299,11 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     );
 
     const builtins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
-    expect(builtins.length).toBeGreaterThanOrEqual(71);
+    const expectedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
+      .filter(([, meta]) => meta.scope === "agent" || meta.scope === "both")
+      .map(([name]) => name)
+      .sort();
+    expect(builtins.map((tool) => tool.name).sort()).toEqual(expectedBuiltinNames);
 
     const missingOutputSchema = builtins
       .filter((tool) => tool.outputSchema === undefined)

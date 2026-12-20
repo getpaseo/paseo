@@ -1,8 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, test } from "vitest";
 import { z } from "zod";
@@ -17,16 +13,16 @@ import {
 } from "../../tools/types.js";
 import {
   PI_PASEO_TOOL_NAMESPACE,
-  renderPiPaseoToolsExtensionBridge,
   serializePiPaseoTools,
   startPiPaseoToolBridge,
   type PiPaseoToolBridge,
   type PiPaseoToolExtensionConfig,
 } from "./host-tools.js";
+import { loadPiExtensionBridge, type FakePiToolInfo } from "./test-utils/extension-bridge.js";
 
 const bridges: PiPaseoToolBridge[] = [];
 const extraServers: Server[] = [];
-const tempDirs: string[] = [];
+const cleanups: Array<() => void> = [];
 
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
@@ -39,8 +35,8 @@ afterEach(async () => {
         }),
     ),
   );
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+  for (const cleanup of cleanups.splice(0)) {
+    cleanup();
   }
 });
 
@@ -82,26 +78,6 @@ function createCatalog(
   };
 }
 
-interface FakePiRegisteredTool {
-  name: string;
-  label: string;
-  description: string;
-  parameters: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
-  exposure?: string;
-  namespace?: { name: string; description?: string };
-  execute: (
-    toolCallId: string,
-    params: unknown,
-    signal?: AbortSignal,
-  ) => Promise<Record<string, unknown>>;
-}
-
-interface FakePiToolInfo {
-  name: string;
-  reachesTools?: (input: Record<string, unknown>) => "all" | readonly string[];
-}
-
 async function loadExtensionBridge(
   config: PiPaseoToolExtensionConfig,
   options?: {
@@ -112,78 +88,9 @@ async function loadExtensionBridge(
     omitRegisterTool?: boolean;
   },
 ) {
-  const dir = mkdtempSync(path.join(tmpdir(), "paseo-pi-host-tools-ext-"));
-  tempDirs.push(dir);
-  const filePath = path.join(dir, "ext.mjs");
-  const source = `
-export default function testExtension(pi) {
-  ${renderPiPaseoToolsExtensionBridge(config)}
-}
-`;
-  writeFileSync(filePath, source, "utf8");
-  const mod = (await import(
-    `${pathToFileURL(filePath).href}?t=${Date.now()}-${Math.random()}`
-  )) as {
-    default: (pi: Record<string, unknown>) => void;
-  };
-
-  const registeredTools: FakePiRegisteredTool[] = [];
-  const listeners = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
-  let activeTools = [...(options?.initialActiveTools ?? ["read", "bash", "edit", "write"])];
-  const setActiveCalls: string[][] = [];
-
-  const piApi: Record<string, unknown> = {
-    on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
-      const list = listeners.get(event) ?? [];
-      list.push(handler);
-      listeners.set(event, list);
-    },
-  };
-
-  if (!options?.omitRegisterTool) {
-    piApi.registerTool = (tool: FakePiRegisteredTool) => {
-      registeredTools.push(tool);
-      if (tool.exposure === "direct" && !activeTools.includes(tool.name)) {
-        activeTools.push(tool.name);
-      }
-    };
-  }
-
-  if (!options?.omitToolApi) {
-    piApi.getAllTools = () => [
-      ...(options?.existingTools ?? []),
-      ...registeredTools.map((tool) => ({
-        name: tool.name,
-        exposure: tool.exposure,
-        namespace: tool.namespace,
-      })),
-    ];
-    piApi.getActiveTools = () => [...activeTools];
-    piApi.setActiveTools = (names: string[]) => {
-      activeTools = [...names];
-      setActiveCalls.push([...names]);
-    };
-  }
-
-  mod.default(piApi);
-  if (options?.restoredActiveToolsBeforeSessionStart) {
-    activeTools = [...options.restoredActiveToolsBeforeSessionStart];
-  }
-
-  const emit = async (event: string, payload: unknown = {}, ctx: unknown = {}) => {
-    let lastResult: unknown;
-    for (const handler of listeners.get(event) ?? []) {
-      lastResult = await handler(payload, ctx);
-    }
-    return lastResult;
-  };
-
-  return {
-    registeredTools,
-    getActiveTools: () => [...activeTools],
-    setActiveCalls,
-    emit,
-  };
+  const loaded = await loadPiExtensionBridge(config, options);
+  cleanups.push(loaded.cleanup);
+  return loaded;
 }
 
 describe("serializePiPaseoTools", () => {
@@ -633,6 +540,7 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
           label: "List Agents",
           description: "List agents",
           parameters: { type: "object", properties: {} },
+          outputSchema: {},
           exposure: "deferred",
         },
       ],
@@ -677,13 +585,6 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
           outputSchema: {
             ok: z.boolean(),
             result: z.unknown().optional(),
-            image: z
-              .object({
-                type: z.literal("image"),
-                data: z.string(),
-                mimeType: z.string(),
-              })
-              .optional(),
           },
           handler: async () => ({
             content: [
@@ -711,7 +612,17 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     expect(screenshotTool.outputSchema).toMatchObject({
       type: "object",
-      properties: { ok: { type: "boolean" } },
+      properties: {
+        ok: { type: "boolean" },
+        image: {
+          type: "object",
+          properties: {
+            type: { const: "image" },
+            data: { type: "string" },
+            mimeType: { type: "string" },
+          },
+        },
+      },
     });
 
     const archiveResult = await archiveTool.execute("call-err", {});

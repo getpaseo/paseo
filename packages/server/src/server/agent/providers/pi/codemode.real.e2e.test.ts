@@ -1,49 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
-import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
-
-import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
-import type { BrowserToolsBroker } from "../../../browser-tools/broker.js";
-import type { AgentManager } from "../../agent-manager.js";
-import type { AgentStorage } from "../../agent-storage.js";
-import type { ChangeRequestWatches } from "../../change-request-watches/index.js";
-import type { ToolHosts } from "../../host-operations/index.js";
-import type { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
-import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
-import type { DaemonConfigStore } from "../../../daemon-config-store.js";
+import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { BrowserToolsBroker } from "../../../browser-tools/broker.js";
+import type { AttachedAgentTool } from "../../../plugins/agent-tools.js";
 import type { WorkspaceArchive } from "../../../workspace-archive/index.js";
-import {
-  renderPiPaseoToolsExtensionBridge,
-  startPiPaseoToolBridge,
-  type PiPaseoToolBridge,
-  type PiPaseoToolExtensionConfig,
-} from "./host-tools.js";
-
-interface PiRegisteredTool {
-  name: string;
-  label: string;
-  description: string;
-  parameters: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
-  exposure?: string;
-  namespace?: { name: string; description?: string };
-  execute: (
-    toolCallId: string,
-    params: unknown,
-    signal?: AbortSignal,
-  ) => Promise<{
-    content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
-    details?: Record<string, unknown>;
-    structuredContent?: unknown;
-    isError?: boolean;
-  }>;
-}
+import type { ActiveWorkspaceRef } from "../../../workspace-archive-service.js";
+import { AgentManager, type ManagedAgent } from "../../agent-manager.js";
+import { AgentStorage } from "../../agent-storage.js";
+import type { ToolHosts } from "../../host-operations/index.js";
+import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
+import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
+import { startPiPaseoToolBridge, type PiPaseoToolBridge } from "./host-tools.js";
+import { loadPiExtensionBridge } from "./test-utils/extension-bridge.js";
 
 interface PiCodemodeExecuteModule {
   executeCodemode: (
@@ -109,9 +85,56 @@ function resolvePiCodingAgentPackageRoot(): string | null {
   return null;
 }
 
+function createTypedCallerAgent(cwd: string): ManagedAgent {
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  return {
+    id: "agent-1",
+    provider: "pi",
+    cwd,
+    workspaceId: "wks_1",
+    lifecycle: "idle",
+    currentModeId: "default",
+    availableModes: [],
+    config: { provider: "pi", cwd, title: "Pi Agent" },
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: false,
+      supportsNativePaseoTools: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    createdAt: now,
+    updatedAt: now,
+    pendingPermissions: new Map(),
+    bufferedPermissionResolutions: new Map(),
+    inFlightPermissionResponses: new Set(),
+    pendingTurnClaim: null,
+    persistence: null,
+    lastUserMessageAt: null,
+  };
+}
+
+function parseReturnedJsonObject(textBlocks: string): Record<string, unknown> {
+  for (const line of textBlocks.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Skip non-JSON lines emitted in the codemode output wrapper.
+    }
+  }
+  throw new Error(`No returned JSON object found in codemode output:\n${textBlocks}`);
+}
+
 let piCodemode: PiCodemodeExecuteModule | null = null;
 const bridges: PiPaseoToolBridge[] = [];
-const tempDirs: string[] = [];
+const cleanups: Array<() => void> = [];
 
 beforeAll(async () => {
   const pkgRoot = resolvePiCodingAgentPackageRoot();
@@ -127,63 +150,19 @@ beforeEach((context) => {
 
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
-  for (const dir of tempDirs.splice(0)) {
-    removeTempDirSync(dir);
+  for (const cleanup of cleanups.splice(0)) {
+    cleanup();
   }
 });
-
-async function loadPiExtensionBridge(config: PiPaseoToolExtensionConfig) {
-  const dir = createTempDirSync("paseo-pi-codemode-e2e-");
-  tempDirs.push(dir);
-  const filePath = path.join(dir, "paseo-integration.mjs");
-  const source = `export default function paseoIntegration(pi) {\n${renderPiPaseoToolsExtensionBridge(config)}\n}\n`;
-  writeFileSync(filePath, source, "utf8");
-  const mod = (await import(
-    `${pathToFileURL(filePath).href}?t=${Date.now()}-${Math.random()}`
-  )) as { default: (pi: Record<string, unknown>) => void };
-
-  const registeredTools: PiRegisteredTool[] = [];
-  const listeners = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
-  let activeTools = ["read", "bash", "codemode"];
-
-  mod.default({
-    registerTool(tool: PiRegisteredTool) {
-      registeredTools.push(tool);
-    },
-    getAllTools() {
-      return [
-        { name: "codemode", reachesTools: () => [] },
-        ...registeredTools.map((tool) => ({
-          name: tool.name,
-          exposure: tool.exposure,
-          namespace: tool.namespace,
-        })),
-      ];
-    },
-    getActiveTools() {
-      return [...activeTools];
-    },
-    setActiveTools(names: string[]) {
-      activeTools = [...names];
-    },
-    on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
-      const list = listeners.get(event) ?? [];
-      list.push(handler);
-      listeners.set(event, list);
-    },
-  });
-
-  for (const handler of listeners.get("session_start") ?? []) {
-    await handler({}, {});
-  }
-
-  return registeredTools;
-}
 
 describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
   test("returns native structured objects for built-ins, browser_*, and structured plugins, strings for text plugins, and rejects on isError: true", async () => {
     const logger = createTestLogger();
-    const pluginTools = [
+    const stateDir = createTempDirSync("paseo-pi-codemode-state-");
+    cleanups.push(() => removeTempDirSync(stateDir));
+    const repoCwd = path.join(stateDir, "repo");
+
+    const pluginTools: AttachedAgentTool[] = [
       {
         pluginId: "inbox-plugin",
         pluginInstanceId: "inst-1",
@@ -202,84 +181,88 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
       },
     ];
 
-    const agentManager = {
-      getAgent: (agentId: string) =>
-        agentId === "agent-1"
-          ? {
-              id: "agent-1",
-              provider: "pi",
-              cwd: "/tmp/repo",
-              workspaceId: "wks_1",
-              lifecycle: "idle",
-              currentModeId: "default",
-              availableModes: [],
-              config: { title: "Pi Agent" },
-            }
-          : null,
-      getPluginTools: (agentId: string) => (agentId === "agent-1" ? pluginTools : []),
+    const callerAgent = createTypedCallerAgent(repoCwd);
+    const agentManager = Object.assign(new AgentManager({ logger }), {
+      getAgent: (agentId: string) => (agentId === callerAgent.id ? callerAgent : null),
+      getPluginTools: (agentId: string) => (agentId === callerAgent.id ? pluginTools : []),
       executePluginTool: async ({ toolName }: { toolName: string }) => {
         if (toolName === "plugin_structured") {
           return { structuredContent: { decisions: [{ id: "D1", title: "Pick A+" }] } };
         }
         return { text: "Plain text result" };
       },
-    } as unknown as AgentManager;
+    });
 
-    const agentStorage = {
-      getAgent: async () => null,
-      listAgents: async () => [],
-    } as unknown as AgentStorage;
+    const agentStorage = new AgentStorage(path.join(stateDir, "agents"), logger);
+    const providerSnapshotManager = new ProviderSnapshotManager({ logger });
 
-    const browserToolsBroker = {
-      listBrowserHosts: () => [
-        {
-          browserHostId: "bh_1",
-          label: "Local Desktop",
-          canOpenTabs: true,
-        },
-      ],
-      execute: async (input: { command: { command: string } }) => {
-        if (input.command.command === "screenshot") {
-          return {
-            requestId: "req-shot",
+    const browserToolsBroker = new BrowserToolsBroker({});
+    const unregisterBrowserHost = browserToolsBroker.registerClient({
+      id: "browser-client-1",
+      hostKind: "desktop",
+      label: "Local Desktop",
+      supportedCommands: ["list_tabs", "screenshot"],
+      sendBrowserAutomationRequest(request) {
+        if (request.command.command === "screenshot") {
+          browserToolsBroker.receiveResponse({
+            type: "browser.automation.execute.response",
+            payload: {
+              requestId: request.requestId,
+              ok: true,
+              result: {
+                command: "screenshot",
+                browserId: "11111111-1111-4111-8111-111111111111",
+                mimeType: "image/png",
+                dataBase64:
+                  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                width: 800,
+                height: 600,
+              },
+            },
+          });
+          return;
+        }
+        browserToolsBroker.receiveResponse({
+          type: "browser.automation.execute.response",
+          payload: {
+            requestId: request.requestId,
             ok: true,
             result: {
-              command: "screenshot",
-              browserId: "11111111-1111-4111-8111-111111111111",
-              mimeType: "image/png",
-              dataBase64:
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-              width: 800,
-              height: 600,
+              command: "list_tabs",
+              tabs: [
+                {
+                  browserId: "11111111-1111-4111-8111-111111111111",
+                  url: "https://example.com",
+                  title: "Example",
+                  isActive: true,
+                  isLoading: false,
+                },
+              ],
             },
-          };
-        }
-        return {
-          requestId: "req-tabs",
-          ok: true,
-          result: {
-            command: "list_tabs",
-            tabs: [],
           },
-        };
+        });
       },
-    } as unknown as BrowserToolsBroker;
+    });
+    cleanups.push(unregisterBrowserHost);
 
+    const parsedConfig = MutableDaemonConfigSchema.parse({
+      relay: { enabled: true },
+      mcp: { injectIntoAgents: true },
+      agentProfiles: [
+        {
+          id: "prof-1",
+          name: "Fast Reviewer",
+          provider: "pi",
+          model: "openrouter/test",
+          notes: "Fast review profile",
+        },
+      ],
+    });
     const daemonConfigStore = {
-      get: () => ({
-        agentProfiles: [
-          {
-            id: "prof-1",
-            name: "Fast Reviewer",
-            provider: "pi",
-            model: "openrouter/test",
-            notes: "Fast review profile",
-          },
-        ],
-      }),
-    } as unknown as DaemonConfigStore;
+      get: () => parsedConfig,
+    };
 
-    const hosts = {
+    const hosts: ToolHosts = {
       directory: async () => ({
         self: { serverId: "srv_self", label: "Local Host" },
         hosts: [
@@ -301,42 +284,54 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
       use: async () => {
         throw new Error("Unused");
       },
-    } as unknown as ToolHosts;
+    };
 
-    const createWorkspaceArchive = (): WorkspaceArchive =>
-      ({
-        archive: async () => ({
-          status: "blocked",
+    const activeWorkspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_1",
+      cwd: repoCwd,
+      kind: "worktree",
+      worktreeRoot: repoCwd,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoCwd,
+    };
+
+    const createWorkspaceArchive = (): WorkspaceArchive => ({
+      inspect: async () => [
+        {
+          workspaceId: "wks_1",
           warnings: [{ code: "dirty_worktree", message: "Worktree has uncommitted changes" }],
-        }),
-      }) as unknown as WorkspaceArchive;
+          error: null,
+        },
+      ],
+      archive: async () => ({
+        status: "blocked",
+        warnings: [{ code: "dirty_worktree", message: "Worktree has uncommitted changes" }],
+      }),
+      archiveSet: async () => ({
+        status: "blocked",
+        archivedWorkspaceIds: [],
+        blocked: [
+          {
+            workspaceId: "wks_1",
+            warnings: [{ code: "dirty_worktree", message: "Worktree has uncommitted changes" }],
+          },
+        ],
+      }),
+    });
 
     const catalog = createPaseoToolCatalog({
       agentManager,
       agentStorage,
-      providerSnapshotManager: { getSnapshot: () => [] } as unknown as ProviderSnapshotManager,
+      providerSnapshotManager,
       projectConfigStore: createTestProjectConfigStore(),
       browserToolsBroker,
       browserToolsEnabled: true,
-      changeRequestWatches: {
-        subscribe: async () => ({}),
-        unsubscribe: async () => ({ url: "", removed: true }),
-      } as unknown as ChangeRequestWatches,
       daemonConfigStore,
       hosts: () => hosts,
       serverId: "self",
-      listActiveWorkspaces: async () => [
-        {
-          workspaceId: "wks_1",
-          cwd: "/tmp/repo",
-          projectId: "proj_1",
-          isolation: "worktree",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          archivedAt: null,
-        } as never,
-      ],
+      listActiveWorkspaces: async () => [activeWorkspace],
       createWorkspaceArchive,
-      callerAgentId: "agent-1",
+      callerAgentId: callerAgent.id,
       toolsConfig: {
         enabled: true,
         groups: {
@@ -353,8 +348,14 @@ describe("Real Pi codemode integration with PiPaseoToolBridge", () => {
     expect(bridge).not.toBeNull();
     bridges.push(bridge!);
 
-    const registeredTools = await loadPiExtensionBridge(bridge!.extensionConfig);
-    const byName = new Map(registeredTools.map((tool) => [tool.name, tool]));
+    const ext = await loadPiExtensionBridge(bridge!.extensionConfig, {
+      existingTools: [{ name: "codemode", reachesTools: () => [] }],
+      initialActiveTools: ["read", "bash", "codemode"],
+    });
+    cleanups.push(ext.cleanup);
+    await ext.emit("session_start");
+
+    const byName = new Map(ext.registeredTools.map((tool) => [tool.name, tool]));
 
     let callCounter = 0;
     const codemodeResult = await piCodemode!.executeCodemode(
@@ -406,7 +407,7 @@ return {
   pluginText,
   archiveError,
   remoteError,
-  apiProfilesHasPromiseObject: !apiProfiles.includes("Promise<string>"),
+  apiProfiles,
   apiPluginHasPromiseUnknown: apiPlugin.includes("Promise<unknown>"),
 };
 `,
@@ -414,7 +415,7 @@ return {
       undefined,
       undefined,
       {
-        tools: registeredTools.map((tool) => ({
+        tools: ext.registeredTools.map((tool) => ({
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
@@ -450,18 +451,17 @@ return {
     expect(codemodeResult.isError, textBlocks).not.toBe(true);
     const imageBlocks = codemodeResult.content.filter((item) => item.type === "image");
 
-    expect(imageBlocks).toHaveLength(1);
+    expect(imageBlocks, textBlocks).toHaveLength(1);
     expect(imageBlocks[0]).toMatchObject({
       type: "image",
       mimeType: "image/png",
     });
 
-    const jsonLine = textBlocks
-      .split("\n")
-      .find((line) => line.trim().startsWith('{"profilesIsObject":'));
-    expect(jsonLine).toBeDefined();
-    const parsed = JSON.parse(jsonLine!) as Record<string, unknown>;
-    expect(parsed).toEqual({
+    const parsed = parseReturnedJsonObject(textBlocks);
+    expect(typeof parsed.apiProfiles).toBe("string");
+    expect(parsed.apiProfiles).toMatch(/Promise<\{[\s\S]*\bprofiles:\s*\{[\s\S]*\}\[\]/);
+
+    expect(parsed).toMatchObject({
       profilesIsObject: true,
       profileNames: ["Fast Reviewer"],
       hostsIsObject: true,
@@ -478,7 +478,6 @@ return {
       pluginText: "Plain text result",
       archiveError: "Archive blocked:\n- Worktree has uncommitted changes\nNothing was changed.",
       remoteError: JSON.stringify({ serverId: "srv_remote", error: "Unused" }),
-      apiProfilesHasPromiseObject: true,
       apiPluginHasPromiseUnknown: true,
     });
 

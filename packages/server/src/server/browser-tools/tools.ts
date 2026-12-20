@@ -1,7 +1,14 @@
 import { z } from "zod";
-import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import {
+  BrowserAutomationBrowserIdSchema,
+  BrowserAutomationDialogEventSchema,
+} from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "./broker.js";
-import type { BrowserHostTarget, BrowserToolsResponsePayload } from "./errors.js";
+import {
+  BrowserHostTargetSchema,
+  type BrowserHostTarget,
+  type BrowserToolsResponsePayload,
+} from "./errors.js";
 import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type {
   PaseoToolConfig,
@@ -64,14 +71,8 @@ const BrowserWaitInputSchema = z
     message: "browser_wait requires exactly one of text or url",
   });
 
-const BrowserHostTargetOutputSchema = z.object({
-  browserHostId: z.string(),
-  label: z.string(),
-  canOpenTabs: z.boolean(),
-});
-
 const BrowserListHostsOutputSchema = {
-  browserHosts: z.array(BrowserHostTargetOutputSchema),
+  browserHosts: z.array(BrowserHostTargetSchema),
 };
 
 const BrowserToolOutputSchema = {
@@ -82,38 +83,16 @@ const BrowserToolOutputSchema = {
       code: z.string(),
       message: z.string(),
       retryable: z.boolean(),
-      browserHosts: z.array(BrowserHostTargetOutputSchema).optional(),
+      browserHosts: z.array(BrowserHostTargetSchema).optional(),
     })
     .optional(),
-  dialogs: z
-    .array(
-      z.object({
-        type: z.enum(["alert", "confirm", "prompt", "beforeunload"]),
-        message: z.string(),
-        defaultValue: z.string().optional(),
-        action: z.enum(["accepted", "dismissed"]),
-        promptText: z.string().optional(),
-        timestamp: z.number(),
-      }),
-    )
-    .optional(),
+  dialogs: z.array(BrowserAutomationDialogEventSchema).optional(),
   context: z
     .object({
       agentId: z.string().optional(),
       cwd: z.string().optional(),
       workspaceId: z.string().optional(),
       browserId: z.string().optional(),
-    })
-    .optional(),
-};
-
-const BrowserScreenshotOutputSchema = {
-  ...BrowserToolOutputSchema,
-  image: z
-    .object({
-      type: z.literal("image"),
-      data: z.string(),
-      mimeType: z.string(),
     })
     .optional(),
 };
@@ -426,7 +405,6 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         browserId: BrowserAutomationBrowserIdSchema,
         fullPage: z.boolean().default(false),
       },
-      outputSchema: BrowserScreenshotOutputSchema,
     },
     async ({ browserId, fullPage }) =>
       executeWorkspaceBrowserTool(options, {

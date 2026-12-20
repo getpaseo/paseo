@@ -23,7 +23,7 @@ export interface PiSerializedPaseoTool {
   label: string;
   description: string;
   parameters: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
   exposure: "direct" | "deferred";
 }
 
@@ -55,17 +55,55 @@ function normalizePiToolParameters(schema: Record<string, unknown>): Record<stri
   };
 }
 
+const PI_IMAGE_BLOCK_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    type: { const: "image" },
+    data: { type: "string" },
+    mimeType: { type: "string" },
+  },
+  required: ["type", "data", "mimeType"],
+  additionalProperties: false,
+};
+
+function withPiImageOutputSchema(
+  toolName: string,
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  // Pi's bridge attaches content image blocks onto structuredContent.image so codemode scripts can
+  // pass browser screenshots to image() while keeping the shared catalog/MCP result metadata-only.
+  if (toolName !== "browser_screenshot") {
+    return schema;
+  }
+  const properties =
+    schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
+      ? (schema.properties as Record<string, unknown>)
+      : {};
+  return {
+    ...schema,
+    properties: {
+      ...properties,
+      image: PI_IMAGE_BLOCK_JSON_SCHEMA,
+    },
+  };
+}
+
 export function serializePiPaseoTools(catalog: PaseoToolCatalog): PiSerializedPaseoTool[] {
-  return [...catalog.tools.values()].map((tool) => ({
-    name: tool.name,
-    label: tool.title ?? tool.name,
-    description: tool.description,
-    parameters: normalizePiToolParameters(serializePaseoToolInputParameters(tool)),
-    // Empty JSON Schema `{}` renders as `Promise<unknown>` in Pi codemode so schema-less plugin
-    // tools resolve to `structuredContent` when present and fall back to text when absent.
-    outputSchema: serializePaseoToolOutputSchema(tool) ?? {},
-    exposure: DIRECT_PASEO_TOOL_NAMES.has(tool.name) ? "direct" : "deferred",
-  }));
+  return [...catalog.tools.values()].map((tool) => {
+    const serializedOutputSchema = serializePaseoToolOutputSchema(tool);
+    return {
+      name: tool.name,
+      label: tool.title ?? tool.name,
+      description: tool.description,
+      parameters: normalizePiToolParameters(serializePaseoToolInputParameters(tool)),
+      // Empty JSON Schema `{}` renders as `Promise<unknown>` in Pi codemode so schema-less plugin
+      // tools resolve to `structuredContent` when present and fall back to text when absent.
+      outputSchema: serializedOutputSchema
+        ? withPiImageOutputSchema(tool.name, serializedOutputSchema)
+        : {},
+      exposure: DIRECT_PASEO_TOOL_NAMES.has(tool.name) ? "direct" : "deferred",
+    };
+  });
 }
 
 /**
@@ -356,7 +394,7 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
         label: tool.label,
         description: tool.description,
         parameters: tool.parameters,
-        ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
+        outputSchema: tool.outputSchema,
         exposure: tool.exposure,
         ...(tool.exposure === "deferred" ? { namespace: paseoToolsConfig.namespace } : {}),
         async execute(_toolCallId, params, signal) {
