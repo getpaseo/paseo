@@ -12,10 +12,9 @@ import {
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import { PaneHost } from "@/screens/workspace/pane-host";
 import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { usePanelStore } from "@/stores/panel-store";
 import {
-  selectFocusedPaneId,
   useWorkspaceLayoutStore,
   useWorkspaceLayoutStoreHydrated,
 } from "@/stores/workspace-layout-store";
@@ -29,8 +28,8 @@ export interface WorkspaceBodyProps {
   /** A route gate covers the body, so the body reports nothing to the switch cover. */
   isGated: boolean;
   isMissingWorkspaceDirectory: boolean;
-  /** The focused pane's active tab, or `null` while it has none. */
-  activeTab: WorkspaceTabDescriptor | null;
+  /** The focused pane, which a platform without splits presents alone. */
+  focusedPane: WorkspacePaneState;
   hasHydratedAgents: boolean;
   hasLoadedTerminals: boolean;
   switchDestination: SwitchDestination | null;
@@ -82,7 +81,7 @@ export const WorkspaceBody = memo(function WorkspaceBody({
   paneFocusSuspended,
   isGated,
   isMissingWorkspaceDirectory,
-  activeTab,
+  focusedPane,
   hasHydratedAgents,
   hasLoadedTerminals,
   switchDestination,
@@ -94,10 +93,8 @@ export const WorkspaceBody = memo(function WorkspaceBody({
   const isCompact = useIsCompactFormFactor();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const layout = useWorkspaceLayoutStore((state) => state.layoutByWorkspace[workspaceKey] ?? null);
-  const focusedPaneId = useWorkspaceLayoutStore((state) =>
-    selectFocusedPaneId(state, workspaceKey),
-  );
   const hasHydratedLayout = useWorkspaceLayoutStoreHydrated();
+  const activeTab = focusedPane.activeTab?.descriptor ?? null;
 
   const contentSwitchDestination = isGated ? null : switchDestination;
   const activeTabSwitchDestination = useScopedSwitchDestination(
@@ -166,7 +163,7 @@ export const WorkspaceBody = memo(function WorkspaceBody({
   return (
     <PaneHost
       presentation="single"
-      paneId={focusedPaneId}
+      paneState={focusedPane}
       isWorkspaceFocused={isPaneFocused}
       paneFocusSuspended={paneFocusSuspended}
       switchDestination={activeTabSwitchDestination}

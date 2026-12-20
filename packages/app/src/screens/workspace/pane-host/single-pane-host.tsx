@@ -12,8 +12,7 @@ import {
   useTabPanelRevision,
   WorkspacePaneContent,
 } from "@/screens/workspace/workspace-pane-content";
-import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
-import { useWorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
+import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   selectExplorerSidebarPaneId,
@@ -24,7 +23,8 @@ import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useMountedPaneTabs } from "./mounted-panels";
 
 export interface SinglePaneHostProps {
-  paneId: string | null;
+  /** The focused pane and its tabs, as the screen resolved them for the header. */
+  paneState: WorkspacePaneState;
   isWorkspaceFocused: boolean;
   paneFocusSuspended: boolean;
   /** Reported by the presented conversation, or for it when the tab is not one. */
@@ -87,25 +87,15 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
 });
 
 export function SinglePaneHost({
-  paneId: requestedPaneId,
+  paneState,
   isWorkspaceFocused,
   paneFocusSuspended,
   switchDestination,
 }: SinglePaneHostProps) {
   const workspace = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
-  const { workspaceLayout, uiTabs } = useWorkspaceLayoutTabs(workspace.key);
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspace.key),
-  );
-  const paneState = useMemo(
-    () =>
-      deriveWorkspacePaneState({
-        layout: workspaceLayout,
-        tabs: uiTabs,
-        paneId: requestedPaneId,
-      }),
-    [uiTabs, workspaceLayout, requestedPaneId],
   );
   const tabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const { activeTabId } = paneState;
