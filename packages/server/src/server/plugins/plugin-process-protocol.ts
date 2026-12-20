@@ -45,6 +45,30 @@ import {
   type AuthSource,
 } from "@getpaseo/protocol/messages";
 
+/** Internal default permission for plugin RPCs and subscriptions that omit `permissions`. */
+export const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
+
+/** Normalizes a contract's optional `permissions` declaration into a non-empty deduplicated list. */
+export function normalizeContractPermissions(
+  permissions: DaemonPermission | readonly DaemonPermission[] | undefined,
+): DaemonPermission[] {
+  if (permissions === undefined) return [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
+  const list = typeof permissions === "string" ? [permissions] : [...new Set(permissions)];
+  return list.length > 0 ? list : [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
+}
+
+/** Builds a method-to-permissions map from a plugin's `ready` payload using the single default policy. */
+export function buildContractPermissionsMap(
+  names: readonly string[],
+  declared: Record<string, DaemonPermission[]> | undefined,
+): ReadonlyMap<string, readonly DaemonPermission[]> {
+  const map = new Map<string, readonly DaemonPermission[]>();
+  for (const name of names) {
+    map.set(name, normalizeContractPermissions(declared?.[name]));
+  }
+  return map;
+}
+
 interface PluginProviderMetadataBase {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;

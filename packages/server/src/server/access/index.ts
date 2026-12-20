@@ -30,13 +30,13 @@ import {
   verifyEd25519DeviceSignature,
 } from "./internal/crypto.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { AccessError } from "./internal/errors.js";
+import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
 import { AccessStore, type ResolvedAccountRecord, toPublicAccountEntry } from "./internal/store.js";
 
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
-export type { ResolvedAccountRecord };
+export type { AccessDenialRequirement, ResolvedAccountRecord };
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -975,7 +975,10 @@ export class AccessService {
     } else if (!caller.accountId || credentialAccountId !== caller.accountId) {
       // A device may revoke only its own account's credentials. A foreign or unknown id gets the
       // same answer, so a caller cannot probe which credential ids exist.
-      throw new AccessError("permission_denied", "You can only revoke your own devices");
+      throw new AccessError("permission_denied", "You can only revoke your own devices", {
+        kind: "any_permission",
+        permissions: ["access.manage"],
+      });
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {
@@ -1103,7 +1106,9 @@ export class AccessService {
   // Delegated managers administer other accounts, but the owner is the root of trust.
   private requireOwnerToTouchOwner(caller: AccessCallerContext, targetAccountId: string): void {
     if (targetAccountId === "owner" && caller.accountId !== "owner") {
-      throw new AccessError("permission_denied", "Only the owner can modify the owner account");
+      throw new AccessError("permission_denied", "Only the owner can modify the owner account", {
+        kind: "owner_account",
+      });
     }
   }
 
@@ -1137,6 +1142,7 @@ export class AccessService {
     throw new AccessError(
       "permission_denied",
       "Relaxing the access policy requires every owner permission",
+      { kind: "all_permissions", permissions: OWNER_PERMISSIONS },
     );
   }
 
@@ -1159,6 +1165,7 @@ export class AccessService {
     throw new AccessError(
       "permission_denied",
       "Turning on authentication from a remote connection requires a proven device key",
+      { kind: "proven_device" },
     );
   }
 
@@ -1179,7 +1186,10 @@ export class AccessService {
 
   private requireManagePermission(caller: AccessCallerContext): void {
     if (!this.managesAccess(caller)) {
-      throw new AccessError("permission_denied", "Operation requires access.manage permission");
+      throw new AccessError("permission_denied", "Operation requires access.manage permission", {
+        kind: "any_permission",
+        permissions: ["access.manage"],
+      });
     }
   }
 
@@ -1191,7 +1201,10 @@ export class AccessService {
       assertPermissionsWithinCeiling(requested, ceiling);
     } catch (error) {
       if (error instanceof PermissionCeilingError) {
-        throw new AccessError("permission_denied", error.message);
+        throw new AccessError("permission_denied", error.message, {
+          kind: "all_permissions",
+          permissions: error.missingPermissions,
+        });
       }
       throw error;
     }

@@ -381,61 +381,73 @@ export default function contribute(server: PluginServerContext) {
     })) as { revoked: boolean };
     expect(revoked.revoked).toBe(true);
 
-    // 7. All 6 access.*.after audit hooks fired with accurate metadata.
+    // 7. All 6 access.*.after audit hooks fired with accurate metadata (poll the full expectation).
     await expect
-      .poll(async () => new Set((await readPluginState()).audit.map((r) => r.hook)).size, {
-        timeout: 10_000,
-      })
-      .toBe(6);
-
-    const { audit: records } = await readPluginState();
-    expect(records).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          hook: "access.policy.change.after",
-          event: expect.objectContaining({ previousMode: "open", mode: "protected" }),
-        }),
-        expect.objectContaining({
-          hook: "access.invitation.change.after",
-          event: expect.objectContaining({ action: "created" }),
-        }),
-        expect.objectContaining({
-          hook: "access.invitation.change.after",
-          event: expect.objectContaining({ action: "redeemed" }),
-        }),
-        expect.objectContaining({
-          hook: "access.admit.after",
-          event: expect.objectContaining({ outcome: "rejected", authMethod: "invite" }),
-        }),
-        expect.objectContaining({
-          hook: "access.admit.after",
-          event: expect.objectContaining({ outcome: "admitted", authMethod: "device_key" }),
-          account: expect.objectContaining({ id: aliceStatus.currentAccount.id, service: false }),
-        }),
-        expect.objectContaining({
-          hook: "access.denied.after",
-          event: expect.objectContaining({
-            operation: "plugin.rpc:access-guard.privileged-default",
+      .poll(async () => (await readPluginState()).audit, { timeout: 10_000 })
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            hook: "access.policy.change.after",
+            event: expect.objectContaining({ previousMode: "open", mode: "protected" }),
           }),
-          account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
-        }),
-        expect.objectContaining({
-          hook: "access.account.change.after",
-          event: expect.objectContaining({ action: "created", accountId: upserted.accountId }),
-          account: expect.objectContaining({ id: "plugin:access-guard", service: true }),
-        }),
-        expect.objectContaining({
-          hook: "access.account.change.after",
-          event: expect.objectContaining({ action: "revoked", accountId: upserted.accountId }),
-          account: expect.objectContaining({ id: "plugin:access-guard", service: true }),
-        }),
-        expect.objectContaining({
-          hook: "access.session.close.after",
-          event: expect.objectContaining({ reason: "Session evicted by access manager" }),
-          account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
-        }),
-      ]),
-    );
+          expect.objectContaining({
+            hook: "access.invitation.change.after",
+            event: expect.objectContaining({ action: "created" }),
+          }),
+          expect.objectContaining({
+            hook: "access.invitation.change.after",
+            event: expect.objectContaining({ action: "redeemed" }),
+          }),
+          expect.objectContaining({
+            hook: "access.admit.after",
+            event: expect.objectContaining({ outcome: "rejected", authMethod: "invite" }),
+          }),
+          expect.objectContaining({
+            hook: "access.admit.after",
+            event: expect.objectContaining({ outcome: "admitted", authMethod: "device_key" }),
+            account: expect.objectContaining({ id: aliceStatus.currentAccount.id, service: false }),
+          }),
+          expect.objectContaining({
+            hook: "access.denied.after",
+            event: expect.objectContaining({
+              operation: "plugin.rpc:access-guard.privileged-default",
+              requirement: { kind: "any_permission", permissions: ["daemon.manage"] },
+            }),
+            account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
+          }),
+          expect.objectContaining({
+            hook: "access.account.change.after",
+            event: expect.objectContaining({ action: "created", accountId: upserted.accountId }),
+            account: expect.objectContaining({ id: "plugin:access-guard", service: true }),
+          }),
+          expect.objectContaining({
+            hook: "access.account.change.after",
+            event: expect.objectContaining({ action: "revoked", accountId: upserted.accountId }),
+            account: expect.objectContaining({ id: "plugin:access-guard", service: true }),
+          }),
+          expect.objectContaining({
+            hook: "access.session.close.after",
+            event: expect.objectContaining({ reason: "Session evicted by access manager" }),
+            account: expect.objectContaining({ id: aliceStatus.currentAccount.id }),
+          }),
+        ]),
+      );
+
+    // 8. Reattaching a plugin honors stored permission narrowing and revocation.
+    await owner.updateAccessAccount({
+      accountId: "plugin:access-guard",
+      permissions: ["workspace.read"],
+    });
+    await owner.reloadPlugin("access-guard");
+    await expect(
+      owner.invokePluginRpc("access-guard", "manage-external", {
+        op: "upsert",
+        subject: "after-narrow",
+      }),
+    ).rejects.toThrow(/not authorized|access_denied/i);
+
+    await owner.revokeAccessAccount("plugin:access-guard");
+    await expect(owner.reloadPlugin("access-guard")).rejects.toThrow(/revoked/i);
   } finally {
     await badInviteClient?.close().catch(() => undefined);
     await collaborator?.close().catch(() => undefined);

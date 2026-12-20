@@ -578,7 +578,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
       return () => releasePluginSubscription(listener);
     },
     catalog: () => [{ id: "example", clientBundle: "bundle" }],
-    invokePluginRpc: async () => ({ ok: true }),
+    invokePluginRpc: async () => ({ output: { ok: true }, requiredPermissions: ["daemon.manage"] }),
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
   };
@@ -720,7 +720,11 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
   const pluginRuntime = {
     subscribe: () => () => {},
     invokePluginRpc: (_pluginId: string, method: string) =>
-      new Promise((resolve) => outputs.set(method, resolve)),
+      new Promise((resolve) =>
+        outputs.set(method, (output) =>
+          resolve({ output, requiredPermissions: ["daemon.manage"] }),
+        ),
+      ),
   } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
   const session = createSessionForTest({
     messages,
@@ -779,7 +783,7 @@ test("leaves out the client bundles a catalog request already holds", async () =
       { id: "changed", clientBundle: "new bundle", clientBundleHash: "hash-new" },
       { id: "added", clientBundle: "added bundle", clientBundleHash: "hash-added" },
     ],
-    invokePluginRpc: async () => null,
+    invokePluginRpc: async () => ({ output: null, requiredPermissions: ["daemon.manage"] }),
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
   };

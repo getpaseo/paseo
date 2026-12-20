@@ -376,6 +376,7 @@ import {
   requiredPermissionForInbound,
   type PermissionRequirement,
 } from "./authorization/operation-permissions.js";
+import type { PluginAccessRequirement } from "@getpaseo/plugin/server";
 import { PluginAccessDeniedError, type PluginRpcCaller } from "./plugins/runtime.js";
 import { EMPTY_PLUGIN_ORIGIN, resolvePluginActorAccount } from "./plugins/access-audit.js";
 
@@ -712,12 +713,6 @@ export interface SessionOptions {
     ): () => void;
     catalog(): Array<{ id: string; clientBundle: string; clientBundleHash?: string }>;
     invokePluginRpc(
-      pluginId: string,
-      method: string,
-      input: unknown,
-      caller?: PluginRpcCaller,
-    ): Promise<unknown>;
-    invokePluginRpcWithPermissions?(
       pluginId: string,
       method: string,
       input: unknown,
@@ -3170,7 +3165,7 @@ export class Session {
         const requestId = sessionRequestId(msg);
         this.emitAccessDenied({
           operation: msg.type,
-          requiredPermissions: flattenPermissionRequirement(requiredPermissionForInbound(msg.type)),
+          requirement: requirementFromPermissionRequirement(requiredPermissionForInbound(msg.type)),
           reason: `Session is not authorized for ${msg.type}`,
         });
         if (requestId) {
@@ -3193,7 +3188,7 @@ export class Session {
         if (error instanceof PluginAccessDeniedError) {
           this.emitAccessDenied({
             operation: `plugin.rpc:${error.pluginId}.${error.method}`,
-            requiredPermissions: error.requiredPermissions,
+            requirement: { kind: "any_permission", permissions: error.requiredPermissions },
             reason: error.message,
           });
           const requestId = sessionRequestId(msg);
@@ -3267,7 +3262,7 @@ export class Session {
 
   public emitAccessDenied(event: {
     operation: string;
-    requiredPermissions: readonly DaemonPermission[];
+    requirement: PluginAccessRequirement;
     reason: string;
   }): void {
     if (!this.pluginRuntime) return;
@@ -3702,22 +3697,11 @@ export class Session {
     if (msg.type === "plugin.rpc.invoke.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
       const caller = this.getPluginRpcCaller?.();
-      const invocation = this.pluginRuntime.invokePluginRpcWithPermissions
-        ? this.pluginRuntime.invokePluginRpcWithPermissions(
-            msg.pluginId,
-            msg.method,
-            msg.input,
-            caller,
-          )
-        : this.pluginRuntime
-            .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
-            .then((output) => ({
-              output,
-              requiredPermissions: ["daemon.manage"] as const,
-            }));
-      return invocation.then(({ output, requiredPermissions }) =>
-        this.replyPluginRpc(msg, output, requiredPermissions),
-      );
+      return this.pluginRuntime
+        .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller)
+        .then(({ output, requiredPermissions }) =>
+          this.replyPluginRpc(msg, output, requiredPermissions),
+        );
     }
     if (msg.type === "plugin.rpc.subscribe.request") return this.subscribePluginRpc(msg);
     return undefined;
@@ -12411,17 +12395,25 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
     onAccessDenied: (event) =>
       session.emitAccessDenied({
         operation: event.operation,
-        requiredPermissions: ["access.manage"],
+        requirement: event.requirement,
         reason: event.reason,
       }),
   });
 }
 
-function flattenPermissionRequirement(requirement: PermissionRequirement): DaemonPermission[] {
-  if (requirement === null) return [];
-  if (typeof requirement === "string") return [requirement];
-  if (Array.isArray(requirement)) return [...requirement];
-  return [...(requirement as { readonly all: readonly DaemonPermission[] }).all];
+function requirementFromPermissionRequirement(
+  requirement: PermissionRequirement,
+): PluginAccessRequirement {
+  if (requirement === null) return { kind: "any_permission", permissions: [] };
+  if (typeof requirement === "string")
+    return { kind: "any_permission", permissions: [requirement] };
+  if (Array.isArray(requirement)) {
+    return { kind: "any_permission", permissions: [...requirement] };
+  }
+  return {
+    kind: "all_permissions",
+    permissions: [...(requirement as { readonly all: readonly DaemonPermission[] }).all],
+  };
 }
 
 function hostSource(options: SessionOptions): string {

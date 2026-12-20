@@ -12,7 +12,7 @@ import {
   type AccessService,
   type AccessSessionEvictTarget,
 } from "./index.js";
-import { AccessError } from "./internal/errors.js";
+import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 
 type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
 type AccessRequest<T extends AccessInboundMessage["type"]> = Extract<
@@ -49,7 +49,11 @@ export interface AccessSessionOptions {
     caller: AccessCallerContext,
     target: AccessSessionEvictTarget,
   ) => Promise<number> | number;
-  onAccessDenied?: (event: { operation: string; reason: string }) => void;
+  onAccessDenied?: (event: {
+    operation: string;
+    requirement: AccessDenialRequirement;
+    reason: string;
+  }) => void;
 }
 
 export class AccessSession {
@@ -108,7 +112,11 @@ export class AccessSession {
   // Only `AccessError` messages are written for callers; anything else is an internal failure.
   private fail(message: AccessInboundMessage, error: unknown): void {
     if (error instanceof AccessError && error.code === "permission_denied") {
-      this.onAccessDenied?.({ operation: message.type, reason: error.message });
+      this.onAccessDenied?.({
+        operation: message.type,
+        requirement: error.denial ?? { kind: "any_permission", permissions: ["access.manage"] },
+        reason: error.message,
+      });
     }
     if (!(error instanceof AccessError)) {
       this.logger.error({ err: error, requestType: message.type }, "Access request failed");

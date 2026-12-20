@@ -5,10 +5,14 @@ import type {
   AgentSessionConfig,
   JsonValue,
 } from "@getpaseo/protocol/agent-types";
-import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { PaseoApi } from "@getpaseo/client";
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
-import type { PluginAccessAuthMethod, PluginAccount, PluginCallOrigin } from "./access.js";
+import type {
+  PluginAccessAuthMethod,
+  PluginAccessRequirement,
+  PluginAccount,
+  PluginCallOrigin,
+} from "./access.js";
 
 export interface PluginHookContext {
   readonly paseo: PaseoApi;
@@ -266,7 +270,7 @@ export interface PluginHookEvents {
   };
   "access.denied.after": {
     operation: string;
-    requiredPermissions: readonly DaemonPermission[];
+    requirement: PluginAccessRequirement;
     reason: string;
   };
 }

@@ -1503,7 +1503,7 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 | `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                        |
 | `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                        |
 | `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                        |
-| `access.denied.after`            | no    | `{ operation, requiredPermissions, reason }`                                                                                                                                          |                                                                        |
+| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                        |
 
 ### Shared payloads
 

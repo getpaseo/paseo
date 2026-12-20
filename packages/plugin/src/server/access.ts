@@ -21,6 +21,13 @@ export interface PluginAccount {
   readonly metadata: Readonly<Record<string, JsonValue>>;
 }
 
+/** Structured rule that denied a request in `access.denied.after`. */
+export type PluginAccessRequirement =
+  | { readonly kind: "any_permission"; readonly permissions: readonly DaemonPermission[] }
+  | { readonly kind: "all_permissions"; readonly permissions: readonly DaemonPermission[] }
+  | { readonly kind: "proven_device" }
+  | { readonly kind: "owner_account" };
+
 /** Where a plugin RPC call, subscription, or hook originated. */
 export interface PluginCallOrigin {
   readonly sessionId?: string;

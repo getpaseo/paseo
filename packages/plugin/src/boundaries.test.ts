@@ -186,7 +186,7 @@ describe("plugin SDK import boundaries", () => {
         });
         server.addHook("access.denied.after", async (event) => {
           void event.operation;
-          void event.requiredPermissions;
+          void event.requirement;
           void event.reason;
         });
         return () => {};

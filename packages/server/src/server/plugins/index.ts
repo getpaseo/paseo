@@ -66,13 +66,7 @@ interface PluginRuntimePort {
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
   restoreWorktree?: PluginWorktreeManagerRuntime["restoreWorktree"];
   catalog: PluginRuntime["catalog"];
-  invoke(
-    pluginId: string,
-    method: string,
-    input: unknown,
-    caller?: PluginRpcCaller,
-  ): Promise<unknown>;
-  invokeWithPermissions?: PluginRuntime["invokeWithPermissions"];
+  invokeWithPermissions: PluginRuntime["invokeWithPermissions"];
   startSubscription: PluginRuntime["startSubscription"];
   getLogs(pluginId: string): PluginLogEntry[];
   clearLogs(pluginId: string): void;
@@ -830,22 +824,8 @@ export class PluginService {
     method: string,
     input: unknown,
     caller?: PluginRpcCaller,
-  ): Promise<unknown> {
-    return this.runtime.invoke(pluginId, method, input, caller);
-  }
-
-  invokePluginRpcWithPermissions(
-    pluginId: string,
-    method: string,
-    input: unknown,
-    caller?: PluginRpcCaller,
   ): ReturnType<PluginRuntime["invokeWithPermissions"]> {
-    if (this.runtime.invokeWithPermissions) {
-      return this.runtime.invokeWithPermissions(pluginId, method, input, caller);
-    }
-    return this.runtime
-      .invoke(pluginId, method, input, caller)
-      .then((output) => ({ output, requiredPermissions: ["daemon.manage"] as const }));
+    return this.runtime.invokeWithPermissions(pluginId, method, input, caller);
   }
 
   subscribePluginRpc(

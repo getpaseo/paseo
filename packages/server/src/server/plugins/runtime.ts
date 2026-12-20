@@ -73,6 +73,8 @@ import type {
   PluginWorktreeManagerCapabilities,
 } from "./plugin-process-protocol.js";
 import {
+  buildContractPermissionsMap,
+  DEFAULT_PLUGIN_RPC_PERMISSIONS,
   PluginProcessMessageSchema,
   TunnelProviderStatusSchema,
 } from "./plugin-process-protocol.js";
@@ -92,7 +94,6 @@ import {
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
-const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
 
 /** Thrown when a caller lacks the permission required by a plugin RPC or subscription contract. */
 export class PluginAccessDeniedError extends Error {
@@ -214,8 +215,6 @@ interface LoadedPlugin {
   clientBundle: string;
   /** Lets a client that already holds this bundle skip downloading it again. */
   clientBundleHash: string;
-  methods: ReadonlySet<string>;
-  subscriptionMethods: ReadonlySet<string>;
   methodPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   subscriptionPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   callScopes: Map<string, PluginCallScope>;
@@ -1486,8 +1485,6 @@ export class PluginRuntime {
         clientBundle,
         clientBundleHash: hashClientBundle(clientBundle),
         requirements: manifest.requirements,
-        methods: new Set(),
-        subscriptionMethods: new Set(),
         methodPermissions: new Map(),
         subscriptionPermissions: new Map(),
         callScopes: new Map(),
@@ -1640,10 +1637,8 @@ export class PluginRuntime {
       clientBundle,
       clientBundleHash: hashClientBundle(clientBundle),
       requirements,
-      methods: new Set(ready.methods),
-      subscriptionMethods: new Set(ready.subscriptions ?? []),
-      methodPermissions: buildPermissionsMap(ready.methods, ready.methodPermissions),
-      subscriptionPermissions: buildPermissionsMap(
+      methodPermissions: buildContractPermissionsMap(ready.methods, ready.methodPermissions),
+      subscriptionPermissions: buildContractPermissionsMap(
         ready.subscriptions ?? [],
         ready.subscriptionPermissions,
       ),
@@ -2306,18 +2301,6 @@ function readConnectionId(value: unknown): string | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const connectionId = Reflect.get(value, "connectionId");
   return typeof connectionId === "string" ? connectionId : null;
-}
-
-function buildPermissionsMap(
-  names: readonly string[],
-  declared: Record<string, DaemonPermission[]> | undefined,
-): ReadonlyMap<string, readonly DaemonPermission[]> {
-  const map = new Map<string, readonly DaemonPermission[]>();
-  for (const name of names) {
-    const entry = declared?.[name];
-    map.set(name, entry && entry.length > 0 ? [...entry] : [...DEFAULT_PLUGIN_RPC_PERMISSIONS]);
-  }
-  return map;
 }
 
 // COMPAT(pluginTurnTimeline): added in v0.16.0-beta.3; plugins built before the field left the SDK type read `timeline`; remove after 2027-05-31

@@ -4,6 +4,7 @@ import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
+  normalizeContractPermissions,
   PluginProcessRequestSchema,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
@@ -72,15 +73,6 @@ import { readPluginProviderIcon } from "./provider-icon.js";
 import { initializeEnvironmentProxy } from "../network/index.js";
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const DEFAULT_PLUGIN_RPC_PERMISSIONS: readonly DaemonPermission[] = ["daemon.manage"];
-
-function normalizeContractPermissions(
-  permissions: PluginRpcContract["permissions"],
-): DaemonPermission[] {
-  if (permissions === undefined) return [...DEFAULT_PLUGIN_RPC_PERMISSIONS];
-  return typeof permissions === "string" ? [permissions] : [...new Set(permissions)];
 }
 
 function isHttpUrl(value: string): boolean {
@@ -806,7 +798,7 @@ export function createPluginWorker(options: {
       methods: [...handlers.keys()].sort(),
       subscriptions: subscriptions.catalog(),
       methodPermissions: rpcPermissionsCatalog(),
-      subscriptionPermissions: subscriptions.permissionsCatalog(DEFAULT_PLUGIN_RPC_PERMISSIONS),
+      subscriptionPermissions: subscriptions.permissionsCatalog(),
       hooks: hooks.catalog(),
       worktreeManager: worktreeManagerCapabilities(),
       tunnelProviders: tunnelProviderCatalog(),
