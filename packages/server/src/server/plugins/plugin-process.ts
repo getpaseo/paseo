@@ -401,7 +401,7 @@ export function createPluginWorker(options: {
     if (accessAuthenticators.has(id)) {
       throw new Error(`Duplicate access authenticator: ${id}`);
     }
-    accessAuthenticators.set(id, { ...authenticator, id });
+    accessAuthenticators.set(id, authenticator);
     if (readySent) {
       send({ type: "access_authenticators.changed", ids: accessAuthenticatorIds() });
     }

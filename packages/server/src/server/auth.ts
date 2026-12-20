@@ -2,6 +2,8 @@ import { compare, hash, hashSync } from "bcryptjs";
 import type { RequestHandler } from "express";
 import type { IncomingHttpHeaders } from "node:http";
 import type { HelloRejectedAction } from "@getpaseo/protocol/access";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { AccessService } from "./access/index.js";
 import { isLoopbackRemoteAddress } from "./loopback-agent-endpoint.js";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
@@ -17,7 +19,13 @@ export interface DaemonPasswordVerification {
 
 export type HttpPluginAccessResult =
   | { kind: "abstain" }
-  | { kind: "admitted"; accountId: string }
+  | {
+      kind: "admitted";
+      accountId: string;
+      permissions?: readonly DaemonPermission[];
+      expiresAt?: number;
+      sessionMetadata?: Readonly<Record<string, JsonValue>>;
+    }
   | { kind: "rejected"; status: number; message: string; action?: HelloRejectedAction };
 
 export interface DaemonAuthConfig {
@@ -34,8 +42,11 @@ export interface DaemonAuthConfig {
   }) => Promise<HttpPluginAccessResult>;
   checkHttpAdmitWithPlugins?: (input: {
     accountId: string;
-    authMethod: "unprotected" | "header_bearer";
+    authMethod: "unprotected" | "header_bearer" | "plugin";
     peer: "loopback" | "external";
+    permissions?: readonly DaemonPermission[];
+    expiresAt?: number;
+    sessionMetadata?: Readonly<Record<string, JsonValue>>;
   }) => Promise<
     { allowed: true } | { allowed: false; message: string; action?: HelloRejectedAction }
   >;
@@ -148,68 +159,18 @@ export function createRequireBearerMiddleware(
         : "external";
       void (async () => {
         try {
-          if (auth.authorizeHttpWithPlugins) {
-            const pluginResult = await auth.authorizeHttpWithPlugins({
-              headers: req.headers,
-              ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
-              peer,
-            });
-            if (pluginResult.kind === "rejected") {
-              res.status(pluginResult.status).json({
-                error: pluginResult.message,
-                ...(pluginResult.action ? { action: pluginResult.action } : {}),
-              });
-              return;
-            }
-            if (pluginResult.kind === "admitted") {
-              next();
-              return;
-            }
-          }
-          const isProtected =
-            accessService.isProtected() || Boolean(resolveDaemonPasswordHash(auth));
-          if (!isProtected) {
-            if (auth.checkHttpAdmitWithPlugins) {
-              const admit = await auth.checkHttpAdmitWithPlugins({
-                accountId: "owner",
-                authMethod: "unprotected",
-                peer,
-              });
-              if (!admit.allowed) {
-                res.status(403).json({
-                  error: admit.message,
-                  ...(admit.action ? { action: admit.action } : {}),
-                });
-                return;
-              }
-            }
-            next();
-            return;
-          }
-          const token = extractHttpBearerToken(req.header("authorization"));
-          const admission = await accessService.admitHttpRequest({
+          const resolved = await resolveAccessHttpIdentity(
+            req,
+            res,
+            auth,
+            accessService,
             localIpc,
-            bearerToken: token,
-          });
-          if (!admission.ok) {
-            onReject?.({
-              path: req.path,
-              method: req.method,
-              hasToken: token !== null,
-            });
-            if (admission.status === 429) {
-              res.status(429).json({ error: "Too many authentication attempts" });
-            } else {
-              res.status(401).json({ error: "Unauthorized" });
-            }
-            return;
-          }
+            peer,
+            onReject,
+          );
+          if (!resolved) return;
           if (auth.checkHttpAdmitWithPlugins) {
-            const admit = await auth.checkHttpAdmitWithPlugins({
-              accountId: admission.accountId,
-              authMethod: "header_bearer",
-              peer,
-            });
+            const admit = await auth.checkHttpAdmitWithPlugins({ ...resolved, peer });
             if (!admit.allowed) {
               res.status(403).json({
                 error: admit.message,
@@ -256,6 +217,64 @@ export function createRequireBearerMiddleware(
       }
     })();
   };
+}
+
+async function resolveAccessHttpIdentity(
+  req: Parameters<RequestHandler>[0],
+  res: Parameters<RequestHandler>[1],
+  auth: DaemonAuthConfig,
+  accessService: AccessService,
+  localIpc: boolean,
+  peer: "loopback" | "external",
+  onReject?: (context: BearerAuthRejectContext) => void,
+): Promise<{
+  accountId: string;
+  authMethod: "unprotected" | "header_bearer" | "plugin";
+  permissions?: readonly DaemonPermission[];
+  expiresAt?: number;
+  sessionMetadata?: Readonly<Record<string, JsonValue>>;
+} | null> {
+  if (auth.authorizeHttpWithPlugins) {
+    const pluginResult = await auth.authorizeHttpWithPlugins({
+      headers: req.headers,
+      ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+      peer,
+    });
+    if (pluginResult.kind === "rejected") {
+      res.status(pluginResult.status).json({
+        error: pluginResult.message,
+        ...(pluginResult.action ? { action: pluginResult.action } : {}),
+      });
+      return null;
+    }
+    if (pluginResult.kind === "admitted") {
+      return {
+        accountId: pluginResult.accountId,
+        authMethod: "plugin",
+        ...(pluginResult.permissions !== undefined
+          ? { permissions: pluginResult.permissions }
+          : {}),
+        ...(pluginResult.expiresAt !== undefined ? { expiresAt: pluginResult.expiresAt } : {}),
+        ...(pluginResult.sessionMetadata !== undefined
+          ? { sessionMetadata: pluginResult.sessionMetadata }
+          : {}),
+      };
+    }
+  }
+  const isProtected = accessService.isProtected() || Boolean(resolveDaemonPasswordHash(auth));
+  if (!isProtected) {
+    return { accountId: "owner", authMethod: "unprotected" };
+  }
+  const token = extractHttpBearerToken(req.header("authorization"));
+  const admission = await accessService.admitHttpRequest({ localIpc, bearerToken: token });
+  if (!admission.ok) {
+    onReject?.({ path: req.path, method: req.method, hasToken: token !== null });
+    res.status(admission.status).json({
+      error: admission.status === 429 ? "Too many authentication attempts" : "Unauthorized",
+    });
+    return null;
+  }
+  return { accountId: admission.accountId, authMethod: "header_bearer" };
 }
 
 const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);

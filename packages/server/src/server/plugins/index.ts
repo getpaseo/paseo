@@ -215,8 +215,12 @@ export class PluginService {
     return this.runtime.hasHook?.(name) ?? false;
   }
 
-  hasPendingRequiredPlugins(): boolean {
-    return this.requiredRestarts.size > 0 || this.requiredFailureReported;
+  needsAdmissionCheck(): boolean {
+    return (
+      this.hasHook("access.admit.before") ||
+      this.requiredRestarts.size > 0 ||
+      this.requiredFailureReported
+    );
   }
 
   readonly authenticateAccess: PluginRuntime["authenticateAccess"] = async (connection) => {

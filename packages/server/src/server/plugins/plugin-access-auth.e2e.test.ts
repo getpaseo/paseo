@@ -7,6 +7,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
+import { authenticateAndResolve } from "./access-policy.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -159,7 +160,11 @@ export default function contribute(server: PluginServerContext) {
     expect(unsafeClient.helloRejection?.reason).toBe("sso_denied");
     expect(unsafeClient.helloRejection?.action).toBeUndefined();
 
-    // 4. Abstain falls through cleanly to built-in auth.
+    // 4. Implicit abstain falls through to built-in auth (password_required); explicit pluginAuth abstain rejects with auth_required.
+    const implicitAbstainClient = makeClient(wsUrl);
+    await expect(implicitAbstainClient.connect()).rejects.toThrow();
+    expect(implicitAbstainClient.helloRejection?.reason).toBe("password_required");
+
     const abstainClient = makeClient(wsUrl, { pluginAuth: { payload: { token: "abstain" } } });
     await expect(abstainClient.connect()).rejects.toThrow();
     expect(abstainClient.helloRejection?.reason).toBe("auth_required");
@@ -193,13 +198,9 @@ export default function contribute(server: PluginServerContext) {
     expect(deviceInspected.origin.sessionMetadata?.ssoProvider).toBe("tailscale");
     await aliceDevice.close();
 
-    // 6. Live expiresAt eviction emits access.session.close.after matching that exact sessionId.
+    // 6. Live expiresAt eviction emits access.session.close.after matching the admitted sessionId from admit.after.
     const expiring = makeClient(wsUrl, { pluginAuth: { payload: { token: "alice-expiring" } } });
     await expiring.connect();
-    const expiringInfo = (await expiring.invokePluginRpc("sso-auth", "inspect", {})) as {
-      origin: { sessionId?: string };
-    };
-    expect(typeof expiringInfo.origin.sessionId).toBe("string");
     await waitFor(
       async () =>
         (
@@ -207,18 +208,35 @@ export default function contribute(server: PluginServerContext) {
             events: Array<{
               hook: string;
               event: { reason?: string; outcome?: string; sessionId?: string };
-              origin?: { sessionId?: string };
+              origin?: { sessionId?: string; sessionMetadata?: { expiring?: boolean } };
             }>;
           }
         ).events,
-      (rows) =>
-        rows.some(
+      (rows) => {
+        const admitted = rows.find(
           (r) =>
-            r.hook === "close.after" &&
-            r.event.reason === "evicted" &&
-            (r.event.sessionId === expiringInfo.origin.sessionId ||
-              r.origin?.sessionId === expiringInfo.origin.sessionId),
-        ) && rows.some((r) => r.hook === "admit.after" && r.event.outcome === "rejected"),
+            r.hook === "admit.after" &&
+            r.event.outcome === "admitted" &&
+            r.origin?.sessionMetadata?.expiring === true,
+        );
+        const expiringSessionId = admitted?.event.sessionId ?? admitted?.origin?.sessionId;
+        return (
+          typeof expiringSessionId === "string" &&
+          rows.some(
+            (r) =>
+              r.hook === "close.after" &&
+              r.event.reason === "evicted" &&
+              (r.event.sessionId === expiringSessionId ||
+                r.origin?.sessionId === expiringSessionId),
+          ) &&
+          rows.some(
+            (r) =>
+              r.hook === "admit.after" &&
+              r.event.outcome === "rejected" &&
+              r.event.reason === "policy_blocked",
+          )
+        );
+      },
     );
     await expiring.close();
 
@@ -414,13 +432,14 @@ export default function contribute(server: PluginServerContext) {
     await owner.close();
     await daemon.close();
   }
+}, 60_000);
 
-  // required: true fails closed while ownerEndpoint IPC remains break-glass.
+test("required plugin errors fail closed without leaking exception details while owner IPC stays break-glass", async () => {
   const reqErrDir = await writePlugin(
     "req-err",
     `import type { PluginServerContext } from "@getpaseo/plugin/server";
 export default function contribute(server: PluginServerContext) {
-  server.addHook("access.admit.before", async () => { throw new Error("required boom"); });
+  server.addHook("access.admit.before", async () => { throw new Error("internal-secret-url"); });
   return () => {};
 }`,
   );
@@ -432,36 +451,39 @@ export default function contribute(server: PluginServerContext) {
   try {
     const blocked = makeClient(`ws://127.0.0.1:${reqDaemon.port}/ws`);
     await expect(blocked.connect()).rejects.toThrow();
-    expect(blocked.helloRejection?.message).toMatch(/Required access admission hook failed/);
+    expect(blocked.helloRejection?.message).toBe("Required access admission hook failed");
+    expect(blocked.helloRejection?.message).not.toContain("internal-secret-url");
     const breakGlass = makeOwnerClient(reqDaemon.ownerEndpoint!);
     await breakGlass.connect();
     await breakGlass.close();
   } finally {
     await reqDaemon.close();
   }
+}, 60_000);
 
-  // Open daemon + unenrolled device client must still run registerAccessAuthenticator (never bypass to owner).
+test("open daemon with unenrolled device client runs registerAccessAuthenticator and preserves custom refusal message", async () => {
   const openAuthDir = await writePlugin(
     "open-sso",
     `import { defineRpc } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 let mode: "challenge" | "auth" = "challenge";
+class OpenSsoAuthenticator {
+  readonly id = "open-sso";
+  async authenticate() {
+    if (mode === "challenge") {
+      return { type: "challenge", message: "Sign in with Acme SSO", action: { type: "open_url", url: "https://idp.example.com/acme", label: "Sign in with Acme SSO" } };
+    }
+    return {
+      type: "authenticated",
+      identity: { type: "external", provider: "oidc", subject: "carol@example.com", label: "Carol", permissions: ["workspace.read"] },
+    };
+  }
+}
 const setMode = defineRpc({ name: "set_mode", permissions: ["daemon.manage"], input: z.object({ mode: z.enum(["challenge", "auth"]) }), output: z.object({ ok: z.boolean() }) });
 const who = defineRpc({ name: "who", permissions: ["workspace.read"], input: z.object({}), output: z.object({ accountId: z.string() }) });
 export default function contribute(server: PluginServerContext) {
-  server.registerAccessAuthenticator({
-    id: "open-sso",
-    async authenticate() {
-      if (mode === "challenge") {
-        return { type: "challenge", message: "Sign in with Acme SSO", action: { type: "open_url", url: "https://idp.example.com/acme", label: "Sign in with Acme SSO" } };
-      }
-      return {
-        type: "authenticated",
-        identity: { type: "external", provider: "oidc", subject: "carol@example.com", label: "Carol", permissions: ["workspace.read"] },
-      };
-    },
-  });
+  server.registerAccessAuthenticator(new OpenSsoAuthenticator());
   server.handle(setMode, async (input) => { mode = input.mode; return { ok: true }; });
   server.handle(who, async (_input, ctx) => ({ accountId: ctx.account.id }));
   return () => {};
@@ -498,3 +520,30 @@ export default function contribute(server: PluginServerContext) {
     await openDaemon.close();
   }
 }, 60_000);
+
+test("authenticateAndResolve rejects expired sign-ins before calling resolveIdentity", async () => {
+  let resolveCalls = 0;
+  const result = await authenticateAndResolve({
+    connection: { transport: "direct", peer: "external" },
+    authenticate: async () => ({
+      type: "authenticated",
+      identity: {
+        type: "external",
+        provider: "oidc",
+        subject: "expired@example.com",
+        permissions: ["workspace.read"],
+      },
+      expiresAt: new Date(1_000).toISOString(),
+    }),
+    resolveIdentity: () => {
+      resolveCalls += 1;
+      return {
+        kind: "admitted",
+        admission: { principalId: "acct_1", permissions: ["workspace.read"] },
+      };
+    },
+    now: 2_000,
+  });
+  expect(result).toMatchObject({ kind: "rejected", status: 401, reason: "plugin_auth_required" });
+  expect(resolveCalls).toBe(0);
+});

@@ -5,8 +5,7 @@ import {
   type DaemonPermission,
 } from "@getpaseo/protocol/daemon-permissions";
 import {
-  HELLO_REJECTED_ACTION_LABEL_MAX,
-  HELLO_REJECTED_ACTION_URL_MAX,
+  HelloRejectedOpenUrlActionSchema,
   parseHelloRejectedAction,
   type HelloRejectedAction,
 } from "@getpaseo/protocol/access";
@@ -19,6 +18,7 @@ import type {
   PluginAccessPolicyDecision,
   PluginAccessRefusalAction,
   PluginAgentPermissionDecision,
+  PluginHookChecks,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { intersectPermissions } from "../authorization/index.js";
@@ -33,13 +33,7 @@ export class AccessPolicyError extends Error {
   }
 }
 
-const refusalActionSchema = z
-  .object({
-    type: z.literal("open_url"),
-    url: z.string().min(1).max(HELLO_REJECTED_ACTION_URL_MAX),
-    label: z.string().min(1).max(HELLO_REJECTED_ACTION_LABEL_MAX).optional(),
-  })
-  .strict();
+const refusalActionSchema = HelloRejectedOpenUrlActionSchema.strict();
 
 const metadataSchema = z.record(z.string(), z.custom<JsonValue>());
 const reasonFields = {
@@ -191,6 +185,52 @@ export function intersectOptionalCeilings(
   return intersectPermissions(current, next);
 }
 
+export type PluginDecisionHookName = Exclude<keyof PluginHookChecks, "workspace.archive.before">;
+
+export const decisionHookParsers = {
+  "access.admit.before": parseAccessAdmitDecision,
+  "access.policy.before": parseAccessPolicyDecision,
+  "access.invitation.before": parseAccessPolicyDecision,
+  "agent.permission.before": parseAgentPermissionDecision,
+  "agent.message.before": parseAccessPolicyDecision,
+} satisfies {
+  [Name in PluginDecisionHookName]: (raw: unknown) => PluginHookChecks[Name]["result"];
+};
+
+export interface AdmissionLimits {
+  readonly permissionCeiling?: readonly DaemonPermission[];
+  readonly expiresAt?: number;
+  readonly sessionMetadata?: Readonly<Record<string, JsonValue>>;
+}
+
+/** Shared merge rules for session limits across initial admission and reconnect resume. */
+export function mergeAdmissionLimits(
+  current: AdmissionLimits,
+  next: AdmissionLimits,
+): {
+  permissionCeiling?: readonly DaemonPermission[];
+  expiresAt?: number;
+  sessionMetadata?: Record<string, JsonValue>;
+} {
+  const permissionCeiling = intersectOptionalCeilings(
+    current.permissionCeiling,
+    next.permissionCeiling,
+  );
+  let expiresAt = current.expiresAt;
+  if (next.expiresAt !== undefined) {
+    expiresAt = expiresAt === undefined ? next.expiresAt : Math.min(expiresAt, next.expiresAt);
+  }
+  const sessionMetadata =
+    current.sessionMetadata !== undefined || next.sessionMetadata !== undefined
+      ? { ...current.sessionMetadata, ...next.sessionMetadata }
+      : undefined;
+  return {
+    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
+  };
+}
+
 /**
  * Single server-side combiner for `access.admit.before`:
  * first deny rejects; permissions narrow monotonically; earliest `expiresAt` wins;
@@ -206,11 +246,7 @@ export function combineAdmissionDecisions(
   decisions: readonly PluginAccessAdmitDecision[],
 ): CombinedAdmissionResult | CombinedAdmissionDenied {
   let permissions = [...base.permissions];
-  let permissionCeiling = base.permissionCeiling ? [...base.permissionCeiling] : undefined;
-  let expiresAt = base.expiresAt;
-  let sessionMetadata: Record<string, JsonValue> | undefined = base.sessionMetadata
-    ? { ...base.sessionMetadata }
-    : undefined;
+  let limits: ReturnType<typeof mergeAdmissionLimits> = mergeAdmissionLimits(base, {});
 
   for (const decision of decisions) {
     if (!decision) continue;
@@ -225,26 +261,20 @@ export function combineAdmissionDecisions(
     }
     if (decision.permissions !== undefined) {
       permissions = intersectPermissions(permissions, decision.permissions);
-      permissionCeiling = intersectOptionalCeilings(permissionCeiling, decision.permissions) as
-        | DaemonPermission[]
-        | undefined;
     }
-    const candidateExpiry = parseExpiryMs(decision.expiresAt);
-    if (candidateExpiry !== undefined) {
-      expiresAt = expiresAt === undefined ? candidateExpiry : Math.min(expiresAt, candidateExpiry);
-    }
-    if (decision.sessionMetadata !== undefined) {
-      sessionMetadata = sessionMetadata ?? {};
-      Object.assign(sessionMetadata, decision.sessionMetadata);
-    }
+    limits = mergeAdmissionLimits(limits, {
+      ...(decision.permissions !== undefined ? { permissionCeiling: decision.permissions } : {}),
+      ...(decision.expiresAt !== undefined ? { expiresAt: parseExpiryMs(decision.expiresAt) } : {}),
+      ...(decision.sessionMetadata !== undefined
+        ? { sessionMetadata: decision.sessionMetadata }
+        : {}),
+    });
   }
 
   return {
     kind: "allow",
     permissions,
-    ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
-    ...(expiresAt !== undefined ? { expiresAt } : {}),
-    ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
+    ...limits,
   };
 }
 
@@ -349,6 +379,18 @@ export async function authenticateAndResolve(input: {
       ...normalizeReasonPayload({ ...result, reason: undefined }),
     };
   }
+  // Reject expired authentications BEFORE resolving/upserting external identities so a stale
+  // sign-in can never overwrite live account grants.
+  const expiresAt = parseExpiryMs(result.expiresAt);
+  if (expiresAt !== undefined && expiresAt <= (input.now ?? Date.now())) {
+    return {
+      kind: "rejected",
+      reason: "plugin_auth_required",
+      status: 401,
+      message: "Session expired",
+      authMethod: "plugin",
+    };
+  }
   const resolved = input.resolveIdentity(result.identity);
   if (resolved.kind === "rejected") {
     return {
@@ -357,16 +399,6 @@ export async function authenticateAndResolve(input: {
       status: 403,
       ...(resolved.message !== undefined ? { message: resolved.message } : {}),
       authMethod: resolved.authMethod ?? "plugin",
-    };
-  }
-  const expiresAt = parseExpiryMs(result.expiresAt);
-  if (expiresAt !== undefined && expiresAt <= (input.now ?? Date.now())) {
-    return {
-      kind: "rejected",
-      reason: "auth_required",
-      status: 401,
-      message: "Session expired",
-      authMethod: "plugin",
     };
   }
   const permissionCeiling = intersectOptionalCeilings(

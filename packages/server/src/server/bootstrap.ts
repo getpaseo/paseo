@@ -1056,22 +1056,29 @@ async function assemblePaseoDaemon({
         };
       }
       const accountId = auth.admission.accountId ?? auth.admission.principalId;
-      const admit = await admitHttp({ ...auth.admission, accountId, authMethod: "plugin" });
-      if (!admit.allowed) {
-        return {
-          kind: "rejected",
-          status: 403,
-          message: admit.message,
-          ...(admit.action ? { action: admit.action } : {}),
-        };
-      }
-      return { kind: "admitted", accountId };
+      return {
+        kind: "admitted",
+        accountId,
+        permissions: auth.admission.permissions,
+        ...(auth.admission.expiresAt !== undefined ? { expiresAt: auth.admission.expiresAt } : {}),
+        ...(auth.admission.sessionMetadata !== undefined
+          ? { sessionMetadata: auth.admission.sessionMetadata }
+          : {}),
+      };
     },
-    checkHttpAdmitWithPlugins: ({ accountId, authMethod }) =>
+    checkHttpAdmitWithPlugins: ({
+      accountId,
+      authMethod,
+      permissions,
+      expiresAt,
+      sessionMetadata,
+    }) =>
       admitHttp({
         accountId,
         authMethod,
-        permissions: accessService.resolveAccount(accountId)?.permissions ?? [],
+        permissions: permissions ?? accessService.resolveAccount(accountId)?.permissions ?? [],
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(sessionMetadata !== undefined ? { sessionMetadata } : {}),
       }),
   };
   app.use(

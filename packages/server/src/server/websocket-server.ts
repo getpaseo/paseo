@@ -49,6 +49,7 @@ import {
 import {
   authenticateAndResolve,
   intersectOptionalCeilings,
+  mergeAdmissionLimits,
   sanitizeAccessHeaders,
 } from "./plugins/access-policy.js";
 import type {
@@ -2749,10 +2750,7 @@ export class VoiceAssistantWebSocketServer {
     );
     const needsAdmitCheck =
       Boolean(this.pluginRuntime?.checkAccessAdmitBefore) &&
-      Boolean(
-        this.pluginRuntime?.hasHook?.("access.admit.before") ||
-        this.pluginRuntime?.hasPendingRequiredPlugins?.(),
-      );
+      (this.pluginRuntime?.needsAdmissionCheck?.() ?? true);
     const shouldCheckAdmit =
       !pluginRegistration && admitted.authMethod !== "local_credential" && needsAdmitCheck;
     if (!shouldCheckAdmit) {
@@ -3502,25 +3500,24 @@ export class VoiceAssistantWebSocketServer {
   }): void {
     const { ws, existing, message, pending } = params;
     const admission = pending.admission!;
-    existing.permissionCeiling = intersectOptionalCeilings(
-      existing.permissionCeiling,
-      admission.permissionCeiling,
+    const merged = mergeAdmissionLimits(
+      {
+        permissionCeiling: existing.permissionCeiling,
+        expiresAt: existing.expiresAt,
+        sessionMetadata: existing.sessionMetadata,
+      },
+      {
+        permissionCeiling: admission.permissionCeiling,
+        expiresAt: admission.expiresAt,
+        sessionMetadata: admission.sessionMetadata,
+      },
     );
+    existing.permissionCeiling = merged.permissionCeiling;
+    existing.expiresAt = merged.expiresAt;
+    existing.sessionMetadata = merged.sessionMetadata;
     existing.session.setPermissions(
       intersectPermissions(admission.permissions, existing.permissionCeiling),
     );
-    if (admission.expiresAt !== undefined) {
-      existing.expiresAt =
-        existing.expiresAt === undefined
-          ? admission.expiresAt
-          : Math.min(existing.expiresAt, admission.expiresAt);
-    }
-    if (admission.sessionMetadata !== undefined) {
-      existing.sessionMetadata = {
-        ...existing.sessionMetadata,
-        ...admission.sessionMetadata,
-      };
-    }
     this.scheduleSessionExpiry(existing);
     existing.authMethod = admission.authMethod ?? existing.authMethod;
     // The credential and the proven device key are part of the session key, so a resume always

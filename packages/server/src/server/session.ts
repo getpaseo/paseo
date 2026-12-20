@@ -732,7 +732,7 @@ export interface SessionOptions {
     }): Promise<UsageReportEntry[]>;
     listLegacyUsage(): Promise<{ fetchedAt: string; providers: ProviderUsage[] }>;
     hasHook?: (name: string) => boolean;
-    hasPendingRequiredPlugins?: () => boolean;
+    needsAdmissionCheck?: () => boolean;
     authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
     checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
     checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
@@ -6169,7 +6169,8 @@ export class Session {
       }
       this.validatePublicAgentWorkspaceIntent(msg);
       const trimmedPrompt = initialPrompt?.trim();
-      await this.enforceInitialPromptPolicy(msg, agentId, trimmedPrompt, requestedCwd);
+      const effectiveAgentId = agentId ?? (trimmedPrompt ? uuidv4() : undefined);
+      await this.enforceInitialPromptPolicy(msg, effectiveAgentId, trimmedPrompt, requestedCwd);
       // Reject attachments before provisioning a workspace or worktree.
       const resolvedPrompt =
         preResolvedPrompt ??
@@ -6223,7 +6224,7 @@ export class Session {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));
           },
-          agentId,
+          agentId: effectiveAgentId,
           config: resolvedIntent.config,
           workspaceId: resolvedIntent.intent.workspaceId,
           background: resolvedIntent.background,
@@ -11546,6 +11547,14 @@ export class Session {
       let switchQueued = false;
       const identity = this.promptIdentity(this.accessSession?.promptAuthor());
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: "user",
+          activeTurnBehavior: msg.activeTurnBehavior,
+          messageId: msg.messageId,
+          caller: identity?.caller,
+        });
         // The switch takes its place in the agent's message order, so a message sent while the
         // target opens runs after it, on the target.
         const switched = await this.agentMessages.sendDirect(
@@ -11681,6 +11690,14 @@ export class Session {
       messageId: msg.messageId,
       request,
       admit: async () => {
+        await this.enforceAgentMessagePolicy({
+          agentId,
+          text: msg.text,
+          source: "queue",
+          activeTurnBehavior: "queue",
+          messageId: msg.messageId,
+          caller: identity?.caller,
+        });
         await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,

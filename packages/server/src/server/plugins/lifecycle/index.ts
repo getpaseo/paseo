@@ -17,13 +17,12 @@ import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
 import {
+  decisionHookParsers,
   type CombinedAdmissionDenied,
   type CombinedAdmissionResult,
   type CombinedPermissionDecisionResult,
   type CombinedPolicyGateResult,
-  parseAccessAdmitDecision,
-  parseAccessPolicyDecision,
-  parseAgentPermissionDecision,
+  type PluginDecisionHookName,
 } from "../access-policy.js";
 import type {
   PluginAccessAdmitRequest,
@@ -33,7 +32,6 @@ import type {
   PluginAgentMessageBeforeRequest,
   PluginCallOrigin,
   PluginHookAgent,
-  PluginHookChecks,
   PluginHookPayload,
   PluginHookContext,
   PluginLifecycleRegistration,
@@ -319,17 +317,7 @@ export interface PluginLifecycleEmitContext {
   origin?: PluginCallOrigin;
 }
 
-export type PluginDecisionHookName = Exclude<keyof PluginHookChecks, "workspace.archive.before">;
-
-const decisionHookParsers = {
-  "access.admit.before": parseAccessAdmitDecision,
-  "access.policy.before": parseAccessPolicyDecision,
-  "access.invitation.before": parseAccessPolicyDecision,
-  "agent.permission.before": parseAgentPermissionDecision,
-  "agent.message.before": parseAccessPolicyDecision,
-} satisfies {
-  [Name in PluginDecisionHookName]: (raw: unknown) => PluginHookChecks[Name]["result"];
-};
+export type { PluginDecisionHookName };
 
 export interface PluginLifecycle {
   hasHook?(name: keyof PluginHookEvents | PluginDecisionHookName): boolean;
