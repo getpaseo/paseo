@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
@@ -19,6 +19,7 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance, isSameDaemonInstance } from "@getpaseo/server/daemon-control";
+import { removeDaemonHome } from "./helpers/daemon-env.ts";
 import { getAvailablePort } from "./helpers/network.ts";
 import { isProcessRunning, waitUntil } from "./helpers/process.ts";
 import { startDevSupervisor } from "./helpers/supervisor.ts";
@@ -178,7 +179,7 @@ import('node:fs').then(({appendFileSync}) => {
   await client?.close();
   await supervisorProcess?.dispose();
   if (workerPid && isProcessRunning(workerPid)) process.kill(workerPid, "SIGKILL");
-  await rm(paseoHome, { recursive: true, force: true });
+  await removeDaemonHome(paseoHome);
 }
 
 console.log("=== Supervisor restart and loss regression tests passed ===");

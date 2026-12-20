@@ -15,11 +15,11 @@
 import assert from "node:assert";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { connectToDaemon } from "../src/utils/client.js";
-import { envWithoutPaseo, isolatedDaemonEnv } from "./helpers/daemon-env.ts";
+import { envWithoutPaseo, isolatedDaemonEnv, removeDaemonHome } from "./helpers/daemon-env.ts";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { getAvailablePort } from "./helpers/network.ts";
 import { isProcessRunning, terminateChild, waitUntil } from "./helpers/process.ts";
@@ -31,7 +31,7 @@ async function withHome(name: string, run: (home: string) => Promise<void>): Pro
     await run(home);
     console.log(`✓ ${name}\n`);
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await removeDaemonHome(home);
   }
 }
 

@@ -6,9 +6,10 @@
  */
 
 import assert from "node:assert";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeDaemonHome } from "./helpers/daemon-env.ts";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { isProcessRunning, waitUntil } from "./helpers/process.ts";
 import { startDevSupervisor } from "./helpers/supervisor.ts";
@@ -84,7 +85,7 @@ try {
   console.log("✓ stop leaves supervised daemon stopped (no respawn)\n");
 } finally {
   await supervisor.dispose();
-  await rm(paseoHome, { recursive: true, force: true });
+  await removeDaemonHome(paseoHome);
 }
 
 console.log("=== Supervisor stop regression test passed ===");

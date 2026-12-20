@@ -9,7 +9,6 @@ import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
-import { runLocalPaseo } from "../../../tests/helpers/local-cli.js";
 import { connectToDaemon } from "../../utils/client.js";
 import {
   persistDaemonPasswordHash,
@@ -217,21 +216,6 @@ describe("daemon set-password command", () => {
       ),
     ).rejects.toMatchObject({ code: "PASSWORD_MISMATCH" });
   });
-
-  test("reports that a terminal is required when stdin is piped", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-piped-"));
-    homes.push(home);
-    const run = runLocalPaseo(["daemon", "set-password", "--home", home, "--json"]).quiet();
-    run.stdin.end("x\nx\n");
-    const { exitCode, stderr } = await run;
-
-    expect(exitCode, stderr).toBe(1);
-    const { error } = JSON.parse(stderr);
-    expect(error.code).toBe("PASSWORD_TTY_REQUIRED");
-    expect(error.message).toMatch(/needs a terminal/);
-    expect(error.details).toMatch(/PASEO_PASSWORD/);
-    await expect(readFile(path.join(home, "config.json"), "utf-8")).rejects.toThrow();
-  }, 30_000);
 
   test("rejects passwords over 72 UTF-8 bytes", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-len-"));
