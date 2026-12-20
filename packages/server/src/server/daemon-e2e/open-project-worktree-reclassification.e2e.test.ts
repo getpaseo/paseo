@@ -1,10 +1,10 @@
 import { execSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
@@ -14,7 +14,7 @@ import {
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
 
-const cleanupPaths = new Set<string>();
+const cleanupActions = new Set<() => Promise<void>>();
 const cleanupDaemons = new Set<TestPaseoDaemon>();
 const cleanupClients = new Set<DaemonClient>();
 
@@ -23,33 +23,22 @@ afterEach(async () => {
   cleanupClients.clear();
   await Promise.all(Array.from(cleanupDaemons, (daemon) => daemon.close().catch(() => undefined)));
   cleanupDaemons.clear();
-  await Promise.all(
-    Array.from(cleanupPaths, (target) => rm(target, { recursive: true, force: true })),
-  );
-  cleanupPaths.clear();
+  await Promise.all(Array.from(cleanupActions, (cleanup) => cleanup()));
+  cleanupActions.clear();
 });
 
 test("openProject preserves a worktree's exact-root project without rehoming it", async () => {
   const previousSupervised = process.env.PASEO_SUPERVISED;
   process.env.PASEO_SUPERVISED = "0";
   try {
-    const repoRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "paseo-open-project-repo-")));
-    const worktreeRoot = realpathSync(
-      mkdtempSync(path.join(os.tmpdir(), "paseo-open-project-worktree-")),
-    );
-    const paseoHomeRoot = realpathSync(
-      mkdtempSync(path.join(os.tmpdir(), "paseo-open-project-home-")),
-    );
-    cleanupPaths.add(repoRoot);
-    cleanupPaths.add(worktreeRoot);
-    cleanupPaths.add(paseoHomeRoot);
+    const repoFixture = await createGitFixture({ cleanup: "manual" });
+    const repoRoot = repoFixture.dir;
+    const worktreeRoot = createTempDirSync("paseo-open-project-worktree-", { cleanup: "manual" });
+    const paseoHomeRoot = createTempDirSync("paseo-open-project-home-", { cleanup: "manual" });
+    cleanupActions.add(() => repoFixture.cleanup());
+    cleanupActions.add(() => removeTempDir(worktreeRoot));
+    cleanupActions.add(() => removeTempDir(paseoHomeRoot));
 
-    execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.email 'test@getpaseo.dev'", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.name 'Paseo Test'", { cwd: repoRoot, stdio: "pipe" });
-    writeFileSync(path.join(repoRoot, "README.md"), "# repo\n", "utf8");
-    execSync("git add README.md", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgSign=false commit -m 'initial'", { cwd: repoRoot, stdio: "pipe" });
     execSync("git branch feature/desktop-daemon-settings", { cwd: repoRoot, stdio: "pipe" });
     execSync(`git worktree add ${JSON.stringify(worktreeRoot)} feature/desktop-daemon-settings`, {
       cwd: repoRoot,

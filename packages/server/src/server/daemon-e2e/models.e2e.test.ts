@@ -1,9 +1,9 @@
 import { describe, test, expect, vi } from "vitest";
-import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import os from "node:os";
 import path from "node:path";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { loadConfig } from "../config.js";
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
@@ -115,7 +115,7 @@ test("Antigravity creates an agent and answers a prompt with real agy", async ({
     skip("agy is not resolvable");
     return;
   }
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "paseo-antigravity-e2e-"));
+  const cwd = await createTempDir("paseo-antigravity-e2e-", { cleanup: "manual" });
   const daemon = await createTestPaseoDaemon({
     agentClients: {},
     mcpEnabled: false,
@@ -164,7 +164,7 @@ test("Antigravity creates an agent and answers a prompt with real agy", async ({
   } finally {
     await client.close();
     await daemon.close();
-    await rm(cwd, { recursive: true, force: true });
+    await removeTempDir(cwd);
   }
 }, 120000);
 
@@ -211,7 +211,7 @@ test.each(["one page", "two pages"])(
 );
 
 test("Antigravity returns a late full page before Import Session times out", async () => {
-  const controlDir = await mkdtemp(path.join(os.tmpdir(), "paseo-antigravity-listing-"));
+  const controlDir = await createTempDir("paseo-antigravity-listing-", { cleanup: "manual" });
   const command = [
     process.execPath,
     path.resolve(import.meta.dirname, "antigravity-session-list-fixture.cjs"),
@@ -271,7 +271,7 @@ test("Antigravity returns a late full page before Import Session times out", asy
     }
     await client.close();
     await daemon.close();
-    await rm(controlDir, { recursive: true, force: true });
+    await removeTempDir(controlDir);
   }
 });
 
@@ -285,7 +285,7 @@ async function waitForFixture(condition: () => boolean, description: string): Pr
 }
 
 test("answers a directory the client never asked about with a hash it already holds", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-known-hashes-"));
+  const root = await createTempDir("paseo-known-hashes-", { cleanup: "manual" });
   const agentClients = createTestAgentClients();
   const daemon = await createTestPaseoDaemon({
     mcpEnabled: false,
@@ -325,12 +325,12 @@ test("answers a directory the client never asked about with a hash it already ho
   } finally {
     await client.close();
     await daemon.close();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 }, 60000);
 
 test("bundled fx requires a config entry and lists models instead of its providers", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-fx-optin-"));
+  const root = await createTempDir("paseo-fx-optin-", { cleanup: "manual" });
   const record = path.join(root, "launches.txt");
   await writeFile(record, "");
   const daemon = await createTestPaseoDaemon({
@@ -365,12 +365,12 @@ test("bundled fx requires a config entry and lists models instead of its provide
   } finally {
     await client.close();
     await daemon.close();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 }, 60000);
 
 test("bundled Hoplite requires a config entry and removal survives restart", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-hoplite-optin-"));
+  const root = await createTempDir("paseo-hoplite-optin-", { cleanup: "manual" });
   const record = path.join(root, "launches.txt");
   await writeFile(record, "");
   const options = {
@@ -494,8 +494,8 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
   } finally {
     await client.close();
     await daemon.close();
-    await rm(root, { recursive: true, force: true });
-    await rm(daemon.workDir, { recursive: true, force: true });
+    await removeTempDir(root);
+    await removeTempDir(daemon.workDir);
   }
 }, 60000);
 
@@ -685,7 +685,7 @@ test("a provider update outlives the client that started it and a new client rea
 }, 60000);
 
 test("bundled goose lists configured providers and switches models across providers", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-goose-models-"));
+  const root = await createTempDir("paseo-goose-models-", { cleanup: "manual" });
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: root,
     cleanup: false,
@@ -737,7 +737,7 @@ test("bundled goose lists configured providers and switches models across provid
   } finally {
     await client.close();
     await daemon.close();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 }, 60_000);
 
@@ -746,7 +746,7 @@ async function withRestartedThinkingChat(
   { loadModel, savedMode }: { loadModel: string; savedMode?: string },
   run: (client: DaemonClient, agentId: string) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-acp-thinking-resume-"));
+  const root = await createTempDir("paseo-acp-thinking-resume-", { cleanup: "manual" });
   const options = {
     paseoHomeRoot: root,
     workDir: path.join(root, "static"),
@@ -794,7 +794,7 @@ async function withRestartedThinkingChat(
       await restarted.cleanup();
     }
   } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await removeTempDir(root);
   }
 }
 

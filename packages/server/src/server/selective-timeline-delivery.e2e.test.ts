@@ -1,7 +1,7 @@
 import type { AgentStreamEvent, AgentSessionConfig } from "./agent/agent-sdk-types.js";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createTempDir } from "../test-utils/temp-dir.js";
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -284,7 +284,7 @@ test("subscribing with a cursor answers whether each chat is at its head", async
 });
 
 test("subscribing with a cursor answers behind for a stored agent and leaves it unloaded", async () => {
-  const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-freshness-"));
+  const paseoHomeRoot = await createTempDir("paseo-freshness-");
   await startDaemonWithMockAgents({ paseoHomeRoot, cleanup: false });
   const before = await connectForFreshness("freshness-before-restart");
   const stored = await createChatAtHead(before, "Stored");
@@ -794,7 +794,7 @@ test("real WebSocket sessions enforce selective delivery, retained resets, downg
 
 test("blocked setup remains readable on mixed-capability sockets sharing a session", async () => {
   await daemon.close();
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-blocked-compat-"));
+  const root = await createTempDir("paseo-blocked-compat-");
   const projects = path.join(root, ".paseo", "projects");
   await mkdir(projects, { recursive: true });
   const workspace = createPersistedWorkspaceRecord({

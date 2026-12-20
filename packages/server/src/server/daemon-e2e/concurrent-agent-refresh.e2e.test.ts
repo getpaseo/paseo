@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import path from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import type { AgentClient, AgentSession } from "../agent/agent-sdk-types.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -15,8 +14,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-const artifactRoot = path.resolve(".artifacts");
-mkdirSync(artifactRoot, { recursive: true });
 const resources: { daemon: TestPaseoDaemon; clients: DaemonClient[]; cwd: string }[] = [];
 const releases: (() => void)[] = [];
 afterEach(async () => {
@@ -24,7 +21,7 @@ afterEach(async () => {
   for (const { daemon, clients, cwd } of resources.splice(0)) {
     await Promise.all(clients.map((client) => client.close()));
     await daemon.close();
-    rmSync(cwd, { recursive: true, force: true });
+    await removeTempDir(cwd);
   }
 });
 
@@ -62,7 +59,7 @@ function heldHistoryProvider() {
 }
 
 async function setup(provider: AgentClient, agentId?: string, appVersions = ["0.14.0", "0.14.0"]) {
-  const cwd = mkdtempSync(path.join(artifactRoot, "concurrent-refresh-"));
+  const cwd = createTempDirSync("concurrent-refresh-", { cleanup: "manual" });
   const daemon = await createTestPaseoDaemon({ agentClients: { claude: provider } });
   const clients = appVersions.map(
     (appVersion) => new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion }),

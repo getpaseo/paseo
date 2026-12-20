@@ -1,16 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, test } from "vitest";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import { createDaemonTestContext } from "../test-utils/index.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
 
 test("an attended MCP caller can discover and supply a cross-provider child mode", async () => {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "create-agent-mode-"));
+  const root = await createTempDir("create-agent-mode-", { cleanup: "manual" });
   const ctx = await createDaemonTestContext({ paseoHomeRoot: root, mcpEnabled: true });
   const mcp = new Client({ name: "mode-contract-test", version: "1" });
   try {
@@ -68,7 +67,7 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
   } finally {
     await mcp.close();
     await ctx.cleanup();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 }, 30_000);
 
@@ -130,9 +129,7 @@ async function callTool(mcp: Client, name: string, args: Record<string, unknown>
 }
 
 test("a constrained caller creates Antigravity agents in any mode the harness allows", async () => {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "antigravity-create-mode-"));
+  const root = await createTempDir("antigravity-create-mode-", { cleanup: "manual" });
   const agy = path.join(root, "agy.cjs");
   await writeFile(agy, FAKE_AGY);
   const ctx = await createDaemonTestContext({
@@ -203,14 +200,12 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
   } finally {
     await mcp?.close();
     await ctx.cleanup();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 }, 60_000);
 
 test("a resumed Antigravity agent cannot raise its own mode after a daemon restart", async () => {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  await mkdir(artifacts, { recursive: true });
-  const root = await mkdtemp(path.join(artifacts, "antigravity-restart-self-mode-"));
+  const root = await createTempDir("antigravity-restart-self-mode-", { cleanup: "manual" });
   const agy = path.join(root, "agy.cjs");
   await writeFile(agy, FAKE_AGY);
   const startDaemon = () =>
@@ -291,6 +286,6 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     await Promise.all(clients.map((client) => client.close()));
     await ctx1?.cleanup();
     await ctx2?.cleanup();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 }, 60_000);

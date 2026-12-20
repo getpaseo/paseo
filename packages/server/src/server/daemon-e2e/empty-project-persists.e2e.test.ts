@@ -1,15 +1,14 @@
-import { execSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { type PersistedProjectRecord } from "../workspace-registry.js";
 
-const cleanupPaths = new Set<string>();
+const cleanupActions = new Set<() => Promise<void>>();
 const cleanupDaemons = new Set<TestPaseoDaemon>();
 const cleanupClients = new Set<DaemonClient>();
 
@@ -26,29 +25,19 @@ afterEach(async () => {
   cleanupClients.clear();
   await Promise.all(Array.from(cleanupDaemons, (daemon) => daemon.close().catch(() => undefined)));
   cleanupDaemons.clear();
-  await Promise.all(
-    Array.from(cleanupPaths, (target) => rm(target, { recursive: true, force: true })),
-  );
-  cleanupPaths.clear();
+  await Promise.all(Array.from(cleanupActions, (cleanup) => cleanup()));
+  cleanupActions.clear();
 });
 
 test("project.add creates a project without creating a workspace", async () => {
   const previousSupervised = process.env.PASEO_SUPERVISED;
   process.env.PASEO_SUPERVISED = "0";
   try {
-    const repoRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "paseo-add-project-repo-")));
-    const paseoHomeRoot = realpathSync(
-      mkdtempSync(path.join(os.tmpdir(), "paseo-add-project-home-")),
-    );
-    cleanupPaths.add(repoRoot);
-    cleanupPaths.add(paseoHomeRoot);
-
-    execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.email 'test@getpaseo.dev'", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.name 'Paseo Test'", { cwd: repoRoot, stdio: "pipe" });
-    writeFileSync(path.join(repoRoot, "README.md"), "# repo\n", "utf8");
-    execSync("git add README.md", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgSign=false commit -m 'initial'", { cwd: repoRoot, stdio: "pipe" });
+    const repoFixture = await createGitFixture({ cleanup: "manual" });
+    const repoRoot = repoFixture.dir;
+    const paseoHomeRoot = createTempDirSync("paseo-add-project-home-", { cleanup: "manual" });
+    cleanupActions.add(() => repoFixture.cleanup());
+    cleanupActions.add(() => removeTempDir(paseoHomeRoot));
 
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
     cleanupDaemons.add(daemon);
@@ -86,19 +75,11 @@ test("archiving the last workspace leaves the project parent with no workspaces"
   const previousSupervised = process.env.PASEO_SUPERVISED;
   process.env.PASEO_SUPERVISED = "0";
   try {
-    const repoRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "paseo-empty-project-repo-")));
-    const paseoHomeRoot = realpathSync(
-      mkdtempSync(path.join(os.tmpdir(), "paseo-empty-project-home-")),
-    );
-    cleanupPaths.add(repoRoot);
-    cleanupPaths.add(paseoHomeRoot);
-
-    execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.email 'test@getpaseo.dev'", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.name 'Paseo Test'", { cwd: repoRoot, stdio: "pipe" });
-    writeFileSync(path.join(repoRoot, "README.md"), "# repo\n", "utf8");
-    execSync("git add README.md", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgSign=false commit -m 'initial'", { cwd: repoRoot, stdio: "pipe" });
+    const repoFixture = await createGitFixture({ cleanup: "manual" });
+    const repoRoot = repoFixture.dir;
+    const paseoHomeRoot = createTempDirSync("paseo-empty-project-home-", { cleanup: "manual" });
+    cleanupActions.add(() => repoFixture.cleanup());
+    cleanupActions.add(() => removeTempDir(paseoHomeRoot));
 
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const projectsPath = path.join(paseoHome, "projects", "projects.json");
