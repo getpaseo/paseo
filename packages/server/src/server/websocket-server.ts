@@ -187,9 +187,11 @@ import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   isValidEd25519PublicKeyB64,
+  type AccessCallerContext,
   type AccessCallerIdentity,
   type AccessChallenge,
   type AccessService,
+  type AccessSessionEvictTarget,
   type AccessTransport,
   type ProvenDeviceIdentity,
 } from "./access/index.js";
@@ -653,6 +655,7 @@ interface SocketSessionOptions {
   principalId: string;
   accountId?: string;
   getAccessCallerContext?: SessionOptions["getAccessCallerContext"];
+  onAccessSessionEvict?: SessionOptions["onAccessSessionEvict"];
   onAccessPolicyApplied?: SessionOptions["onAccessPolicyApplied"];
   sourceId?: string;
   clientId: string;
@@ -1532,13 +1535,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public listSessions(): Session[] {
-    return Array.from(
-      new Set(
-        [...this.sessions.values(), ...this.externalSessionsByKey.values()].map(
-          (connection) => connection.session,
-        ),
-      ),
-    );
+    return this.snapshotSessionConnections().map((connection) => connection.session);
   }
 
   public async publishWorkspaceUpdates(workspaceIds: Iterable<string>): Promise<void> {
@@ -1705,10 +1702,7 @@ export class VoiceAssistantWebSocketServer {
     this.eventLoopDelayMonitor?.disable();
     this.eventLoopDelayMonitor = null;
 
-    const uniqueConnections = new Set<SessionConnection>([
-      ...this.sessions.values(),
-      ...this.externalSessionsByKey.values(),
-    ]);
+    const uniqueConnections = this.snapshotSessionConnections();
 
     const pendingSockets = new Set<WebSocketLike>(this.pendingConnections.keys());
     for (const pending of this.pendingConnections.values()) {
@@ -2153,6 +2147,7 @@ export class VoiceAssistantWebSocketServer {
         return this.handleSessionSetDaemonPassword(connection, input);
       },
       getAccessCallerContext: () => (connection ? this.accessCallerOf(connection) : {}),
+      onAccessSessionEvict: (caller, target) => this.evictAccessSessions(caller, target),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
@@ -2248,6 +2243,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       accessService: this.accessService,
       getAccessCallerContext: options.getAccessCallerContext,
+      onAccessSessionEvict: options.onAccessSessionEvict,
       onAccessPolicyApplied: options.onAccessPolicyApplied,
       connectedHosts: this.connectedHosts,
       tunnelManager: this.tunnelManager ?? undefined,
@@ -2413,10 +2409,7 @@ export class VoiceAssistantWebSocketServer {
     callerSession: Session | null,
     options?: { includeInternal?: boolean },
   ) {
-    const allConnections = new Set<SessionConnection>([
-      ...this.sessions.values(),
-      ...this.externalSessionsByKey.values(),
-    ]);
+    const allConnections = this.snapshotSessionConnections();
 
     const records: ConnectedClientRecord[] = [];
     for (const connection of allConnections) {
@@ -3502,14 +3495,10 @@ export class VoiceAssistantWebSocketServer {
     const accessService = this.accessService;
     return accessService.subscribe((event) => {
       if (event.kind === "account_revoked") {
-        this.networkTunnel.revokePrincipal(event.accountId);
         this.evictInBackground(
-          this.evictSessionsMatching({
-            shouldEvict: (connection) => connection.accountId === event.accountId,
-            shouldEvictPending: (_ws, pending) => pending.admission?.accountId === event.accountId,
+          this.evictAccountSessions(event.accountId, {
             closeReason: "Account revoked",
             logReason: "Session evicted after daemon account revoked",
-            broadcastServerInfo: true,
           }),
         );
         return;
@@ -3654,6 +3643,56 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  private snapshotSessionConnections(): SessionConnection[] {
+    return [
+      ...new Set<SessionConnection>([
+        ...this.sessions.values(),
+        ...this.externalSessionsByKey.values(),
+      ]),
+    ];
+  }
+
+  private evictAccountSessions(
+    accountId: string,
+    options: { closeReason: string; logReason: string },
+  ): Promise<number> {
+    this.networkTunnel.revokePrincipal(accountId);
+    return this.evictSessionsMatching({
+      shouldEvict: (connection) =>
+        connection.accountId === accountId || connection.principalId === accountId,
+      shouldEvictPending: (_ws, pending) =>
+        pending.admission?.accountId === accountId || pending.admission?.principalId === accountId,
+      closeReason: options.closeReason,
+      logReason: options.logReason,
+      broadcastServerInfo: true,
+    });
+  }
+
+  private async evictAccessSessions(
+    caller: AccessCallerContext,
+    target: AccessSessionEvictTarget,
+  ): Promise<number> {
+    if (target.kind === "account") {
+      this.accessService?.authorizeSessionEvict(caller, [target.accountId]);
+      return this.evictAccountSessions(target.accountId, {
+        closeReason: "Session evicted",
+        logReason: "Session evicted by access manager",
+      });
+    }
+    const matched = this.snapshotSessionConnections().filter(
+      (connection) => connection.session.getSessionId() === target.sessionId,
+    );
+    this.accessService?.authorizeSessionEvict(
+      caller,
+      matched.map((connection) => connection.accountId ?? connection.principalId),
+    );
+    return this.evictConnections(matched, {
+      closeReason: "Session evicted",
+      logReason: "Session evicted by access manager",
+      broadcastServerInfo: true,
+    });
+  }
+
   private async evictSessionsMatching(options: {
     shouldEvict: (connection: SessionConnection) => boolean;
     shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
@@ -3661,6 +3700,19 @@ export class VoiceAssistantWebSocketServer {
     logReason: string;
     broadcastServerInfo?: boolean;
   }): Promise<number> {
+    const evictedConnections = this.snapshotSessionConnections().filter(options.shouldEvict);
+    return this.evictConnections(evictedConnections, options);
+  }
+
+  private async evictConnections(
+    evictedConnections: SessionConnection[],
+    options: {
+      shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
+      closeReason: string;
+      logReason: string;
+      broadcastServerInfo?: boolean;
+    },
+  ): Promise<number> {
     if (options.shouldEvictPending) {
       for (const [ws, pending] of Array.from(this.pendingConnections.entries())) {
         if (!options.shouldEvictPending(ws, pending)) {
@@ -3676,13 +3728,6 @@ export class VoiceAssistantWebSocketServer {
         }
       }
     }
-
-    const uniqueConnections = new Set<SessionConnection>([
-      ...this.sessions.values(),
-      ...this.externalSessionsByKey.values(),
-    ]);
-
-    const evictedConnections = [...uniqueConnections].filter(options.shouldEvict);
 
     // Every matching session loses its sockets and tunnels before any cleanup is awaited, so a
     // slow or failing cleanup cannot leave a later session usable.

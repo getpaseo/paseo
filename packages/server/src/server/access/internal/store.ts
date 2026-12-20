@@ -2,6 +2,7 @@ import type {
   AccessAccountEntry,
   AccessAccountSummary,
   AccessAccountUpdateRequest,
+  AccessAccountUpsertExternalInput,
   AccessCredentialSummary,
   AccessInvitationSummary,
   AccessInvitationTargetKind,
@@ -119,6 +120,13 @@ function resolveAccountPermissions(row: AccountRow): DaemonPermission[] {
     return [...OWNER_PERMISSIONS];
   }
   return parsePermissionsJson(row.permissions_json);
+}
+
+function haveSamePermissions(
+  a: readonly DaemonPermission[],
+  b: readonly DaemonPermission[],
+): boolean {
+  return a.length === b.length && a.every((perm) => b.includes(perm));
 }
 
 function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
@@ -404,7 +412,7 @@ export class AccessStore {
   updateAccount(
     targetAccountId: string,
     patch: AccountPatch,
-  ): { account: AccessAccountEntry; permissionsChanged: boolean } {
+  ): { account: AccessAccountEntry; labelChanged: boolean; permissionsChanged: boolean } {
     return this.database.write((sql) => {
       const existing = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, targetAccountId);
       if (!existing) {
@@ -433,41 +441,65 @@ export class AccessStore {
         nextPermissions = resolveAccountPermissions(existing);
       }
 
-      const previousPermissions = resolveAccountPermissions(existing);
-      const permissionsChanged =
-        patch.permissions !== undefined &&
-        (previousPermissions.length !== nextPermissions.length ||
-          previousPermissions.some((perm, idx) => perm !== nextPermissions[idx]));
-
-      const nextMetadata = applyRecordPatch<JsonValue>(
-        parseMetadataJson(existing.metadata_json),
-        patch.metadata ?? {},
-      );
-
-      sql.run(
-        "UPDATE accounts SET label = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
-        nextLabel,
-        JSON.stringify(nextPermissions),
-        JSON.stringify(nextMetadata),
-        existing.id,
-      );
-
-      const credentials = sql
-        .all<CredentialRow>(
-          "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-            "FROM device_credentials WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC",
-          existing.id,
-        )
-        .map(toCredentialSummary);
-
-      return {
-        account: toManagerEntry(
-          { ...existing, label: nextLabel },
-          { permissions: nextPermissions, metadata: nextMetadata, credentials },
-        ),
-        permissionsChanged,
-      };
+      return this.applyAccountRowUpdateInTx(sql, existing, {
+        label: nextLabel,
+        service: existing.service,
+        permissions: nextPermissions,
+        metadataPatch: patch.metadata,
+        reactivate: false,
+      });
     });
+  }
+
+  private applyAccountRowUpdateInTx(
+    sql: WriteSql,
+    existing: AccountRow,
+    next: {
+      label: string;
+      service: number;
+      permissions: DaemonPermission[];
+      metadataPatch: Record<string, JsonValue> | undefined;
+      reactivate: boolean;
+    },
+  ): { account: AccessAccountEntry; labelChanged: boolean; permissionsChanged: boolean } {
+    const wasRevoked = existing.revoked_at !== null;
+    const previousPermissions = resolveAccountPermissions(existing);
+    const permissionsChanged =
+      (wasRevoked && next.reactivate) ||
+      !haveSamePermissions(previousPermissions, next.permissions);
+    const labelChanged = existing.label !== next.label;
+    const nextMetadata = applyRecordPatch<JsonValue>(
+      parseMetadataJson(existing.metadata_json),
+      next.metadataPatch ?? {},
+    );
+
+    sql.run(
+      next.reactivate
+        ? "UPDATE accounts SET label = ?, service = ?, permissions_json = ?, metadata_json = ?, revoked_at = NULL WHERE id = ?"
+        : "UPDATE accounts SET label = ?, service = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
+      next.label,
+      next.service,
+      JSON.stringify(next.permissions),
+      JSON.stringify(nextMetadata),
+      existing.id,
+    );
+
+    const credentials = sql
+      .all<CredentialRow>(
+        "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
+          "FROM device_credentials WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC",
+        existing.id,
+      )
+      .map(toCredentialSummary);
+
+    return {
+      account: toManagerEntry(
+        { ...existing, label: next.label, service: next.service },
+        { permissions: next.permissions, metadata: nextMetadata, credentials },
+      ),
+      labelChanged,
+      permissionsChanged,
+    };
   }
 
   setAvatarRevision(accountId: string, avatarRevision: string | null): void {
@@ -673,6 +705,105 @@ export class AccessStore {
     });
   }
 
+  upsertExternalAccount(input: AccessAccountUpsertExternalInput): {
+    account: AccessAccountEntry;
+    created: boolean;
+    labelChanged: boolean;
+    permissionsChanged: boolean;
+  } {
+    const provider = input.provider.trim();
+    const subject = input.subject.trim();
+    const label = input.label.trim();
+    const permissions = [...new Set(input.permissions)];
+    if (!provider || !subject || !label || permissions.length === 0) {
+      throw new AccessError(
+        "invalid_input",
+        "provider, subject, label, and at least one permission are required",
+      );
+    }
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => {
+      const existing = sql.get<AccountRow>(
+        `${SELECT_ACCOUNTS} WHERE external_provider = ? AND external_subject = ?`,
+        provider,
+        subject,
+      );
+
+      if (existing) {
+        if (existing.id === "owner") {
+          throw new AccessError(
+            "invalid_input",
+            "Built-in owner account cannot be linked as an external account",
+          );
+        }
+        const wasRevoked = existing.revoked_at !== null;
+        if (wasRevoked && input.allowReactivate !== true) {
+          throw new AccessError("account_revoked", "Account is revoked");
+        }
+        const updated = this.applyAccountRowUpdateInTx(sql, existing, {
+          label,
+          service: input.service === undefined ? existing.service : Number(input.service),
+          permissions,
+          metadataPatch: input.metadata,
+          reactivate: wasRevoked,
+        });
+        return {
+          ...updated,
+          created: false,
+        };
+      }
+
+      const metadata = applyRecordPatch<JsonValue>({}, input.metadata ?? {});
+      const inserted = this.insertAccountInTx(sql, {
+        service: input.service === true,
+        label,
+        permissions,
+        metadata,
+        externalProvider: provider,
+        externalSubject: subject,
+        nowIso,
+      });
+      return {
+        account: toManagerEntry(inserted, { permissions, metadata, credentials: [] }),
+        created: true,
+        labelChanged: false,
+        permissionsChanged: false,
+      };
+    });
+  }
+
+  private insertAccountInTx(
+    sql: WriteSql,
+    input: {
+      service: boolean;
+      label: string;
+      permissions: readonly DaemonPermission[];
+      metadata: Record<string, JsonValue>;
+      externalProvider?: string;
+      externalSubject?: string;
+      nowIso: string;
+    },
+  ): AccountRow {
+    const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
+    sql.run(
+      "INSERT INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, external_provider, external_subject, created_at, revoked_at) " +
+        "VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL)",
+      newAccountId,
+      input.service ? 1 : 0,
+      input.label,
+      JSON.stringify(input.permissions),
+      JSON.stringify(input.metadata),
+      input.externalProvider ?? null,
+      input.externalSubject ?? null,
+      input.nowIso,
+    );
+    const inserted = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
+    if (!inserted) {
+      throw new Error("Failed to read inserted account");
+    }
+    return inserted;
+  }
+
   resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -782,24 +913,19 @@ export class AccessStore {
           }
           requireIssuerMayGrant(issuer, resolveAccountPermissions(accountRow));
         } else {
-          const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
           const label = invitation.target_label?.trim() || "Collaborator";
           const permissions = parsePermissionsJson(invitation.target_permissions_json);
           if (permissions.length === 0) {
             throw new InviteRollbackError("invalid_invite", "Invitation has no valid permissions");
           }
           requireIssuerMayGrant(issuer, permissions);
-          sql.run(
-            "INSERT INTO accounts (id, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, NULL, ?, ?, NULL)",
-            newAccountId,
+          accountRow = this.insertAccountInTx(sql, {
+            service: false,
             label,
-            JSON.stringify(permissions),
+            permissions,
+            metadata: {},
             nowIso,
-          );
-          accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
-          if (!accountRow) {
-            throw new Error("Failed to read created account");
-          }
+          });
         }
 
         const credential = this.upsertDeviceCredentialInTx(sql, {

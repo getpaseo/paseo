@@ -7,7 +7,11 @@ import type {
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
-import { type AccessCallerContext, type AccessService } from "./index.js";
+import {
+  type AccessCallerContext,
+  type AccessService,
+  type AccessSessionEvictTarget,
+} from "./index.js";
 import { AccessError } from "./internal/errors.js";
 
 type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
@@ -41,6 +45,10 @@ export interface AccessSessionOptions {
   caller: () => AccessCallerContext;
   logger: Logger;
   onPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
+  onSessionEvict?: (
+    caller: AccessCallerContext,
+    target: AccessSessionEvictTarget,
+  ) => Promise<number> | number;
 }
 
 export class AccessSession {
@@ -50,6 +58,7 @@ export class AccessSession {
   private readonly caller: AccessSessionOptions["caller"];
   private readonly logger: Logger;
   private readonly onPolicyApplied: AccessSessionOptions["onPolicyApplied"];
+  private readonly onSessionEvict: AccessSessionOptions["onSessionEvict"];
 
   constructor(options: AccessSessionOptions) {
     this.accessService = options.accessService;
@@ -58,6 +67,7 @@ export class AccessSession {
     this.caller = options.caller;
     this.logger = options.logger;
     this.onPolicyApplied = options.onPolicyApplied;
+    this.onSessionEvict = options.onSessionEvict;
   }
 
   /**
@@ -249,9 +259,42 @@ export class AccessSession {
         });
         return;
       }
+      case "access.account.upsert_external.request": {
+        const { type: _type, requestId, ...input } = message;
+        const result = this.accessService.upsertExternalAccount(caller, input);
+        this.emit({
+          type: "access.account.upsert_external.response",
+          payload: {
+            requestId,
+            account: result.account,
+          },
+        });
+        return;
+      }
+      case "access.session.evict.request":
+        await this.evictSessions(message, caller);
+        return;
       default:
         return assertNever(message);
     }
+  }
+
+  private async evictSessions(
+    message: AccessRequest<"access.session.evict.request">,
+    caller: AccessCallerContext,
+  ): Promise<void> {
+    const target = this.accessService.parseSessionEvictTarget(message);
+    if (!this.onSessionEvict) {
+      throw new Error("Session eviction handler is not configured");
+    }
+    const evicted = await this.onSessionEvict(caller, target);
+    this.emit({
+      type: "access.session.evict.response",
+      payload: {
+        requestId: message.requestId,
+        evicted,
+      },
+    });
   }
 
   private listAccounts(

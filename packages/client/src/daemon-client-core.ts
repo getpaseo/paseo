@@ -187,6 +187,8 @@ import type {
   AccessAccountAvatarSetResponse,
   AccessAccountEntry,
   AccessAccountRevokeResponse,
+  AccessAccountUpsertExternalInput,
+  AccessAccountUpsertExternalResponse,
   AccessAccountUpdateRequest,
   AccessAccountUpdateResponse,
   AccessAvatarSource,
@@ -198,6 +200,7 @@ import type {
   AccessInvitationRequest,
   AccessMode,
   AccessPolicySetResponse,
+  AccessSessionEvictResponse,
   AccessStatusGetResponse,
   WSHelloChallengeMessage,
 } from "@getpaseo/protocol/messages";
@@ -772,6 +775,23 @@ export interface AccessAccountsSnapshot {
   invitations?: AccessInvitationSummary[];
 }
 
+export function attachAccessAccountsListener(
+  subscription: Pick<
+    OwnedSubscription<CorrelatedResponsePayload<"access.accounts.list.response">>,
+    "subscribe"
+  >,
+  listener: (snapshot: AccessAccountsSnapshot) => void,
+): () => void {
+  return subscription.subscribe({
+    snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
+    update: (message) => {
+      if (message.type === "access.accounts.changed") {
+        listener(toAccessAccountsSnapshot(message.payload));
+      }
+    },
+  });
+}
+
 function toAccessAccountsSnapshot(payload: AccessAccountsSnapshot): AccessAccountsSnapshot {
   return {
     accounts: payload.accounts,
@@ -783,12 +803,15 @@ export type AccessStatusResult = AccessStatusGetResponse["payload"];
 export type AccessPolicySetResult = AccessPolicySetResponse["payload"];
 export type AccessAccountUpdateResult = AccessAccountUpdateResponse["payload"];
 export type AccessAccountRevokeResult = AccessAccountRevokeResponse["payload"];
+export type AccessAccountUpsertExternalResult = AccessAccountUpsertExternalResponse["payload"];
 export type AccessCredentialRevokeResult = AccessCredentialRevokeResponse["payload"];
 export type AccessAccountAvatarSetResult = AccessAccountAvatarSetResponse["payload"];
 export type AccessAccountAvatarGetResult = AccessAccountAvatarGetResponse["payload"];
 export type AccessInvitationCreateResult = AccessInvitationCreateResponse["payload"];
 export type AccessInvitationListResult = AccessInvitationListResponse["payload"];
 export type AccessInvitationRevokeResult = AccessInvitationRevokeResponse["payload"];
+export type AccessSessionEvictTarget = { sessionId: string } | { accountId: string };
+export type AccessSessionEvictResult = AccessSessionEvictResponse["payload"];
 
 export interface DaemonClientTrace {
   isEnabled(): boolean;
@@ -7512,14 +7535,7 @@ export class DaemonClientCore {
       observe: true,
     });
     if (listener) {
-      subscription.subscribe({
-        snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
-        update: (message) => {
-          if (message.type === "access.accounts.changed") {
-            listener(toAccessAccountsSnapshot(message.payload));
-          }
-        },
-      });
+      attachAccessAccountsListener(subscription, listener);
     }
     return subscription;
   }
@@ -7619,6 +7635,37 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"access.invitation.revoke.response">({
       requestId,
       message: { type: "access.invitation.revoke.request", invitationId },
+    });
+  }
+
+  async upsertExternalAccessAccount(
+    input: AccessAccountUpsertExternalInput,
+    requestId?: string,
+  ): Promise<AccessAccountUpsertExternalResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.upsert_external.response">({
+      requestId,
+      message: {
+        ...input,
+        permissions: [...input.permissions],
+        type: "access.account.upsert_external.request",
+      },
+    });
+  }
+
+  async evictAccessSessions(
+    target: AccessSessionEvictTarget,
+    requestId?: string,
+  ): Promise<AccessSessionEvictResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.session.evict.response">({
+      requestId,
+      message: {
+        type: "access.session.evict.request",
+        ...("sessionId" in target
+          ? { sessionId: target.sessionId }
+          : { accountId: target.accountId }),
+      },
     });
   }
 

@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type {
   AccessAccountEntry,
   AccessAccountSummary,
+  AccessAccountUpsertExternalInput,
   AccessAvatarPayload,
   AccessAvatarSource,
   AccessCredentialSummary,
@@ -109,6 +110,10 @@ interface AccountRevocation {
 
 /** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
 export type AccessTransport = "local_ipc" | "direct" | "relay";
+
+export type AccessSessionEvictTarget =
+  | { kind: "account"; accountId: string }
+  | { kind: "session"; sessionId: string };
 
 export interface AccessCallerContext {
   accountId?: string;
@@ -751,14 +756,64 @@ export class AccessService {
     const account = this.managesAccess(caller)
       ? result.account
       : toPublicAccountEntry(result.account, caller.accountId);
+    this.emitAccountUpdated(targetAccountId, result);
+    return { account, permissionsChanged: result.permissionsChanged };
+  }
+
+  upsertExternalAccount(
+    caller: AccessCallerContext,
+    input: AccessAccountUpsertExternalInput,
+  ): { account: AccessAccountEntry; created: boolean; permissionsChanged: boolean } {
+    this.requireManagePermission(caller);
+    this.enforcePermissionCeiling(caller.permissions, input.permissions);
+    const result = this.store.upsertExternalAccount(input);
+    if (result.created) {
+      this.emit({ kind: "accounts_changed" });
+    } else {
+      this.emitAccountUpdated(result.account.id, result);
+    }
+    return {
+      account: result.account,
+      created: result.created,
+      permissionsChanged: result.permissionsChanged,
+    };
+  }
+
+  private emitAccountUpdated(
+    accountId: string,
+    changes: { labelChanged: boolean; permissionsChanged: boolean },
+  ): void {
     this.emit({
       kind: "account_updated",
-      accountId: targetAccountId,
-      labelChanged: patch.label !== undefined,
-      permissionsChanged: result.permissionsChanged,
+      accountId,
+      labelChanged: changes.labelChanged,
+      permissionsChanged: changes.permissionsChanged,
     });
     this.emit({ kind: "accounts_changed" });
-    return { account, permissionsChanged: result.permissionsChanged };
+  }
+
+  parseSessionEvictTarget(raw: {
+    sessionId?: string;
+    accountId?: string;
+  }): AccessSessionEvictTarget {
+    const sessionId = raw.sessionId?.trim() ?? "";
+    const accountId = raw.accountId?.trim() ?? "";
+    if (sessionId.length > 0 === accountId.length > 0) {
+      throw new AccessError("invalid_input", "Specify exactly one of sessionId or accountId");
+    }
+    return accountId.length > 0 ? { kind: "account", accountId } : { kind: "session", sessionId };
+  }
+
+  authorizeSessionEvict(
+    caller: AccessCallerContext,
+    targetAccountIds: readonly (string | undefined)[],
+  ): void {
+    this.requireManagePermission(caller);
+    for (const accountId of targetAccountIds) {
+      if (accountId !== undefined) {
+        this.requireOwnerToTouchOwner(caller, accountId);
+      }
+    }
   }
 
   async setAccountAvatar(
