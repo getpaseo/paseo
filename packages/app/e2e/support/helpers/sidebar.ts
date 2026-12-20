@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { getServerId } from "./server-id";
 import { projectEquivalenceViewKey } from "./project-view-key";
 
@@ -93,10 +93,32 @@ export async function expectWorkspaceHoverCardOpen(page: Page): Promise<void> {
   }).toPass({ timeout: 10_000 });
 }
 
-export async function expectWorkspaceHoverCardStaysOpen(page: Page): Promise<void> {
-  // Longer than the hover card's close grace period.
-  await page.waitForTimeout(300);
-  await expectWorkspaceHoverCardOpen(page);
+/** Polls a single DOM snapshot so list order assertions retry cleanly without cross-element races. */
+export async function expectDomTestIdOrder(
+  scope: Page | Locator,
+  selector: string,
+  expectedTestIds: readonly string[],
+  options: { subject?: string; timeout?: number } = {},
+): Promise<void> {
+  const { subject = "rows", timeout = 15_000 } = options;
+  await expect
+    .poll(
+      () =>
+        scope.locator(selector).evaluateAll((elements) => {
+          const seen = new Set<string>();
+          const ordered: string[] = [];
+          for (const element of elements) {
+            const testID = element.getAttribute("data-testid");
+            if (testID && !seen.has(testID)) {
+              seen.add(testID);
+              ordered.push(testID);
+            }
+          }
+          return ordered;
+        }),
+      { message: `Expected ${subject} in order`, timeout },
+    )
+    .toEqual([...expectedTestIds]);
 }
 
 /** Scans the rows in the given order at about a user's pace, then rests on the last one. */
