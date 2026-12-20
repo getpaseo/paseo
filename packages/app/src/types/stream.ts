@@ -1963,6 +1963,7 @@ function reduceTimelineEvent(
   source: StreamUpdateSource,
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
+  index?: HistoryIndex,
 ): StreamItem[] {
   const item = event.item;
   switch (item.type) {
@@ -1980,6 +1981,7 @@ function reduceTimelineEvent(
         item.author,
       );
     case "assistant_message":
+      if (index) index.ids ??= new Set(state.map((row) => row.id));
       return appendAssistantMessage(
         state,
         item.text,
@@ -1989,11 +1991,12 @@ function reduceTimelineEvent(
         reservedItemIds,
         timelineCursor,
         event.turnId,
+        index?.ids,
       );
     case "reasoning":
       return appendThought(state, item.text, timestamp, timelineCursor, event.turnId);
     case "tool_call":
-      return reduceTimelineToolCall(state, event, item, timestamp, timelineCursor);
+      return reduceTimelineToolCall(state, event, item, timestamp, timelineCursor, index);
     case "todo": {
       const items: TodoEntry[] = (item.items ?? []).map((todo) => ({
         text: todo.text,
@@ -2048,25 +2051,61 @@ export function reduceStreamUpdate(
   timestamp: Date,
   options?: StreamUpdateOptions,
 ): StreamItem[] {
+  return reduceEvent(state, event, timestamp, options);
+}
+
+function reduceTimelineUpdate(
+  state: StreamItem[],
+  event: Extract<AgentStreamEventPayload, { type: "timeline" }>,
+  timestamp: Date,
+  options?: StreamUpdateOptions,
+  history?: { index: HistoryIndex | null },
+): StreamItem[] {
   const source = options?.source ?? "live";
+  if (history && (event.item.type === "tool_call" || event.item.type === "assistant_message")) {
+    history.index ??= createHistoryIndex(state);
+  }
+  const index = history?.index;
+  const previousLength = state.length;
+  // During hydration only a trailing run of reasoning can still be loading.
+  // Check before an indexed append changes the tail.
+  const last = state[state.length - 1];
+  const needsFinalization = !index || last?.kind === "thought";
+  const updated = applyTimelineTurnId(
+    state,
+    reduceTimelineEvent(
+      state,
+      event,
+      timestamp,
+      source,
+      options?.reservedItemIds,
+      options?.timelineCursor,
+      index ?? undefined,
+    ),
+    event,
+  );
+  // Stamping and finalizing replace rows without changing positions or IDs.
+  if (history && updated !== state) {
+    history.index = reuseHistoryIndex(history.index, event, previousLength, updated);
+  }
+  const stamped = event.turnMetrics?.length
+    ? stampCompletedTurnMetrics(updated, event.turnMetrics, event.turnId)
+    : updated;
+  return event.item.type === "reasoning" || !needsFinalization
+    ? stamped
+    : finalizeActiveThoughts(stamped);
+}
+
+function reduceEvent(
+  state: StreamItem[],
+  event: AgentStreamEventPayload,
+  timestamp: Date,
+  options?: StreamUpdateOptions,
+  history?: { index: HistoryIndex | null },
+): StreamItem[] {
   switch (event.type) {
     case "timeline": {
-      const updated = applyTimelineTurnId(
-        state,
-        reduceTimelineEvent(
-          state,
-          event,
-          timestamp,
-          source,
-          options?.reservedItemIds,
-          options?.timelineCursor,
-        ),
-        event,
-      );
-      const stamped = event.turnMetrics?.length
-        ? stampCompletedTurnMetrics(updated, event.turnMetrics, event.turnId)
-        : updated;
-      return event.item.type === "reasoning" ? stamped : finalizeActiveThoughts(stamped);
+      return reduceTimelineUpdate(state, event, timestamp, options, history);
     }
     case "turn_completed":
       return stampCompletedTurnMetrics(finalizeActiveThoughts(state), event.metrics, event.turnId);
@@ -2111,53 +2150,10 @@ export function hydrateStreamState(
   }>,
   options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
 ): StreamItem[] {
+  const history = { index: null };
   let hydrated: StreamItem[] = [];
-  let index: HistoryIndex | null = null;
   for (const { event, timestamp, timelineCursor } of events) {
-    if (
-      event.type !== "timeline" ||
-      (event.item.type !== "tool_call" && event.item.type !== "assistant_message")
-    ) {
-      const next = reduceStreamUpdate(hydrated, event, timestamp, { ...options, timelineCursor });
-      index = reuseHistoryIndex(index, event, hydrated.length, next);
-      hydrated = next;
-      continue;
-    }
-
-    // Hydration owns this array. Consecutive tool and text events can append in place.
-    const last = hydrated[hydrated.length - 1];
-    // While the index is valid, only trailing reasoning rows can still be loading.
-    if (!index || (last?.kind === "thought" && last.status === "loading")) {
-      hydrated = finalizeActiveThoughts(hydrated);
-    }
-    index ??= createHistoryIndex(hydrated);
-    if (event.item.type === "assistant_message") {
-      index.ids ??= new Set(hydrated.map((item) => item.id));
-      hydrated = appendAssistantMessage(
-        hydrated,
-        event.item.text,
-        timestamp,
-        options?.source ?? "live",
-        event.item.messageId,
-        options?.reservedItemIds,
-        timelineCursor,
-        event.turnId,
-        index.ids,
-      );
-    } else {
-      const next = applyTimelineTurnId(
-        hydrated,
-        reduceTimelineToolCall(hydrated, event, event.item, timestamp, timelineCursor, index),
-        event,
-      );
-      // Todo tools can write other row kinds through the ordinary immutable reducer.
-      if (next !== hydrated) index = null;
-      hydrated = next;
-    }
-    // Stamping replaces one row in a copy, so indexed positions and IDs stay valid.
-    if (event.turnMetrics?.length) {
-      hydrated = stampCompletedTurnMetrics(hydrated, event.turnMetrics, event.turnId);
-    }
+    hydrated = reduceEvent(hydrated, event, timestamp, { ...options, timelineCursor }, history);
   }
 
   return finalizeActiveThoughts(hydrated);
