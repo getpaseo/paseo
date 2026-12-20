@@ -1696,143 +1696,137 @@ describe("AccessService", () => {
   });
 
   test("upserts external accounts atomically with ceiling, owner, revocation, and session eviction guards", async () => {
-    const dir = await createTempDir("paseo-access-ext-");
-    try {
-      const database = openDaemonDatabase({
-        path: path.join(dir, "state.db"),
-        modules: [accessSchema],
-        logger: pino({ level: "silent" }),
-      });
-      const passwordStore = new DaemonPasswordStore({
-        initialHash: await hashDaemonPasswordAsync("secret"),
-      });
-      const service = new AccessService({
-        database,
-        paseoHome: dir,
-        serverId: "srv_ext",
-        daemonPublicKeyB64: Buffer.from(ed25519.getPublicKey(Buffer.alloc(32, 7))).toString(
-          "base64",
-        ),
-        passwordStore,
-        logger: pino({ level: "silent" }),
-      });
-      const events: AccessChangeEvent[] = [];
-      service.subscribe((event) => events.push(event));
+    const { service } = await createHarness({ password: "secret" });
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
 
-      const created = service.upsertExternalAccount(LOCAL_OWNER, {
+    const created = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada",
+      permissions: ["workspace.read"],
+      metadata: { team: "core" },
+    });
+    expect(created.created).toBe(true);
+    expect(created.account.metadata).toEqual({ team: "core" });
+    expect(events).toEqual([{ kind: "accounts_changed" }]);
+    events.length = 0;
+
+    const updated = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "platform" },
+    });
+    expect(updated.created).toBe(false);
+    expect(updated.permissionsChanged).toBe(true);
+    expect(updated.account.id).toBe(created.account.id);
+    expect(updated.account.label).toBe("Ada Lovelace");
+    expect(updated.account.metadata).toEqual({ team: "platform" });
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: true,
+        permissionsChanged: true,
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    // Reordering identical permissions agrees across both updateAccount and upsertExternalAccount
+    const reorderedUpdate = service.updateAccount(LOCAL_OWNER, {
+      accountId: created.account.id,
+      permissions: ["workspace.write", "workspace.read"],
+    });
+    expect(reorderedUpdate.permissionsChanged).toBe(false);
+    const reorderedUpsert = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.write", "workspace.read"],
+    });
+    expect(reorderedUpsert.permissionsChanged).toBe(false);
+    events.length = 0;
+
+    // Non-manager cannot upsert or evict
+    const readerCaller = {
+      accountId: created.account.id,
+      permissions: ["workspace.read"] as const,
+      transport: "direct" as const,
+    };
+    expect(() =>
+      service.upsertExternalAccount(readerCaller, {
+        provider: "github",
+        subject: "99",
+        label: "Other",
+        permissions: ["workspace.read"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
+    expect(() => service.authorizeSessionEvict(readerCaller, [created.account.id])).toThrowError(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+
+    // Manager ceiling, target parsing, and owner guard
+    const manager = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "mgr",
+      label: "Manager",
+      permissions: ["access.manage", "workspace.read"],
+    });
+    const managerCaller = {
+      accountId: manager.account.id,
+      permissions: ["access.manage", "workspace.read"] as const,
+      transport: "direct" as const,
+    };
+    expect(() =>
+      service.upsertExternalAccount(managerCaller, {
+        provider: "github",
+        subject: "escalate",
+        label: "Escalate",
+        permissions: ["daemon.manage"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
+    expect(() => service.parseSessionEvictTarget({})).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    expect(() =>
+      service.parseSessionEvictTarget({ sessionId: "s1", accountId: "acc_1" }),
+    ).toThrowError(expect.objectContaining({ code: "invalid_input" }));
+    expect(service.parseSessionEvictTarget({ accountId: "acc_1" })).toEqual({
+      kind: "account",
+      accountId: "acc_1",
+    });
+    expect(service.parseSessionEvictTarget({ sessionId: "s1" })).toEqual({
+      kind: "session",
+      sessionId: "s1",
+    });
+    expect(() => service.authorizeSessionEvict(managerCaller, ["owner"])).toThrowError(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+    expect(() => service.authorizeSessionEvict(managerCaller, [created.account.id])).not.toThrow();
+
+    // Revoked external account cannot silently reactivate unless allowReactivate is true
+    await service.revokeAccount(LOCAL_OWNER, created.account.id);
+    expect(() =>
+      service.upsertExternalAccount(LOCAL_OWNER, {
         provider: "github",
         subject: "42",
         label: "Ada",
         permissions: ["workspace.read"],
-        metadata: { team: "core" },
-      });
-      expect(created.created).toBe(true);
-      expect(created.account.metadata).toEqual({ team: "core" });
-      expect(events).toEqual([{ kind: "accounts_changed" }]);
-      events.length = 0;
+      }),
+    ).toThrowError(expect.objectContaining({ code: "account_revoked" }));
 
-      const updated = service.upsertExternalAccount(LOCAL_OWNER, {
-        provider: "github",
-        subject: "42",
-        label: "Ada Lovelace",
-        permissions: ["workspace.read", "workspace.write"],
-        metadata: { team: "platform" },
-      });
-      expect(updated.created).toBe(false);
-      expect(updated.permissionsChanged).toBe(true);
-      expect(updated.account.id).toBe(created.account.id);
-      expect(updated.account.label).toBe("Ada Lovelace");
-      expect(updated.account.metadata).toEqual({ team: "platform" });
-      expect(events).toEqual([
-        {
-          kind: "account_updated",
-          accountId: created.account.id,
-          labelChanged: true,
-          permissionsChanged: true,
-        },
-        { kind: "accounts_changed" },
-      ]);
-      events.length = 0;
-
-      // Non-manager cannot upsert or evict
-      const readerCaller = {
-        accountId: created.account.id,
-        permissions: ["workspace.read"] as const,
-        transport: "direct" as const,
-      };
-      expect(() =>
-        service.upsertExternalAccount(readerCaller, {
-          provider: "github",
-          subject: "99",
-          label: "Other",
-          permissions: ["workspace.read"],
-        }),
-      ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
-      expect(() =>
-        service.authorizeSessionEvict(readerCaller, { accountId: created.account.id }),
-      ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
-
-      // Manager ceiling and owner guard
-      const manager = service.upsertExternalAccount(LOCAL_OWNER, {
-        provider: "github",
-        subject: "mgr",
-        label: "Manager",
-        permissions: ["access.manage", "workspace.read"],
-      });
-      const managerCaller = {
-        accountId: manager.account.id,
-        permissions: ["access.manage", "workspace.read"] as const,
-        transport: "direct" as const,
-      };
-      expect(() =>
-        service.upsertExternalAccount(managerCaller, {
-          provider: "github",
-          subject: "escalate",
-          label: "Escalate",
-          permissions: ["daemon.manage"],
-        }),
-      ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
-      expect(() => service.authorizeSessionEvict(managerCaller, {})).toThrowError(
-        expect.objectContaining({ code: "invalid_input" }),
-      );
-      expect(() =>
-        service.authorizeSessionEvict(managerCaller, { sessionId: "s1", accountId: "acc_1" }),
-      ).toThrowError(expect.objectContaining({ code: "invalid_input" }));
-      expect(() =>
-        service.authorizeSessionEvict(managerCaller, { accountId: "owner" }),
-      ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
-      expect(() => service.assertCallerMayEvictAccount(managerCaller, "owner")).toThrowError(
-        expect.objectContaining({ code: "permission_denied" }),
-      );
-      expect(() =>
-        service.authorizeSessionEvict(managerCaller, { accountId: created.account.id }),
-      ).not.toThrow();
-
-      // Revoked external account cannot silently reactivate unless allowReactivate is true
-      await service.revokeAccount(LOCAL_OWNER, created.account.id);
-      expect(() =>
-        service.upsertExternalAccount(LOCAL_OWNER, {
-          provider: "github",
-          subject: "42",
-          label: "Ada",
-          permissions: ["workspace.read"],
-        }),
-      ).toThrowError(expect.objectContaining({ code: "account_revoked" }));
-
-      const reactivated = service.upsertExternalAccount(LOCAL_OWNER, {
-        provider: "github",
-        subject: "42",
-        label: "Ada Back",
-        permissions: ["workspace.read"],
-        allowReactivate: true,
-      });
-      expect(reactivated.account.id).toBe(created.account.id);
-      expect(reactivated.account.label).toBe("Ada Back");
-      expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
-
-      database.close();
-    } finally {
-      await removeTempDir(dir);
-    }
+    const reactivated = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Back",
+      permissions: ["workspace.read"],
+      allowReactivate: true,
+    });
+    expect(reactivated.account.id).toBe(created.account.id);
+    expect(reactivated.account.label).toBe("Ada Back");
+    expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
   });
 });

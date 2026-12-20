@@ -7,7 +7,11 @@ import type {
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
-import { type AccessCallerContext, type AccessService } from "./index.js";
+import {
+  type AccessCallerContext,
+  type AccessService,
+  type AccessSessionEvictTarget,
+} from "./index.js";
 import { AccessError } from "./internal/errors.js";
 
 type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
@@ -43,7 +47,7 @@ export interface AccessSessionOptions {
   onPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   onSessionEvict?: (
     caller: AccessCallerContext,
-    target: { sessionId?: string; accountId?: string },
+    target: AccessSessionEvictTarget,
   ) => Promise<number> | number;
 }
 
@@ -286,11 +290,11 @@ export class AccessSession {
     message: AccessRequest<"access.session.evict.request">,
     caller: AccessCallerContext,
   ): Promise<void> {
-    const target: { sessionId?: string; accountId?: string } = {};
-    if (message.sessionId !== undefined) target.sessionId = message.sessionId;
-    if (message.accountId !== undefined) target.accountId = message.accountId;
-    this.accessService.authorizeSessionEvict(caller, target);
-    const evicted = this.onSessionEvict ? await this.onSessionEvict(caller, target) : 0;
+    const target = this.accessService.parseSessionEvictTarget(message);
+    if (!this.onSessionEvict) {
+      throw new Error("Session eviction handler is not configured");
+    }
+    const evicted = await this.onSessionEvict(caller, target);
     this.emit({
       type: "access.session.evict.response",
       payload: {

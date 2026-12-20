@@ -587,7 +587,7 @@ export interface SessionOptions {
   getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
   onAccessSessionEvict?: (
     caller: AccessCallerContext,
-    target: { sessionId?: string; accountId?: string },
+    target: import("./access/index.js").AccessSessionEvictTarget,
   ) => Promise<number> | number;
   onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   connectedHosts?: ConnectedHosts;

@@ -193,6 +193,254 @@ function createFakeDeviceAuthTransport(options: {
   };
 }
 
+function createAccessControlFakeTransport() {
+  const handlers: Record<
+    string,
+    (msg: Record<string, unknown>, send: (frame: Record<string, unknown>) => void) => void
+  > = {
+    "access.status.get.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.status.get.response",
+          payload: {
+            requestId: msg.requestId,
+            policy: {
+              mode: "protected",
+              relayRequiresAuth: true,
+              updatedAt: "2026-12-18T00:00:00.000Z",
+            },
+            currentAccount: {
+              id: "owner",
+              service: false,
+              label: "Owner",
+              avatarRevision: null,
+              permissions: ["access.manage", "workspace.read"],
+            },
+          },
+        },
+      }),
+    "access.policy.set.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.policy.set.response",
+          payload: {
+            requestId: msg.requestId,
+            policy: {
+              mode: msg.mode,
+              relayRequiresAuth: Boolean(msg.relayRequiresAuth),
+              updatedAt: "2026-12-18T00:00:00.000Z",
+            },
+            enrolledCredentialId: "cred_1",
+            disconnectedSessionCount: 0,
+          },
+        },
+      }),
+    "access.accounts.list.request": (msg, send) => {
+      send({
+        type: "session",
+        message: {
+          type: "access.accounts.list.response",
+          payload: {
+            requestId: msg.requestId,
+            ...(msg.observe ? { subscriptionId: "sub_acc_1" } : {}),
+            accounts: [{ id: "owner", service: false, label: "Owner", avatarRevision: null }],
+            invitations: [],
+          },
+        },
+      });
+      if (msg.observe) {
+        setTimeout(() => {
+          send({
+            type: "session",
+            message: {
+              type: "access.accounts.changed",
+              payload: {
+                subscriptionId: "sub_acc_1",
+                accounts: [
+                  { id: "owner", service: false, label: "Owner", avatarRevision: null },
+                  { id: "acc_1", service: false, label: "Alice", avatarRevision: null },
+                ],
+                invitations: [],
+              },
+            },
+          });
+        }, 10);
+      }
+    },
+    "access.account.upsert_external.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.account.upsert_external.response",
+          payload: {
+            requestId: msg.requestId,
+            account: {
+              id: "acc_ext",
+              service: Boolean(msg.service),
+              label: String(msg.label),
+              permissions: msg.permissions as Array<"workspace.read">,
+              avatarRevision: null,
+              metadata: (msg.metadata as Record<string, string>) ?? {},
+              createdAt: "2026-12-18T00:00:00.000Z",
+              credentials: [],
+            },
+          },
+        },
+      }),
+    "access.account.update.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.account.update.response",
+          payload: {
+            requestId: msg.requestId,
+            account: {
+              id: String(msg.accountId ?? "acc_1"),
+              service: false,
+              label: String(msg.label ?? "Alice"),
+              avatarRevision: null,
+            },
+          },
+        },
+      }),
+    "access.account.revoke.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.account.revoke.response",
+          payload: { requestId: msg.requestId, accountId: msg.accountId, revoked: true },
+        },
+      }),
+    "access.credential.revoke.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.credential.revoke.response",
+          payload: { requestId: msg.requestId, credentialId: msg.credentialId, revoked: true },
+        },
+      }),
+    "access.account.avatar.set.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.account.avatar.set.response",
+          payload: {
+            requestId: msg.requestId,
+            accountId: msg.accountId ?? "owner",
+            avatarRevision: "custom:abc",
+          },
+        },
+      }),
+    "access.account.avatar.get.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.account.avatar.get.response",
+          payload: {
+            requestId: msg.requestId,
+            accountId: msg.accountId,
+            avatarRevision: "custom:abc",
+            avatar: { data: "AAAA", mimeType: "image/png" },
+          },
+        },
+      }),
+    "access.invitation.create.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.invitation.create.response",
+          payload: {
+            requestId: msg.requestId,
+            invitation: {
+              id: "inv_1",
+              targetKind: msg.targetKind,
+              targetAccountId: null,
+              targetLabel: msg.targetLabel ?? null,
+              targetPermissions: msg.targetPermissions ?? null,
+              expiresAt: "2026-12-19T00:00:00.000Z",
+              createdByAccountId: "owner",
+              createdAt: "2026-12-18T00:00:00.000Z",
+            },
+            token: "tok_secret",
+          },
+        },
+      }),
+    "access.invitation.list.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.invitation.list.response",
+          payload: { requestId: msg.requestId, invitations: [] },
+        },
+      }),
+    "access.invitation.revoke.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "access.invitation.revoke.response",
+          payload: { requestId: msg.requestId, invitationId: msg.invitationId, revoked: true },
+        },
+      }),
+    "daemon.clients.list.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "daemon.clients.list.response",
+          payload: {
+            requestId: msg.requestId,
+            sessions: [
+              {
+                sessionId: "sess_1",
+                principalId: "acc_ext",
+                accountId: "acc_ext",
+                accountLabel: "Ada",
+                isCurrentSession: false,
+                name: "CLI",
+                platform: "linux",
+                clientType: "cli",
+                appVersion: null,
+                transport: "direct",
+                connectedAt: "2026-01-01T00:00:00.000Z",
+                servesHostLink: false,
+                authMethod: "device_key",
+                permissions: ["workspace.read"],
+                socketCount: 1,
+              },
+            ],
+          },
+        },
+      }),
+    "access.session.evict.request": (msg, send) => {
+      let evicted = 0;
+      if (msg.accountId === "acc_ext" && msg.sessionId === undefined) evicted = 2;
+      else if (msg.sessionId === "sess_1" && msg.accountId === undefined) evicted = 1;
+      send({
+        type: "session",
+        message: {
+          type: "access.session.evict.response",
+          payload: { requestId: msg.requestId, evicted },
+        },
+      });
+    },
+    "subscription.release.request": (msg, send) =>
+      send({
+        type: "session",
+        message: {
+          type: "subscription.release.response",
+          payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
+        },
+      }),
+  };
+
+  return createFakeDeviceAuthTransport({
+    onSession(msg, send) {
+      handlers[String(msg.type)]?.(msg, send);
+    },
+  });
+}
+
 describe("DaemonClient device authentication and access SDK", () => {
   const clients: DaemonClient[] = [];
 
@@ -378,174 +626,7 @@ describe("DaemonClient device authentication and access SDK", () => {
 
   it("exercises every access.* SDK method and observeAccessAccounts", async () => {
     const keyStore = createMemoryDeviceKeyStore();
-    const fake = createFakeDeviceAuthTransport({
-      onSession(msg, send) {
-        const requestId = msg.requestId;
-        switch (msg.type) {
-          case "access.policy.set.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.policy.set.response",
-                payload: {
-                  requestId,
-                  policy: {
-                    mode: msg.mode,
-                    relayRequiresAuth: Boolean(msg.relayRequiresAuth),
-                    updatedAt: "2026-12-18T00:00:00.000Z",
-                  },
-                  enrolledCredentialId: "cred_1",
-                  disconnectedSessionCount: 0,
-                },
-              },
-            });
-            break;
-          case "access.accounts.list.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.accounts.list.response",
-                payload: {
-                  requestId,
-                  ...(msg.observe ? { subscriptionId: "sub_acc_1" } : {}),
-                  accounts: [{ id: "owner", service: false, label: "Owner", avatarRevision: null }],
-                  invitations: [],
-                },
-              },
-            });
-            if (msg.observe) {
-              setTimeout(() => {
-                send({
-                  type: "session",
-                  message: {
-                    type: "access.accounts.changed",
-                    payload: {
-                      subscriptionId: "sub_acc_1",
-                      accounts: [
-                        { id: "owner", service: false, label: "Owner", avatarRevision: null },
-                        { id: "acc_1", service: false, label: "Alice", avatarRevision: null },
-                      ],
-                      invitations: [],
-                    },
-                  },
-                });
-              }, 10);
-            }
-            break;
-          case "access.account.update.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.account.update.response",
-                payload: {
-                  requestId,
-                  account: {
-                    id: "acc_1",
-                    service: false,
-                    label: msg.label ?? "Alice",
-                    avatarRevision: null,
-                  },
-                },
-              },
-            });
-            break;
-          case "access.account.revoke.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.account.revoke.response",
-                payload: { requestId, accountId: msg.accountId, revoked: true },
-              },
-            });
-            break;
-          case "access.credential.revoke.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.credential.revoke.response",
-                payload: { requestId, credentialId: msg.credentialId, revoked: true },
-              },
-            });
-            break;
-          case "access.account.avatar.set.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.account.avatar.set.response",
-                payload: {
-                  requestId,
-                  accountId: msg.accountId ?? "owner",
-                  avatarRevision: "custom:abc",
-                },
-              },
-            });
-            break;
-          case "access.account.avatar.get.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.account.avatar.get.response",
-                payload: {
-                  requestId,
-                  accountId: msg.accountId,
-                  avatarRevision: "custom:abc",
-                  avatar: { data: "AAAA", mimeType: "image/png" },
-                },
-              },
-            });
-            break;
-          case "access.invitation.create.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.invitation.create.response",
-                payload: {
-                  requestId,
-                  invitation: {
-                    id: "inv_1",
-                    targetKind: msg.targetKind,
-                    targetAccountId: null,
-                    targetLabel: msg.targetLabel ?? null,
-                    targetPermissions: msg.targetPermissions ?? null,
-                    expiresAt: "2026-12-19T00:00:00.000Z",
-                    createdByAccountId: "owner",
-                    createdAt: "2026-12-18T00:00:00.000Z",
-                  },
-                  token: "tok_secret",
-                },
-              },
-            });
-            break;
-          case "access.invitation.list.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.invitation.list.response",
-                payload: { requestId, invitations: [] },
-              },
-            });
-            break;
-          case "access.invitation.revoke.request":
-            send({
-              type: "session",
-              message: {
-                type: "access.invitation.revoke.response",
-                payload: { requestId, invitationId: msg.invitationId, revoked: true },
-              },
-            });
-            break;
-          case "subscription.release.request":
-            send({
-              type: "session",
-              message: {
-                type: "subscription.release.response",
-                payload: { requestId, subscriptionId: msg.subscriptionId },
-              },
-            });
-            break;
-        }
-      },
-    });
+    const fake = createAccessControlFakeTransport();
     const client = new DaemonClient({
       url: "ws://127.0.0.1:6767/ws",
       clientId: "cid_access_all",
@@ -804,236 +885,7 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it("exposes paseo.access control-plane helpers including upsertExternal and sessions.evict", async () => {
-    const fake = createFakeDeviceAuthTransport({
-      onSession(msg, send) {
-        if (msg.type === "access.status.get.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.status.get.response",
-              payload: {
-                requestId: msg.requestId,
-                policy: {
-                  mode: "protected",
-                  relayRequiresAuth: true,
-                  updatedAt: "2026-01-01T00:00:00.000Z",
-                },
-                currentAccount: {
-                  id: "owner",
-                  service: false,
-                  label: "Owner",
-                  avatarRevision: null,
-                  permissions: ["access.manage", "workspace.read"],
-                },
-              },
-            },
-          });
-        }
-        if (msg.type === "access.policy.set.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.policy.set.response",
-              payload: {
-                requestId: msg.requestId,
-                policy: {
-                  mode: "protected",
-                  relayRequiresAuth: true,
-                  updatedAt: "2026-01-01T00:00:00.000Z",
-                },
-                enrolledCredentialId: null,
-                disconnectedSessionCount: 0,
-              },
-            },
-          });
-        }
-        if (msg.type === "access.accounts.list.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.accounts.list.response",
-              payload: {
-                requestId: msg.requestId,
-                ...(msg.observe ? { subscriptionId: "sub_acc" } : {}),
-                accounts: [
-                  {
-                    id: "owner",
-                    service: false,
-                    label: "Owner",
-                    avatarRevision: null,
-                    permissions: ["access.manage"],
-                    metadata: {},
-                    createdAt: "2026-01-01T00:00:00.000Z",
-                    credentials: [],
-                  },
-                ],
-                invitations: [],
-              },
-            },
-          });
-        }
-        if (msg.type === "access.account.upsert_external.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.account.upsert_external.response",
-              payload: {
-                requestId: msg.requestId,
-                account: {
-                  id: "acc_ext",
-                  service: Boolean(msg.service),
-                  label: String(msg.label),
-                  permissions: msg.permissions as Array<"workspace.read">,
-                  avatarRevision: null,
-                  metadata: (msg.metadata as Record<string, string>) ?? {},
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                  credentials: [],
-                },
-              },
-            },
-          });
-        }
-        if (msg.type === "access.account.update.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.account.update.response",
-              payload: {
-                requestId: msg.requestId,
-                account: {
-                  id: String(msg.accountId),
-                  service: false,
-                  label: String(msg.label ?? "Ada"),
-                  permissions: ["workspace.read"],
-                  avatarRevision: null,
-                  metadata: {},
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                  credentials: [],
-                },
-              },
-            },
-          });
-        }
-        if (msg.type === "access.account.revoke.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.account.revoke.response",
-              payload: {
-                requestId: msg.requestId,
-                accountId: String(msg.accountId),
-                revoked: true,
-              },
-            },
-          });
-        }
-        if (msg.type === "access.credential.revoke.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.credential.revoke.response",
-              payload: {
-                requestId: msg.requestId,
-                credentialId: String(msg.credentialId),
-                revoked: true,
-              },
-            },
-          });
-        }
-        if (msg.type === "access.invitation.create.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.invitation.create.response",
-              payload: {
-                requestId: msg.requestId,
-                invitation: {
-                  id: "inv_1",
-                  targetKind: "new_account",
-                  targetAccountId: null,
-                  targetLabel: "Bob",
-                  targetPermissions: ["workspace.read"],
-                  expiresAt: "2026-01-02T00:00:00.000Z",
-                  createdByAccountId: "owner",
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                },
-                token: "paseo_inv_token",
-              },
-            },
-          });
-        }
-        if (msg.type === "access.invitation.list.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.invitation.list.response",
-              payload: { requestId: msg.requestId, invitations: [] },
-            },
-          });
-        }
-        if (msg.type === "access.invitation.revoke.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.invitation.revoke.response",
-              payload: {
-                requestId: msg.requestId,
-                invitationId: String(msg.invitationId),
-                revoked: true,
-              },
-            },
-          });
-        }
-        if (msg.type === "daemon.clients.list.request") {
-          send({
-            type: "session",
-            message: {
-              type: "daemon.clients.list.response",
-              payload: {
-                requestId: msg.requestId,
-                sessions: [
-                  {
-                    sessionId: "sess_1",
-                    principalId: "acc_ext",
-                    accountId: "acc_ext",
-                    accountLabel: "Ada",
-                    isCurrentSession: false,
-                    name: "CLI",
-                    platform: "linux",
-                    clientType: "cli",
-                    appVersion: null,
-                    transport: "direct",
-                    connectedAt: "2026-01-01T00:00:00.000Z",
-                    servesHostLink: false,
-                    authMethod: "device_key",
-                    permissions: ["workspace.read"],
-                    socketCount: 1,
-                  },
-                ],
-              },
-            },
-          });
-        }
-        if (msg.type === "access.session.evict.request") {
-          send({
-            type: "session",
-            message: {
-              type: "access.session.evict.response",
-              payload: { requestId: msg.requestId, evicted: 2 },
-            },
-          });
-        }
-        if (msg.type === "subscription.release.request") {
-          send({
-            type: "session",
-            message: {
-              type: "subscription.release.response",
-              payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
-            },
-          });
-        }
-      },
-    });
+    const fake = createAccessControlFakeTransport();
     const client = new DaemonClient({
       url: "ws://127.0.0.1:6767/ws",
       clientId: "cid_access_sdk",
@@ -1056,7 +908,7 @@ describe("DaemonClient device authentication and access SDK", () => {
     const unobserve = paseo.access.accounts.observe((snap) => {
       observedCounts.push(snap.accounts.length);
     });
-    await expect.poll(() => observedCounts, { timeout: 10_000 }).toEqual([1]);
+    await expect.poll(() => observedCounts, { timeout: 10_000 }).toEqual([1, 2]);
     unobserve();
 
     const upserted = await paseo.access.accounts.upsertExternal({
@@ -1079,15 +931,35 @@ describe("DaemonClient device authentication and access SDK", () => {
       targetLabel: "Bob",
       targetPermissions: ["workspace.read"],
     });
-    expect(invite.token).toBe("paseo_inv_token");
+    expect(invite.token).toBe("tok_secret");
     expect(await paseo.access.invitations.list()).toEqual([]);
     expect(await paseo.access.invitations.revoke("inv_1")).toEqual({ revoked: true });
 
     const sessions = await paseo.access.sessions.list();
     expect(sessions).toHaveLength(1);
     expect(await paseo.access.sessions.evict({ accountId: "acc_ext" })).toEqual({ evicted: 2 });
-    expect(await paseo.access.sessions.evict({ sessionId: "sess_1" })).toEqual({ evicted: 2 });
+    expect(await paseo.access.sessions.evict({ sessionId: "sess_1" })).toEqual({ evicted: 1 });
     expect(await paseo.access.accounts.revoke("acc_ext")).toEqual({ revoked: true });
+
+    const sentSessionMessages = fake.sent
+      .filter((frame) => frame.type === "session")
+      .map((frame) => frame.message as Record<string, unknown>);
+    expect(sentSessionMessages).toContainEqual(
+      expect.objectContaining({
+        type: "access.account.upsert_external.request",
+        provider: "okta",
+        subject: "usr_1",
+        label: "Ada",
+        permissions: ["workspace.read"],
+        metadata: { role: "eng" },
+      }),
+    );
+    expect(sentSessionMessages).toContainEqual(
+      expect.objectContaining({ type: "access.session.evict.request", accountId: "acc_ext" }),
+    );
+    expect(sentSessionMessages).toContainEqual(
+      expect.objectContaining({ type: "access.session.evict.request", sessionId: "sess_1" }),
+    );
     await paseo.dispose();
   });
 });

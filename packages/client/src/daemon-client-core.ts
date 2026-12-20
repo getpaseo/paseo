@@ -187,6 +187,7 @@ import type {
   AccessAccountAvatarSetResponse,
   AccessAccountEntry,
   AccessAccountRevokeResponse,
+  AccessAccountUpsertExternalInput,
   AccessAccountUpsertExternalResponse,
   AccessAccountUpdateRequest,
   AccessAccountUpdateResponse,
@@ -7627,15 +7628,7 @@ export class DaemonClientCore {
   }
 
   async upsertExternalAccessAccount(
-    input: {
-      provider: string;
-      subject: string;
-      label: string;
-      service?: boolean;
-      permissions: readonly DaemonPermission[];
-      metadata?: Record<string, JsonValue>;
-      allowReactivate?: boolean;
-    },
+    input: AccessAccountUpsertExternalInput,
     requestId?: string,
   ): Promise<AccessAccountUpsertExternalResult> {
     this.requireDaemonAccounts();

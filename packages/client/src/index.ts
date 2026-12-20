@@ -63,6 +63,7 @@ export type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
   AccessAccountEntry,
   AccessAccountSummary,
+  AccessAccountUpsertExternalInput,
   AccessInvitationRequest,
   AccessInvitationSummary,
   AccessMode,
@@ -94,6 +95,7 @@ export type {
   AccessAccountRevokeResponse,
   AccessAccountSummary,
   AccessAccountUpdateResponse,
+  AccessAccountUpsertExternalInput,
   AccessAccountUpsertExternalResponse,
   AccessAvatarPayload,
   AccessAvatarSource,
@@ -770,15 +772,7 @@ export interface PaseoAccessActions {
   accounts: {
     list(): Promise<AccessAccountsSnapshot>;
     observe(listener: (snapshot: AccessAccountsSnapshot) => void): () => void;
-    upsertExternal(input: {
-      provider: string;
-      subject: string;
-      label: string;
-      service?: boolean;
-      permissions: readonly DaemonPermission[];
-      metadata?: Record<string, JsonValue>;
-      allowReactivate?: boolean;
-    }): Promise<AccessAccountEntry>;
+    upsertExternal(input: AccessAccountUpsertExternalInput): Promise<AccessAccountEntry>;
     update(
       accountId: string,
       patch: {

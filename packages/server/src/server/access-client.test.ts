@@ -302,6 +302,36 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const serverId = daemon.daemon.getServerId();
 
+    const waitForDisconnect = (client: DaemonClient) =>
+      new Promise<void>((resolve) => {
+        const unsub = client.subscribeConnectionStatus((state) => {
+          if (state.status === "disconnected") {
+            unsub();
+            resolve();
+          }
+        });
+      });
+
+    const connectMobileClient = async (opts: {
+      clientId: string;
+      deviceKeyStore: ReturnType<typeof createMemoryDeviceKeyStore>;
+      deviceLabel: string;
+      invite?: string;
+    }) => {
+      const client = new DaemonClient({
+        url: wsUrl,
+        clientId: opts.clientId,
+        clientType: "mobile",
+        deviceKeyStore: opts.deviceKeyStore,
+        deviceLabel: opts.deviceLabel,
+        ...(opts.invite ? { invite: opts.invite, serverId } : {}),
+        reconnect: { enabled: false },
+      });
+      clients.push(client);
+      await client.connect();
+      return client;
+    };
+
     const ownerClient = new DaemonClient({
       url: wsUrl,
       clientId: "cid_owner_paseo_access",
@@ -331,22 +361,17 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       targetAccountId: ada.id,
     });
     const adaKeyStore = createMemoryDeviceKeyStore();
-    const adaClient = new DaemonClient({
-      url: wsUrl,
+    const adaClient = await connectMobileClient({
       clientId: "cid_ada_live",
-      clientType: "mobile",
       deviceKeyStore: adaKeyStore,
       deviceLabel: "Ada Laptop",
       invite: adaInvite.token,
-      serverId,
-      reconnect: { enabled: false },
     });
-    clients.push(adaClient);
-    await adaClient.connect();
     const adaApi = createPaseoApi(adaClient);
 
     // Before upgrade, workspace.write is denied
-    await expect(adaClient.archiveAgent("ag_missing")).rejects.toMatchObject({
+    const missingAgentId = "00000000-0000-4000-8000-000000000000";
+    await expect(adaClient.archiveAgent(missingAgentId)).rejects.toMatchObject({
       code: "access_denied",
     });
 
@@ -361,19 +386,19 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(upgraded.id).toBe(ada.id);
     expect(upgraded.label).toBe("Ada Lovelace");
 
+    const archiveOutcome = async () => {
+      try {
+        await adaClient.archiveAgent(missingAgentId);
+        return "archived";
+      } catch (err) {
+        return err instanceof DaemonRpcError ? `${err.code}:${err.message}` : "other";
+      }
+    };
     await expect
-      .poll(
-        async () => {
-          try {
-            await adaClient.archiveAgent("ag_missing");
-            return "allowed";
-          } catch (err) {
-            return err instanceof DaemonRpcError ? err.code : "other";
-          }
-        },
-        { timeout: 10_000 },
-      )
-      .not.toBe("access_denied");
+      .poll(archiveOutcome, { timeout: 10_000 })
+      .toMatch(
+        /^handler_error:Request failed: Unknown agent '00000000-0000-4000-8000-000000000000'/,
+      );
 
     // Create a delegated manager who CANNOT evict owner sessions, but CAN evict Ada
     const manager = await ownerApi.access.accounts.upsertExternal({
@@ -386,18 +411,12 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       targetKind: "existing_account",
       targetAccountId: manager.id,
     });
-    const mgrClient = new DaemonClient({
-      url: wsUrl,
+    const mgrClient = await connectMobileClient({
       clientId: "cid_mgr_live",
-      clientType: "mobile",
       deviceKeyStore: createMemoryDeviceKeyStore(),
       deviceLabel: "Manager Laptop",
       invite: mgrInvite.token,
-      serverId,
-      reconnect: { enabled: false },
     });
-    clients.push(mgrClient);
-    await mgrClient.connect();
     const mgrApi = createPaseoApi(mgrClient);
 
     const sessionsBefore = await ownerApi.access.sessions.list();
@@ -414,14 +433,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     ).rejects.toMatchObject({ code: "permission_denied" });
 
     // Evict Ada's session by sessionId via manager -> disconnects immediately
-    const adaDisconnected1 = new Promise<void>((resolve) => {
-      const unsub = adaClient.subscribeConnectionStatus((state) => {
-        if (state.status === "disconnected") {
-          unsub();
-          resolve();
-        }
-      });
-    });
+    const adaDisconnected1 = waitForDisconnect(adaClient);
     await expect(
       mgrApi.access.sessions.evict({ sessionId: adaSession!.sessionId }),
     ).resolves.toEqual({ evicted: 1 });
@@ -437,48 +449,24 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     ).resolves.toEqual({ evicted: 0 });
 
     // Ada reconnects with her enrolled device key, then sessions.evict({ accountId }) disconnects her
-    const adaClient2 = new DaemonClient({
-      url: wsUrl,
+    const adaClient2 = await connectMobileClient({
       clientId: "cid_ada_live_2",
-      clientType: "mobile",
       deviceKeyStore: adaKeyStore,
       deviceLabel: "Ada Laptop",
-      reconnect: { enabled: false },
     });
-    clients.push(adaClient2);
-    await adaClient2.connect();
-    const adaDisconnected2 = new Promise<void>((resolve) => {
-      const unsub = adaClient2.subscribeConnectionStatus((state) => {
-        if (state.status === "disconnected") {
-          unsub();
-          resolve();
-        }
-      });
-    });
+    const adaDisconnected2 = waitForDisconnect(adaClient2);
     await expect(ownerApi.access.sessions.evict({ accountId: ada.id })).resolves.toEqual({
       evicted: 1,
     });
     await adaDisconnected2;
 
     // Ada reconnects again, then accounts.revoke disconnects her immediately and blocks reconnect
-    const adaClient3 = new DaemonClient({
-      url: wsUrl,
+    const adaClient3 = await connectMobileClient({
       clientId: "cid_ada_live_3",
-      clientType: "mobile",
       deviceKeyStore: adaKeyStore,
       deviceLabel: "Ada Laptop",
-      reconnect: { enabled: false },
     });
-    clients.push(adaClient3);
-    await adaClient3.connect();
-    const adaDisconnected3 = new Promise<void>((resolve) => {
-      const unsub = adaClient3.subscribeConnectionStatus((state) => {
-        if (state.status === "disconnected") {
-          unsub();
-          resolve();
-        }
-      });
-    });
+    const adaDisconnected3 = waitForDisconnect(adaClient3);
     await expect(ownerApi.access.accounts.revoke(ada.id)).resolves.toEqual({ revoked: true });
     await adaDisconnected3;
 

@@ -1,9 +1,9 @@
 import { randomBytes as nodeCryptoRandomBytes } from "node:crypto";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { Logger } from "pino";
 import type {
   AccessAccountEntry,
   AccessAccountSummary,
+  AccessAccountUpsertExternalInput,
   AccessAvatarPayload,
   AccessAvatarSource,
   AccessCredentialSummary,
@@ -110,6 +110,10 @@ interface AccountRevocation {
 
 /** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
 export type AccessTransport = "local_ipc" | "direct" | "relay";
+
+export type AccessSessionEvictTarget =
+  | { kind: "account"; accountId: string }
+  | { kind: "session"; sessionId: string };
 
 export interface AccessCallerContext {
   accountId?: string;
@@ -764,15 +768,7 @@ export class AccessService {
 
   upsertExternalAccount(
     caller: AccessCallerContext,
-    input: {
-      provider: string;
-      subject: string;
-      label: string;
-      service?: boolean;
-      permissions: readonly DaemonPermission[];
-      metadata?: Record<string, JsonValue>;
-      allowReactivate?: boolean;
-    },
+    input: AccessAccountUpsertExternalInput,
   ): { account: AccessAccountEntry; created: boolean; permissionsChanged: boolean } {
     this.requireManagePermission(caller);
     this.enforcePermissionCeiling(caller.permissions, input.permissions);
@@ -795,24 +791,28 @@ export class AccessService {
     };
   }
 
-  authorizeSessionEvict(
-    caller: AccessCallerContext,
-    target: { sessionId?: string; accountId?: string },
-  ): void {
-    this.requireManagePermission(caller);
-    const hasSessionId = typeof target.sessionId === "string" && target.sessionId.length > 0;
-    const hasAccountId = typeof target.accountId === "string" && target.accountId.length > 0;
-    if (hasSessionId === hasAccountId) {
+  parseSessionEvictTarget(raw: {
+    sessionId?: string;
+    accountId?: string;
+  }): AccessSessionEvictTarget {
+    const sessionId = raw.sessionId?.trim() ?? "";
+    const accountId = raw.accountId?.trim() ?? "";
+    if (sessionId.length > 0 === accountId.length > 0) {
       throw new AccessError("invalid_input", "Specify exactly one of sessionId or accountId");
     }
-    if (target.accountId) {
-      this.requireOwnerToTouchOwner(caller, target.accountId);
-    }
+    return accountId.length > 0 ? { kind: "account", accountId } : { kind: "session", sessionId };
   }
 
-  assertCallerMayEvictAccount(caller: AccessCallerContext, targetAccountId: string): void {
+  authorizeSessionEvict(
+    caller: AccessCallerContext,
+    targetAccountIds: readonly (string | undefined)[],
+  ): void {
     this.requireManagePermission(caller);
-    this.requireOwnerToTouchOwner(caller, targetAccountId);
+    for (const accountId of targetAccountIds) {
+      if (accountId !== undefined) {
+        this.requireOwnerToTouchOwner(caller, accountId);
+      }
+    }
   }
 
   async setAccountAvatar(

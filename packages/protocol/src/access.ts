@@ -336,6 +336,13 @@ export type AccessInvitationRevokeResponse = z.infer<typeof AccessInvitationRevo
 export type AccessAccountUpsertExternalRequest = z.infer<
   typeof AccessAccountUpsertExternalRequestSchema
 >;
+/** Input for upserting an external account without the RPC envelope. */
+export type AccessAccountUpsertExternalInput = Omit<
+  AccessAccountUpsertExternalRequest,
+  "type" | "requestId" | "permissions"
+> & {
+  permissions: readonly DaemonPermission[];
+};
 export type AccessAccountUpsertExternalResponse = z.infer<
   typeof AccessAccountUpsertExternalResponseSchema
 >;
