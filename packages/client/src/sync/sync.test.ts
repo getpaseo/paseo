@@ -869,39 +869,67 @@ describe("pending hold bound", () => {
   }
 
   /**
-   * Builds `count` frames whose framed (UTF-8 JSON) sizes sum to exactly
-   * `totalBytes`: each frame is padded with `filler` whose repeat count is
-   * solved per-frame from the actual JSON, so digit growth in seq/id is
-   * accounted for rather than assumed away. The exact and +1 cases pass a
-   * multibyte filler ("€", 3 UTF-8 bytes per JS char), so a budget counted
-   * in string length instead of TextEncoder bytes fails them: the ASCII
-   * remainder (0-2 chars) only absorbs the sub-filler remainder.
+   * Builds ONE epoch-e2 frame of exactly `targetBytes` framed (UTF-8 JSON)
+   * size: the repeat count of `filler` is solved from the empty frame's
+   * actual JSON, so digit growth in seq/id is accounted for rather than
+   * assumed away, and the ASCII remainder (0 to fillerBytes-1 chars) only
+   * absorbs the sub-filler remainder. A multibyte filler ("€", 3 UTF-8
+   * bytes per JS char) makes a budget counted in string length instead of
+   * TextEncoder bytes fail. This is the ONLY sizing rule in this file.
+   */
+  function sizedItemsFrame({
+    prevSeq,
+    seq,
+    id,
+    targetBytes,
+    filler = "€",
+  }: {
+    prevSeq: number;
+    seq: number;
+    id: string;
+    targetBytes: number;
+    filler?: string;
+  }): SyncUpdatePayload<FakeDelta> {
+    const fillerBytes = new TextEncoder().encode(filler).byteLength;
+    const make = (repeatCount: number, asciiPad = 0): SyncUpdatePayload<FakeDelta> =>
+      liveItemsFrame("e2", prevSeq, seq, {
+        id,
+        text: filler.repeat(repeatCount) + "x".repeat(asciiPad),
+      });
+    const remaining = targetBytes - framedBytes(make(0));
+    expect(remaining).toBeGreaterThanOrEqual(0);
+    const repeatCount = Math.floor(remaining / fillerBytes);
+    const asciiPad = remaining - repeatCount * fillerBytes;
+    const frame = make(repeatCount, asciiPad);
+    // JSON.stringify does not escape the filler, so the solved size is exact.
+    expect(framedBytes(frame)).toBe(targetBytes);
+    return frame;
+  }
+
+  /**
+   * Builds `count` frames whose framed sizes sum to exactly `totalBytes`:
+   * the budget is split as an even share with the remainder on the last
+   * frame, and each frame is built by {@link sizedItemsFrame} at index i
+   * (prevSeq/seq/id derived from i).
    */
   function framesSummingToBytes(
     count: number,
     totalBytes: number,
     filler = "€",
   ): SyncUpdatePayload<FakeDelta>[] {
-    const sizeOf = (frame: SyncUpdatePayload<FakeDelta>) => framedBytes(frame);
-    const fillerBytes = new TextEncoder().encode(filler).byteLength;
-    const make = (index: number, repeatCount: number, asciiPad = 0): SyncUpdatePayload<FakeDelta> =>
-      liveItemsFrame("e2", index, index + 1, {
-        id: String(index),
-        text: filler.repeat(repeatCount) + "x".repeat(asciiPad),
-      });
     const frames: SyncUpdatePayload<FakeDelta>[] = [];
     const share = Math.floor(totalBytes / count);
     for (let index = 0; index < count; index += 1) {
       const target = index === count - 1 ? totalBytes - share * (count - 1) : share;
-      const size0 = sizeOf(make(index, 0));
-      const remaining = target - size0;
-      expect(remaining).toBeGreaterThanOrEqual(0);
-      const repeatCount = Math.floor(remaining / fillerBytes);
-      const asciiPad = remaining - repeatCount * fillerBytes;
-      const frame = make(index, repeatCount, asciiPad);
-      // JSON.stringify does not escape the filler, so the solved size is exact.
-      expect(sizeOf(frame)).toBe(target);
-      frames.push(frame);
+      frames.push(
+        sizedItemsFrame({
+          prevSeq: index,
+          seq: index + 1,
+          id: String(index),
+          targetBytes: target,
+          filler,
+        }),
+      );
     }
     return frames;
   }
@@ -1077,27 +1105,28 @@ describe("pending hold bound", () => {
   test("reuses byte capacity freed when replay consumes the head during catch-up", async () => {
     const { fake, store, ids } = await startPendingStore();
 
-    // Exact byte accounting (ASCII padding is 1 byte per char, so framedBytes is
-    // exact): head + tail held = 4,000,000 of the 4,194,304 budget, leaving
-    // 194,304 free. Consuming the head in replay frees its 2,000,000 bytes, so a
-    // new frame of 194,304 + 2,000,000 = 2,194,304 fits only after consumption.
+    // Exact byte accounting via sizedItemsFrame: head + tail held = 4,000,000
+    // of the 4,194,304 budget, leaving 194,304 free. Consuming the head in
+    // replay frees its 2,000,000 bytes, so a new frame of
+    // 194,304 + 2,000,000 = 2,194,304 fits only after consumption.
     const headBytes = 2_000_000;
     const tailBytes = 2_000_000;
     const preConsumeFreeBytes = MAX_PENDING_BYTES - headBytes - tailBytes;
     const postConsumeFreeBytes = MAX_PENDING_BYTES - tailBytes;
     expect(postConsumeFreeBytes).toBe(preConsumeFreeBytes + headBytes);
 
-    const sizedFrame = (prevSeq: number, seq: number, id: string, targetBytes: number) => {
-      const base = liveItemsFrame("e2", prevSeq, seq, { id, text: "" });
-      const pad = targetBytes - framedBytes(base);
-      expect(pad).toBeGreaterThanOrEqual(0);
-      const frame = liveItemsFrame("e2", prevSeq, seq, { id, text: "x".repeat(pad) });
-      expect(framedBytes(frame)).toBe(targetBytes);
-      return frame;
-    };
-
-    const head = sizedFrame(100, 101, "held-0", headBytes);
-    const tail = sizedFrame(200, 201, "held-1", tailBytes);
+    const head = sizedItemsFrame({
+      prevSeq: 100,
+      seq: 101,
+      id: "held-0",
+      targetBytes: headBytes,
+    });
+    const tail = sizedItemsFrame({
+      prevSeq: 200,
+      seq: 201,
+      id: "held-1",
+      targetBytes: tailBytes,
+    });
     expect(framedBytes(head) + framedBytes(tail)).toBe(headBytes + tailBytes);
 
     // Both frames are held behind the e2 gap; the first starts the catch-up read.
@@ -1117,7 +1146,12 @@ describe("pending hold bound", () => {
 
     // This frame fits only thanks to the head's freed bytes: it exceeds the
     // pre-consume free space but fills the post-consume budget exactly.
-    const refill = sizedFrame(201, 202, "held-2", postConsumeFreeBytes);
+    const refill = sizedItemsFrame({
+      prevSeq: 201,
+      seq: 202,
+      id: "held-2",
+      targetBytes: postConsumeFreeBytes,
+    });
     expect(framedBytes(refill)).toBeGreaterThan(preConsumeFreeBytes);
     expect(framedBytes(tail) + framedBytes(refill)).toBe(MAX_PENDING_BYTES);
     fake.emitLive(refill);
