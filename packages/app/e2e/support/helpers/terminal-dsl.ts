@@ -38,6 +38,15 @@ export function visibleTerminal(page: Page) {
   return page.getByTestId("terminal-surface").filter({ visible: true });
 }
 
+export function terminalInput(page: Page) {
+  return visibleTerminal(page).locator(".xterm-helper-textarea");
+}
+
+/** Tab chips have no tab role; the terminal id in their test id survives title loading. */
+export function terminalTab(page: Page, terminalId: string) {
+  return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
+}
+
 export async function expectTerminalBufferLine(page: Page, line: string): Promise<void> {
   // A whole line, so the echo of the command that prints it cannot satisfy the wait.
   await expect

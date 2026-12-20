@@ -15,8 +15,9 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { selectWorkspaceInSidebar } from "../support/helpers/sidebar";
 import {
-  expectTerminalBufferLine,
   TerminalE2EHarness,
+  expectTerminalBufferLine,
+  terminalTab,
   visibleTerminal,
 } from "../support/helpers/terminal-dsl";
 import { getTerminalBufferSnapshot, getTerminalBufferText } from "../support/helpers/terminal-perf";
@@ -83,11 +84,6 @@ const ACTIVITY_STEPS = [
 interface TerminalSize {
   rows: number;
   cols: number;
-}
-
-function terminalTab(page: Page, terminalId: string) {
-  // Terminal tab chips have no tab role; their persistent identity survives title loading.
-  return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
 }
 
 async function countRowsWithoutTilde(page: Page): Promise<number> {
@@ -159,13 +155,16 @@ async function readRenderedSize(page: Page): Promise<TerminalSize> {
   });
 }
 
-/** The last `<label>=rows cols=` report the PTY printed, read from the daemon. */
+/** The last `<label>[n]=rows cols=` report the PTY printed, read from the daemon. */
 async function readPtySize(
   harness: TerminalE2EHarness,
   terminalId: string,
+  label: "SIZE" | "LOOP",
 ): Promise<TerminalSize | null> {
   const capture = await harness.client.captureTerminal(terminalId, { stripAnsi: true });
-  const last = [...capture.lines.join("\n").matchAll(/SIZE\d*=(\d+) (\d+)=/g)].at(-1);
+  const last = [
+    ...capture.lines.join("\n").matchAll(new RegExp(`${label}\\d*=(\\d+) (\\d+)=`, "g")),
+  ].at(-1);
   return last ? { rows: Number(last[1]), cols: Number(last[2]) } : null;
 }
 
@@ -188,7 +187,7 @@ async function openTerminalWhileBlurredAndExpectClaim(page: Page, harness: Termi
     data: 'echo "SIZE0=$(stty size)="\n',
   });
   await expect
-    .poll(() => readPtySize(harness, terminalId), { timeout: 15_000 })
+    .poll(() => readPtySize(harness, terminalId, "SIZE"), { timeout: 15_000 })
     .toEqual({ rows: 24, cols: 80 });
 
   await setWindowFocused(page, true);
@@ -202,7 +201,7 @@ async function openTerminalWhileBlurredAndExpectClaim(page: Page, harness: Termi
           type: "input",
           data: `echo "SIZE${probe++}=$(stty size)="\n`,
         });
-        return readPtySize(harness, terminalId);
+        return readPtySize(harness, terminalId, "SIZE");
       },
       { timeout: 15_000, intervals: [100, 250, 500] },
     )
@@ -221,10 +220,12 @@ async function splitDownAndExpectPtyToFollow(
 ) {
   await visibleTerminal(page).click();
   await visibleTerminal(page).pressSequentially(
-    'while true; do echo "SIZE=$(stty size)="; sleep 0.3; done\n',
+    'while true; do echo "LOOP=$(stty size)="; sleep 0.3; done\n',
   );
   const before = await readRenderedSize(page);
-  await expect.poll(async () => (await readPtySize(harness, terminalId))?.rows).toBe(before.rows);
+  await expect
+    .poll(async () => (await readPtySize(harness, terminalId, "LOOP"))?.rows)
+    .toBe(before.rows);
 
   await runWorkspaceActionFromCommandCenter(page, "Split pane down");
 
@@ -232,7 +233,7 @@ async function splitDownAndExpectPtyToFollow(
   await expect
     .poll(async () => {
       const rendered = await readRenderedSize(page);
-      const pty = await readPtySize(harness, terminalId);
+      const pty = await readPtySize(harness, terminalId, "LOOP");
       return pty?.rows === rendered.rows;
     })
     .toBe(true);

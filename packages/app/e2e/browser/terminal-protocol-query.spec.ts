@@ -10,6 +10,7 @@ import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/he
 import {
   TerminalE2EHarness,
   expectTerminalBufferLine,
+  terminalInput,
   visibleTerminal,
 } from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, waitForTerminalContent } from "../support/helpers/terminal-perf";
@@ -205,10 +206,6 @@ function pngBytes(seed: number): Buffer {
 function fileRead(bytes: Buffer, location: "upload" | "local"): string {
   const digest = createHash("sha256").update(bytes).digest("hex");
   return `FILE_READ:${digest}:${location}`;
-}
-
-function terminalInput(page: Page) {
-  return visibleTerminal(page).locator(".xterm-helper-textarea");
 }
 
 async function pasteImage(page: Page, bytes: Buffer): Promise<void> {

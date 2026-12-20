@@ -3,7 +3,12 @@ import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
-import { TerminalE2EHarness, visibleTerminal } from "../support/helpers/terminal-dsl";
+import {
+  TerminalE2EHarness,
+  terminalInput,
+  terminalTab,
+  visibleTerminal,
+} from "../support/helpers/terminal-dsl";
 import { getTerminalBufferText, buildTerminalWorkspaceUrl } from "../support/helpers/terminal-perf";
 
 function query(page: Page) {
@@ -12,11 +17,8 @@ function query(page: Page) {
 function status(page: Page) {
   return page.getByRole("status", { name: "Find matches" }).filter({ visible: true });
 }
-function input(page: Page) {
-  return visibleTerminal(page).locator(".xterm-helper-textarea");
-}
 async function openFind(page: Page, text?: string) {
-  await input(page).press("ControlOrMeta+f");
+  await terminalInput(page).press("ControlOrMeta+f");
   await expect(query(page)).toBeFocused();
   if (text !== undefined) await query(page).fill(text);
 }
@@ -53,7 +55,7 @@ async function viewport(page: Page) {
 
 // Switches tabs inside the loaded app: a page load per program outgrows the test timeout.
 async function switchToTerminal(page: Page, terminalId: string) {
-  await page.getByTestId(`workspace-tab-terminal_${terminalId}`).first().click();
+  await terminalTab(page, terminalId).click();
   await visibleTerminal(page).click();
 }
 
@@ -73,13 +75,13 @@ async function openControlCharacterTerminal(page: Page) {
 
 async function pressTerminalShortcut(page: Page, shortcut: string) {
   await test.step(`Press ${shortcut} in the terminal`, async () => {
-    await input(page).press(shortcut);
+    await terminalInput(page).press(shortcut);
   });
 }
 
 async function expectFindClosed(page: Page) {
   await expect(query(page)).toBeHidden();
-  await expect(input(page)).toBeFocused();
+  await expect(terminalInput(page)).toBeFocused();
 }
 
 async function expectCatControlF(page: Page) {
@@ -99,8 +101,8 @@ async function expectVimPageDown(page: Page, before: { lastLine: number }) {
 
 async function expectCatRoundTrip(page: Page) {
   await test.step("Wait for cat to echo subsequent input from the pty", async () => {
-    await input(page).pressSequentially("PTY_ROUND_TRIP");
-    await input(page).press("Enter");
+    await terminalInput(page).pressSequentially("PTY_ROUND_TRIP");
+    await terminalInput(page).press("Enter");
     await expect.poll(() => getTerminalBufferText(page)).toContain("PTY_ROUND_TRIP");
   });
 }
@@ -154,9 +156,9 @@ async function visibleTopLineNumber(page: Page) {
 
 async function quitVim(page: Page) {
   await test.step("Leave vim with Escape and :q!", async () => {
-    await input(page).press("Escape");
-    await input(page).pressSequentially(":q!");
-    await input(page).press("Enter");
+    await terminalInput(page).press("Escape");
+    await terminalInput(page).pressSequentially(":q!");
+    await terminalInput(page).press("Enter");
     await expect.poll(() => getTerminalBufferText(page)).toContain("VIM_EXITED");
   });
 }
@@ -195,7 +197,7 @@ async function expectTerminalChords(page: Page, chords: TerminalChord[]) {
     await test.step(`${chord.key} sends ${JSON.stringify(chord.bytes)}`, async () => {
       await pressTerminalShortcut(page, chord.key);
       // A printable sentinel proves delivery even for chords expected to send nothing.
-      await input(page).pressSequentially("x");
+      await terminalInput(page).pressSequentially("x");
       received += Buffer.from(chord.bytes + "x").toString("hex");
       await expect.poll(() => getTerminalBufferText(page)).toContain(`BYTES:${received}:END`);
     });
@@ -341,15 +343,15 @@ test("searches retained output without sending Find input to the shell", async (
   await expect(page.locator(".xterm-find-result-decoration").first()).toBeAttached();
   await query(page).press("Escape");
   await expect(query(page)).toBeHidden();
-  await expect(input(page)).toBeFocused();
+  await expect(terminalInput(page)).toBeFocused();
   await expect(page.locator(".xterm-find-result-decoration")).toHaveCount(0);
-  await input(page).pressSequentially("only-shell-input");
-  await input(page).press("Enter");
+  await terminalInput(page).pressSequentially("only-shell-input");
+  await terminalInput(page).press("Enter");
   await expect.poll(() => readFile(received, "utf8")).toBe("only-shell-input\n");
-  await input(page).pressSequentially("discard");
-  await input(page).press("Control+u");
-  await input(page).pressSequentially("ordinary-input");
-  await input(page).press("Enter");
+  await terminalInput(page).pressSequentially("discard");
+  await terminalInput(page).press("Control+u");
+  await terminalInput(page).pressSequentially("ordinary-input");
+  await terminalInput(page).press("Enter");
   await expect.poll(() => readFile(received, "utf8")).toBe("only-shell-input\nordinary-input\n");
   await openFind(page);
   await expectSelectedQuery(page, "a.b");
@@ -375,24 +377,20 @@ test("keeps terminal Find owned by retained tabs and the focused split pane", as
   await harness.openTerminal(page, { terminalId: first.id });
   await openFind(page, "needle");
   await expect(status(page)).toHaveText("1 of 1");
-  await page.getByTestId(`workspace-tab-terminal_${second.id}`).first().click();
+  await terminalTab(page, second.id).click();
   await openFind(page, "needle");
   await expect(status(page).filter({ visible: true })).toHaveText("2 of 2");
   await query(page).filter({ visible: true }).press("Escape");
-  await page.getByTestId(`workspace-tab-terminal_${first.id}`).first().click();
-  await input(page).press("ControlOrMeta+f");
+  await terminalTab(page, first.id).click();
+  await terminalInput(page).press("ControlOrMeta+f");
   await expectSelectedQuery(page, "needle");
   await expect(status(page).filter({ visible: true })).toHaveText("1 of 1");
   await query(page).filter({ visible: true }).press("Escape");
   await runWorkspaceActionFromCommandCenter(page, "Split pane right");
-  await page.getByTestId(`workspace-tab-terminal_${second.id}`).first().click();
+  await terminalTab(page, second.id).click();
   await runWorkspaceActionFromCommandCenter(page, "Move tab right");
-  const left = page
-    .getByTestId("split-group-child")
-    .filter({ has: page.getByTestId(`workspace-tab-terminal_${first.id}`) });
-  const right = page
-    .getByTestId("split-group-child")
-    .filter({ has: page.getByTestId(`workspace-tab-terminal_${second.id}`) });
+  const left = page.getByTestId("split-group-child").filter({ has: terminalTab(page, first.id) });
+  const right = page.getByTestId("split-group-child").filter({ has: terminalTab(page, second.id) });
   await expect(left.locator(".xterm-helper-textarea")).toHaveCount(1);
   await expect(right.locator(".xterm-helper-textarea")).toHaveCount(1);
   await right.getByTestId("terminal-surface").click();
@@ -427,7 +425,7 @@ test("keeps the shared Find controls usable in a compact browser", async ({ page
   await expect(status(page)).toHaveText("2 of 2");
   await expect(page.getByLabel("Find", { exact: true })).toBeInViewport({ ratio: 1 });
   await page.getByRole("button", { name: "Close Find" }).click();
-  await expect(input(page)).toBeFocused();
+  await expect(terminalInput(page)).toBeFocused();
 });
 
 // A phone browser installs xterm's document-level touch gesture listener too.
@@ -441,14 +439,14 @@ test.describe("terminal history with a finger", () => {
     await test.step("scrolling history does not focus the input", async () => {
       await blurTerminalInput(page);
       await expectSingleFingerScroll(page, 24);
-      await expect(input(page)).not.toBeFocused();
+      await expect(terminalInput(page)).not.toBeFocused();
       await expectSingleFingerScroll(page, 1);
-      await expect(input(page)).not.toBeFocused();
+      await expect(terminalInput(page)).not.toBeFocused();
     });
 
     await test.step("Tap the terminal to focus its input", async () => {
       await tapTerminalScreen(page);
-      await expect(input(page)).toBeFocused();
+      await expect(terminalInput(page)).toBeFocused();
     });
 
     await test.step("Scroll history with the mouse wheel", async () => {
@@ -458,11 +456,11 @@ test.describe("terminal history with a finger", () => {
     await test.step("finger scrolling keeps a floating keyboard's input focused", async () => {
       // A floating keyboard leaves the visual viewport unchanged.
       await expectSingleFingerScroll(page, 24);
-      await expect(input(page)).toBeFocused();
-      await expect(input(page)).toHaveAttribute("virtualkeyboardpolicy", "manual");
+      await expect(terminalInput(page)).toBeFocused();
+      await expect(terminalInput(page)).toHaveAttribute("virtualkeyboardpolicy", "manual");
       // Android Back also leaves the input focused. A tap restores automatic keyboard opening.
       await tapTerminalScreen(page);
-      await expect(input(page)).not.toHaveAttribute("virtualkeyboardpolicy");
+      await expect(terminalInput(page)).not.toHaveAttribute("virtualkeyboardpolicy");
     });
 
     await test.step("a drag sends arrow keys to a full-screen program", async () => {
@@ -518,7 +516,7 @@ async function openPhoneTouchProgram(page: Page) {
 }
 
 async function switchTouchProgram(page: Page, program: { key: string; ready: string }) {
-  await input(page).press(program.key);
+  await terminalInput(page).press(program.key);
   await expect.poll(() => getTerminalBufferText(page)).toContain(program.ready);
 }
 
@@ -547,8 +545,8 @@ async function tapTerminalScreen(page: Page) {
 }
 
 async function blurTerminalInput(page: Page) {
-  await input(page).evaluate((element) => element.blur());
-  await expect(input(page)).not.toBeFocused();
+  await terminalInput(page).evaluate((element) => element.blur());
+  await expect(terminalInput(page)).not.toBeFocused();
 }
 
 async function openPhoneTerminal(page: Page) {
