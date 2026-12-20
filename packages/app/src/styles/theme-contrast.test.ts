@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { buildPluginTheme } from "@/plugins/themes/palette";
 import { contrastRatio, mixHexColors, paintHexOver } from "@/utils/color";
+import { deriveCursorBlock } from "./derive-colors";
 import { darkPureBlackTheme, THEME_OPTIONS, type Theme } from "./theme";
 
 // Palettes of the plugin themes users run into: Catppuccin (the e2e fixture) and
@@ -448,5 +449,32 @@ describe("built-in themes", () => {
     expect(paintedOver(pureBlack.surface0, pureBlack.border)).toBe("#0f0f0f");
     expect(paintedOver(pureBlack.surface0, pureBlack.borderAccent)).toBe("#161616");
     expect(paintedOver(pureBlack.surface0, pureBlack.borderFocus)).toBe("#252525");
+  });
+});
+
+describe("vim cursor block", () => {
+  const builtIn = themes.filter(({ name }) => !name.startsWith("plugin "));
+
+  it.each(builtIn.map(({ name, theme }) => [name, theme] as const))(
+    "keeps the block visible at rest and through its dim phase in %s",
+    (_name, theme) => {
+      const { colors } = theme;
+      const page = colors.surface0;
+      const band = paintedOver(page, colors.terminal.selectionBackground);
+      expect(contrastRatio(paintedOver(page, colors.cursorBlock), page)).toBeGreaterThanOrEqual(
+        1.7,
+      );
+      expect(contrastRatio(paintedOver(band, colors.cursorBlock), band)).toBeGreaterThanOrEqual(
+        1.6,
+      );
+      // The dim phase of the blink is still a visible block on the head of a Visual selection.
+      expect(contrastRatio(paintedOver(band, colors.cursorBlockDim), band)).toBeGreaterThanOrEqual(
+        1.25,
+      );
+    },
+  );
+
+  it("takes a foreground that carries its own alpha channel, as a plugin theme may give", () => {
+    expect(deriveCursorBlock("#cdd6f4ff", "dark")).toEqual(deriveCursorBlock("#cdd6f4", "dark"));
   });
 });

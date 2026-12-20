@@ -1,5 +1,6 @@
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { vimModeLabelStyles } from "@/styles/vim-mode-label";
 import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
@@ -91,7 +92,7 @@ export function TextFileToolbar({
             ) : null}
             {vimMode ? (
               <Text
-                style={styles.vim}
+                style={vimModeLabelStyles.label}
                 accessibilityLabel={t("panels.file.editor.vimMode", { mode: vimMode })}
               >
                 {vimMode}
@@ -154,10 +155,5 @@ const styles = StyleSheet.create((theme) => ({
     height: 6,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.foregroundExtraMuted,
-  },
-  vim: {
-    color: theme.colors.foregroundMuted,
-    fontFamily: theme.fontFamily.mono,
-    fontSize: theme.fontSize.sm,
   },
 }));

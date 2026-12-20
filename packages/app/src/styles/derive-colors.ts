@@ -12,6 +12,7 @@
  */
 import {
   contrastRatio,
+  hexColorWithAlpha,
   isTranslucentHexColor,
   mixHexColors,
   paintHexOver,
@@ -71,6 +72,25 @@ const BORDER_STEPS = {
   dark: { border: 1.09, borderAccent: 1.16, borderFocus: 1.36 },
   light: { border: 1.12, borderAccent: 1.2, borderFocus: 1.44 },
 } as const;
+
+// The block cursor of a vim editor, translucent foreground so it reads on every surface and
+// over a selection band. `on` is the shade the cursor rests on, above the selection's weight,
+// so the cursor stays visible on the head of a Visual selection; `dim` is the other blink phase.
+const CURSOR_BLOCK_ALPHA = {
+  dark: { on: 0.32, dim: 0.16 },
+  light: { on: 0.28, dim: 0.14 },
+} as const;
+
+/** The two cursor-block colors of a theme; see `CURSOR_BLOCK_ALPHA`. */
+export function deriveCursorBlock(foreground: string, scheme: ColorScheme) {
+  // A plugin theme may give its foreground with an alpha channel; the cursor brings its own.
+  const ink = mixHexColors(foreground, foreground, 0);
+  const { on, dim } = CURSOR_BLOCK_ALPHA[scheme];
+  return {
+    cursorBlock: hexColorWithAlpha(ink, on),
+    cursorBlockDim: hexColorWithAlpha(ink, dim),
+  };
+}
 
 export interface BorderLadder {
   border: string;
