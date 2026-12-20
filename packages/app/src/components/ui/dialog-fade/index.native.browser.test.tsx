@@ -65,9 +65,11 @@ describe("DialogFadeOverlay on native", () => {
     mountWithUnderneath(false, onUnderneathPress);
 
     await expect.element(page.getByText("Body")).toBeVisible();
+    const overlay = page.getByTestId("overlay").element();
     const underneath = page.getByRole("button", { name: "Underneath" }).element();
     const rect = underneath.getBoundingClientRect();
     const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    expect(overlay.contains(hit)).toBe(true);
     expect(underneath.contains(hit)).toBe(false);
   });
 });

@@ -902,6 +902,7 @@ describe("Phone sidebar usage strip", () => {
     const reloadedUsage = containerReloaded.querySelector<HTMLElement>(
       '[data-testid="sidebar-usage"]',
     )!;
+    expect(useUsageSummaryLines.getState().lines).toBe(2);
     expect(reloadedUsage.getAttribute("aria-busy")).toBe("true");
     expect(reloadedUsage.querySelector('[data-testid="sidebar-usage-skeleton"]')).not.toBeNull();
 
