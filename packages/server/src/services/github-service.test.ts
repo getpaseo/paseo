@@ -2436,6 +2436,96 @@ describe("ForgeService", () => {
     service.dispose?.();
   });
 
+  it("polls a repository missing from a credentialed batch from its own checkout", async () => {
+    let now = 0;
+    const partialBody = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({
+          number: 41,
+          url: "https://github.com/acme/widgets/pull/41",
+          headRefName: "feat-a",
+          headRefOid: "oid-a",
+        }),
+      ]),
+      t1: null,
+    });
+    const runner = createScriptedRunner([
+      {
+        error: Object.assign(new Error("gh exited 1"), {
+          code: 1,
+          stdout: partialBody,
+          stderr: "GraphQL: Could not resolve to a Repository with the name 'other/repo'.",
+        }),
+      },
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+        ]),
+      }),
+      currentPullRequestJson({
+        number: 77,
+        url: "https://github.com/other/repo/pull/77",
+        headRefName: "feat-b",
+        headRefOid: "oid-b",
+        state: "OPEN",
+        mergedAt: null,
+      }),
+      currentPullRequestGithubFactsJson(),
+    ]);
+    const slugs: Record<string, string> = { "/ws-a": "acme/widgets", "/ws-b": "other/repo" };
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) => slugs[cwd] ?? null,
+      now: () => now,
+    });
+    const statusesA: Array<CurrentPullRequestStatus | null> = [];
+    const statusesB: Array<CurrentPullRequestStatus | null> = [];
+    const errors: unknown[] = [];
+
+    const subscriptionA = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-a",
+      headRef: "feat-a",
+      headSha: "oid-a",
+      onStatus: (status) => statusesA.push(status),
+      onError: (error) => errors.push(error),
+    });
+    const subscriptionB = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-b",
+      headRef: "feat-b",
+      headSha: "oid-b",
+      onStatus: (status) => statusesB.push(status),
+      onError: (error) => errors.push(error),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+
+    expect(
+      errors.map((error) => (error instanceof GitHubCommandError ? error.stderr : String(error))),
+    ).toEqual([]);
+    expect(statusesA).toEqual([
+      expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
+    ]);
+    expect(statusesB).toEqual([
+      expect.objectContaining({
+        number: 77,
+        state: "open",
+        url: "https://github.com/other/repo/pull/77",
+      }),
+    ]);
+    expect(runner.calls[0]?.cwd).toBe("/ws-a");
+    expect(runner.calls[0]?.args[3]).toContain('repository(owner: "other", name: "repo")');
+    expect(currentPullRequestStatusCalls(runner.calls)).toEqual([
+      expect.objectContaining({ cwd: "/ws-b" }),
+    ]);
+
+    subscriptionA?.unsubscribe();
+    subscriptionB?.unsubscribe();
+    service.dispose?.();
+  });
+
   it("recovers healthy aliases from a partially failed batch response", async () => {
     let now = 0;
     const partialBody = batchPollStatusJson({
@@ -2462,6 +2552,14 @@ describe("ForgeService", () => {
           { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
         ]),
       }),
+      {
+        error: new GitHubCommandError({
+          args: ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
+          cwd: "/ws-b",
+          exitCode: 1,
+          stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/missing'.",
+        }),
+      },
     ]);
     const slugs: Record<string, string> = { "/ws-a": "acme/widgets", "/ws-b": "acme/missing" };
     const service = createGitHubService({
@@ -2489,7 +2587,13 @@ describe("ForgeService", () => {
     await vi.advanceTimersByTimeAsync(0);
     await flushMicrotasks();
 
-    expect(runner.calls).toHaveLength(2);
+    expect(runner.calls).toHaveLength(3);
+    expect(runner.calls[2]).toEqual(
+      expect.objectContaining({
+        cwd: "/ws-b",
+        args: expect.arrayContaining(["pr", "view"]),
+      }),
+    );
     expect(statuses).toEqual([
       expect.objectContaining({ number: 41, state: "merged", checksStatus: "success" }),
     ]);

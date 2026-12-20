@@ -2331,8 +2331,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     };
     for (const [index, entry] of input.entries.entries()) {
       const aliasValue = input.aliases[batchAlias(index)];
-      const repository = aliasValue ? BatchPollRepositorySchema.safeParse(aliasValue) : null;
-      if (!repository?.success) {
+      if (aliasValue == null) {
+        // The batch runs with the first entry's checkout, so a repository that
+        // a different credential can see comes back null here. Re-read that
+        // target from its own checkout instead of reporting it missing.
+        distribution.legacyFallback.push(entry.target);
+        continue;
+      }
+      const repository = BatchPollRepositorySchema.safeParse(aliasValue);
+      if (!repository.success) {
         updatePollTargetAfterError(
           entry.target,
           new GitHubCommandError({
