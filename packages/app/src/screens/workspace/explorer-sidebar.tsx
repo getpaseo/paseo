@@ -4,7 +4,7 @@ import { useWorkspaceTabDrag } from "@/components/workspace-tab-drag-context";
 import { StyleSheet } from "react-native-unistyles";
 import { RetainedPanel } from "@/components/retained-panel";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
-import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
+import { WorkspacePanelHost } from "@/screens/workspace/pane-host";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { WorkspaceTabs } from "@/screens/workspace/tabs";
 import type { SplitPane } from "@/stores/workspace-layout-store";

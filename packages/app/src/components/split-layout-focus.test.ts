@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   hasMultipleVisiblePanes,
   resolveEffectiveMaximizedPaneId,
-  resolveSplitContainerRoot,
+  resolveSplitLayoutRoot,
   splitNodeContainsPane,
-} from "@/components/split-container-focus";
+} from "@/components/split-layout-focus";
 import type { SplitNode } from "@/stores/workspace-layout-store";
 
 const pane = (id: string): SplitNode => ({
@@ -28,19 +28,19 @@ const root: SplitNode = {
 describe("split focus root", () => {
   it("renders only the valid focused pane in focus mode", () => {
     expect(
-      resolveSplitContainerRoot({ root, focusedPaneId: "right", focusModeEnabled: true }),
+      resolveSplitLayoutRoot({ root, focusedPaneId: "right", focusModeEnabled: true }),
     ).toEqual({ root: pane("right"), usesFallbackStrip: false });
   });
 
   it("keeps the full tree and reserves the boundary strip when focus is missing", () => {
     expect(
-      resolveSplitContainerRoot({ root, focusedPaneId: "missing", focusModeEnabled: true }),
+      resolveSplitLayoutRoot({ root, focusedPaneId: "missing", focusModeEnabled: true }),
     ).toEqual({ root, usesFallbackStrip: true });
   });
 
   it("keeps normal splits unclaimed", () => {
     expect(
-      resolveSplitContainerRoot({ root, focusedPaneId: "right", focusModeEnabled: false }),
+      resolveSplitLayoutRoot({ root, focusedPaneId: "right", focusModeEnabled: false }),
     ).toEqual({ root, usesFallbackStrip: false });
   });
 
@@ -48,13 +48,13 @@ describe("split focus root", () => {
     expect(splitNodeContainsPane(root, "right")).toBe(true);
     expect(splitNodeContainsPane(root, "missing")).toBe(false);
     expect(
-      resolveSplitContainerRoot({ root, focusedPaneId: "left", focusModeEnabled: false }),
+      resolveSplitLayoutRoot({ root, focusedPaneId: "left", focusModeEnabled: false }),
     ).toEqual({ root, usesFallbackStrip: false });
   });
 
   it("isolates the focused pane on compact layouts without reserving a focus fallback strip", () => {
     expect(
-      resolveSplitContainerRoot({
+      resolveSplitLayoutRoot({
         root,
         focusedPaneId: "right",
         focusModeEnabled: false,
@@ -62,7 +62,7 @@ describe("split focus root", () => {
       }),
     ).toEqual({ root: pane("right"), usesFallbackStrip: false });
     expect(
-      resolveSplitContainerRoot({
+      resolveSplitLayoutRoot({
         root,
         focusedPaneId: "missing",
         focusModeEnabled: false,

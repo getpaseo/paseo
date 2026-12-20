@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shouldFocusPaneFromEventTarget } from "@/components/split-container-pane-focus";
+import { shouldFocusPaneFromEventTarget } from "@/components/split-layout-pane-focus";
 
 describe("shouldFocusPaneFromEventTarget", () => {
   it("returns false for links and buttons", () => {
