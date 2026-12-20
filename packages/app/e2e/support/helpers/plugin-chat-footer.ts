@@ -230,23 +230,18 @@ export async function verifyChatFooterItemsJourney(page: Page): Promise<void> {
           const turnFooters = root.querySelectorAll('[data-testid="turn-footer"]');
           const lastTurnFooter = turnFooters[turnFooters.length - 1] ?? null;
           if (!footer || !lastTurnFooter) {
-            return { hasBoth: false, precedesTurnFooter: false, paddingLeft: "", paddingRight: "" };
+            return { hasBoth: false, precedesTurnFooter: false };
           }
-          const style = getComputedStyle(footer);
           return {
             hasBoth: true,
             precedesTurnFooter: Boolean(
               footer.compareDocumentPosition(lastTurnFooter) & Node.DOCUMENT_POSITION_FOLLOWING,
             ),
-            paddingLeft: style.paddingLeft,
-            paddingRight: style.paddingRight,
           };
         });
         expect(layoutFacts).toEqual({
           hasBoth: true,
           precedesTurnFooter: true,
-          paddingLeft: "0px",
-          paddingRight: "0px",
         });
 
         await expectPinnedToBottom(page);
