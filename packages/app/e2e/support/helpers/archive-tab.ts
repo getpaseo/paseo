@@ -119,9 +119,11 @@ export async function fetchAgentArchivedAt(
     }): Promise<{ agent: { archivedAt?: string | null } } | null>;
   },
   agentId: string,
-): Promise<string | null | undefined> {
+): Promise<string | null> {
   const result = await client.fetchAgent({ agentId });
-  if (!result) return undefined;
+  if (!result) {
+    throw new Error(`Expected agent ${agentId} to exist when checking archive state.`);
+  }
   return result.agent.archivedAt ?? null;
 }
 

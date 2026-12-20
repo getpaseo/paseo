@@ -311,6 +311,13 @@ async function expectTabCount(page: Page, count: number): Promise<void> {
   await expect(page.getByRole("button", { name: /Switch tabs/ })).toHaveText(String(count));
 }
 
+async function openNewAgentTab(page: Page, workspaceId: string): Promise<void> {
+  await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+  await waitForWorkspaceTabsVisible(page);
+  await createAgentTabFromMenu(page);
+  await expectComposerVisible(page);
+}
+
 test.describe("Workspace tabs", () => {
   test("agent and terminal tabs show details, rename from their menu, and copy their ID", async ({
     context,
@@ -397,10 +404,7 @@ test.describe("Workspace tabs", () => {
       .filter({ visible: true });
 
     try {
-      await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
-      await waitForWorkspaceTabsVisible(page);
-      await createAgentTabFromMenu(page);
-      await expectComposerVisible(page);
+      await openNewAgentTab(page, workspace.workspaceId);
 
       const promptTitle = "Investigate optimistic tab title handoff";
       const generatedTitle = "Generated Handoff Title";
@@ -452,10 +456,7 @@ test.describe("Workspace tabs", () => {
     const workspace = await seedWorkspace({ repoPrefix: "workspace-create-handoff-flash-" });
 
     try {
-      await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
-      await waitForWorkspaceTabsVisible(page);
-      await createAgentTabFromMenu(page);
-      await expectComposerVisible(page);
+      await openNewAgentTab(page, workspace.workspaceId);
 
       const prompt = "Keep the optimistic agent pane visible during handoff";
       await submitMessage(page, prompt);
@@ -650,8 +651,7 @@ test.describe("Workspace tab recovery", () => {
       });
 
       await test.step("closing a terminal tab is skipped by the closed-tab stack", async () => {
-        const menu = await openPlusMenu(page);
-        await menu.getByTestId("workspace-new-tab-menu-terminal").filter({ visible: true }).click();
+        await clickNewTerminal(page);
         const terminal = page
           .getByTestId("workspace-pane-main")
           .locator('[data-testid^="workspace-tab-terminal_"]')
