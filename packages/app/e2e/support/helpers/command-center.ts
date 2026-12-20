@@ -1,10 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export type CommandCenterTabName = "All" | "Workspaces" | "Actions";
+export type CommandCenterTabName = "All" | "Workspaces" | "Archived" | "Actions";
 
 const TAB_PLACEHOLDERS: Record<CommandCenterTabName, string> = {
   All: "Search workspaces and actions...",
   Workspaces: "Search workspaces...",
+  Archived: "Search archived...",
   Actions: "Search actions...",
 };
 
@@ -43,6 +44,15 @@ export async function closeCommandCenter(page: Page): Promise<void> {
 
 function commandCenterTab(panel: Locator, name: CommandCenterTabName): Locator {
   return panel.getByTestId("command-center-tabs").getByRole("button", { name, exact: true });
+}
+
+export async function focusCommandCenterTab(
+  panel: Locator,
+  name: CommandCenterTabName,
+): Promise<void> {
+  const tab = commandCenterTab(panel, name);
+  await tab.focus();
+  await expect(tab).toBeFocused();
 }
 
 export async function selectCommandCenterTab(

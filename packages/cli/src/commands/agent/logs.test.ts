@@ -160,6 +160,43 @@ function collect(items: readonly AgentTimelineItem[], turnId?: string): string {
 }
 
 describe("createFollowTranscriptWriter", () => {
+  it("keeps matching command output after each rejection in saved and followed logs", () => {
+    const rejection = {
+      type: "notification",
+      level: "error",
+      message: "Retry.",
+    } as const;
+    const output = {
+      type: "assistant_message",
+      text: "[System Error] Retry.",
+    } as const;
+    const items = [rejection, output, rejection, output];
+    const pair = "[Error] Retry.\n[System Error] Retry.";
+    expect.soft(formatAgentActivityTranscript(items)).toBe([pair, pair].join("\n"));
+    expect(collect(items)).toBe([pair, pair, ""].join("\n"));
+  });
+
+  it("preserves multiline error notifications between streamed messages", () => {
+    const items: AgentTimelineItem[] = [
+      { type: "assistant_message", text: "Before.", messageId: "msg_1" },
+      {
+        type: "notification",
+        level: "error",
+        message: "First line.\nSecond line.",
+      },
+      { type: "error", message: "Existing error." },
+      { type: "assistant_message", text: "After.", messageId: "msg_2" },
+    ];
+    const transcript = `Before.\n[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`;
+
+    expect(formatAgentActivityTranscript(items)).toBe(transcript);
+    expect(collect(items)).toBe(`${transcript}\n`);
+    expect(formatAgentActivityTranscript(items, 3)).toBe(
+      `[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`,
+    );
+    expect(formatAgentActivityTranscript(items, 0)).toBe("");
+  });
+
   it("matches one-shot logs when reasoning and assistant text alternate", () => {
     const items: AgentTimelineItem[] = [
       { type: "reasoning", text: "Check " },

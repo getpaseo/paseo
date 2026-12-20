@@ -3,12 +3,12 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { seedSubagent } from "../support/helpers/subagents";
-import { expectWorkspaceHeaderVisible, submitMessage } from "../support/helpers/composer";
+import { expectWorkspaceHeaderVisible, submitMessageWithButton } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { gateNextAgentMessage } from "../support/helpers/agent-message-gate";
 import {
   fillComposerDraft,
-  expectComposerDraft,
+  expectComposerText,
   attachFileFromMenu,
 } from "../support/helpers/composer";
 import { ensureExplorerSidebar, openFilesPanel } from "../support/helpers/workspace-tabs";
@@ -365,7 +365,7 @@ test.describe("send review feedback", () => {
       await test.step("Return to the untouched composer draft", async () => {
         await showWideLayout(page);
         await selectAgentTab(page, workspace.agentId);
-        await expectComposerDraft(page, "Keep this thought");
+        await expectComposerText(page, "Keep this thought");
         await expect(page.getByText("unrelated.txt", { exact: true })).toBeVisible();
         await expect(page.getByTestId("composer-review-attachment-pill")).toHaveCount(0);
       });
@@ -924,7 +924,7 @@ test.describe("touch composer tracks", () => {
         workspaceId: workspace.workspaceId,
         agentId: workspace.agentId,
       });
-      await submitMessage(page, "emit 1 agent stream updates");
+      await submitMessageWithButton(page, "emit 1 agent stream updates");
       const tasks = page.getByTestId("agent-task-list-header");
       const subagents = page.getByTestId("subagents-track-header");
       const changes = page.getByTestId("composer-diff-stat-pill");
@@ -956,8 +956,12 @@ test.describe("touch composer tracks", () => {
       await page.getByRole("button", { name: "Open menu" }).click();
       await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
-      await swipeTouch(touch, 180, 10, 400);
-      await expect(page.getByTestId("sidebar-search")).not.toBeInViewport();
+      // The sidebar can reach full view a few frames before its open motion settles, and the close
+      // pan ignores touches until then; swipe again until the sidebar leaves.
+      await expect(async () => {
+        await swipeTouch(touch, 180, 10, 400);
+        await expect(page.getByTestId("sidebar-search")).not.toBeInViewport({ timeout: 1_500 });
+      }).toPass({ timeout: 10_000 });
       await expect(changes).toBeInViewport();
       await changes.click();
       await expect(

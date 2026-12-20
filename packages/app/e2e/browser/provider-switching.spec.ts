@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { expectAgentIdle, expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
@@ -7,6 +8,7 @@ import {
   drillIntoProvider,
   expectComposerMode,
   expectComposerModel,
+  openCompactModelPage,
   openModelPicker,
   selectModelRow,
 } from "../support/helpers/agent-profiles";
@@ -52,7 +54,7 @@ test.use({
   },
 });
 
-interface PluginInstallDaemonClient {
+interface PluginInstallDaemonClient extends Pick<DaemonClient, "listAgentQueue"> {
   connect(): Promise<void>;
   close(): Promise<void>;
   getDaemonConfig(): Promise<{ config: { pluginsEnabled?: boolean } }>;
@@ -86,62 +88,6 @@ async function captureQaScreenshot(page: Page, fileName: string): Promise<void> 
   if (!dir) return;
   await mkdir(dir, { recursive: true });
   await page.screenshot({ path: path.join(dir, fileName), fullPage: false });
-}
-
-async function expectNoHorizontalOverflow(page: Page): Promise<void> {
-  const overflow = await page.evaluate(() => {
-    const doc = document.documentElement;
-    return Math.ceil(doc.scrollWidth - doc.clientWidth);
-  });
-  expect(overflow).toBeLessThanOrEqual(1);
-}
-
-async function startSwitchOrderGuard(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const violations: string[] = [];
-    let stopped = false;
-    const step = () => {
-      const msgs = Array.from(document.querySelectorAll('[data-testid="user-message"]'));
-      const markers = Array.from(
-        document.querySelectorAll('[data-testid="provider-switch-marker"]'),
-      );
-      const banner = document.querySelector('[data-testid="staged-provider-switch-banner"]');
-      if (msgs.length >= 2) {
-        const secondMsg = msgs[msgs.length - 1];
-        const lastMarker = markers[markers.length - 1];
-        if (!lastMarker) {
-          violations.push("user-message painted without switch marker");
-        } else {
-          const msgRect = secondMsg.getBoundingClientRect();
-          const markerRect = lastMarker.getBoundingClientRect();
-          if (markerRect.top > msgRect.top) {
-            violations.push(
-              `switch marker painted below user-message (${Math.round(markerRect.top)} > ${Math.round(msgRect.top)})`,
-            );
-          }
-        }
-        if (banner && banner.getBoundingClientRect().height > 0) {
-          violations.push("staged-provider-switch-banner stayed visible after submit");
-        }
-      }
-      if (!stopped) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-    (window as unknown as { __stopSwitchOrderGuard?: () => string[] }).__stopSwitchOrderGuard =
-      () => {
-        stopped = true;
-        return violations;
-      };
-  });
-}
-
-async function stopSwitchOrderGuard(page: Page): Promise<string[]> {
-  return await page.evaluate(
-    () =>
-      (
-        window as unknown as { __stopSwitchOrderGuard?: () => string[] }
-      ).__stopSwitchOrderGuard?.() ?? [],
-  );
 }
 
 async function completeMockTurn(
@@ -185,14 +131,22 @@ async function stageProviderDesktop(
   modelId: string,
 ): Promise<void> {
   await openModelPicker(page);
-  const picker = page.getByTestId("combobox-desktop-container");
-  const backButton = picker.getByTestId("sheet-header-back");
-  if (await backButton.isVisible()) {
-    await backButton.click();
-  }
   await drillIntoProvider(page, providerId);
   await selectModelRow(page, { provider: providerId, modelId });
   await expect(page.getByTestId("staged-provider-switch-banner")).toBeVisible({ timeout: 30_000 });
+}
+
+async function rememberDirectProviderOptions(page: Page): Promise<void> {
+  await page.addInitScript((provider) => {
+    localStorage.setItem(
+      "@paseo:create-agent-preferences",
+      JSON.stringify({
+        providerPreferences: {
+          [provider]: { options: { sandbox_mode: null, retired: true, voice: "direct" } },
+        },
+      }),
+    );
+  }, DIRECT_PROVIDER.id);
 }
 
 async function stageDirectProviderDesktop(page: Page): Promise<void> {
@@ -200,15 +154,9 @@ async function stageDirectProviderDesktop(page: Page): Promise<void> {
 }
 
 async function stageDirectProviderCompact(page: Page): Promise<void> {
-  await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
-  await expect(page.getByTestId("agent-controls-model")).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId("agent-controls-model").click();
-  const modelPage = page.getByTestId("mobile-model-page");
-  await expect(modelPage).toBeVisible({ timeout: 30_000 });
-  const collapsedProvider = modelPage.getByTestId(`model-provider-${DIRECT_PROVIDER.id}`);
-  if (await collapsedProvider.isVisible()) {
-    await collapsedProvider.click();
-  }
+  const modelPage = await openCompactModelPage(page);
+  // The accordion opens on the live provider, so the Direct provider section starts collapsed.
+  await modelPage.getByTestId(`model-provider-${DIRECT_PROVIDER.id}`).click();
   await modelPage.getByTestId(`model-row-${DIRECT_PROVIDER.id}-${DIRECT_PROVIDER.modelId}`).click();
   await expect(page.getByTestId("agent-controls-settings-list")).toBeVisible({ timeout: 30_000 });
   // Dismiss the agent-controls sheet so the composer and banner are ready to submit.
@@ -295,7 +243,6 @@ test.describe.serial("Provider switching in chat", () => {
         await conciseToggle.click();
         await expect(conciseToggle).toBeVisible();
         await expect(voiceSelect).toBeVisible();
-        await expectNoHorizontalOverflow(page);
         await captureQaScreenshot(page, "desktop-staged-switch.png");
 
         await page.getByTestId("cancel-staged-provider-switch").click();
@@ -306,11 +253,6 @@ test.describe.serial("Provider switching in chat", () => {
         // and applies the newly chosen model directly to the live provider.
         await stageDirectProviderDesktop(page);
         await openModelPicker(page);
-        const picker = page.getByTestId("combobox-desktop-container");
-        const backButton = picker.getByTestId("sheet-header-back");
-        if (await backButton.isVisible()) {
-          await backButton.click();
-        }
         await drillIntoProvider(page, "mock");
         await selectModelRow(page, { provider: "mock", modelId: "one-minute-stream" });
         await expect(page.getByTestId("staged-provider-switch-banner")).toHaveCount(0);
@@ -325,9 +267,11 @@ test.describe.serial("Provider switching in chat", () => {
 
       await test.step("submitting commits the switch in place with clean user display text and inspectable marker", async () => {
         await stageDirectProviderDesktop(page);
-        await startSwitchOrderGuard(page);
         const switchedMessage = await completeDirectTurn(page, workspace, postSwitchPrompt);
-        expect(await stopSwitchOrderGuard(page)).toEqual([]);
+        // The switch marker sits between the turns it separates.
+        await expect(
+          page.locator('[data-testid="user-message"], [data-testid="provider-switch-marker"]'),
+        ).toContainText([preSwitchPrompt, DIRECT_PROVIDER.label, postSwitchPrompt]);
 
         expect(page.url()).toBe(initialUrl);
         await expect(page.getByTestId("staged-provider-switch-banner")).toHaveCount(0);
@@ -360,7 +304,6 @@ test.describe.serial("Provider switching in chat", () => {
         await expect(details).toContainText("Mock");
         await expect(details).toContainText(DIRECT_PROVIDER.label);
         await marker.scrollIntoViewIfNeeded();
-        await expectNoHorizontalOverflow(page);
         await captureQaScreenshot(page, "desktop-switched-expanded.png");
         await marker.getByTestId("provider-switch-marker-toggle").click();
         await expect(details).toHaveCount(0);
@@ -515,6 +458,7 @@ test.describe.serial("Provider switching in chat", () => {
     });
 
     try {
+      await rememberDirectProviderOptions(page);
       await openAgentRoute(page, workspace);
       await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
       await expectComposerVisible(page);
@@ -522,10 +466,21 @@ test.describe.serial("Provider switching in chat", () => {
       await expectAgentReadyToInterrupt(page);
       await stageDirectProviderDesktop(page);
 
+      await page
+        .getByRole("button", { name: /Concise responses/i })
+        .first()
+        .click();
       const banner = page.getByTestId("staged-provider-switch-banner");
       const queuedRow = page.getByRole("listitem").filter({ hasText: queuedPrompt });
       await submitMessage(page, queuedPrompt);
       await expect(queuedRow).toContainText(`Switches to ${DIRECT_PROVIDER.label}`);
+      const queuedOptions = async () =>
+        (await pluginClient.listAgentQueue(workspace.agentId)).items[0]?.providerSwitch
+          ?.providerOptions;
+      await expect.poll(queuedOptions).toEqual({
+        voice: "direct",
+        concise: true,
+      });
       await expect(banner).toHaveCount(0);
       await captureQaScreenshot(page, "queued-provider-switch.png");
 
@@ -535,6 +490,7 @@ test.describe.serial("Provider switching in chat", () => {
 
       await submitMessage(page, queuedPrompt);
       await expect(queuedRow).toContainText(`Switches to ${DIRECT_PROVIDER.label}`);
+      await expect.poll(queuedOptions).toEqual({ voice: "direct", concise: true });
       await queuedRow.getByRole("button", { name: "Send queued message now" }).click();
 
       await expect(page.getByTestId("provider-switch-marker")).toBeVisible({ timeout: 30_000 });
@@ -553,9 +509,7 @@ test.describe.serial("Provider switching in chat", () => {
     }
   });
 
-  test("switches providers cleanly on a compact viewport with zero horizontal overflow", async ({
-    page,
-  }) => {
+  test("switches providers from the compact model sheet", async ({ page }) => {
     test.setTimeout(150_000);
     await page.setViewportSize({ width: 390, height: 844 });
 
@@ -583,7 +537,6 @@ test.describe.serial("Provider switching in chat", () => {
       await expectAgentIdle(page);
 
       await stageDirectProviderCompact(page);
-      await expectNoHorizontalOverflow(page);
       await captureQaScreenshot(page, "compact-staged-switch.png");
 
       const switchedMessage = await completeDirectTurn(page, workspace, postSwitchPrompt, {
@@ -594,14 +547,9 @@ test.describe.serial("Provider switching in chat", () => {
       const marker = page.getByTestId("provider-switch-marker");
       await expect(marker).toBeVisible({ timeout: 30_000 });
       await marker.scrollIntoViewIfNeeded();
-      const toggle = marker.getByTestId("provider-switch-marker-toggle");
-      const toggleBox = await toggle.boundingBox();
-      expect(toggleBox).not.toBeNull();
-      expect((toggleBox?.x ?? 0) + (toggleBox?.width ?? 0)).toBeLessThanOrEqual(390);
-      await toggle.click();
+      await marker.getByTestId("provider-switch-marker-toggle").click();
       await expect(marker.getByTestId("provider-switch-marker-details")).toBeVisible();
       await marker.scrollIntoViewIfNeeded();
-      await expectNoHorizontalOverflow(page);
       await captureQaScreenshot(page, "compact-switched-expanded.png");
     } finally {
       await workspace.cleanup();

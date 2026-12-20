@@ -273,4 +273,38 @@ describe("relay-transport control lifecycle", () => {
     expect(relay.sockets[0]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
     expect(relay.sockets[1]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
   });
+
+  test("never logs raw relay URLs on timeouts or disconnects", () => {
+    vi.useFakeTimers();
+    const logger = createMockLogger();
+    const controller = startRelayTransport({
+      logger: logger as unknown as pino.Logger,
+      attachSocket: async () => {},
+      relayEndpoint: "relay.paseo.sh:443",
+      relayUseTls: true,
+      serverId: "srv_secret_slot",
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+
+    const firstControl = relay.sockets[0];
+    firstControl.open();
+    vi.advanceTimersByTime(8_000);
+
+    vi.advanceTimersByTime(1_000);
+    const secondControl = relay.sockets[1];
+    secondControl.open();
+    secondControl.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    secondControl.message(JSON.stringify({ type: "connected", connectionId: "clt_test" }));
+    const dataSocket = relay.sockets[2];
+    dataSocket.open();
+    dataSocket.close(1006, "dropped");
+
+    vi.advanceTimersByTime(40_000);
+
+    const serializedLogs = JSON.stringify(logger.messages);
+    expect(serializedLogs).not.toContain("wss://");
+    expect(serializedLogs).not.toContain("srv_secret_slot");
+    expect(serializedLogs).not.toContain('"url"');
+  });
 });

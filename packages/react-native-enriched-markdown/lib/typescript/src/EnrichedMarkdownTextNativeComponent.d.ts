@@ -46,19 +46,27 @@ interface ListStyleInternal extends BaseBlockStyleInternal {
 }
 interface CodeBlockSyntaxColorsInternal {
     keyword: ColorValue;
-    operatorColor: ColorValue;
-    punctuation: ColorValue;
+    comment: ColorValue;
     string: ColorValue;
     number: ColorValue;
-    constant: ColorValue;
-    comment: ColorValue;
+    literal: ColorValue;
     function: ColorValue;
+    definition: ColorValue;
+    classColor: ColorValue;
     type: ColorValue;
-    variable: ColorValue;
-    property: ColorValue;
     tag: ColorValue;
     attribute: ColorValue;
-    embedded: ColorValue;
+    property: ColorValue;
+    variable: ColorValue;
+    operatorColor: ColorValue;
+    punctuation: ColorValue;
+    regexp: ColorValue;
+    escape: ColorValue;
+    meta: ColorValue;
+    heading: ColorValue;
+    link: ColorValue;
+    diffAddition: ColorValue;
+    diffDeletion: ColorValue;
 }
 interface CodeBlockStyleInternal extends BaseBlockStyleInternal {
     backgroundColor: ColorValue;

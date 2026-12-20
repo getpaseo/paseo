@@ -1,28 +1,27 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { RetainedPanel } from "@/components/retained-panel";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import {
+  useTabPanelRevision,
   WorkspacePaneContent,
-  type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { RenderProfile } from "@/utils/render-profiler";
+import { useWorkspaceScreenModel } from "@/workspace/context";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 interface WorkspacePanelHostProps {
   paneId: string;
   tabs: WorkspaceTabDescriptor[];
   activeTabId: string | null;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   onFocusPane?: (paneId: string) => void;
-  buildPaneContentModel: (input: {
-    paneId: string;
-    tab: WorkspaceTabDescriptor;
-  }) => WorkspacePaneContentModel;
+  host: "main" | "explorer";
 }
 
 interface MountedTabProps {
@@ -32,7 +31,8 @@ interface MountedTabProps {
   interactive: boolean;
   isWorkspaceFocused: boolean;
   onFocusPane?: (paneId: string) => void;
-  buildPaneContentModel: WorkspacePanelHostProps["buildPaneContentModel"];
+  host: WorkspacePanelHostProps["host"];
+  workspaceKey: string;
 }
 
 const MountedTab = memo(function MountedTab({
@@ -42,18 +42,21 @@ const MountedTab = memo(function MountedTab({
   interactive,
   isWorkspaceFocused,
   onFocusPane,
-  buildPaneContentModel,
+  host,
+  workspaceKey,
 }: MountedTabProps) {
-  const content = useMemo(
-    () => buildPaneContentModel({ paneId, tab }),
-    [buildPaneContentModel, paneId, tab],
-  );
+  const panelRevision = useTabPanelRevision(workspaceKey, tab.tabId);
+  const isCompact = useIsCompactFormFactor();
   const handleFocusPane = useCallback(() => onFocusPane?.(paneId), [onFocusPane, paneId]);
   return (
     <RenderProfile id={`DesktopMountedTab:${tab.kind}:${tab.tabId}`}>
       <RetainedPanel active={visible}>
         <WorkspacePaneContent
-          content={content}
+          tab={tab}
+          panelRevision={panelRevision}
+          paneId={paneId}
+          host={host}
+          focusPaneBeforeOpen={!isCompact}
           isWorkspaceFocused={isWorkspaceFocused}
           isPaneFocused={interactive}
           onFocusPane={onFocusPane ? handleFocusPane : undefined}
@@ -93,32 +96,27 @@ export function WorkspacePanelHost({
   paneId,
   tabs,
   activeTabId,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   isWorkspaceFocused,
   isPaneFocused,
   onFocusPane,
-  buildPaneContentModel,
+  host,
 }: WorkspacePanelHostProps) {
   const tabIds = useMemo(() => tabs.map((tab) => tab.tabId), [tabs]);
   const retainedTabIds = useModifiedPanelTabIds({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
+    workspace,
     tabIds,
   });
   const stableTabs = useStableTabs(tabs);
-  const { mountedTabIds } = useMountedTabSet({
+  const { mountedTabs } = useWorkspaceScreenModel();
+  const mountedTabIds = useMountedTabs(mountedTabs, {
     activeTabId,
-    allTabIds: tabIds,
+    tabIds,
     retainedTabIds,
     cap: 3,
   });
-  const mountedIds = useMemo(
-    () => tabIds.filter((tabId) => mountedTabIds.has(tabId)),
-    [mountedTabIds, tabIds],
-  );
 
-  return mountedIds.map((tabId) => {
+  return mountedTabIds.map((tabId) => {
     const tab = stableTabs.get(tabId);
     if (!tab) return null;
     const visible = tabId === activeTabId;
@@ -131,7 +129,8 @@ export function WorkspacePanelHost({
         interactive={isPaneFocused && visible}
         isWorkspaceFocused={isWorkspaceFocused}
         onFocusPane={onFocusPane}
-        buildPaneContentModel={buildPaneContentModel}
+        host={host}
+        workspaceKey={workspace.key}
       />
     );
   });

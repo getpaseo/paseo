@@ -509,7 +509,7 @@ describe("loadAppSettingsFromStorage", () => {
         [LEGACY_SETTINGS_KEY]: JSON.stringify({
           theme: "dark",
           manageBuiltInDaemon: false,
-          releaseChannel: "beta",
+          releaseChannel: "nightly",
         }),
       }),
     });
@@ -524,7 +524,7 @@ describe("loadAppSettingsFromStorage", () => {
     });
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual({
       manageBuiltInDaemon: false,
-      releaseChannel: "beta",
+      releaseChannel: "nightly",
       ...result,
     });
   });
@@ -679,7 +679,7 @@ describe("loadSettingsFromStorage", () => {
     const desktop = createFakeDesktopBridge({
       isElectron: true,
       settings: {
-        releaseChannel: "beta",
+        releaseChannel: "nightly",
         updates: { mode: "automatic" },
         notifications: { playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
@@ -690,7 +690,7 @@ describe("loadSettingsFromStorage", () => {
         [APP_SETTINGS_KEY]: JSON.stringify({
           theme: "light",
           manageBuiltInDaemon: false,
-          releaseChannel: "beta",
+          releaseChannel: "nightly",
         }),
       }),
       desktop,
@@ -699,7 +699,7 @@ describe("loadSettingsFromStorage", () => {
     const result = await loadSettingsFromStorage(deps);
 
     expect(desktop.migrationsApplied).toEqual([
-      { manageBuiltInDaemon: false, releaseChannel: "beta" },
+      { manageBuiltInDaemon: false, releaseChannel: "nightly" },
     ]);
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
@@ -707,7 +707,7 @@ describe("loadSettingsFromStorage", () => {
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
       chatDisplay: "full",
       manageBuiltInDaemon: false,
-      releaseChannel: "beta",
+      releaseChannel: "nightly",
     });
   });
 
@@ -1322,6 +1322,7 @@ describe("notification preferences storage", () => {
     const queryClient = new QueryClient();
     const notifications = {
       enabled: true,
+      hidePreviews: true,
       events: {
         agentPermission: true,
         agentError: false,
@@ -1346,6 +1347,7 @@ describe("notification preferences storage", () => {
           vimKeybindings: true,
           notifications: {
             enabled: "invalid",
+            hidePreviews: "nope",
             events: {
               agentFinished: true,
               agentError: "nope",
@@ -1363,6 +1365,7 @@ describe("notification preferences storage", () => {
     expect(settings.vimKeybindings).toBe(true);
     expect(settings.notifications).toEqual({
       enabled: true,
+      hidePreviews: false,
       events: {
         ...DEFAULT_NOTIFICATION_PREFERENCES.events,
         agentFinished: true,

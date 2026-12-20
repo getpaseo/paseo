@@ -20,6 +20,8 @@ export type {
   PluginHookPayload,
   PluginHookResult,
   PluginHookContext,
+  PluginHookChecks,
+  PluginArchiveWarning,
   PluginHookWorkspace,
   PluginHookWorktree,
   PluginWorktreeCreateRequest,
@@ -66,3 +68,18 @@ export type {
   PluginWorktreeRestoreResult,
   WorktreeManagerRegistration,
 } from "./worktree.js";
+
+export type {
+  CredentialType,
+  CredentialResult,
+  AuthProblem,
+  AuthStatus,
+  AuthAction,
+  AuthStep,
+  AuthContext,
+  AuthFlowContext,
+  AuthenticationSource,
+  PluginAuthentication,
+} from "./authentication.js";
+
+export { AuthenticationError } from "./authentication.js";
