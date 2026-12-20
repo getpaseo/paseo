@@ -496,7 +496,11 @@ export class ScheduleService {
 
   async logs(id: string): Promise<ScheduleRun[]> {
     const schedule = await this.inspect(id);
-    return [...schedule.runs].sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+    return [...schedule.runs].sort((left, right) => {
+      if (left.startedAt < right.startedAt) return -1;
+      if (left.startedAt > right.startedAt) return 1;
+      return 0;
+    });
   }
 
   async pause(id: string): Promise<StoredSchedule> {

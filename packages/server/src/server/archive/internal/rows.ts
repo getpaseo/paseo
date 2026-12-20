@@ -19,10 +19,16 @@ function isArchived(workspace: PersistedWorkspaceRecord): workspace is ArchivedR
   return workspace.archivedAt !== null;
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 export function latestArchiveFirst(left: ArchiveCursor, right: ArchiveCursor): number {
   return (
-    right.archivedAt.localeCompare(left.archivedAt) ||
-    left.workspaceId.localeCompare(right.workspaceId)
+    compareCodeUnits(right.archivedAt, left.archivedAt) ||
+    compareCodeUnits(left.workspaceId, right.workspaceId)
   );
 }
 
@@ -86,7 +92,7 @@ export async function agentsOfWorkspaces(
     agents.get(workspace.workspaceId)!.push(record);
   }
   for (const list of agents.values()) {
-    list.sort((left, right) => lastUsedAt(right).localeCompare(lastUsedAt(left)));
+    list.sort((left, right) => compareCodeUnits(lastUsedAt(right), lastUsedAt(left)));
   }
   return agents;
 }

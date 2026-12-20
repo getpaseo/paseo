@@ -34,6 +34,86 @@ interface ScheduleNameTargetUpsert {
   update: ScheduleUpdater;
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeJsonPrimitive(value: unknown): unknown {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return null;
+  }
+  return value;
+}
+
+function jsonObjectsEqual(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  skipKey?: string,
+): boolean {
+  let leftCount = 0;
+  for (const key in left) {
+    if (
+      key === skipKey ||
+      !Object.prototype.hasOwnProperty.call(left, key) ||
+      left[key] === undefined
+    ) {
+      continue;
+    }
+    leftCount += 1;
+    if (!Object.prototype.hasOwnProperty.call(right, key) || right[key] === undefined) {
+      return false;
+    }
+    if (!jsonValuesEqual(left[key], right[key])) {
+      return false;
+    }
+  }
+  let rightCount = 0;
+  for (const key in right) {
+    if (
+      key === skipKey ||
+      !Object.prototype.hasOwnProperty.call(right, key) ||
+      right[key] === undefined
+    ) {
+      continue;
+    }
+    rightCount += 1;
+    if (rightCount > leftCount) {
+      return false;
+    }
+  }
+  return rightCount === leftCount;
+}
+
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      if (!jsonValuesEqual(left[i], right[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (isPlainObject(left) && isPlainObject(right)) {
+    return jsonObjectsEqual(left, right);
+  }
+  return normalizeJsonPrimitive(left) === normalizeJsonPrimitive(right);
+}
+
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonicalize);
@@ -92,7 +172,22 @@ function nameTargetIdentityKey(name: string, target: ScheduleTarget): string {
 }
 
 function isSameTarget(left: ScheduleTarget, right: ScheduleTarget): boolean {
-  return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right));
+  return jsonValuesEqual(left, right);
+}
+
+function isSameTargetIdentity(left: ScheduleTarget, right: ScheduleTarget): boolean {
+  if (left.type !== right.type) {
+    return false;
+  }
+  if (left.type === "agent" && right.type === "agent") {
+    return left.agentId === right.agentId;
+  }
+  if (left.type !== "agent" && right.type !== "agent") {
+    // Archive on finish decides what happens after a run, not what runs, so a
+    // repeated create that only changes it refreshes the existing schedule.
+    return jsonObjectsEqual(left.config, right.config, "archiveOnFinish");
+  }
+  return false;
 }
 
 function matchesNameAndTarget(
@@ -105,7 +200,7 @@ function matchesNameAndTarget(
     schedule.status !== "completed" &&
     scheduleName !== null &&
     scheduleName === normalizeScheduleName(name) &&
-    nameTargetIdentityKey(scheduleName, schedule.target) === nameTargetIdentityKey(name, target)
+    isSameTargetIdentity(schedule.target, target)
   );
 }
 
@@ -247,7 +342,7 @@ export class ScheduleStore {
     for (const schedule of this.schedules.values()) {
       schedules.push(structuredClone(schedule));
     }
-    return schedules.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    return schedules.sort((left, right) => compareCodeUnits(left.createdAt, right.createdAt));
   }
 
   async listActive(): Promise<StoredSchedule[]> {
@@ -259,7 +354,7 @@ export class ScheduleStore {
         schedules.push(structuredClone(schedule));
       }
     }
-    return schedules.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    return schedules.sort((left, right) => compareCodeUnits(left.createdAt, right.createdAt));
   }
 
   async get(id: string): Promise<StoredSchedule | null> {

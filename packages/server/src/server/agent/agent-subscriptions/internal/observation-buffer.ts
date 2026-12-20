@@ -50,9 +50,26 @@ export function createObservationBuffer(
   const resolvedBeforeInitial = new Set<string>();
   let initialPending = true;
   let liveOutcomeSeen = false;
-  const queue: SubscriptionObservationEvent[] = [];
+  const queue: Array<SubscriptionObservationEvent | undefined> = [];
+  let queueHead = 0;
   let failure: unknown;
   let wake: (() => void) | undefined;
+
+  function shiftEvent(): SubscriptionObservationEvent {
+    const event = queue[queueHead]!;
+    queue[queueHead] = undefined;
+    queueHead += 1;
+    if (queueHead === queue.length) {
+      queue.length = 0;
+      queueHead = 0;
+    } else if (queueHead >= 64 && queueHead * 2 >= queue.length) {
+      const remaining = queue.length - queueHead;
+      queue.copyWithin(0, queueHead);
+      queue.length = remaining;
+      queueHead = 0;
+    }
+    return event;
+  }
 
   const abort = () => {
     failure = signal.reason;
@@ -77,7 +94,7 @@ export function createObservationBuffer(
       liveOutcomeSeen = true;
     }
 
-    const last = queue[queue.length - 1];
+    const last = queue.length > queueHead ? queue[queue.length - 1] : undefined;
     if (event.kind === "state_change" && last?.kind === "state_change") {
       queue[queue.length - 1] = event;
     } else {
@@ -134,8 +151,8 @@ export function createObservationBuffer(
           if (remaining > 0) {
             // Do not block non-permission events behind the permission grace timer; if an
             // outcome/activity arrives while holding a permission, return it immediately.
-            if (queue.length > 0) {
-              return queue.shift()!;
+            if (queue.length > queueHead) {
+              return shiftEvent();
             }
             let timer: ReturnType<typeof setTimeout> | undefined;
             await new Promise<void>((resolve) => {
@@ -155,8 +172,8 @@ export function createObservationBuffer(
           }
           return firstPermission[1];
         }
-        if (queue.length > 0) {
-          return queue.shift()!;
+        if (queue.length > queueHead) {
+          return shiftEvent();
         }
         if (failure) {
           throw failure;

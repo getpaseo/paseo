@@ -38,19 +38,35 @@ export function createWorkspaceRefreshQueue<T>(
   const maxConcurrency = Math.max(1, options.concurrency);
   const activeRuns = new Map<string, ActiveRefreshRun>();
   let pendingCwds: string[] = [];
+  let pendingHead = 0;
   let disposed = false;
+
+  function compactPendingIfNeeded(): void {
+    if (pendingHead === 0) {
+      return;
+    }
+    if (pendingHead >= pendingCwds.length) {
+      pendingCwds = [];
+      pendingHead = 0;
+    } else if (pendingHead >= 64 && pendingHead * 2 >= pendingCwds.length) {
+      pendingCwds = pendingCwds.slice(pendingHead);
+      pendingHead = 0;
+    }
+  }
 
   function drain(): void {
     if (disposed) {
       return;
     }
-    while (activeRuns.size < maxConcurrency && pendingCwds.length > 0) {
-      const cwd = pendingCwds.shift()!;
+    while (activeRuns.size < maxConcurrency && pendingHead < pendingCwds.length) {
+      const cwd = pendingCwds[pendingHead]!;
+      pendingHead += 1;
       if (activeRuns.has(cwd)) {
         continue;
       }
       startRun(cwd);
     }
+    compactPendingIfNeeded();
   }
 
   async function executeRun(cwd: string, run: ActiveRefreshRun): Promise<void> {
@@ -112,13 +128,31 @@ export function createWorkspaceRefreshQueue<T>(
         nextPending.push(normalized);
       }
       pendingCwds = nextPending;
+      pendingHead = 0;
       drain();
     },
 
     cancel(cwd) {
       const normalized = resolve(cwd);
-      if (pendingCwds.length > 0) {
-        pendingCwds = pendingCwds.filter((entry) => entry !== normalized);
+      if (pendingHead < pendingCwds.length) {
+        let matchIndex = -1;
+        for (let i = pendingHead; i < pendingCwds.length; i += 1) {
+          if (pendingCwds[i] === normalized) {
+            matchIndex = i;
+            break;
+          }
+        }
+        if (matchIndex !== -1) {
+          const nextPending = pendingCwds.slice(pendingHead, matchIndex);
+          for (let i = matchIndex + 1; i < pendingCwds.length; i += 1) {
+            const entry = pendingCwds[i]!;
+            if (entry !== normalized) {
+              nextPending.push(entry);
+            }
+          }
+          pendingCwds = nextPending;
+          pendingHead = 0;
+        }
       }
       const active = activeRuns.get(normalized);
       if (active) {
@@ -128,18 +162,20 @@ export function createWorkspaceRefreshQueue<T>(
 
     clear() {
       pendingCwds = [];
+      pendingHead = 0;
     },
 
     getMetrics() {
       return {
         activeCount: activeRuns.size,
-        pendingCount: pendingCwds.length,
+        pendingCount: pendingCwds.length - pendingHead,
       };
     },
 
     dispose() {
       disposed = true;
       pendingCwds = [];
+      pendingHead = 0;
       for (const run of activeRuns.values()) {
         run.cancelled = true;
       }
