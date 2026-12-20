@@ -123,12 +123,12 @@ import { runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/register.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import type { AppReleaseChannel } from "./features/app-update-types.js";
+import { parseInternalLink, type PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import {
-  buildInternalLinkRoute,
-  parseInternalLink,
-  type PaseoInternalLinkTarget,
-} from "@getpaseo/protocol/internal-link";
-import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+  initialNavigationRoute,
+  InternalNavigationInbox,
+  parseInternalLinkFromArgv,
+} from "./agent-navigation.js";
 import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
@@ -1080,7 +1080,7 @@ desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
     const win = ownedDesktopWindows.focused(BrowserWindow.getFocusedWindow());
     return win ? ownedDesktopWindow(win) : null;
   },
-  navigationRoute: buildInternalLinkRoute,
+  navigationRoute: initialNavigationRoute,
   deliverNavigation: (webContentsId, target) =>
     internalNavigationInbox.deliverOrQueue(webContentsId, target),
 });
@@ -1259,9 +1259,7 @@ async function bootstrap(): Promise<void> {
   const initialInternalNavigation = pendingInternalNavigation;
   pendingInternalNavigation = null;
   await desktopWindowOwner.openPrimary({
-    initialRoute: initialInternalNavigation
-      ? buildInternalLinkRoute(initialInternalNavigation)
-      : null,
+    initialNavigation: initialInternalNavigation,
     pendingProjectPath: pendingOpenProjectPath,
   });
   pendingOpenProjectPath = null;

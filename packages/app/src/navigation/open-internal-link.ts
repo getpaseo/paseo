@@ -1,5 +1,9 @@
 import { router, type Href } from "expo-router";
 import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
+import { findInstalledPlugin } from "@/plugins/installation-lookup";
+import { openPluginSurface } from "@/plugins/navigation";
+import { pluginRegistry } from "@/plugins/registry";
+import { resolvePluginSurfaceContribution } from "@/plugins/surface-contribution";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { navigateToAgent, type NavigateToAgentInput } from "@/utils/navigate-to-agent";
@@ -40,6 +44,19 @@ export function openInternalLink(
   if (target.kind === "workspace") {
     const workspaceId = decodeWorkspaceIdFromPathSegment(target.workspaceId) ?? target.workspaceId;
     deps.openWorkspace({ serverId: target.serverId, workspaceId });
+    return;
+  }
+
+  if (target.kind === "plugin-surface") {
+    const { serverId, pluginId, surfaceKind, surfaceId, params } = target;
+    const plugin = findInstalledPlugin(pluginRegistry, serverId, pluginId);
+    if (!plugin) return;
+
+    const identity = { kind: surfaceKind, id: surfaceId };
+    const { surface, sidebarItem } = resolvePluginSurfaceContribution(plugin, identity);
+    // Saved sidebar routes can fall back to a same-named screen. External links must match exactly.
+    if (!surface || (surfaceKind === "sidebar" && !sidebarItem)) return;
+    openPluginSurface({ serverId, pluginId, identity, params, navigate: deps.navigateRoute });
     return;
   }
 

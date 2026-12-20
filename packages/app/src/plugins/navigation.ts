@@ -9,16 +9,23 @@ import type {
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { pluginScreensHostKey, rememberPluginContributionHost } from "./contribution-host";
+import {
+  legacySidebarItemHostKey,
+  pluginScreensHostKey,
+  rememberPluginContributionHost,
+} from "./contribution-host";
 import { buildPluginSurfaceRoute } from "./routes";
-import { parsePluginOpenScreenInput } from "./surface-contribution";
+import {
+  parsePluginOpenScreenInput,
+  type PluginSurfaceContributionIdentity,
+} from "./surface-contribution";
 import type { InstalledPlugin } from "./types";
 import type { PluginNavigation } from "./actions";
 
-function pushPluginScreenRoute(input: {
+export function openPluginSurface(input: {
   serverId: string;
   pluginId: string;
-  screenId: string;
+  identity: PluginSurfaceContributionIdentity;
   params?: PluginScreenParams;
   navigate?: (route: string) => void;
   rememberHost?: (contributionId: string, serverId: string) => void;
@@ -26,19 +33,19 @@ function pushPluginScreenRoute(input: {
   const {
     serverId,
     pluginId,
-    screenId,
+    identity,
     params,
     navigate,
     rememberHost = rememberPluginContributionHost,
   } = input;
-  rememberHost(pluginScreensHostKey(pluginId), serverId);
-  usePanelStore.getState().showMobileAgent();
-  const route = buildPluginSurfaceRoute(
+  rememberHost(
+    identity.kind === "sidebar"
+      ? legacySidebarItemHostKey(pluginId, identity.id)
+      : pluginScreensHostKey(pluginId),
     serverId,
-    pluginId,
-    { kind: "surface", id: screenId },
-    params,
   );
+  usePanelStore.getState().showMobileAgent();
+  const route = buildPluginSurfaceRoute(serverId, pluginId, identity, params);
   if (navigate) {
     navigate(route);
   } else {
@@ -56,10 +63,10 @@ export function openPluginScreen(input: {
   const { plugin, screen, beforeNavigate, navigate, rememberHost } = input;
   const { screenId, params } = parsePluginOpenScreenInput(plugin, screen);
   beforeNavigate?.();
-  pushPluginScreenRoute({
+  openPluginSurface({
     serverId: plugin.serverId,
     pluginId: plugin.id,
-    screenId,
+    identity: { kind: "surface", id: screenId },
     params,
     navigate,
     rememberHost,
@@ -130,10 +137,10 @@ export function createPluginNavigation(
       }
     },
     openSurface(pluginId, surfaceId, params) {
-      pushPluginScreenRoute({
+      openPluginSurface({
         serverId,
         pluginId,
-        screenId: surfaceId,
+        identity: { kind: "surface", id: surfaceId },
         params,
         navigate,
         rememberHost,

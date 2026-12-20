@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { getPreferredPluginContributionHost } from "@/plugins/contribution-host";
+import { pluginExecutionApprovals } from "@/plugins/execution-approval";
+import { pluginRegistry } from "@/plugins/registry";
+import { installTestPlugins } from "@/plugins/testing";
 import { createWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store/navigation";
 import { resolveNavigateToAgent } from "@/utils/navigate-to-agent/resolve";
@@ -38,6 +42,55 @@ describe("openInternalLink", () => {
       serverId: "srv-1",
       workspaceId: "/tmp/repo",
     });
+  });
+
+  it("opens only contributions registered by the plugin on the requested host", () => {
+    const deps = createDeps();
+    const target = {
+      kind: "plugin-surface",
+      serverId: "srv",
+      pluginId: "bots",
+      surfaceKind: "surface",
+      surfaceId: "bot",
+      params: { botId: "bot 2" },
+    } as const;
+    const clientBundle = `(function() {
+      return { default(plugin) {
+        plugin.addSurface("bot", () => null);
+        plugin.addSidebarItem({ id: "inbox", title: "Bots", icon: "Blocks", surface: "bot" });
+        return () => {};
+      } };
+    })`;
+    const installed = installTestPlugins([{ id: "bots", clientBundle }], "srv");
+    try {
+      openInternalLink({ ...target, serverId: "other" }, deps);
+      openInternalLink({ ...target, pluginId: "other" }, deps);
+      openInternalLink({ ...target, surfaceId: "inbox" }, deps);
+      openInternalLink({ ...target, surfaceKind: "sidebar" }, deps);
+      expect(deps.navigateRoute).not.toHaveBeenCalled();
+      expect(getPreferredPluginContributionHost("bots/screens")).toBeNull();
+
+      openInternalLink(target, deps);
+      expect(deps.navigateRoute).toHaveBeenCalledWith(
+        "/h/srv/plugin/bots/surface/bot?param.botId=bot%202",
+      );
+      expect(getPreferredPluginContributionHost("bots/screens")).toBe("srv");
+
+      openInternalLink({ ...target, surfaceKind: "sidebar", surfaceId: "inbox" }, deps);
+      expect(deps.navigateRoute).toHaveBeenLastCalledWith(
+        "/h/srv/plugin/bots/sidebar/inbox?param.botId=bot%202",
+      );
+      expect(getPreferredPluginContributionHost("bots/sidebar/inbox")).toBe("srv");
+
+      pluginExecutionApprovals.setDecision("srv", "bots", "declined");
+      pluginRegistry.pruneDisallowed("srv");
+      openInternalLink(target, deps);
+      expect(deps.navigateRoute).toHaveBeenCalledTimes(2);
+    } finally {
+      installed.clear();
+    }
+    openInternalLink(target, deps);
+    expect(deps.navigateRoute).toHaveBeenCalledTimes(2);
   });
 
   it("navigates static top-level routes directly", () => {

@@ -6,9 +6,10 @@ interface Target {
   id: string;
 }
 
-function harness() {
+function harness(deferNavigation = false) {
   const windows: OwnedDesktopWindow<Target>[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
+  const delivered: Target[] = [];
   const sent: Array<{ webContentsId: number; target: Target }> = [];
   const closedHandlers = new Map<number, (webContentsId: number) => void>();
   const registry = createOwnedWindowRegistry<OwnedDesktopWindow<Target>>({
@@ -48,13 +49,17 @@ function harness() {
     },
     windows: () => registry.windows(),
     focusedWindow: () => registry.focused(focused),
-    navigationRoute: (target) => `/agent/${target.id}`,
-    deliverNavigation: (_id, target) => target,
+    navigationRoute: (target) => (deferNavigation ? null : `/agent/${target.id}`),
+    deliverNavigation: (_id, target) => {
+      delivered.push(target);
+      return deferNavigation ? null : target;
+    },
   });
   return {
     owner,
     launches,
     sent,
+    delivered,
     windows,
     addUnownedWindow,
     setFocused: (window: OwnedDesktopWindow<Target>) => {
@@ -78,6 +83,14 @@ describe("desktop window owner", () => {
     ]);
     expect(h.owner.takePendingProject(1)).toBe("/project/a");
     expect(h.owner.takePendingProject(2)).toBe("/project/b");
+  });
+
+  it("queues targets that need renderer validation when creating a window", async () => {
+    const h = harness(true);
+    await h.owner.openOrFocusNavigation({ id: "plugin" });
+    expect(h.launches).toEqual([{ initialRoute: null, restoreWindowState: true }]);
+    expect(h.delivered).toEqual([{ id: "plugin" }]);
+    expect(h.sent).toEqual([]);
   });
 
   it("focuses an existing window and delivers navigation through its inbox", async () => {

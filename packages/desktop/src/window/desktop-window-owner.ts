@@ -20,13 +20,13 @@ interface DesktopWindowOwnerPort<TNavigationTarget> {
   }): Promise<OwnedDesktopWindow<TNavigationTarget>>;
   windows(): OwnedDesktopWindow<TNavigationTarget>[];
   focusedWindow(): OwnedDesktopWindow<TNavigationTarget> | null;
-  navigationRoute(target: TNavigationTarget): string;
+  navigationRoute(target: TNavigationTarget): string | null;
   deliverNavigation(webContentsId: number, target: TNavigationTarget): TNavigationTarget | null;
 }
 
 export interface DesktopWindowOwner<TNavigationTarget> {
   openPrimary(input?: {
-    initialRoute?: string | null;
+    initialNavigation?: TNavigationTarget | null;
     pendingProjectPath?: string | null;
   }): Promise<void>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
@@ -45,15 +45,21 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   let navigationWindowCreation: Promise<void> | null = null;
 
   const open = async (input: {
-    initialRoute: string | null;
+    initialNavigation: TNavigationTarget | null;
     pendingProjectPath: string | null;
     restoreWindowState: boolean;
   }): Promise<void> => {
+    const { initialNavigation } = input;
+    const initialRoute =
+      initialNavigation === null ? null : port.navigationRoute(initialNavigation);
     await port.create({
-      initialRoute: input.initialRoute,
+      initialRoute,
       restoreWindowState: input.restoreWindowState,
       onCreated: (webContentsId) => {
         pendingProjects.set(webContentsId, input.pendingProjectPath);
+        if (initialNavigation !== null && initialRoute === null) {
+          port.deliverNavigation(webContentsId, initialNavigation);
+        }
       },
       onClosed: (webContentsId) => {
         pendingProjects.delete(webContentsId);
@@ -64,13 +70,13 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   const owner: DesktopWindowOwner<TNavigationTarget> = {
     openPrimary: (input = {}) =>
       open({
-        initialRoute: input.initialRoute ?? null,
+        initialNavigation: input.initialNavigation ?? null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: true,
       }),
     openAdditional: (input = {}) =>
       open({
-        initialRoute: null,
+        initialNavigation: null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
       }),
@@ -89,7 +95,7 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       if (!window || window.isDestroyed()) {
         if (!navigationWindowCreation) {
           navigationWindowCreation = owner
-            .openPrimary({ initialRoute: port.navigationRoute(target) })
+            .openPrimary({ initialNavigation: target })
             .finally(() => {
               navigationWindowCreation = null;
             });
