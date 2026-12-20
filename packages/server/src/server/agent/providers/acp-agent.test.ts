@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   AgentSideConnection,
   ClientSideConnection,
@@ -7518,51 +7518,46 @@ rl.on("line", (line) => {
     });
   }
 
-  test("uses the active model's effort selector and publishes its removal", async () => {
+  async function createDefaultSession() {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-switch-"));
-    let session: AgentSession | null = null;
-    try {
-      const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
-      session = await client.createSession({ provider: "acp", cwd: dir });
-      await session.setModel!("narrow-reasoning");
-      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-        model: "narrow-reasoning",
-        thinkingOptionId: "high",
-      });
-      await session.setThinkingOption!("low");
-      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "low" });
+    onTestFinished(() =>
+      rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+    );
+    const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
+    const session = await client.createSession({ provider: "acp", cwd: dir });
+    onTestFinished(() => session.close());
+    return session;
+  }
 
-      const levels: Array<string | null> = [];
-      session.subscribe((event) => {
-        if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
-      });
-      await session.setModel!("non-reasoning");
-      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-        model: "non-reasoning",
-        thinkingOptionId: null,
-      });
-      expect(levels).toEqual([null]);
-    } finally {
-      await session?.close();
-      await rm(dir, { recursive: true, force: true });
-    }
+  test("uses the active model's effort selector and publishes its removal", async () => {
+    const session = await createDefaultSession();
+    await session.setModel!("narrow-reasoning");
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+      model: "narrow-reasoning",
+      thinkingOptionId: "high",
+    });
+    await session.setThinkingOption!("low");
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "low" });
+
+    const levels: Array<string | null> = [];
+    session.subscribe((event) => {
+      if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
+    });
+    await session.setModel!("non-reasoning");
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+      model: "non-reasoning",
+      thinkingOptionId: null,
+    });
+    expect(levels).toEqual([null]);
   });
 
   test.each([
     ["denied", /Invalid params/i],
     ["legacy", /Legacy failed/],
   ] as const)("surfaces the selected model write error for %s", async (model, error) => {
-    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-rejected-"));
-    let session: AgentSession | null = null;
-    try {
-      const client = createModelThinkingClient(await writeModelDependentThinkingAcpScript(dir));
-      session = await client.createSession({ provider: "acp", cwd: dir });
-      await expect(session.setModel!(model)).rejects.toThrow(error);
-      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: "reasoning-default" });
-    } finally {
-      await session?.close();
-      await rm(dir, { recursive: true, force: true });
-    }
+    const session = await createDefaultSession();
+    await expect(session.setModel!(model)).rejects.toThrow(error);
+    await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: "reasoning-default" });
   });
 
   test("creates a session when switching to a model that omits thought_level even if thinkingOptionId is configured", async () => {
