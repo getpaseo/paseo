@@ -23,9 +23,9 @@ can move between Explorer and main panes.
 Keep panel implementations independent of either shell. `WorkspacePanelHost` owns mounting and
 retention. The shared Explorer owns its tab rail; `ExplorerFrame` reads `trailing.placement`,
 `trailing.width`, `trailing.minWidth`, and `trailing.containerWidth` directly from `ShellLayout`
-(`useTrailingRegionLayout`) and owns visibility, activity, and close-gesture lifetime. Platform
-adapters own drag handles and inset padding, with `ResizableDockFrame` restricting Reanimated
-widths to active handle drags.
+(`useTrailingRegionLayout`) and owns visibility, activity, close-gesture lifetime, and inset
+padding. `ResizableDockFrame` draws the divider and the drag handle, and applies a Reanimated width
+only while the handle is dragged.
 The host keeps three recently used tabs plus modified tabs; unmodified tabs beyond that budget
 can remount. Native retained content stays live, while web chat uses its existing deferred Freeze.
 Background workspaces retained in the workspace deck sit inside `ShellLayoutFreezeBoundary`, so
