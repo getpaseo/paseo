@@ -4,7 +4,12 @@ import type { HostConnection } from "@/types/host-connection";
 export const DAEMON_PASSWORD_MIN_CHARS = 8;
 export const DAEMON_PASSWORD_MAX_BYTES = 72;
 
-export type DaemonPasswordFormStep = "set" | "change" | "remove";
+export type DaemonPasswordFormStep = "set" | "change" | "remove" | "disableAccessControl";
+
+/** The steps that take the password away. They share its field and validation. */
+export function removesPassword(step: DaemonPasswordFormStep): boolean {
+  return step === "remove" || step === "disableAccessControl";
+}
 
 export type DaemonPasswordFieldErrorCode =
   | "current_password_required"
@@ -124,7 +129,7 @@ export function openDaemonPasswordForm(
 ): DaemonPasswordFormModel {
   const listeners = new Set<() => void>();
   let state: DaemonPasswordFormState = {
-    step: snapshot.mode === "disableAccessControl" ? "remove" : snapshot.mode,
+    step: snapshot.mode,
     isLocalCredential: snapshot.isLocalCredential,
     currentPassword: "",
     newPassword: "",
@@ -219,14 +224,15 @@ export function openDaemonPasswordForm(
       }
 
       const fieldErrors: DaemonPasswordFormFieldErrors = { ...EMPTY_FIELD_ERRORS };
+      const removing = removesPassword(state.step);
       const needsCurrentPassword =
-        (state.step === "change" || state.step === "remove") && !state.isLocalCredential;
+        (state.step === "change" || removing) && !state.isLocalCredential;
 
       if (needsCurrentPassword && state.currentPassword.length === 0) {
         fieldErrors.currentPassword = "current_password_required";
       }
 
-      if (state.step !== "remove") {
+      if (!removing) {
         if (state.newPassword.length < DAEMON_PASSWORD_MIN_CHARS) {
           fieldErrors.newPassword = "too_short";
         } else if (utf8ByteLength(state.newPassword) > DAEMON_PASSWORD_MAX_BYTES) {
@@ -259,7 +265,7 @@ export function openDaemonPasswordForm(
       return {
         valid: true,
         payload: {
-          password: state.step === "remove" ? null : state.newPassword,
+          password: removing ? null : state.newPassword,
           ...(needsCurrentPassword ? { currentPassword: state.currentPassword } : {}),
         },
       };

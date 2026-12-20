@@ -20,6 +20,8 @@ import {
   type DaemonPasswordFieldErrorCode,
   type DaemonPasswordOperation,
   type DaemonPasswordFormModel,
+  type DaemonPasswordFormStep,
+  removesPassword,
 } from "./daemon-password-form-model";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
@@ -47,11 +49,11 @@ function translateFieldError(
 }
 
 function formatSuccessToast(
-  action: "set" | "change" | "remove",
+  action: DaemonPasswordFormStep,
   disconnectedSessionCount: number,
   t: TFunction,
 ): string {
-  if (action === "remove") {
+  if (removesPassword(action)) {
     return t("devices.password.toast.removed");
   }
   if (action === "set") {
@@ -91,12 +93,11 @@ function extractRpcError(
 }
 
 function resolvePrimaryButtonLabel(
-  step: "set" | "change" | "remove",
-  disablingAccess: boolean,
+  step: DaemonPasswordFormStep,
   submitting: boolean,
   t: TFunction,
 ): string {
-  if (disablingAccess) {
+  if (step === "disableAccessControl") {
     return submitting ? t("devices.access.disabling") : t("devices.access.disableConfirm");
   }
   if (step === "set") {
@@ -117,13 +118,12 @@ function removeWarningKey(hasAccounts: boolean) {
 
 interface DaemonPasswordStepBannerProps {
   serverId: string;
-  step: "set" | "change" | "remove";
-  disablingAccess: boolean;
+  step: DaemonPasswordFormStep;
   hasAccounts: boolean;
 }
 
 function stepBannerKey(input: Omit<DaemonPasswordStepBannerProps, "serverId">) {
-  if (input.disablingAccess) return "devices.access.disableRemovePasswordMessage";
+  if (input.step === "disableAccessControl") return "devices.access.disableRemovePasswordMessage";
   if (input.step === "remove") return removeWarningKey(input.hasAccounts);
   if (input.step === "change") return "devices.password.changeInfo";
   return input.hasAccounts ? "devices.password.setInfoAccessControl" : "devices.password.setInfo";
@@ -131,7 +131,7 @@ function stepBannerKey(input: Omit<DaemonPasswordStepBannerProps, "serverId">) {
 
 function DaemonPasswordStepBanner(props: DaemonPasswordStepBannerProps) {
   const { t } = useTranslation();
-  const removing = props.step === "remove";
+  const removing = removesPassword(props.step);
   return (
     <>
       <Alert
@@ -234,7 +234,6 @@ export function DaemonPasswordFormContent({
   );
   const isLocalCredential = serverInfo?.localCredentialAuth === true;
   const hasAccounts = serverInfo?.features?.daemonAccounts === true;
-  const disablingAccess = operation.mode === "disableAccessControl";
 
   const [internalModel] = useState(() =>
     openDaemonPasswordForm({
@@ -262,7 +261,7 @@ export function DaemonPasswordFormContent({
 
   const executeMutation = useCallback(
     async (
-      action: "set" | "change" | "remove",
+      action: DaemonPasswordFormStep,
       payload: {
         password: string | null;
         currentPassword?: string;
@@ -338,18 +337,13 @@ export function DaemonPasswordFormContent({
     })();
   }, [executeMutation, hasAccounts, model, state.isLocalCredential, state.submitting, t]);
 
-  const showCurrentPassword =
-    (state.step === "change" || state.step === "remove") && !state.isLocalCredential;
-  const primaryLabel = resolvePrimaryButtonLabel(state.step, disablingAccess, state.submitting, t);
+  const removing = removesPassword(state.step);
+  const showCurrentPassword = (state.step === "change" || removing) && !state.isLocalCredential;
+  const primaryLabel = resolvePrimaryButtonLabel(state.step, state.submitting, t);
 
   return (
     <View style={styles.form} testID={`daemon-password-form-${state.step}`}>
-      <DaemonPasswordStepBanner
-        serverId={serverId}
-        step={state.step}
-        disablingAccess={disablingAccess}
-        hasAccounts={hasAccounts}
-      />
+      <DaemonPasswordStepBanner serverId={serverId} step={state.step} hasAccounts={hasAccounts} />
 
       {showCurrentPassword ? (
         <PasswordInputField
@@ -359,17 +353,17 @@ export function DaemonPasswordFormContent({
           showPassword={state.showCurrentPassword}
           onChangeText={model.setCurrentPassword}
           onToggleShow={model.toggleShowCurrentPassword}
-          onSubmitEditing={state.step === "remove" ? handleSubmit : undefined}
+          onSubmitEditing={removing ? handleSubmit : undefined}
           error={translateFieldError(state.fieldErrors.currentPassword, t)}
           disabled={state.submitting}
           autoFocus
           size={fieldSize}
-          returnKeyType={state.step === "remove" ? "done" : "next"}
+          returnKeyType={removing ? "done" : "next"}
           testID="daemon-password-current-input"
         />
       ) : null}
 
-      {state.step !== "remove" ? (
+      {!removing ? (
         <>
           <PasswordInputField
             key={`new-${state.step}`}
@@ -418,14 +412,14 @@ export function DaemonPasswordFormContent({
         <Button
           variant="secondary"
           style={FLEX_ONE_STYLE}
-          onPress={state.step === "remove" && !disablingAccess ? model.backToChangeStep : onCancel}
+          onPress={state.step === "remove" ? model.backToChangeStep : onCancel}
           disabled={state.submitting}
           testID="daemon-password-cancel-button"
         >
           {t("common.actions.cancel")}
         </Button>
         <Button
-          variant={state.step === "remove" ? "destructive" : "default"}
+          variant={removing ? "destructive" : "default"}
           style={FLEX_ONE_STYLE}
           loading={state.submitting}
           disabled={state.submitting}
@@ -501,7 +495,7 @@ function DaemonPasswordSheetOpen({
   }, [onClose, state.submitting]);
 
   const header = useMemo<SheetHeader>(() => {
-    if (operation.mode === "disableAccessControl") {
+    if (state.step === "disableAccessControl") {
       return { title: t("devices.access.disableTitle") };
     }
     if (state.step === "remove") {
@@ -517,7 +511,7 @@ function DaemonPasswordSheetOpen({
       title:
         state.step === "set" ? t("devices.password.setTitle") : t("devices.password.changeTitle"),
     };
-  }, [model.backToChangeStep, operation.mode, state.step, t]);
+  }, [model.backToChangeStep, state.step, t]);
 
   return (
     <AdaptiveModalSheet

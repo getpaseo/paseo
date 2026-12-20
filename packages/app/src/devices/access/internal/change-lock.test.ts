@@ -113,9 +113,11 @@ describe("removePasswordAndDisable", () => {
       },
     );
     expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
+    expect(sent).toEqual(["remove password"]);
     removal.resolve();
     await disableStarted.promise;
     expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
+    expect(sent).toEqual(["remove password", "disable"]);
     disabling.resolve();
     expect(await running).toEqual({ status: "done" });
     expect(sent).toEqual(["remove password", "disable", "forget password"]);
