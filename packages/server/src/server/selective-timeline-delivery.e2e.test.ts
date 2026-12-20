@@ -796,6 +796,7 @@ test("real WebSocket sessions enforce selective delivery, retained resets, downg
 test("blocked setup remains readable on mixed-capability sockets sharing a session", async () => {
   await daemon.close();
   const root = await createTempDir("paseo-blocked-compat-");
+  const workDir = await createTempDir("paseo-blocked-compat-work-");
   const projects = path.join(root, ".paseo", "projects");
   await mkdir(projects, { recursive: true });
   const workspace = createPersistedWorkspaceRecord({
@@ -814,7 +815,7 @@ test("blocked setup remains readable on mixed-capability sockets sharing a sessi
     },
   });
   await writeFile(path.join(projects, "workspaces.json"), JSON.stringify([workspace]));
-  daemon = await createTestPaseoDaemon({ paseoHomeRoot: root });
+  daemon = await createTestPaseoDaemon({ paseoHomeRoot: root, workDir, cleanup: false });
   const legacy = await connect({ clientId: "setup-shared", selective: false });
   const capable = await connect({
     clientId: "setup-shared",

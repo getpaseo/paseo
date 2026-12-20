@@ -10,7 +10,13 @@ import { ownerRequest } from "../test-utils/owner-request.js";
 
 test("an attended MCP caller can discover and supply a cross-provider child mode", async () => {
   const root = await createTempDir("create-agent-mode-");
-  const ctx = await createDaemonTestContext({ paseoHomeRoot: root, mcpEnabled: true });
+  const workDir = await createTempDir("create-agent-mode-work-");
+  const ctx = await createDaemonTestContext({
+    paseoHomeRoot: root,
+    workDir,
+    cleanup: false,
+    mcpEnabled: true,
+  });
   const mcp = new Client({ name: "mode-contract-test", version: "1" });
   try {
     const parent = await ctx.client.createAgent({
@@ -129,10 +135,13 @@ async function callTool(mcp: Client, name: string, args: Record<string, unknown>
 
 test("a constrained caller creates Antigravity agents in any mode the harness allows", async () => {
   const root = await createTempDir("antigravity-create-mode-");
+  const workDir = await createTempDir("antigravity-create-mode-work-");
   const agy = path.join(root, "agy.cjs");
   await writeFile(agy, FAKE_AGY);
   const ctx = await createDaemonTestContext({
     paseoHomeRoot: root,
+    workDir,
+    cleanup: false,
     mcpEnabled: true,
     builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
     providerOverrides: { antigravity: { command: [process.execPath, agy, "acp"] } },

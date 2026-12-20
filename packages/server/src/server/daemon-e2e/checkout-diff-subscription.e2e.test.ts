@@ -1,8 +1,11 @@
 import { test, expect, beforeEach, afterEach } from "vitest";
-import { execSync } from "child_process";
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
-import { batchUpdateRefs, createGitFixture } from "../../test-utils/git-fixture.js";
+import {
+  batchUpdateRefs,
+  createGitFixture,
+  type GitFixture,
+} from "../../test-utils/git-fixture.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { SessionOutboundMessage } from "../messages.js";
@@ -16,14 +19,11 @@ function tmpCwd(): string {
   return createTempDirSync("daemon-e2e-checkout-diff-");
 }
 
-function commitFile(cwd: string, fileName: string, content: string): void {
-  const filePath = path.join(cwd, fileName);
+async function commitFile(fixture: GitFixture, fileName: string, content: string): Promise<void> {
+  const filePath = path.join(fixture.dir, fileName);
   writeFileSync(filePath, content);
-  execSync(`git add "${fileName}"`, { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  await fixture.git(["add", fileName]);
+  await fixture.git(["commit", "-m", "Initial commit"]);
 }
 
 async function waitForCheckoutDiffUpdate(
@@ -88,9 +88,10 @@ test("preserves the non-git directory error in legacy checkout diff subscription
 });
 
 test("pushes file-level checkout diff updates with deterministic path order", async () => {
-  const cwd = (await createGitFixture()).dir;
+  const fixture = await createGitFixture();
+  const cwd = fixture.dir;
 
-  commitFile(cwd, "base.txt", "base\n");
+  await commitFile(fixture, "base.txt", "base\n");
 
   const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
   try {
@@ -116,9 +117,10 @@ test("pushes file-level checkout diff updates with deterministic path order", as
 }, 60000);
 
 test("pushes updates when subscribed from a subdirectory and files change outside it", async () => {
-  const cwd = (await createGitFixture()).dir;
+  const fixture = await createGitFixture();
+  const cwd = fixture.dir;
 
-  commitFile(cwd, "base.txt", "base\n");
+  await commitFile(fixture, "base.txt", "base\n");
 
   const nestedDir = path.join(cwd, "nested", "dir");
   mkdirSync(nestedDir, { recursive: true });
@@ -145,10 +147,11 @@ test("pushes updates when subscribed from a subdirectory and files change outsid
 }, 60000);
 
 test("keeps the socket usable after rejecting an oversized structured diff", async () => {
-  const cwd = (await createGitFixture()).dir;
+  const fixture = await createGitFixture();
+  const cwd = fixture.dir;
 
-  commitFile(cwd, "large-a.js", "const value = 0;\n");
-  commitFile(cwd, "large-b.js", "const value = 0;\n");
+  await commitFile(fixture, "large-a.js", "const value = 0;\n");
+  await commitFile(fixture, "large-b.js", "const value = 0;\n");
   // Short lines stay eligible for highlighting; a giant single line is skipped
   // before token expansion and cannot exercise the structured-payload limit.
   // Stay below the full-source highlighting budget as well.
@@ -185,9 +188,7 @@ test.skipIf(process.platform !== "linux")(
     await fixture.git(["commit", "--amend", "-m", "Initial commit"]);
     const head = await fixture.git(["rev-parse", "HEAD"]);
     await fixture.git(["switch", "-c", "topic"]);
-    writeFileSync(path.join(cwd, "next.txt"), "next\n");
-    await fixture.git(["add", "next.txt"]);
-    await fixture.git(["commit", "-m", "Initial commit"]);
+    await commitFile(fixture, "next.txt", "next\n");
     const next = await fixture.git(["rev-parse", "HEAD"]);
     await fixture.git(["reset", "--hard", head]);
     await batchUpdateRefs(
