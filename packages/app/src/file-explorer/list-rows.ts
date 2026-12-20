@@ -1,5 +1,5 @@
 import type { ExplorerTreeRow } from "./tree";
-type ExplorerEntryRef = Pick<ExplorerTreeRow["entry"], "kind" | "name" | "path">;
+export type ExplorerEntryRef = Pick<ExplorerTreeRow["entry"], "kind" | "name" | "path">;
 
 export type ExplorerListRow =
   | { type: "entry"; row: ExplorerTreeRow }

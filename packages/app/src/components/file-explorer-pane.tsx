@@ -2,6 +2,7 @@ import {
   buildListRows,
   type ExplorerListRow,
   type ExplorerPendingEdit,
+  type ExplorerEntryRef,
 } from "@/file-explorer/list-rows";
 import {
   useCallback,
@@ -135,7 +136,6 @@ function DirectoryChevronIcon({ loading, expanded }: { loading: boolean; expande
 }
 
 /** What a row needs to know about its entry; tree entries and filter matches both have it. */
-type ExplorerEntryRef = Pick<ExplorerEntry, "kind" | "name" | "path">;
 
 /** What every row can do with its entry, whether the tree or the filter lists it. */
 interface EntryRowActions {

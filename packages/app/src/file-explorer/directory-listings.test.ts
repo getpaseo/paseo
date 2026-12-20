@@ -178,6 +178,7 @@ it.each([false, true])(
     expect(expanded).toEqual([".", folder]);
   },
 );
+
 it("reuses identical refreshed directory entries and publishes a metadata change", async () => {
   const root = directory(".", ["index.ts"]);
   const model = explorer();
@@ -186,8 +187,10 @@ it("reuses identical refreshed directory entries and publishes a metadata change
   await model.load(".", Promise.resolve(structuredClone(root)));
   expect(model.state().directories.get(".")?.entries).toBe(root.entries);
 
-  const changed = structuredClone(root);
-  changed.entries[0]!.modifiedAt = "2026-02-01T00:00:00.000Z";
+  const modifiedAt = "2026-02-01T00:00:00.000Z";
+  const changed = { ...root, entries: [{ ...root.entries[0]!, modifiedAt }] };
   await model.load(".", Promise.resolve(changed));
-  expect(model.state().directories.get(".")).toBe(changed);
+  const stored = model.state().directories.get(".");
+  expect(stored?.entries[0]?.modifiedAt).toBe(modifiedAt);
+  expect(stored?.entries).not.toBe(root.entries);
 });

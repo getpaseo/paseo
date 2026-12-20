@@ -10,7 +10,7 @@ type UpdateExplorerState = (
   update: (state: AgentFileExplorerState) => AgentFileExplorerState,
 ) => AgentFileExplorerState | null;
 
-function reuseUnchangedListing(
+function reuseUnchangedEntries(
   previous: ExplorerDirectory | undefined,
   listing: ExplorerDirectory,
 ): ExplorerDirectory {
@@ -34,7 +34,7 @@ function reuseUnchangedListing(
     )
       return listing;
   }
-  return previous;
+  return { ...listing, entries: previous.entries };
 }
 
 function pushHistory(history: string[], path: string): string[] {
@@ -78,9 +78,7 @@ export async function loadExplorerDirectory({
     updateState((state) => {
       if (state.listingGeneration !== generation) return state;
       accepted = true;
-      const previous = state.directories.get(directory.path);
-      const reused = reuseUnchangedListing(previous, directory);
-      if (reused !== directory) directory = { ...directory, entries: reused.entries };
+      directory = reuseUnchangedEntries(state.directories.get(directory.path), directory);
       const directories = new Map(state.directories);
       directories.set(directory.path, directory);
       return { ...state, directories, isLoading: false, lastError: null, pendingRequest: null };

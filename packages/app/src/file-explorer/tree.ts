@@ -7,12 +7,12 @@ import { parentExplorerPath } from "@/utils/explorer-paths";
 export const MAX_AUTO_EXPANDED_DIRECTORY_DEPTH = 5;
 
 export interface ExplorerTreeRow {
-  entry: ExplorerEntry;
-  depth: number;
+  readonly entry: ExplorerEntry;
+  readonly depth: number;
 }
 
 const directoryRows = new WeakMap<
-  ExplorerEntry[],
+  readonly ExplorerEntry[],
   { depth: number; sortOption: SortOption; showHiddenFiles: boolean; rows: ExplorerTreeRow[] }
 >();
 
@@ -209,22 +209,26 @@ function rowsForDirectory(
   return rows;
 }
 
-function sortExplorerEntries(entries: ExplorerEntry[], sortOption: SortOption): ExplorerEntry[] {
+function compareEntryKinds(a: ExplorerEntry, b: ExplorerEntry): number {
+  if (a.kind === b.kind) return 0;
+  return a.kind === "directory" ? -1 : 1;
+}
+
+function sortExplorerEntries(
+  entries: readonly ExplorerEntry[],
+  sortOption: SortOption,
+): ExplorerEntry[] {
   if (sortOption === "modified") {
     const dated = entries.map((entry) => ({ entry, modifiedAt: Date.parse(entry.modifiedAt) }));
     dated.sort((left, right) => {
-      if (left.entry.kind !== right.entry.kind) {
-        return left.entry.kind === "directory" ? -1 : 1;
-      }
-      return right.modifiedAt - left.modifiedAt;
+      return compareEntryKinds(left.entry, right.entry) || right.modifiedAt - left.modifiedAt;
     });
     return dated.map(({ entry }) => entry);
   }
   const sorted = [...entries];
   sorted.sort((a, b) => {
-    if (a.kind !== b.kind) {
-      return a.kind === "directory" ? -1 : 1;
-    }
+    const kindOrder = compareEntryKinds(a, b);
+    if (kindOrder) return kindOrder;
     switch (sortOption) {
       case "name":
         return a.name.localeCompare(b.name);
