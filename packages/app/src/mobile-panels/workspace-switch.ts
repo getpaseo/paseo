@@ -1,23 +1,37 @@
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 
-export type WorkspaceSwitchWait =
-  | "cache"
-  | "connection"
-  | "workspace"
-  | "agent"
-  | "sync"
-  | "placement";
+export type WorkspaceSwitchView =
+  | "chat"
+  | "empty"
+  | "draft"
+  | "other"
+  | "error"
+  | "recovery"
+  | "host-wait";
 
-export type WorkspaceSwitchUsableView = "chat" | "empty" | "draft" | "other" | "error" | "recovery";
-
+/**
+ * What the destination's first committed branch is showing. The cover holds only for content this
+ * device can produce by itself; anything else lifts it, including a wait on the host, which shows
+ * its own header and loading state.
+ */
 export type FirstContent =
-  | { kind: "waiting"; reason: WorkspaceSwitchWait }
-  | { kind: "usable"; view: WorkspaceSwitchUsableView };
+  | { kind: "waiting"; reason: "local" }
+  | { kind: "fallthrough"; view: WorkspaceSwitchView };
+
+const LOCAL_LOADING: FirstContent = { kind: "waiting", reason: "local" };
+const HOST_LOADING: FirstContent = { kind: "fallthrough", view: "host-wait" };
+
+/** What a destination reports while loading: the cover holds for this device, never for the host. */
+export function loadingSwitchContent(source: "cache" | "host"): FirstContent {
+  return source === "cache" ? LOCAL_LOADING : HOST_LOADING;
+}
+
+/** What a destination reports when all it has to show is what went wrong. */
+export const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
 
 export interface SwitchPresentation {
-  mask: boolean;
-  indicator: boolean;
+  covering: boolean;
 }
 
 export interface SwitchDestination {
@@ -41,7 +55,6 @@ export interface WorkspaceSwitchCommand {
 export interface WorkspaceSwitchController {
   getSnapshot(): WorkspaceSwitchSnapshot | null;
   getPresentation(): SwitchPresentation;
-  isCovering(): boolean;
   getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null;
   subscribe(listener: () => void): () => void;
   /** Notifies when active state flips between idle and active. */
@@ -62,9 +75,8 @@ interface ActiveSwitch {
   handle: SwitchDestination;
 }
 
-const IDLE_PRESENTATION: SwitchPresentation = { mask: false, indicator: false };
-const COVER_PRESENTATION: SwitchPresentation = { mask: true, indicator: true };
-const WAIT_PRESENTATION: SwitchPresentation = { mask: false, indicator: true };
+const IDLE_PRESENTATION: SwitchPresentation = { covering: false };
+const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 
 export function createWorkspaceSwitch(deps: {
   present(state: SwitchPresentation): void;
@@ -90,13 +102,8 @@ export function createWorkspaceSwitch(deps: {
     }
   }
 
-  function desiredPresentation(): SwitchPresentation {
-    if (!active) return IDLE_PRESENTATION;
-    return active.laidOut ? WAIT_PRESENTATION : COVER_PRESENTATION;
-  }
-
   function applyPresentation(next: SwitchPresentation): void {
-    if (next.mask === presentation.mask && next.indicator === presentation.indicator) return;
+    if (next.covering === presentation.covering) return;
     presentation = next;
     deps.present(next);
   }
@@ -123,7 +130,7 @@ export function createWorkspaceSwitch(deps: {
   }
 
   function finishIfReady(attempt: ActiveSwitch): void {
-    if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "usable") return;
+    if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
     clearActive();
   }
 
@@ -138,11 +145,7 @@ export function createWorkspaceSwitch(deps: {
         if (!active || active.id !== id || active.laidOut) return;
         active.laidOut = true;
         releaseLease(active);
-        if (active.content.kind === "usable") {
-          clearActive();
-        } else {
-          applyPresentation(desiredPresentation());
-        }
+        finishIfReady(active);
       },
       present(content: FirstContent) {
         if (!active || active.id !== id) return;
@@ -158,7 +161,7 @@ export function createWorkspaceSwitch(deps: {
       id,
       destination,
       laidOut: false,
-      content: { kind: "waiting", reason: "workspace" },
+      content: LOCAL_LOADING,
       release,
       handle,
     };
@@ -182,7 +185,6 @@ export function createWorkspaceSwitch(deps: {
       };
     },
     getPresentation: () => presentation,
-    isCovering: () => active !== null && !active.laidOut,
     getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null {
       if (
         !active ||
@@ -210,7 +212,7 @@ export function createWorkspaceSwitch(deps: {
     },
     select,
     begin(next: ActiveWorkspaceSelection, close: () => void): number {
-      // Drop prior attempt without flashing the mask/indicator off before re-presenting.
+      // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       const wasActive = active !== null;
       clearActive({ syncPresentation: false, notifyActivity: false });
       const id = ++nextId;

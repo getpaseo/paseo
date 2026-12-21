@@ -1,4 +1,4 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
 import {
@@ -1472,6 +1472,47 @@ test.each([
   },
 );
 
+function remoteRoute(
+  features: Record<string, boolean>,
+  receive: (
+    msg: Record<string, unknown>,
+    reply: (message: object) => void,
+    disconnect: () => void,
+  ) => void,
+  onClose?: () => void,
+): Parameters<typeof createToolHosts>[0]["openRoute"] {
+  return async ({ frame, ended }) => {
+    let closed = false;
+    const reply = (message: object) => {
+      if (!closed) void frame(JSON.stringify({ type: "session", message }));
+    };
+    const disconnect = () => {
+      if (closed) return;
+      closed = true;
+      ended("host_offline", "Host srv_remote disconnected");
+    };
+    return {
+      send(data: string | Uint8Array) {
+        if (closed) return;
+        const envelope = JSON.parse(
+          typeof data === "string" ? data : new TextDecoder().decode(data),
+        ) as { type: string; message?: Record<string, unknown> };
+        if (envelope.type === "hello") {
+          reply(serverInfo("srv_remote", features));
+          return;
+        }
+        const msg = envelope.message;
+        if (!msg) return;
+        receive(msg, reply, disconnect);
+      },
+      close() {
+        closed = true;
+        onClose?.();
+      },
+    };
+  };
+}
+
 function remoteObservationHarness(holdTimelineSubscription = false) {
   let directoryReads = 0;
   const unexpectedLocal = () => {
@@ -1508,72 +1549,48 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
                 ],
         };
       },
-      openRoute: async ({ frame, ended }) => {
-        let closed = false;
-        const reply = (message: object) => {
-          if (!closed) void frame(JSON.stringify({ type: "session", message }));
-        };
-        dropRoute = () => {
-          if (closed) return;
-          closed = true;
-          ended("host_offline", "Host srv_remote disconnected");
-        };
-        return {
-          send(data: string | Uint8Array) {
-            if (closed) return;
-            const envelope = JSON.parse(
-              typeof data === "string" ? data : new TextDecoder().decode(data),
-            ) as { type: string; message?: Record<string, unknown> };
-            if (envelope.type === "hello") {
-              reply(
-                serverInfo("srv_remote", { ownedSubscriptions: true, backgroundWorkspaces: true }),
-              );
-              return;
-            }
-            const msg = envelope.message;
-            if (!msg) return;
-            if (msg.type === "agent.timeline.set_subscription.request") {
-              timelineRequested.resolve();
-              if (!holdTimelineSubscription) {
-                reply({
-                  type: "agent.timeline.set_subscription.response",
-                  payload: {
-                    requestId: msg.requestId,
-                    subscriptionId: "sub_timeline_1",
-                    agentIds: msg.agentIds,
-                  },
-                });
-              }
-            } else if (msg.type === "fetch_agents_request") {
-              reply(agentsResponse(msg.requestId, [], "sub_agents_1"));
-            } else if (msg.type === "fetch_agent_request") {
+      openRoute: remoteRoute(
+        { ownedSubscriptions: true, backgroundWorkspaces: true },
+        (msg, reply, disconnect) => {
+          dropRoute = disconnect;
+          if (msg.type === "agent.timeline.set_subscription.request") {
+            timelineRequested.resolve();
+            if (!holdTimelineSubscription) {
               reply({
-                type: "fetch_agent_response",
-                payload: { requestId: msg.requestId, agent, project: null, error: null },
-              });
-            } else if (msg.type === "wait_for_finish_request") {
-              reply({
-                type: "wait_for_finish_response",
+                type: "agent.timeline.set_subscription.response",
                 payload: {
                   requestId: msg.requestId,
-                  status: "idle",
-                  final: agent,
-                  error: null,
-                  lastMessage: "Initial idle",
+                  subscriptionId: "sub_timeline_1",
+                  agentIds: msg.agentIds,
                 },
               });
-            } else if (msg.type === "subscription.release.request") {
-              reply({
-                type: "subscription.release.response",
-                payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
-              });
             }
-          },
-          close() {
-            closed = true;
-          },
-        };
-      },
+          } else if (msg.type === "fetch_agents_request") {
+            reply(agentsResponse(msg.requestId, [], "sub_agents_1"));
+          } else if (msg.type === "fetch_agent_request") {
+            reply({
+              type: "fetch_agent_response",
+              payload: { requestId: msg.requestId, agent, project: null, error: null },
+            });
+          } else if (msg.type === "wait_for_finish_request") {
+            reply({
+              type: "wait_for_finish_response",
+              payload: {
+                requestId: msg.requestId,
+                status: "idle",
+                final: agent,
+                error: null,
+                lastMessage: "Initial idle",
+              },
+            });
+          } else if (msg.type === "subscription.release.request") {
+            reply({
+              type: "subscription.release.response",
+              payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
+            });
+          }
+        },
+      ),
     },
     [],
   );
@@ -1684,3 +1701,43 @@ test("remote observation does not report an error when aborted cleanly", async (
   expect(h.directoryReads()).toBe(readsBeforeAbort);
   expect(errors).toEqual([]);
 });
+
+for (const kind of ["agent", "workspace"] as const) {
+  test.each(["during send", "after send", "on a closed route"])(
+    `rejects remote ${kind} creation on disconnect %s without retry`,
+    async (when) => {
+      const reason = "Host srv_remote disconnected";
+      const requests: string[] = [];
+      let clientClosed = false;
+      const hosts = createToolHosts(
+        {
+          list: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+          openRoute: remoteRoute(
+            { creationLifecycle: true, ownedSubscriptions: true, projectlessWorkspaces: true },
+            (msg, _reply, disconnect) => {
+              if (msg.type !== kind + ".create.request") return;
+              requests.push(String(msg.type));
+              if (when === "on a closed route")
+                throw Object.assign(new Error(reason), { code: "host_offline" });
+              if (when === "during send")
+                throw new DaemonConnectionError(reason, "DAEMON_CONNECTION_LOST");
+              queueMicrotask(disconnect);
+            },
+            () => {
+              clientClosed = true;
+            },
+          ),
+        },
+        [],
+      );
+      await expect(
+        hosts.use("srv_remote", async (client) => {
+          if (kind === "agent") return client.createAgent({ provider: "claude", cwd: "/project" });
+          return client.createWorkspace({ source: { kind: "directory", path: "/project" } });
+        }),
+      ).rejects.toMatchObject({ code: "DAEMON_CONNECTION_LOST", message: reason });
+      expect(requests).toEqual([kind + ".create.request"]);
+      expect(clientClosed).toBe(true);
+    },
+  );
+}
