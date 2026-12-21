@@ -4,8 +4,8 @@ export const PANEL_SLIDE_DURATION_MS = 220;
 export const PANEL_SLIDE_BEZIER = [0.25, 0.1, 0.25, 1] as const;
 
 /**
- * Where the drawers are, as the UI thread knows it: held at `to` when `from === to`, otherwise
- * sliding there since `startMs`. A platform driver renders each new `seq`.
+ * Where the drawers are, as the UI thread knows it: held at `to`, or sliding there since
+ * `startMs`. A platform driver renders each new `seq`.
  */
 export interface PanelPosition {
   seq: number;
@@ -14,13 +14,19 @@ export interface PanelPosition {
   startMs: number;
 }
 
+/** Held, as opposed to sliding. */
+export function isPanelPositionHeld({ from, to }: PanelPosition): boolean {
+  "worklet";
+  return from === to;
+}
+
 /**
  * The position at `nowMs`. A native-driven slide never reports its frames back, so the UI thread
  * derives them from the same curve and duration.
  */
 export function samplePanelPosition(position: PanelPosition, nowMs: number): number {
   "worklet";
-  if (position.from === position.to) {
+  if (isPanelPositionHeld(position)) {
     return position.to;
   }
   const elapsed = (nowMs - position.startMs) / PANEL_SLIDE_DURATION_MS;
@@ -58,12 +64,13 @@ export function createPanelPositionSink(
   onArrive: (seq: number) => void,
 ): (position: PanelPosition) => void {
   let appliedSeq = 0;
-  return ({ seq, from, to }) => {
+  return (position) => {
+    const { seq, to } = position;
     if (seq <= appliedSeq) {
       return;
     }
     appliedSeq = seq;
-    if (from === to) {
+    if (isPanelPositionHeld(position)) {
       surface.set(to);
       return;
     }

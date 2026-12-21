@@ -52,7 +52,12 @@ import {
   type MobilePanelMotionState,
   type MobilePanelTransition,
 } from "./model";
-import { arrivePanelPosition, samplePanelPosition, type PanelPosition } from "./position";
+import {
+  arrivePanelPosition,
+  isPanelPositionHeld,
+  samplePanelPosition,
+  type PanelPosition,
+} from "./position";
 import { usePanelPositionDriver, type PanelPositionDriver } from "./position-driver";
 
 interface MobilePanelsRuntime {
@@ -158,7 +163,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   useAnimatedReaction(
     () => ({ motionState: motionState.value, position: position.value }),
     ({ motionState: currentState, position: currentPosition }) => {
-      if (currentPosition.from !== currentPosition.to) {
+      if (!isPanelPositionHeld(currentPosition)) {
         return;
       }
       const settled = transitionMobilePanel(currentState, {
