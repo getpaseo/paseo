@@ -5351,9 +5351,6 @@ export class AgentManager {
     }
 
     const nextRecord = await this.writeStoredMetadata(agentId, { labels: patch });
-    if (!nextRecord.internal) {
-      this.dispatchStoredAgentState(nextRecord);
-    }
     return { record: nextRecord, live: false };
   }
 
@@ -5536,6 +5533,9 @@ export class AgentManager {
     const result = await this.writeLabels(agentId, patch);
     if (!result.record) {
       throw new Error(`Agent not found in storage after setAgentParent: ${agentId}`);
+    }
+    if (!result.live && !result.record.internal) {
+      this.dispatchStoredAgentUpdated(result.record);
     }
     return {
       record: result.record,

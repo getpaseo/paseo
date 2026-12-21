@@ -1202,7 +1202,7 @@ export class Session {
     this.clientId = clientId;
     this.pluginId = options.pluginId;
     this.authorization = new SessionAuthorization(permissions, options.scope);
-    this.scopeResolver = this.createScopeResolver();
+    this.scopeResolver = this.createScopeResolver(serverId);
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
     this.getAuditOrigin = options.getAuditOrigin;
@@ -3366,9 +3366,10 @@ export class Session {
     return this.authorization.getScope();
   }
 
-  private createScopeResolver(): SessionScopeResolver {
+  private createScopeResolver(localServerId?: string): SessionScopeResolver {
     return createSessionScopeResolver({
       authorization: this.authorization,
+      localServerId,
       listProjects: async () =>
         (await this.projectRegistry.list()).map((project) => ({
           id: project.projectId,
@@ -5121,12 +5122,7 @@ export class Session {
       );
       const affectedWorkspaceIds = new Set<string>();
 
-      if (!result.live) {
-        const payload = await this.agentUpdates.emitStoredRecord(result.record);
-        if (payload.workspaceId) {
-          affectedWorkspaceIds.add(payload.workspaceId);
-        }
-      } else if (result.record.workspaceId) {
+      if (result.record.workspaceId) {
         affectedWorkspaceIds.add(result.record.workspaceId);
       }
 

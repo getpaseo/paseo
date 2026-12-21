@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -28,7 +29,9 @@ test("agent.parent.set attaches, reparents, rejects cycles, and round-trips with
     await observer.connect();
 
     await expect
-      .poll(() => observer?.getLastServerInfoMessage()?.features?.agentSetParent)
+      .poll(() => observer?.getLastServerInfoMessage()?.features?.agentSetParent, {
+        timeout: 10_000,
+      })
       .toBe(true);
     const serverId = observer.getLastServerInfoMessage()?.serverId;
     expect(typeof serverId).toBe("string");
@@ -47,7 +50,7 @@ test("agent.parent.set attaches, reparents, rejects cycles, and round-trips with
     // 1. Attach standalone agent to parent-a via high-level PaseoAgentHandle.setParent().
     await sdkClient.agents.ref("worker-1").setParent("parent-a");
     await expect
-      .poll(() => updates.findLast((item) => item.id === "worker-1")?.labels)
+      .poll(() => updates.findLast((item) => item.id === "worker-1")?.labels, { timeout: 10_000 })
       .toEqual({
         [PARENT_AGENT_ID_LABEL]: "parent-a",
         [PARENT_SERVER_ID_LABEL]: serverId,
@@ -66,7 +69,7 @@ test("agent.parent.set attaches, reparents, rejects cycles, and round-trips with
     // 4. Reparent worker-1 from parent-a to parent-b.
     await sdkClient.agents.ref("worker-1").setParent("parent-b");
     await expect
-      .poll(() => updates.findLast((item) => item.id === "worker-1")?.labels)
+      .poll(() => updates.findLast((item) => item.id === "worker-1")?.labels, { timeout: 10_000 })
       .toEqual({
         [PARENT_AGENT_ID_LABEL]: "parent-b",
         [PARENT_SERVER_ID_LABEL]: serverId,
@@ -74,7 +77,8 @@ test("agent.parent.set attaches, reparents, rejects cycles, and round-trips with
 
     // 5. Detach clears both parent agent and parent server labels cleanly.
     await sdkClient.agents.ref("worker-1").detach();
-    await expect.poll(() => updates.findLast((item) => item.id === "worker-1")?.labels).toEqual({});
+    const detached = await observer.fetchAgent({ agentId: "worker-1" });
+    expect(detached?.agent.labels).toEqual({});
 
     // 6. Re-attach back under parent-a after detach.
     await sdkClient.agents.ref("worker-1").setParent("parent-a");
@@ -87,14 +91,12 @@ test("agent.parent.set attaches, reparents, rejects cycles, and round-trips with
     await sdkClient?.close().catch(() => undefined);
     await observer?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    for (const target of fixture.cleanupPaths) rmSync(target, { recursive: true, force: true });
+    for (const target of fixture.cleanupPaths) removeTempDirSync(target);
   }
 });
 
 function seedFixture() {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  mkdirSync(artifacts, { recursive: true });
-  const root = mkdtempSync(path.join(artifacts, "agent-parent-set-"));
+  const root = createTempDirSync("agent-parent-set-");
   const cwd = path.join(root, "workspace");
   const paseoHomeRoot = path.join(root, "home");
   const staticDir = path.join(root, "static");

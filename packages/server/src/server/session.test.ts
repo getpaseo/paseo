@@ -2088,7 +2088,9 @@ describe("agent detach RPC", () => {
       },
       agentStorage: {
         list: vi.fn().mockResolvedValue([]),
-        get: vi.fn().mockResolvedValue(null),
+        get: vi
+          .fn()
+          .mockImplementation(async (id: string) => (id === childAfter.id ? childAfter : null)),
       },
       workspaceRegistry: {
         get: vi.fn().mockResolvedValue(workspace),
@@ -2117,25 +2119,6 @@ describe("agent detach RPC", () => {
     expect(setAgentParent).toHaveBeenCalledWith("child-agent", {
       parentAgentId: "parent-agent",
       localServerId: "srv_local",
-    });
-    expect(messages).toContainEqual({
-      type: "agent_update",
-      payload: {
-        kind: "upsert",
-        agent: expect.objectContaining({
-          id: "child-agent",
-          labels: {
-            topic: "handoff",
-            [PARENT_AGENT_ID_LABEL]: "parent-agent",
-            [PARENT_SERVER_ID_LABEL]: "srv_local",
-          },
-          workspaceId: "workspace-child",
-        }),
-        project: expect.objectContaining({
-          projectKey: "project-child",
-          workspaceName: "Child workspace",
-        }),
-      },
     });
     expect(messages).toContainEqual({
       type: "agent.parent.set.response",
