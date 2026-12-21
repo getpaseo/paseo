@@ -105,14 +105,22 @@ interface Deferred<T> {
   reject: (err: unknown) => void;
 }
 
+type TestModesSource =
+  | AgentMode[]
+  | ((context: { resumePurpose?: string }) => Promise<AgentMode[]>);
+
+type TestCommandsSource =
+  | AgentSlashCommand[]
+  | "unsupported"
+  | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>);
+
 interface FakeAgentSessionOptions {
   providerName: string;
   config: AgentSessionConfig;
   capabilities?: AgentCapabilityFlags;
-  availableModes?: AgentMode[];
-  getAvailableModes?: (context: { resumePurpose?: string }) => Promise<AgentMode[]>;
-  commands?: AgentSlashCommand[] | "unsupported";
-  onListCommands?: (context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>;
+  availableModes?: TestModesSource;
+  commands?: TestCommandsSource;
+  onListCommands?: (context: { resumePurpose?: string }) => void;
   resumePurpose?: string;
   supportsMcpServers?: boolean;
   sessionId?: string;
@@ -130,10 +138,9 @@ interface FakeAgentSessionOptions {
 
 export interface TestAgentClientOptions {
   capabilities?: Partial<AgentCapabilityFlags>;
-  availableModes?: AgentMode[];
-  getAvailableModes?: (context: { resumePurpose?: string }) => Promise<AgentMode[]>;
-  commands?: AgentSlashCommand[] | "unsupported";
-  onListCommands?: (context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>;
+  availableModes?: TestModesSource;
+  commands?: TestCommandsSource;
+  onListCommands?: (context: { resumePurpose?: string }) => void;
   sessionId?: string;
   onSession?: (session: { id: string; emit: (event: AgentStreamEvent) => void }) => void;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
@@ -434,14 +441,9 @@ class FakeAgentSession implements AgentSession {
     | ((requestId: string, response: AgentPermissionResponse) => Promise<void>)
     | undefined;
   private readonly onPermissionResolvedDelivered: ((requestId: string) => void) | undefined;
-  private readonly availableModes: AgentMode[] | undefined;
-  private readonly getAvailableModesImpl:
-    | ((context: { resumePurpose?: string }) => Promise<AgentMode[]>)
-    | undefined;
-  private readonly commands: AgentSlashCommand[] | "unsupported" | undefined;
-  private readonly onListCommands:
-    | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>)
-    | undefined;
+  private readonly availableModes: TestModesSource | undefined;
+  private readonly commands: TestCommandsSource | undefined;
+  private readonly onListCommands: ((context: { resumePurpose?: string }) => void) | undefined;
   private readonly resumePurpose: string | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
 
@@ -451,7 +453,6 @@ class FakeAgentSession implements AgentSession {
       supportsMcpServers: options.supportsMcpServers === true,
     };
     this.availableModes = options.availableModes;
-    this.getAvailableModesImpl = options.getAvailableModes;
     this.commands = options.commands;
     this.onListCommands = options.onListCommands;
     this.resumePurpose = options.resumePurpose;
@@ -1019,8 +1020,8 @@ class FakeAgentSession implements AgentSession {
   }
 
   async getAvailableModes(): Promise<AgentMode[]> {
-    if (this.getAvailableModesImpl) {
-      return this.getAvailableModesImpl({ resumePurpose: this.resumePurpose });
+    if (typeof this.availableModes === "function") {
+      return this.availableModes({ resumePurpose: this.resumePurpose });
     }
     return this.availableModes ?? TEST_MODES;
   }
@@ -1073,8 +1074,9 @@ class FakeAgentSession implements AgentSession {
   }
 
   listCommands?: () => Promise<AgentSlashCommand[]> = async () => {
-    if (this.onListCommands) {
-      return this.onListCommands({ resumePurpose: this.resumePurpose });
+    this.onListCommands?.({ resumePurpose: this.resumePurpose });
+    if (typeof this.commands === "function") {
+      return this.commands({ resumePurpose: this.resumePurpose });
     }
     if (Array.isArray(this.commands)) {
       return this.commands;
@@ -1412,7 +1414,6 @@ class FakeAgentClient implements AgentClient {
       config: params.config,
       capabilities: this.capabilities,
       availableModes: this.options.availableModes,
-      getAvailableModes: this.options.getAvailableModes,
       commands: this.options.commands,
       onListCommands: this.options.onListCommands,
       resumePurpose: params.resumePurpose,

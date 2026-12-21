@@ -7168,21 +7168,17 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     let resumes = 0;
     let listCalls = 0;
     const client = createTestAgentClient(provider, {
-      commands: commands === "unsupported" ? "unsupported" : undefined,
+      commands,
       beforeResumeSession: async () => {
         resumes += 1;
       },
       closeSession: options?.onBeforeClose,
-      onListCommands:
-        commands === "unsupported"
-          ? undefined
-          : async ({ resumePurpose }) => {
-              if (resumePurpose === "history") {
-                throw new Error("listCommands must never run on a history-only session");
-              }
-              listCalls += 1;
-              return commands;
-            },
+      onListCommands: ({ resumePurpose }) => {
+        if (resumePurpose === "history") {
+          throw new Error("listCommands must never run on a history-only session");
+        }
+        listCalls += 1;
+      },
     });
     return {
       client,

@@ -21751,37 +21751,27 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     provider: AgentProvider,
     options: {
       capabilities?: AgentCapabilityFlags;
-      modes?: AgentMode[];
-      getAvailableModes?: (context: { resumePurpose?: string }) => Promise<AgentMode[]>;
-      commands?: AgentSlashCommand[] | "unsupported";
-      onListCommands?: (context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>;
+      modes?: AgentMode[] | ((context: { resumePurpose?: string }) => Promise<AgentMode[]>);
+      commands?:
+        | AgentSlashCommand[]
+        | "unsupported"
+        | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>);
       listCommandsCalls?: { count: number };
       sessionId?: string;
       onClose?: () => Promise<void>;
     } = {},
   ): { client: AgentClient; sessions: EmittableSession[] } {
     const sessions: EmittableSession[] = [];
-    const { onListCommands, listCommandsCalls, commands } = options;
-    let wrappedListCommands:
-      | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>)
-      | undefined;
-    if (onListCommands) {
-      wrappedListCommands = async (ctx) => {
-        if (listCommandsCalls) listCommandsCalls.count += 1;
-        return onListCommands(ctx);
-      };
-    } else if (listCommandsCalls && Array.isArray(commands)) {
-      wrappedListCommands = async () => {
-        listCommandsCalls.count += 1;
-        return commands;
-      };
-    }
+    const { listCommandsCalls } = options;
     const client = createTestAgentClient(provider, {
       capabilities: options.capabilities ?? makeCaps(),
       availableModes: options.modes,
-      getAvailableModes: options.getAvailableModes,
-      commands,
-      onListCommands: wrappedListCommands,
+      commands: options.commands,
+      onListCommands: listCommandsCalls
+        ? () => {
+            listCommandsCalls.count += 1;
+          }
+        : undefined,
       sessionId: options.sessionId,
       closeSession: options.onClose,
       onSession: (session) => {
@@ -21897,7 +21887,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const historyClaude = createTruthClient("claude", {
       capabilities: makeCaps({ supportsRewindConversation: false }),
       modes: [{ id: "wrong-history-mode", label: "Wrong" }],
-      onListCommands: async () => {
+      commands: async () => {
         historyListCalls += 1;
         return [{ name: "wrong", description: "Wrong", argumentHint: "" }];
       },
@@ -21946,7 +21936,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     let modesDuringInitialPersist: AgentMode[] | undefined;
     const interactiveClaude = createTruthClient("claude", {
       capabilities: savedCaps,
-      getAvailableModes: async () => {
+      modes: async () => {
         // registerSession persists the initial snapshot before calling getAvailableModes().
         modesDuringInitialPersist = (await storage.get(agentId))?.lastAvailableModes;
         throw new Error("transient modes error");
@@ -21978,7 +21968,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const claude = createTruthClient("claude", {
       modes: [{ id: "default", label: "Default" }],
       listCommandsCalls,
-      onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
+      commands: [{ name: "late", description: "Late", argumentHint: "" }],
     });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-close-guard-", {
       claude: claude.client,
@@ -22004,7 +21994,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     let firstCall = true;
     const claude = createTruthClient("claude", {
       modes: [{ id: "default", label: "Default" }],
-      onListCommands: () => {
+      commands: () => {
         if (firstCall) {
           firstCall = false;
           entered.resolve();
@@ -22039,7 +22029,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       const reloadGate = deferred<AgentSlashCommand[]>();
       const reloadClaude = createTruthClient("claude", {
         modes: [{ id: "default", label: "Default" }],
-        onListCommands: () => {
+        commands: () => {
           reloadEntered.resolve();
           return reloadGate.promise;
         },
@@ -22083,7 +22073,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     });
     const codex = createTruthClient("codex", {
       capabilities: makeCaps({ supportsRewindConversation: false }),
-      getAvailableModes: async () => {
+      modes: async () => {
         throw new Error("modes unavailable right after switch");
       },
       commands: [{ name: "codex-cmd", description: "Codex", argumentHint: "" }],
@@ -22166,7 +22156,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const claude = createTruthClient("claude", {
       modes: [{ id: "default", label: "Default" }],
       listCommandsCalls,
-      onListCommands: async () => duplicateCommands,
+      commands: duplicateCommands,
     });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-failed-dedupe-", {
       claude: claude.client,
@@ -22203,7 +22193,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     let step = 0;
     const claude = createTruthClient("claude", {
       modes: [{ id: "default", label: "Default" }],
-      onListCommands: async () => {
+      commands: async () => {
         step += 1;
         if (step === 1) return [];
         if (step === 2) throw new Error("transient listCommands error");
@@ -22248,7 +22238,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const claude = createTruthClient("claude", {
       modes: [{ id: "default", label: "Default" }],
       listCommandsCalls,
-      onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
+      commands: [{ name: "late", description: "Late", argumentHint: "" }],
     });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-idle-guard-", {
       claude: claude.client,
