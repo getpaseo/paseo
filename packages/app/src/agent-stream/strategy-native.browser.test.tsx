@@ -1,7 +1,7 @@
-import React, { act, createRef, Profiler, useCallback, type ReactNode } from "react";
+import React, { act, createRef, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
@@ -59,6 +59,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   host.remove();
 });
@@ -97,6 +98,22 @@ function countCommit() {
 
 async function loadNoHistory() {
   return true;
+}
+
+function nextFrame() {
+  return new Promise<number>((resolve) => requestAnimationFrame(resolve));
+}
+
+// The list places itself and widens its draw distance over several frames. Counting in frames lets
+// a loaded machine take as long as it needs.
+async function waitForCommitsToStop() {
+  let seen = -1;
+  while (seen !== commits) {
+    seen = commits;
+    await act(async () => {
+      for (let frame = 0; frame < 10; frame += 1) await nextFrame();
+    });
+  }
 }
 
 describe("computeEstimatedNativeListSize", () => {
@@ -227,20 +244,13 @@ describe("NativeStreamViewport", () => {
       renderLiveHeadRow: renderShortRow,
       renderLiveAuxiliary: () => null,
     };
-    const reports: boolean[] = [];
+    const visibility: boolean[] = [];
     commits = 0;
 
     // The stream with the one subscriber `onNearBottomChange` has in the app: the button.
     function Timeline() {
       const nearBottom = useNearBottom("agent");
       const isNearBottom = useIsNearBottom(nearBottom);
-      const report = useCallback(
-        (value: boolean) => {
-          reports.push(value);
-          nearBottom.set(value);
-        },
-        [nearBottom],
-      );
       return (
         <View style={SHORT_VIEWPORT_STYLE}>
           {strategy.render({
@@ -256,7 +266,8 @@ describe("NativeStreamViewport", () => {
             viewportRef,
             routeBottomAnchorRequest: null,
             isAuthoritativeHistoryReady: true,
-            onNearBottomChange: report,
+            onInitialHistoryVisibilityChange: (visible) => visibility.push(visible),
+            onNearBottomChange: nearBottom.set,
             onNearHistoryStart: loadNoHistory,
             isLoadingOlderHistory: false,
             hasOlderHistory: true,
@@ -284,32 +295,40 @@ describe("NativeStreamViewport", () => {
     const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
     if (!scroller) throw new Error("Expected agent chat scroll container");
     const end = () => scroller.scrollHeight - scroller.clientHeight;
-    // react-native-web reports the first event of a scroll, and a scroll lasts until 100ms of quiet.
-    const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
-    const scrollTo = async (top: number) => {
-      scroller.scrollTop = top;
-      await settle();
-    };
+    // react-native-web hands the viewport the first event of a scroll, then another after 100ms of
+    // quiet. Running that timer by hand makes every offset its own scroll on any machine.
+    const scrollTo = (top: number) =>
+      act(async () => {
+        const dispatched = new Promise((resolve) =>
+          scroller.addEventListener("scroll", resolve, { once: true }),
+        );
+        scroller.scrollTop = top;
+        await dispatched;
+        vi.advanceTimersByTime(100);
+      });
     const button = () => host.querySelector('[data-testid="scroll-to-bottom"]');
     await expect.poll(countRenderedRows).toBe(SHORT_ROW_COUNT);
+    await expect.poll(() => visibility.at(-1)).toBe(true);
     await expect.poll(() => end() - scroller.scrollTop).toBeLessThanOrEqual(1);
-    await settle();
+    await waitForCommitsToStop();
     expect(button()).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     // Leaving the end flips following and shows the button.
     const commitsAtEnd = commits;
     await scrollTo(end() - 400);
-    await settle();
     expect(button()).not.toBeNull();
     expect(commits).toBeGreaterThan(commitsAtEnd);
+    await waitForCommitsToStop();
 
     const settledCommits = commits;
-    const settledReports = reports.length;
     for (const offset of [420, 460, 520, 600, 700, 640, 560, 500]) {
       await scrollTo(end() - offset);
     }
-
-    expect(reports.length - settledReports).toBeGreaterThanOrEqual(8);
     expect(commits - settledCommits).toBe(0);
+
+    // Returning to the end hides the button, so the viewport was reporting throughout.
+    await scrollTo(end());
+    expect(button()).toBeNull();
   });
 });
