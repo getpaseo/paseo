@@ -8872,6 +8872,161 @@ describe("session agent_update and agent_stream ordering", () => {
       await session.cleanup();
     }
   });
+
+  test("stored_agent_updated updates workspace observation and preserves projected modes and Rewind capabilities", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const cwd = "/tmp/paseo-stored-agent-updated";
+    const workspaceId = cwd;
+    const project = createPersistedProjectRecord({
+      projectId: cwd,
+      rootPath: cwd,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: cwd,
+      cwd,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    let storedRecord: StoredAgentRecord = {
+      id: "agent-stored-update-1",
+      provider: "claude",
+      cwd,
+      workspaceId,
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      title: "Asleep chat",
+      lastStatus: "idle",
+      lastModeId: "plan",
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: "2026-12-01T10:00:00.000Z",
+      labels: {},
+      metadata: {},
+      config: { modeId: "plan" },
+      persistence: { provider: "claude", sessionId: "sess-1" },
+      archivedAt: null,
+    };
+    let emitManagerEvent: (event: AgentManagerEvent) => void = () => {
+      throw new Error("Expected session to subscribe to agentManager");
+    };
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["claude"]);
+    providers.peek.mockReturnValue({
+      modes: [{ id: "plan", label: "Plan" }],
+    });
+
+    const session = createSessionForTest({
+      messages,
+      providerSnapshotManager: providers.manager,
+      agentManager: {
+        subscribe: (listener: (event: AgentManagerEvent) => void) => {
+          emitManagerEvent = listener;
+          return () => {};
+        },
+        getAgent: () => null,
+        listAgents: () => [],
+        effectiveOptionsFor: () => ({}),
+        resolveCapabilitiesFor: () => ({
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+          supportsRewindConversation: true,
+          supportsRewindFiles: true,
+          supportsRewindBoth: true,
+        }),
+      },
+      agentStorage: {
+        get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
+        listAll: async () => [storedRecord],
+      },
+      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      await session.handleMessage({
+        type: "fetch_agents_request",
+        requestId: "sub-all",
+        filter: { includeArchived: false },
+        subscribe: { subscriptionId: "sub-all" },
+      });
+      messages.length = 0;
+
+      const onAgentState = vi.spyOn(
+        (
+          session as unknown as {
+            workspaceObservation: { onAgentState: (event: unknown) => void };
+          }
+        ).workspaceObservation,
+        "onAgentState",
+      );
+
+      // Clear attention on asleep agent via stored_agent_updated.
+      storedRecord = {
+        ...storedRecord,
+        updatedAt: "2026-12-01T10:05:00.000Z",
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: null,
+      };
+      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
+      const isUpsert = (
+        m: SessionOutboundMessage,
+      ): m is Extract<SessionOutboundMessage, { type: "agent_update" }> & {
+        payload: { kind: "upsert" };
+      } => m.type === "agent_update" && m.payload.kind === "upsert";
+      await vi.waitFor(() => {
+        expect(messages.some(isUpsert)).toBe(true);
+      });
+
+      const upsert = messages.find(isUpsert);
+      if (!upsert) {
+        throw new Error("Expected upsert");
+      }
+      expect(upsert.payload.agent.availableModes).toEqual([{ id: "plan", label: "Plan" }]);
+      expect(upsert.payload.agent.capabilities.supportsRewindConversation).toBe(true);
+      expect(upsert.payload.agent.capabilities.supportsRewindBoth).toBe(true);
+      expect(upsert.payload.agent.requiresAttention).toBe(false);
+      expect(onAgentState).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: storedRecord.id,
+          lifecycle: "idle",
+          requiresAttention: false,
+          attentionReason: null,
+        }),
+      );
+
+      // Archive asleep agent via stored_agent_updated updates workspaceObservation to closed.
+      storedRecord = {
+        ...storedRecord,
+        updatedAt: "2026-12-01T10:06:00.000Z",
+        archivedAt: "2026-12-01T10:06:00.000Z",
+      };
+      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
+      expect(onAgentState).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: storedRecord.id,
+          lifecycle: "closed",
+          requiresAttention: false,
+          attentionReason: null,
+        }),
+      );
+    } finally {
+      await session.cleanup();
+    }
+  });
 });
 
 describe("session snapshot lastSettledTurnId round-trip", () => {

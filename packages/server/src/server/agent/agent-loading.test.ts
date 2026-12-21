@@ -657,3 +657,122 @@ test.each(["mode", "thinking", "rewind"])(
   },
   30000,
 );
+
+test("two AgentManager instances loading the same agentId concurrently do not share pending initializations", async () => {
+  const rootA = await mkdtemp(path.join(tmpdir(), "agent-loading-iso-a-"));
+  const rootB = await mkdtemp(path.join(tmpdir(), "agent-loading-iso-b-"));
+  const logger = createTestLogger();
+  const storageA = new AgentStorage(path.join(rootA, "agents"), logger);
+  const storageB = new AgentStorage(path.join(rootB, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000999";
+
+  let releaseA!: () => void;
+  const releaseAPromise = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  let startedA!: () => void;
+  const startedAPromise = new Promise<void>((resolve) => {
+    startedA = resolve;
+  });
+  let startedB!: () => void;
+  const startedBPromise = new Promise<void>((resolve) => {
+    startedB = resolve;
+  });
+
+  const makeClient = (label: string, onStart?: () => void, gate?: Promise<void>): AgentClient => {
+    const base = createTestAgentClient("codex");
+    return {
+      provider: base.provider,
+      capabilities: base.capabilities,
+      createSession: (config, context) => base.createSession(config, context),
+      resumeSession: async (handle, overrides, context) => {
+        onStart?.();
+        if (gate) await gate;
+        const session = await base.resumeSession(handle, overrides, context);
+        session.describePersistence = () => ({
+          ...handle,
+          metadata: { instanceLabel: label },
+        });
+        return session;
+      },
+      fetchCatalog: (options) => base.fetchCatalog(options),
+      isAvailable: () => base.isAvailable(),
+    };
+  };
+
+  const managerA = new AgentManager({
+    clients: { codex: makeClient("A", startedA, releaseAPromise) },
+    registry: storageA,
+    logger,
+  });
+  const managerB = new AgentManager({
+    clients: { codex: makeClient("B", startedB) },
+    registry: storageB,
+    logger,
+  });
+
+  try {
+    const now = "2026-01-01T00:00:00.000Z";
+    await storageA.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: rootA,
+      createdAt: now,
+      updatedAt: now,
+      title: "Instance A",
+      lastStatus: "closed",
+      persistence: { provider: "codex", sessionId: "session-a" },
+    });
+    await storageB.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: rootB,
+      createdAt: now,
+      updatedAt: now,
+      title: "Instance B",
+      lastStatus: "closed",
+      persistence: { provider: "codex", sessionId: "session-b" },
+    });
+
+    const loadA = ensureAgentLoaded(agentId, {
+      agentManager: managerA,
+      agentStorage: storageA,
+      logger,
+    });
+    await startedAPromise;
+
+    const loadB = ensureAgentLoaded(agentId, {
+      agentManager: managerB,
+      agentStorage: storageB,
+      logger,
+    });
+    // Instance B must start and finish its own load even while instance A is blocked on the same agentId.
+    const agentB = await loadB;
+    await startedBPromise;
+    expect(agentB.cwd).toBe(rootB);
+    expect(agentB.persistence?.sessionId).toBe("session-b");
+
+    releaseA();
+    const agentA = await loadA;
+    expect(agentA.cwd).toBe(rootA);
+    expect(agentA.persistence?.sessionId).toBe("session-a");
+  } finally {
+    releaseA();
+    await Promise.all([
+      managerA.closeAgent(agentId).catch(() => undefined),
+      managerB.closeAgent(agentId).catch(() => undefined),
+    ]);
+    await Promise.all([
+      managerA.flush().catch(() => undefined),
+      managerB.flush().catch(() => undefined),
+    ]);
+    await Promise.all([
+      storageA.flush().catch(() => undefined),
+      storageB.flush().catch(() => undefined),
+    ]);
+    await Promise.all([
+      rm(rootA, { recursive: true, force: true }),
+      rm(rootB, { recursive: true, force: true }),
+    ]);
+  }
+});

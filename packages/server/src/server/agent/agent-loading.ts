@@ -19,11 +19,14 @@ export class AgentNotFoundError extends Error {
   }
 }
 
-const pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
-
 export type AgentLoaderManager = Pick<
   AgentManager,
-  "createAgentFromRecord" | "getAgent" | "getRegisteredProviderIds" | "resumeAgentFromPersistence"
+  | "createAgentFromRecord"
+  | "getAgent"
+  | "getPendingAgentInitialization"
+  | "getRegisteredProviderIds"
+  | "resumeAgentFromPersistence"
+  | "runAgentInitialization"
 > &
   Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
 
@@ -110,7 +113,7 @@ export async function ensureAgentLoaded(
 ): Promise<ManagedAgent> {
   await deps.agentManager.waitForAgentClose?.(agentId);
 
-  const inflight = pendingAgentInitializations.get(agentId);
+  const inflight = deps.agentManager.getPendingAgentInitialization(agentId);
   if (inflight) {
     return inflight;
   }
@@ -125,12 +128,7 @@ export async function ensureAgentLoaded(
   // before storage-backed resume begins.
   await deps.agentManager.waitForAgentClose?.(agentId);
 
-  const laterInflight = pendingAgentInitializations.get(agentId);
-  if (laterInflight) {
-    return laterInflight;
-  }
-
-  const initPromise = (async () => {
+  return deps.agentManager.runAgentInitialization(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
     const record = await requireLoadableRecord(agentId, deps);
     const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
@@ -165,16 +163,5 @@ export async function ensureAgentLoaded(
     }
 
     return deps.agentManager.getAgent(agentId) ?? snapshot;
-  })();
-
-  pendingAgentInitializations.set(agentId, initPromise);
-
-  try {
-    return await initPromise;
-  } finally {
-    const current = pendingAgentInitializations.get(agentId);
-    if (current === initPromise) {
-      pendingAgentInitializations.delete(agentId);
-    }
-  }
+  });
 }

@@ -6,6 +6,10 @@ import { validateProviderOptions } from "../agent/provider-options.js";
 import { CodexProviderOptionsSchema } from "../agent/providers/codex/options.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { afterEach, expect, test } from "vitest";
+import type { AgentManager, AgentManagerEvent } from "../agent/agent-manager.js";
+import { AgentProjector } from "../agent/agent-projections.js";
+import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
+import { DaemonExecutions, type OwnedAgentEvent } from "./daemon-executions.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 
 let relationship: HubRelationshipHarness | null = null;
@@ -473,5 +477,93 @@ test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpec
       stopObserving();
       await permissionObservation.release();
     }
+  });
+});
+
+test("DaemonExecutions updates owned execution snapshots on stored_agent_updated via AgentProjector", () => {
+  let listener: ((event: AgentManagerEvent) => void) | null = null;
+  const agentManager = {
+    getAgent: () => null,
+    subscribe: (cb: (event: AgentManagerEvent) => void) => {
+      listener = cb;
+      return () => {};
+    },
+    effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    resolveCapabilitiesFor: () => ({
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+      supportsRewindConversation: true,
+      supportsRewindFiles: true,
+      supportsRewindBoth: true,
+    }),
+    getAgentBackgroundWorkSummary: () => undefined,
+    getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
+  } as unknown as AgentManager;
+  const executions = new DaemonExecutions({
+    daemonId: "daemon-1",
+    agentManager,
+    agentStorage: {} as AgentStorage,
+    agentProjector: new AgentProjector({
+      agentManager,
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["claude"],
+        peek: () => ({ modes: [{ id: "plan", label: "Plan" }] }),
+      },
+    }),
+    createAgent: async () => {
+      throw new Error("unexpected create");
+    },
+    interruptAgent: async () => undefined,
+    archiveWorkspace: async () => undefined,
+  });
+
+  const received: OwnedAgentEvent[] = [];
+  executions.subscribe((event) => received.push(event));
+
+  const ownedRecord: StoredAgentRecord = {
+    id: "exec-agent-1",
+    provider: "claude",
+    cwd: "/tmp/repo",
+    workspaceId: "ws-1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:05:00.000Z",
+    title: "Renamed",
+    lastStatus: "idle",
+    lastModeId: "plan",
+    owner: { kind: "daemon", daemonId: "daemon-1", executionId: "exec-1" },
+    config: { modeId: "plan" },
+    requiresAttention: false,
+    attentionReason: null,
+    attentionTimestamp: null,
+  };
+  listener!({ type: "stored_agent_updated", record: ownedRecord });
+  listener!({
+    type: "stored_agent_updated",
+    record: {
+      ...ownedRecord,
+      id: "foreign-agent",
+      owner: { kind: "daemon", daemonId: "other", executionId: "exec-2" },
+    },
+  });
+
+  expect(received).toHaveLength(1);
+  expect(received[0]).toMatchObject({
+    type: "update",
+    executionId: "exec-1",
+    agent: {
+      id: "exec-agent-1",
+      title: "Renamed",
+      status: "closed",
+      availableModes: [{ id: "plan", label: "Plan" }],
+      capabilities: {
+        supportsRewindConversation: true,
+        supportsRewindBoth: true,
+      },
+    },
   });
 });

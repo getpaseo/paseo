@@ -391,7 +391,12 @@ function createConformanceDeps(options?: {
     },
     reloadStalePluginSession: async () => undefined,
     getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
+    getPendingAgentInitialization: () => undefined,
+    runAgentInitialization: (_agentId, initialize) => initialize(),
+    effectiveOptionsFor: (_provider, own) => own ?? {},
+    resolveCapabilitiesFor: () => null,
     assertSettingsMutationAllowedDuringSwitch: () => {},
     createAgent: async () => targetAgent,
     setAgentMode: async () => null,
@@ -417,7 +422,12 @@ function createConformanceDeps(options?: {
     | "streamAgent"
     | "reloadStalePluginSession"
     | "getAgentWaitingOn"
+    | "getAgentLocalWaitingOn"
     | "getAgentBackgroundWorkSummary"
+    | "getPendingAgentInitialization"
+    | "runAgentInitialization"
+    | "effectiveOptionsFor"
+    | "resolveCapabilitiesFor"
     | "assertSettingsMutationAllowedDuringSwitch"
     | "createAgent"
     | "setAgentMode"

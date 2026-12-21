@@ -52,6 +52,9 @@ export function asAgentManager(stub: {
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    resolveCapabilitiesFor: () => null,
+    getPendingAgentInitialization: () => undefined,
+    runAgentInitialization: (_agentId: string, initialize: () => Promise<unknown>) => initialize(),
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
@@ -197,6 +200,7 @@ export interface ProviderSnapshotManagerSpies {
   >;
   listModels: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModels"]>>;
   listModes: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModes"]>>;
+  peek: ReturnType<typeof vi.fn<ProviderSnapshotManager["peek"]>>;
   classifyMode: ReturnType<typeof vi.fn<ProviderSnapshotManager["classifyMode"]>>;
   resolveCreateConfig: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>>;
   resolveDefaultModel: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveDefaultModel"]>>;
@@ -248,6 +252,7 @@ export function createProviderSnapshotManagerStub(): {
   );
   const listModels = vi.fn<ProviderSnapshotManager["listModels"]>(async () => []);
   const listModes = vi.fn<ProviderSnapshotManager["listModes"]>(async () => []);
+  const peek = vi.fn<ProviderSnapshotManager["peek"]>(() => ({ modes: [] }));
   const classifyMode = vi.fn<ProviderSnapshotManager["classifyMode"]>((input) => {
     const definition = [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS].find(
       (candidate) => candidate.id === input.provider,
@@ -306,6 +311,7 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    peek,
     classifyMode,
     resolveCreateConfig,
     resolveDefaultModel,
@@ -333,6 +339,7 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    peek,
     classifyMode,
     resolveCreateConfig,
     resolveDefaultModel,

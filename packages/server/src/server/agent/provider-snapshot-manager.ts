@@ -1003,6 +1003,31 @@ export class ProviderSnapshotManager {
     return entry.modes ?? [];
   }
 
+  /**
+   * Reads ready in-memory snapshot modes without registering targets or starting probes.
+   * Checks the workspace target first, then the global target, then static definition modes.
+   */
+  peek(cwd: string | null | undefined, provider: AgentProvider): { modes: AgentMode[] } {
+    const workspaceEntry = cwd?.trim()
+      ? this.targets
+          .get(resolveSnapshotCwd(cwd))
+          ?.snapshot.records.find(({ entry }) => entry.provider === provider)?.entry
+      : undefined;
+    if (workspaceEntry?.status === "ready" && workspaceEntry.modes !== undefined) {
+      return { modes: workspaceEntry.modes.map((mode) => Object.assign({}, mode)) };
+    }
+    const globalEntry = this.targets
+      .get(GLOBAL_PROVIDER_SNAPSHOT_KEY)
+      ?.snapshot.records.find(({ entry }) => entry.provider === provider)?.entry;
+    if (globalEntry?.status === "ready" && globalEntry.modes !== undefined) {
+      return { modes: globalEntry.modes.map((mode) => Object.assign({}, mode)) };
+    }
+    const definitionModes = this.generation.definitions[provider]?.modes;
+    return {
+      modes: definitionModes ? definitionModes.map((mode) => Object.assign({}, mode)) : [],
+    };
+  }
+
   classifyMode(input: {
     provider: AgentProvider;
     cwd: string;

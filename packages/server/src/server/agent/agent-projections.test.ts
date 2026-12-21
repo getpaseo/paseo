@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
+  AgentProjector,
   buildStoredAgentPayload,
   toAgentPayload,
   toAgentListItemPayload,
@@ -728,5 +729,61 @@ it("omits unknown background work and preserves known summary in list items", ()
   expect(toAgentListItemPayload(snapshot)).not.toHaveProperty("backgroundWork");
   expect(toAgentListItemPayload({ ...snapshot, backgroundWork: { count: 2 } })).toMatchObject({
     backgroundWork: { count: 2 },
+  });
+});
+
+describe("AgentProjector", () => {
+  it("resolves capabilities and peeked modes for available providers and falls back when unavailable", () => {
+    const record = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        config: { provider: "claude", cwd: "/tmp/project", providerOptions: { fast: true } },
+      }),
+    );
+    const projector = new AgentProjector({
+      agentManager: {
+        effectiveOptionsFor: (_provider, own) => ({ base: true, ...own }),
+        resolveCapabilitiesFor: (provider, own) =>
+          provider === "claude" && own?.fast
+            ? {
+                supportsStreaming: true,
+                supportsSessionPersistence: true,
+                supportsDynamicModes: true,
+                supportsMcpServers: true,
+                supportsReasoningStream: true,
+                supportsToolInvocations: true,
+                supportsRewindConversation: true,
+                supportsRewindFiles: true,
+                supportsRewindBoth: true,
+              }
+            : null,
+        getAgentBackgroundWorkSummary: () => ({ count: 1 }),
+        getAgentWaitingOn: () => 2,
+        getAgentLocalWaitingOn: () => 1,
+      },
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["claude"],
+        peek: (cwd, provider) =>
+          cwd === "/tmp/project" && provider === "claude"
+            ? { modes: [{ id: "plan", label: "Plan" }] }
+            : { modes: [] },
+      },
+    });
+
+    const available = projector.projectStored(record);
+    expect(available.capabilities.supportsRewindConversation).toBe(true);
+    expect(available.capabilities.supportsRewindBoth).toBe(true);
+    expect(available.availableModes).toEqual([{ id: "plan", label: "Plan" }]);
+    expect(available.waitingOn).toBe(2);
+    expect(available.localWaitingOn).toBe(1);
+    expect(available.backgroundWork).toEqual({ count: 1 });
+    expect(available.providerUnavailable).toBeUndefined();
+
+    const unavailable = projector.projectStored({ ...record, provider: "removed" });
+    expect(unavailable.providerUnavailable).toBe(true);
+    expect(unavailable.capabilities.supportsRewindConversation).toBe(false);
+    expect(unavailable.availableModes).toEqual([]);
   });
 });

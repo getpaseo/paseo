@@ -1,6 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import type { AgentManagerEvent } from "./agent/agent-manager.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import {
+  attachAgentStoragePersistence,
   buildConfigOverrides,
   buildSessionConfig,
   toAgentPersistenceHandle,
@@ -276,5 +278,31 @@ describe("persistence hooks", () => {
         metadata: { claudePromptSnapshot: storedReceipt },
       }),
     ).toEqual({ ...handle, metadata: { cwd: "/tmp", claudePromptSnapshot: storedReceipt } });
+  });
+
+  test("attachAgentStoragePersistence ignores stored_agent_updated events", () => {
+    let listener: ((event: AgentManagerEvent) => void) | null = null;
+    const applySnapshot = vi.fn(async () => undefined);
+    attachAgentStoragePersistence(
+      {
+        child: () => ({ child: () => ({}) as never, error: () => {}, warn: () => {} }),
+        error: () => {},
+        warn: () => {},
+      },
+      {
+        subscribe: (cb: (event: AgentManagerEvent) => void) => {
+          listener = cb;
+          return () => {};
+        },
+      },
+      { applySnapshot },
+    );
+
+    listener!({
+      type: "stored_agent_updated",
+      record: createRecord({ lastStatus: "idle" }),
+    } as AgentManagerEvent);
+
+    expect(applySnapshot).not.toHaveBeenCalled();
   });
 });

@@ -28,6 +28,7 @@ import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
+import { AgentProjector } from "./agent-projections.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -286,6 +287,9 @@ function buildAgentManagerSpies() {
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
     getPluginTools: () => [],
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    resolveCapabilitiesFor: () => null,
+    getPendingAgentInitialization: () => undefined,
+    runAgentInitialization: (_agentId: string, initialize: () => Promise<unknown>) => initialize(),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
@@ -706,6 +710,10 @@ class BoundaryProviderSnapshotManagerFake {
     return [];
   }
 
+  public peek(): { modes: [] } {
+    return { modes: [] };
+  }
+
   public hasProvider(): boolean {
     return false;
   }
@@ -948,6 +956,10 @@ async function createAgentMcpServer(
       logger: options.logger,
       ...createSubscriptionObservation({
         ...options,
+        agentProjector: new AgentProjector({
+          agentManager: options.agentManager,
+          providerSnapshotManager: options.providerSnapshotManager,
+        }),
         waitForResume: async () => {},
         messages: () => messages,
         serverId: options.serverId ?? "self",
