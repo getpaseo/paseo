@@ -2,12 +2,12 @@ import { useCallback, useMemo } from "react";
 import { View, type ViewProps } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { FileDropContext } from "./context";
-import { deliverDroppedPaths, type DroppedPathInput } from "./deliver-dropped-paths";
+import { deliverDroppedPaths, normalizeDroppedPaths } from "./deliver-dropped-paths";
 import { FileDropBackdrop } from "./file-drop-backdrop";
 import { useFileDropZoneController } from "./use-file-drop-zone-controller";
-import type { FileDropZoneProps } from "./types";
+import type { DroppedPathItem, FileDropZoneProps } from "./types";
 
-interface GpuiDroppedFile {
+export interface GpuiDroppedFile {
   path?: string;
   name?: string;
   size?: number;
@@ -15,7 +15,7 @@ interface GpuiDroppedFile {
   isDirectory?: boolean;
 }
 
-interface GpuiDragEvent {
+export interface GpuiDragEvent {
   nativeEvent?: {
     files?: readonly GpuiDroppedFile[];
     /** Set only on in-app `draggable`/`droppable` view drags; absent on OS file drops. */
@@ -24,7 +24,7 @@ interface GpuiDragEvent {
   stopPropagation?: () => void;
 }
 
-interface GpuiDropViewProps {
+export interface GpuiDropViewProps {
   acceptsFiles: boolean;
   onDragEnter: (event: GpuiDragEvent) => void;
   onDragLeave: (event: GpuiDragEvent) => void;
@@ -35,7 +35,7 @@ function isInAppDragEvent(event: GpuiDragEvent | undefined): boolean {
   return event?.nativeEvent?.source !== undefined;
 }
 
-function extractExternalFileItems(event: GpuiDragEvent | undefined): DroppedPathInput[] | null {
+function extractExternalFileItems(event: GpuiDragEvent | undefined): DroppedPathItem[] | null {
   if (isInAppDragEvent(event)) {
     return null;
   }
@@ -43,27 +43,15 @@ function extractExternalFileItems(event: GpuiDragEvent | undefined): DroppedPath
   if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
     return null;
   }
-  const items: DroppedPathInput[] = [];
-  for (const file of rawFiles) {
-    if (typeof file?.path === "string" && file.path.trim().length > 0) {
-      items.push({
-        path: file.path,
-        isDirectory: file.isDirectory === true,
-      });
-    }
-  }
+  const items = normalizeDroppedPaths(rawFiles);
   return items.length > 0 ? items : null;
 }
 
-/**
- * GPUI desktop implementation of FileDropZone. Uses GPUI's native `acceptsFiles` View prop
- * and bubbling drag events (`onDragEnter`, `onDragLeave`, `onDrop`) while filtering out
- * in-app `draggable`/`droppable` view drags (which carry `source` and empty `files`).
- */
-export function FileDropZone({ children, disabled = false, style }: FileDropZoneProps) {
-  const { isDragging, suppressed, hasSink, getSink, ctx, disabledRef } = useFileDropZoneController({
-    disabled,
-  });
+export function useGpuiFileDropProps(
+  controller: ReturnType<typeof useFileDropZoneController>,
+  disabled: boolean,
+): GpuiDropViewProps {
+  const { isDragging, suppressed, hasSink, getSink, disabledRef } = controller;
 
   const handleDragEnter = useCallback(
     (event: GpuiDragEvent) => {
@@ -114,22 +102,30 @@ export function FileDropZone({ children, disabled = false, style }: FileDropZone
     [disabledRef, getSink, isDragging, suppressed],
   );
 
-  const gpuiDropProps = useMemo<ViewProps>(
-    () =>
-      ({
-        acceptsFiles: !disabled,
-        onDragEnter: handleDragEnter,
-        onDragLeave: handleDragLeave,
-        onDrop: handleDrop,
-      }) satisfies GpuiDropViewProps as ViewProps,
+  return useMemo<GpuiDropViewProps>(
+    () => ({
+      acceptsFiles: !disabled,
+      onDragEnter: handleDragEnter,
+      onDragLeave: handleDragLeave,
+      onDrop: handleDrop,
+    }),
     [disabled, handleDragEnter, handleDragLeave, handleDrop],
   );
+}
 
+/**
+ * GPUI desktop implementation of FileDropZone. Uses GPUI's native `acceptsFiles` View prop
+ * and bubbling drag events (`onDragEnter`, `onDragLeave`, `onDrop`) while filtering out
+ * in-app `draggable`/`droppable` view drags (which carry `source` and empty `files`).
+ */
+export function FileDropZone({ children, disabled = false, style }: FileDropZoneProps) {
+  const controller = useFileDropZoneController({ disabled });
+  const gpuiDropProps = useGpuiFileDropProps(controller, disabled);
   const targetStyle = useMemo(() => [styles.target, style], [style]);
 
   return (
-    <FileDropContext.Provider value={ctx}>
-      <View style={targetStyle} {...gpuiDropProps}>
+    <FileDropContext.Provider value={controller.ctx}>
+      <View style={targetStyle} {...(gpuiDropProps as ViewProps)}>
         {children}
         <FileDropBackdrop />
       </View>

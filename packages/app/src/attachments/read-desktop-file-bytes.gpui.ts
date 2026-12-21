@@ -2,9 +2,8 @@ import {
   createExpoAttachmentFileSystem,
   type AttachmentFileSystem,
 } from "@/attachments/attachment-file-system";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import { getFileNameFromPath, pathToFileUri } from "@/attachments/utils";
-import { i18n } from "@/i18n/i18next";
 
 type DesktopByteReaderFileSystem = Pick<AttachmentFileSystem, "getInfo" | "readBytes">;
 
@@ -35,7 +34,7 @@ export async function readDesktopFileBytes(
   }
   if (typeof info.size === "number" && info.size > FILE_UPLOAD_MAX_BYTES) {
     const fileName = getFileNameFromPath(path) ?? path;
-    throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
+    throw createFileTooLargeError(fileName);
   }
   return await fileSystem.readBytes(uri);
 }

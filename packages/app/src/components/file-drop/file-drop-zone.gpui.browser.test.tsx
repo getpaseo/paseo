@@ -1,56 +1,23 @@
-import React, { act, useState } from "react";
+import React, { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type { ImageAttachment } from "@/composer/types";
 import { i18n } from "@/i18n/i18next";
-import { FileDropZone } from "./file-drop-zone.gpui";
+import { FileDropContext } from "./context";
+import { FileDropBackdrop } from "./file-drop-backdrop";
+import {
+  FileDropZone,
+  type GpuiDragEvent,
+  type GpuiDropViewProps,
+  useGpuiFileDropProps,
+} from "./file-drop-zone.gpui";
 import type { DroppedItem } from "./types";
 import { useFileDrop } from "./use-file-drop";
-
-interface CapturedDropViewProps {
-  acceptsFiles?: boolean;
-  onDragEnter?: (event: unknown) => void;
-  onDragLeave?: (event: unknown) => void;
-  onDrop?: (event: unknown) => void;
-}
-
-interface ReactFiberNode {
-  memoizedProps?: Record<string, unknown>;
-  return?: ReactFiberNode | null;
-}
-
-/**
- * Reads the GPUI-specific View props (`acceptsFiles`, `onDragEnter`, `onDragLeave`, `onDrop`)
- * passed by `FileDropZone` to its React Native `View` without mocking `react-native`.
- */
-function readGpuiDropViewProps(rootElement: HTMLElement): CapturedDropViewProps {
-  const backdrop = rootElement.querySelector('[data-testid="file-drop-backdrop"]');
-  if (!backdrop) {
-    throw new Error("Expected file-drop-backdrop to be mounted inside FileDropZone");
-  }
-  const fiberKey = Object.keys(backdrop).find((key) => key.startsWith("__reactFiber$"));
-  if (!fiberKey) {
-    throw new Error("Expected React fiber key on rendered DOM node");
-  }
-  let current = (backdrop as unknown as Record<string, ReactFiberNode | null>)[fiberKey] ?? null;
-  while (current) {
-    const props = current.memoizedProps;
-    if (props && "acceptsFiles" in props) {
-      return {
-        acceptsFiles: props.acceptsFiles as boolean | undefined,
-        onDragEnter: props.onDragEnter as ((event: unknown) => void) | undefined,
-        onDragLeave: props.onDragLeave as ((event: unknown) => void) | undefined,
-        onDrop: props.onDrop as ((event: unknown) => void) | undefined,
-      };
-    }
-    current = current.return ?? null;
-  }
-  throw new Error("Expected an ancestor View receiving acceptsFiles from FileDropZone");
-}
+import { useFileDropZoneController } from "./use-file-drop-zone-controller";
 
 function makeDropEvent(
   files: Array<{
@@ -61,14 +28,10 @@ function makeDropEvent(
     isDirectory?: boolean;
   }>,
   extra?: { source?: number },
-) {
+): GpuiDragEvent & { stopPropagation: ReturnType<typeof vi.fn> } {
   const stopPropagation = vi.fn();
   return {
     nativeEvent: {
-      x: 120,
-      y: 80,
-      pageX: 240,
-      pageY: 160,
       files: files.map((file) => ({
         path: file.path,
         name: file.name ?? file.path.split("/").at(-1) ?? file.path,
@@ -84,10 +47,35 @@ function makeDropEvent(
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let latestDropProps: GpuiDropViewProps | null = null;
+
+const DROP_ZONE_STYLE = { position: "relative" } as const;
+
+function TypedGpuiDropZone({
+  children,
+  disabled = false,
+}: {
+  children: ReactNode;
+  disabled?: boolean;
+}) {
+  const controller = useFileDropZoneController({ disabled });
+  const dropProps = useGpuiFileDropProps(controller, disabled);
+  latestDropProps = dropProps;
+
+  return (
+    <FileDropContext.Provider value={controller.ctx}>
+      <View style={DROP_ZONE_STYLE}>
+        {children}
+        <FileDropBackdrop />
+      </View>
+    </FileDropContext.Provider>
+  );
+}
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
   await i18n.changeLanguage("en");
+  latestDropProps = null;
   container = document.createElement("div");
   container.style.cssText = "width: 600px; height: 400px; position: relative;";
   document.body.appendChild(container);
@@ -101,15 +89,16 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  latestDropProps = null;
   __setAttachmentStoreForTests(null);
   vi.unstubAllGlobals();
 });
 
-function dropView(): CapturedDropViewProps {
-  if (!container) {
-    throw new Error("Test container not mounted");
+function dropTarget(): GpuiDropViewProps {
+  if (!latestDropProps) {
+    throw new Error("Expected TypedGpuiDropZone to be mounted");
   }
-  return readGpuiDropViewProps(container);
+  return latestDropProps;
 }
 
 function backdropOpacity(): number {
@@ -121,12 +110,24 @@ function backdropOpacity(): number {
 }
 
 describe("FileDropZone (GPUI)", () => {
+  it("mounts the hidden drop backdrop inside the production FileDropZone component", () => {
+    act(() => {
+      root?.render(
+        <FileDropZone>
+          <Text>Agent pane</Text>
+        </FileDropZone>,
+      );
+    });
+
+    expect(backdropOpacity()).toBe(0);
+  });
+
   it("shows the drop backdrop on OS drag enter and hides it on drag leave and disable", async () => {
     function Harness({ zoneDisabled = false }: { zoneDisabled?: boolean }) {
       return (
-        <FileDropZone disabled={zoneDisabled}>
+        <TypedGpuiDropZone disabled={zoneDisabled}>
           <DropSink />
-        </FileDropZone>
+        </TypedGpuiDropZone>
       );
     }
 
@@ -139,26 +140,26 @@ describe("FileDropZone (GPUI)", () => {
       root?.render(<Harness />);
     });
 
-    expect(dropView().acceptsFiles).toBe(true);
+    expect(dropTarget().acceptsFiles).toBe(true);
     expect(backdropOpacity()).toBe(0);
 
     const enterEvent = makeDropEvent([{ path: "/Users/mo/Desktop/shot.png", type: "image/png" }]);
     act(() => {
-      dropView().onDragEnter?.(enterEvent);
+      dropTarget().onDragEnter(enterEvent);
     });
     expect(enterEvent.stopPropagation).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(backdropOpacity()).toBeGreaterThan(0.9));
 
     const leaveEvent = makeDropEvent([{ path: "/Users/mo/Desktop/shot.png", type: "image/png" }]);
     act(() => {
-      dropView().onDragLeave?.(leaveEvent);
+      dropTarget().onDragLeave(leaveEvent);
     });
     expect(leaveEvent.stopPropagation).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(backdropOpacity()).toBeLessThan(0.05));
 
     // Re-enter, then disable the zone mid-drag: backdrop must clear and acceptsFiles becomes false.
     act(() => {
-      dropView().onDragEnter?.(
+      dropTarget().onDragEnter(
         makeDropEvent([{ path: "/Users/mo/Desktop/notes.txt", type: "text/plain" }]),
       );
     });
@@ -167,19 +168,41 @@ describe("FileDropZone (GPUI)", () => {
     act(() => {
       root?.render(<Harness zoneDisabled />);
     });
-    expect(dropView().acceptsFiles).toBe(false);
+    expect(dropTarget().acceptsFiles).toBe(false);
     await vi.waitFor(() => expect(backdropOpacity()).toBeLessThan(0.05));
   });
 
-  it("ignores in-app view drags and suppressed or sinkless zones", async () => {
+  it("ignores sinkless zones, suppressed sinks, and bubbling in-app view drags", () => {
     const onFiles = vi.fn();
     const onGenericFiles = vi.fn();
 
+    // True sinkless zone (e.g. archived agent with no useFileDrop consumer mounted).
+    act(() => {
+      root?.render(
+        <TypedGpuiDropZone>
+          <Text>Archived agent</Text>
+        </TypedGpuiDropZone>,
+      );
+    });
+
+    const sinklessEnter = makeDropEvent([{ path: "/Users/mo/Desktop/a.txt" }]);
+    act(() => {
+      dropTarget().onDragEnter(sinklessEnter);
+    });
+    expect(sinklessEnter.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(backdropOpacity()).toBe(0);
+
+    const sinklessDrop = makeDropEvent([{ path: "/Users/mo/Desktop/a.txt" }]);
+    act(() => {
+      dropTarget().onDrop(sinklessDrop);
+    });
+    expect(sinklessDrop.stopPropagation).toHaveBeenCalledTimes(1);
+
     function SuppressedHarness({ suppressed }: { suppressed: boolean }) {
       return (
-        <FileDropZone>
+        <TypedGpuiDropZone>
           <Sink suppressed={suppressed} />
-        </FileDropZone>
+        </TypedGpuiDropZone>
       );
     }
 
@@ -194,12 +217,12 @@ describe("FileDropZone (GPUI)", () => {
     });
 
     act(() => {
-      dropView().onDragEnter?.(makeDropEvent([{ path: "/Users/mo/Desktop/a.txt" }]));
+      dropTarget().onDragEnter(makeDropEvent([{ path: "/Users/mo/Desktop/a.txt" }]));
     });
     expect(backdropOpacity()).toBe(0);
 
     act(() => {
-      dropView().onDrop?.(makeDropEvent([{ path: "/Users/mo/Desktop/a.txt" }]));
+      dropTarget().onDrop(makeDropEvent([{ path: "/Users/mo/Desktop/a.txt" }]));
     });
     expect(onGenericFiles).not.toHaveBeenCalled();
     expect(onFiles).not.toHaveBeenCalled();
@@ -211,20 +234,26 @@ describe("FileDropZone (GPUI)", () => {
 
     const inAppEnter = makeDropEvent([], { source: 42 });
     act(() => {
-      dropView().onDragEnter?.(inAppEnter);
+      dropTarget().onDragEnter(inAppEnter);
     });
     expect(inAppEnter.stopPropagation).not.toHaveBeenCalled();
     expect(backdropOpacity()).toBe(0);
 
+    const inAppLeave = makeDropEvent([], { source: 42 });
+    act(() => {
+      dropTarget().onDragLeave(inAppLeave);
+    });
+    expect(inAppLeave.stopPropagation).not.toHaveBeenCalled();
+
     const inAppDrop = makeDropEvent([], { source: 42 });
     act(() => {
-      dropView().onDrop?.(inAppDrop);
+      dropTarget().onDrop(inAppDrop);
     });
     expect(inAppDrop.stopPropagation).not.toHaveBeenCalled();
     expect(onGenericFiles).not.toHaveBeenCalled();
   });
 
-  it("persists dropped raster images and forwards desktop paths to the active sink", async () => {
+  it("persists dropped raster images to the captured sink even if the active sink switches mid-persist", async () => {
     const fs = createTestAttachmentFileSystem();
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const txtBytes = new Uint8Array([104, 101, 108, 108, 111]);
@@ -232,39 +261,63 @@ describe("FileDropZone (GPUI)", () => {
     fs.setFile("file:///Users/mo/Desktop/spec.md", txtBytes);
     fs.setDirectory("file:///Users/mo/Desktop/ignored-folder");
 
+    let releaseCopy!: () => void;
+    const copyGate = new Promise<void>((resolve) => {
+      releaseCopy = resolve;
+    });
+    const gatedFs = {
+      ...fs,
+      async copy(input: { from: string; to: string }) {
+        await copyGate;
+        await fs.copy(input);
+      },
+    };
+
     const store = createLocalFileAttachmentStore({
       storageType: "native-file",
       baseDirectoryName: "paseo-native-attachments",
-      fileSystem: fs,
+      fileSystem: gatedFs,
       resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
     });
     __setAttachmentStoreForTests(store);
 
-    const receivedGenericBatches: DroppedItem[][] = [];
-    let latestImages: ImageAttachment[] = [];
+    const sinkAGeneric: DroppedItem[][] = [];
+    const sinkAImages: ImageAttachment[][] = [];
+    const sinkBImages: ImageAttachment[][] = [];
 
-    function ComposerDropHarness() {
-      const [images, setImages] = useState<ImageAttachment[]>([]);
-      latestImages = images;
-
+    function SinkA() {
       useFileDrop({
-        onFiles: (nextImages) => {
-          setImages((prev) => [...prev, ...nextImages]);
+        onFiles: (images) => {
+          sinkAImages.push(images);
         },
         onGenericFiles: (items) => {
-          receivedGenericBatches.push(items);
+          sinkAGeneric.push(items);
         },
       });
+      return <Text>Agent A</Text>;
+    }
 
-      return <Text testID="image-count">{images.length}</Text>;
+    function SinkB() {
+      useFileDrop({
+        onFiles: (images) => {
+          sinkBImages.push(images);
+        },
+      });
+      return <Text>Agent B</Text>;
+    }
+
+    function SwitchableHarness({ active }: { active: "a" | "b" }) {
+      const [count] = useState(0);
+      return (
+        <TypedGpuiDropZone>
+          {active === "a" ? <SinkA /> : <SinkB />}
+          <Text>{count}</Text>
+        </TypedGpuiDropZone>
+      );
     }
 
     act(() => {
-      root?.render(
-        <FileDropZone>
-          <ComposerDropHarness />
-        </FileDropZone>,
-      );
+      root?.render(<SwitchableHarness active="a" />);
     });
 
     const draggedFiles = [
@@ -274,27 +327,33 @@ describe("FileDropZone (GPUI)", () => {
     ];
 
     act(() => {
-      dropView().onDragEnter?.(makeDropEvent(draggedFiles));
+      dropTarget().onDragEnter(makeDropEvent(draggedFiles));
     });
     await vi.waitFor(() => expect(backdropOpacity()).toBeGreaterThan(0.9));
 
     const dropEvent = makeDropEvent(draggedFiles);
     act(() => {
-      dropView().onDrop?.(dropEvent);
+      dropTarget().onDrop(dropEvent);
     });
     expect(dropEvent.stopPropagation).toHaveBeenCalledTimes(1);
 
     // Drop clears the backdrop with no separate dragLeave needed.
     await vi.waitFor(() => expect(backdropOpacity()).toBeLessThan(0.05));
 
-    // Raster image is persisted to the native file store with its filename and byte size.
-    await vi.waitFor(() => expect(latestImages).toHaveLength(1));
-    expect(latestImages[0]?.mimeType).toBe("image/png");
-    expect(latestImages[0]?.fileName).toBe("screenshot.png");
-    expect(latestImages[0]?.byteSize).toBe(pngBytes.byteLength);
+    // Switch active sink while image persistence is still pending.
+    act(() => {
+      root?.render(<SwitchableHarness active="b" />);
+    });
 
-    // Raw desktop path items (preserving directory flag) reach the generic handler.
-    expect(receivedGenericBatches).toEqual([
+    releaseCopy();
+
+    await vi.waitFor(() => expect(sinkAImages).toHaveLength(1));
+    expect(sinkAImages[0]?.[0]?.mimeType).toBe("image/png");
+    expect(sinkAImages[0]?.[0]?.fileName).toBe("screenshot.png");
+    expect(sinkAImages[0]?.[0]?.byteSize).toBe(pngBytes.byteLength);
+    expect(sinkBImages).toEqual([]);
+
+    expect(sinkAGeneric).toEqual([
       [
         { kind: "desktop-path", path: "/Users/mo/Desktop/screenshot.png" },
         { kind: "desktop-path", path: "/Users/mo/Desktop/spec.md" },

@@ -6,7 +6,7 @@ import { getDesktopHost } from "@/desktop/host";
 import { persistAttachmentFromBlob } from "@/attachments/service";
 import { isRasterImageFile, resolveRasterImageMimeType } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
-import { deliverDroppedPaths } from "./deliver-dropped-paths";
+import { deliverDroppedPaths, normalizeDroppedPaths } from "./deliver-dropped-paths";
 import type { DroppedItem, FileDropSink } from "./types";
 import {
   parseWorkspaceFileDragPayload,
@@ -44,6 +44,8 @@ interface UseDropListenersOptions {
   /** Stable getter for the currently registered sink. */
   getSink: () => FileDropSink | null;
   disabled: boolean;
+  /** Shared ref owned by `useFileDropZoneController` so all platforms read one disabled flag. */
+  disabledRef: RefObject<boolean>;
 }
 
 /**
@@ -56,19 +58,18 @@ export function useDropListeners({
   hasSink,
   getSink,
   disabled,
+  disabledRef,
 }: UseDropListenersOptions): RefObject<HTMLElement | null> {
   const containerRef = useRef<HTMLElement | null>(null);
   const dragCounter = useRef(0);
-  const disabledRef = useRef(disabled);
-  disabledRef.current = disabled;
 
-  // Clear an in-progress drag when the zone becomes disabled.
+  // Reset the DOM nested-enter counter when the zone becomes disabled (the shared controller
+  // owns resetting `isDragging`).
   useEffect(() => {
     if (disabled) {
-      isDragging.value = false;
       dragCounter.current = 0;
     }
-  }, [disabled, isDragging]);
+  }, [disabled]);
 
   useEffect(() => {
     if (!isWeb) return;
@@ -128,8 +129,9 @@ export function useDropListeners({
           const sink = getSink();
           if (!sink) return;
 
+          const items = normalizeDroppedPaths(payload.paths.map((path) => ({ path })));
           void deliverDroppedPaths({
-            items: payload.paths.map((path) => ({ path })),
+            items,
             sink,
             onError: (error) => {
               console.error("[useDropListeners] Failed to persist dropped files:", error);
@@ -270,7 +272,7 @@ export function useDropListeners({
       disposed = true;
       runCleanup();
     };
-  }, [isDragging, suppressed, hasSink, getSink]);
+  }, [isDragging, suppressed, hasSink, getSink, disabledRef]);
 
   return containerRef;
 }

@@ -1,11 +1,11 @@
-import { isRasterImagePath, resolveRasterImageMimeType } from "@/attachments/file-types";
+import { resolveRasterImageMimeType } from "@/attachments/file-types";
 import { persistAttachmentFromFileUri } from "@/attachments/service";
 import { getFileNameFromPath } from "@/attachments/utils";
 import type { ImageAttachment } from "@/composer/types";
 import type { DroppedPathItem, FileDropSink } from "./types";
 
 export interface DroppedPathInput {
-  path: string;
+  path?: string;
   isDirectory?: boolean;
 }
 
@@ -15,49 +15,68 @@ export type PersistImageFromFileUri = (input: {
   fileName?: string | null;
 }) => Promise<ImageAttachment>;
 
+/**
+ * Normalizes raw OS file-drop entries into typed `DroppedPathItem`s in a single pass,
+ * skipping blank or missing paths.
+ */
+export function normalizeDroppedPaths(items: readonly DroppedPathInput[]): DroppedPathItem[] {
+  const normalized: DroppedPathItem[] = [];
+  for (const item of items) {
+    if (typeof item.path !== "string" || item.path.trim().length === 0) {
+      continue;
+    }
+    normalized.push(
+      item.isDirectory === true
+        ? { kind: "desktop-path", path: item.path, isDirectory: true }
+        : { kind: "desktop-path", path: item.path },
+    );
+  }
+  return normalized;
+}
+
 export async function deliverDroppedPaths(input: {
-  items: readonly DroppedPathInput[];
+  items: readonly DroppedPathItem[];
   sink: FileDropSink;
   persistImage?: PersistImageFromFileUri;
   onError?: (error: unknown) => void;
 }): Promise<void> {
-  const { sink, persistImage = persistAttachmentFromFileUri } = input;
-  const normalizedItems = input.items.filter((item) => item.path.trim().length > 0);
-  if (normalizedItems.length === 0) {
+  const { items, sink, persistImage = persistAttachmentFromFileUri } = input;
+  if (items.length === 0) {
     return;
   }
 
-  const droppedItems: DroppedPathItem[] = normalizedItems.map((item) =>
-    item.isDirectory
-      ? { kind: "desktop-path", path: item.path, isDirectory: true }
-      : { kind: "desktop-path", path: item.path },
-  );
-
   if (sink.onGenericFiles) {
-    sink.onGenericFiles(droppedItems);
+    sink.onGenericFiles([...items]);
   }
 
   const onFiles = sink.onFiles;
-  const imageItems = onFiles
-    ? normalizedItems.filter((item) => !item.isDirectory && isRasterImagePath(item.path))
-    : [];
-  if (!onFiles || imageItems.length === 0) {
+  if (!onFiles) {
+    return;
+  }
+
+  const rasterImages: Array<{ path: string; mimeType: string }> = [];
+  for (const item of items) {
+    if (item.isDirectory) {
+      continue;
+    }
+    const mimeType = resolveRasterImageMimeType({ path: item.path });
+    if (mimeType) {
+      rasterImages.push({ path: item.path, mimeType });
+    }
+  }
+  if (rasterImages.length === 0) {
     return;
   }
 
   try {
     const attachments = await Promise.all(
-      imageItems.map(async (item) => {
-        const mimeType = resolveRasterImageMimeType({ path: item.path });
-        if (!mimeType) {
-          throw new Error(`Unsupported image type for '${item.path}'.`);
-        }
-        return await persistImage({
-          uri: item.path,
+      rasterImages.map(({ path, mimeType }) =>
+        persistImage({
+          uri: path,
           mimeType,
-          fileName: getFileNameFromPath(item.path),
-        });
-      }),
+          fileName: getFileNameFromPath(path),
+        }),
+      ),
     );
     if (attachments.length === 0) {
       return;

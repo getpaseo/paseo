@@ -4,8 +4,7 @@ import { File } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
-import { i18n } from "@/i18n/i18next";
+import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import {
   readDesktopFileBytes,
   selectedFileFromWebFile,
@@ -111,9 +110,7 @@ export function selectedFileFromPickerAsset(input: {
       // rejected before it is read. The picker reports no size on Android when the provider has
       // none, and 0 on iOS when it cannot stat the file, so fall back to the cached copy.
       if ((asset.size || files.size(asset.uri)) > FILE_UPLOAD_MAX_BYTES) {
-        throw new Error(
-          i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName: asset.name }),
-        );
+        throw createFileTooLargeError(asset.name);
       }
       return files.bytes(asset.uri);
     },
