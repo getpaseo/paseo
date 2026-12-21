@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useReducer } from "react";
+import { useCallback, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import {
@@ -128,6 +128,9 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   );
 
   const pending = useCreateFlowStore((state) => state.pendingByDraftId[draftId]);
+  // A failed submission check is re-run on every render, so its message clears as soon as the
+  // input that blocked it (connection, model catalog) recovers.
+  const [failedValidation, setFailedValidation] = useState<SubmitContext | null>(null);
   // Remounts can precede model hydration. Rebuild the preview when its inputs
   // arrive, and observe the original request's failure through shared state.
   const machine = useMemo<DraftAgentMachineState<TDraftAgent>>(() => {
@@ -143,7 +146,14 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   const setPendingCreateAttempt = useCreateFlowStore((state) => state.setPending);
   const updatePendingAgentId = useCreateFlowStore((state) => state.updateAgentId);
   const markPendingCreateLifecycle = useCreateFlowStore((state) => state.markLifecycle);
-  const formErrorMessage = machine.tag === "draft" ? machine.errorMessage : "";
+  const validationErrorMessage = useMemo(() => {
+    if (!failedValidation || !validateBeforeSubmit) {
+      return "";
+    }
+    return validateBeforeSubmit(failedValidation) ?? "";
+  }, [failedValidation, validateBeforeSubmit]);
+  const formErrorMessage =
+    machine.tag === "draft" ? validationErrorMessage || machine.errorMessage : "";
   const isSubmitting = machine.tag === "creating";
 
   const draftAgent = machine.tag === "creating" ? machine.draftAgent : null;
@@ -234,10 +244,13 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         isSubmitting ||
         isActiveCreateFlowForDraft({ pending: existing, serverId: getPendingServerId(), draftId })
       ) {
-        throw new Error(t("composer.errors.alreadyLoading"));
+        const error = new Error(t("composer.errors.alreadyLoading"));
+        dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
+        throw error;
       }
 
       dispatch({ type: "DRAFT_SET_ERROR", message: "" });
+      setFailedValidation(null);
       const trimmedPrompt = text.trim();
       const pendingServerId = getPendingServerId();
       if (!pendingServerId) {
@@ -268,9 +281,8 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         cwd,
       });
       if (validationError) {
-        const error = new Error(validationError);
-        dispatch({ type: "DRAFT_SET_ERROR", message: validationError });
-        throw error;
+        setFailedValidation({ text: trimmedPrompt, attachments, cwd });
+        throw new Error(validationError);
       }
 
       const attempt: CreateAttempt = {

@@ -505,4 +505,37 @@ describe("submitAgentInput", () => {
       __setAttachmentStoreForTests(null);
     }
   });
+
+  it("leaves a failure the caller reports itself out of the composer's send error", async () => {
+    let draft = "hello";
+    const setSendError = vi.fn();
+    const result = await submitAgentInput({
+      message: draft,
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      errorReportedByCaller: true,
+      queueMessage: async () => {
+        throw new Error("Expected to send directly");
+      },
+      submitMessage: async () => {
+        throw new Error("Host is not connected");
+      },
+      getDraftRevision: () => 0,
+      clearDraft: () => {
+        draft = "";
+      },
+      setUserInput: (text) => {
+        draft = text;
+      },
+      setAttachments: () => {},
+      setSendError,
+      setIsProcessing: () => {},
+    });
+
+    expect(result).toBe("failed");
+    expect(draft).toBe("hello");
+    expect(setSendError).toHaveBeenLastCalledWith(null);
+    expect(setSendError).not.toHaveBeenCalledWith("Host is not connected");
+  });
 });

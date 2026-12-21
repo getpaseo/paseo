@@ -239,4 +239,40 @@ describe("useDraftAgentCreateFlow", () => {
     });
     expect(onCreateSuccess).toHaveBeenCalledTimes(1);
   });
+
+  it("clears a validation error once the input that blocked it recovers", async () => {
+    const createRequest = vi.fn(async () => ({
+      agentId: "agent-1",
+      result: { id: "agent-1" },
+    }));
+    const { result, rerender } = renderHook(
+      ({ isConnected }: { isConnected: boolean }) =>
+        useDraftAgentCreateFlow({
+          draftId: "draft-disconnected",
+          getPendingServerId: () => "server-1",
+          buildDraftAgent: (attempt) => ({ attempt }),
+          createRequest,
+          onCreateSuccess: () => undefined,
+          validateBeforeSubmit: () => (isConnected ? null : "Host is not connected"),
+        }),
+      { initialProps: { isConnected: false } },
+    );
+
+    await act(async () => {
+      try {
+        await result.current.handleCreateFromInput({
+          text: "hello",
+          attachments: [],
+          cwd: "/repo",
+        });
+      } catch {
+        // The draft keeps its text; the message shown is asserted below.
+      }
+    });
+    expect(result.current.formErrorMessage).toBe("Host is not connected");
+    expect(createRequest).not.toHaveBeenCalled();
+
+    rerender({ isConnected: true });
+    expect(result.current.formErrorMessage).toBe("");
+  });
 });

@@ -1557,6 +1557,8 @@ function ComposerContentImpl({
         // Parent-managed submits are still valid submit paths even when the
         // transport is disconnected, because the parent decides the failure mode.
         canSubmit: Boolean(sendAgentMessageRef.current || onSubmitMessageRef.current),
+        // A caller-supplied submit handler renders its own failure through the composer's error slot.
+        errorReportedByCaller: Boolean(onSubmitMessageRef.current),
         queueMessage: async ({ message: queuedText, attachments: queuedAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(queuedAttachments);

@@ -48,6 +48,8 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   forceSend?: boolean;
   isAgentRunning: boolean;
   canSubmit: boolean;
+  /** True when the caller renders its own submission failure (for example a form validation error). */
+  errorReportedByCaller?: boolean;
   /** Resolves once the host has the message in its queue. */
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
@@ -114,7 +116,9 @@ export async function submitAgentInput<TAttachment>(
         input.setUserInput(trimmedMessage);
         input.setAttachments(attachments);
       }
-      input.setSendError(describeSendError(error, input.failedToSendMessage));
+      if (!input.errorReportedByCaller) {
+        input.setSendError(describeSendError(error, input.failedToSendMessage));
+      }
       input.setIsProcessing(false);
       return "failed";
     }
