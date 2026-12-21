@@ -98,7 +98,7 @@ Paseo reads Vibe's existing credentials and never modifies or refreshes them. It
 - **Account sign-in (`vibe --setup`, OIDC)**: reads the `ai.mistral.vibe.oidc` entry from macOS Keychain or Linux Secret Service (via `secret-tool`), and `$VIBE_HOME/oidc_tokens.json` (used on headless Linux, macOS over SSH, or with `VIBE_TOKEN_STORE=file`). If the OIDC ID token has expired, run `vibe` or start a Mistral Vibe agent to refresh it.
 - **API key**: checks `MISTRAL_API_KEY` in the daemon environment, `$VIBE_HOME/.env` (`~/.vibe/.env` by default), then the `ai.mistral.vibe` entry in macOS Keychain or Linux Secret Service (via `secret-tool`).
 
-On Windows, `vibe --setup` keeps its encryption key and API key in Windows Credential Manager, which Paseo does not read. To see the Usage card on Windows, sign in with `VIBE_TOKEN_STORE=file`, set `MISTRAL_API_KEY` in the daemon environment, or add it to `$VIBE_HOME/.env`.
+On Windows, `vibe --setup` keeps its encryption key and API key in Windows Credential Manager, which Paseo does not read. To see the Usage card on Windows, sign in with `VIBE_TOKEN_STORE=file`, or switch to an API key (`MISTRAL_API_KEY` in the daemon environment or `$VIBE_HOME/.env`; if you already signed in via OIDC, also set `VIBE_AUTH_MECHANISM=api_key`).
 
 Custom Mistral Vibe profiles that set `VIBE_HOME`, `VIBE_TOKEN_STORE`, or `VIBE_CLI_OIDC_*` appear as separate accounts in Usage. For API keys, Usage reads the daemon environment rather than a `MISTRAL_API_KEY` under `agents.providers.mistral-vibe.env`.
 

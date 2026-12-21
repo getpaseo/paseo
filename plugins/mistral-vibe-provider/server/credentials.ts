@@ -112,15 +112,7 @@ export type ReopenedLogin =
 export const ACCOUNT_SWITCHED_ERROR =
   "This Mistral Vibe login now belongs to a different account. Refresh the usage list.";
 
-interface OidcLookup {
-  vibeHome: string;
-  tokenStore?: "keyring" | "file";
-  issuer: string;
-  clientId: string;
-  audience: string;
-  organizationId?: string;
-  workspaceId?: string;
-}
+type OidcLookup = Omit<OidcUsageInput, "store" | "subjectKey" | "expectedOrgId">;
 
 interface PersistedAuthMechanism {
   mechanism: "oidc" | "api_key";
