@@ -483,6 +483,10 @@ describe("ReplicaCache", () => {
       "before the app received workspaces with no project",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 3, cursors: checkpoint }),
     ],
+    [
+      "before asleep agents persisted modes, controls, options, and runtimeInfo",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 4, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -1740,4 +1744,314 @@ it("omits supportsActiveTurnSteering on write while still restoring legacy cache
 
   const restoredLegacy = await createCache(storage).readDirectory(SERVER_ID);
   expect(restoredLegacy.agents.get(legacyAgent.id)?.id).toBe(legacyAgent.id);
+});
+
+describe("ReplicaCache asleep agent metadata", () => {
+  const fullCheckpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    workspaces: { generation: "g", afterSeq: 8 },
+    projects: { generation: "g", afterSeq: 4 },
+  };
+
+  function richAgent(id = "agent-1"): Agent {
+    return {
+      ...agent(id),
+      model: "gpt-5",
+      thinkingOptionId: "high",
+      currentModeId: "auto",
+      capabilities: {
+        ...agent(id).capabilities,
+        supportsRewindConversation: true,
+        supportsRewindFiles: true,
+        supportsRewindBoth: true,
+      },
+      availableModes: [
+        {
+          id: "auto",
+          label: "Auto",
+          description: "Balanced approvals",
+          icon: "sparkles",
+          colorTier: "default",
+          isUnattended: false,
+        },
+        {
+          id: "full-access",
+          label: "Full access",
+          isUnattended: true,
+        },
+      ],
+      controls: [
+        {
+          type: "toggle",
+          key: "fast",
+          label: "Fast mode",
+          description: "Prefer lower latency",
+          tooltip: "Uses fast tier",
+          icon: "bolt",
+          defaultValue: false,
+        },
+        {
+          type: "select",
+          key: "effort",
+          label: "Effort",
+          desktopTrigger: "label",
+          defaultValue: "medium",
+          choices: [
+            { value: "low", label: "Low" },
+            { value: "medium", label: "Medium", description: "Default effort" },
+            { value: "high", label: "High" },
+          ],
+        },
+      ],
+      options: {
+        fast: true,
+        effort: "high",
+        cleared: null,
+        nested: { enabled: true },
+      },
+      runtimeInfo: {
+        provider: "codex",
+        sessionId: "sess-1",
+        model: "gpt-5",
+        thinkingOptionId: "high",
+        modeId: "auto",
+        extra: { runtimeModel: "gpt-5-codex" },
+      },
+    };
+  }
+
+  it("round-trips availableModes, controls, options, runtimeInfo, and rewind capabilities", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const cachedAgent = richAgent();
+    const baseline = directory(fullCheckpoint);
+    baseline.agents.set(cachedAgent.id, cachedAgent);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const reader = createCache(storage);
+    const restoredDirectory = await reader.readDirectory(SERVER_ID);
+    const fromDirectory = restoredDirectory.agents.get(cachedAgent.id);
+    const fromSingle = await reader.readAgent(SERVER_ID, cachedAgent.id);
+
+    for (const restored of [fromDirectory, fromSingle]) {
+      expect(restored?.availableModes).toEqual(cachedAgent.availableModes);
+      expect(restored?.controls).toEqual(cachedAgent.controls);
+      expect(restored?.options).toEqual(cachedAgent.options);
+      expect(restored?.runtimeInfo).toEqual(cachedAgent.runtimeInfo);
+      expect(restored?.currentModeId).toBe("auto");
+      expect(restored?.model).toBe("gpt-5");
+      expect(restored?.thinkingOptionId).toBe("high");
+      expect(restored?.capabilities).toMatchObject({
+        supportsRewindConversation: true,
+        supportsRewindFiles: true,
+        supportsRewindBoth: true,
+      });
+    }
+    expect(restoredDirectory.checkpoint).toEqual(fullCheckpoint);
+  });
+
+  it("distinguishes empty collections from omitted optional metadata", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const withEmpty: Agent = {
+      ...agent("agent-empty"),
+      availableModes: [],
+      controls: [],
+      options: {},
+      runtimeInfo: undefined,
+    };
+    const withOmitted: Agent = {
+      ...agent("agent-omitted"),
+      availableModes: [],
+      controls: undefined,
+      options: undefined,
+      runtimeInfo: undefined,
+    };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: withEmpty.id, value: withEmpty },
+      { kind: "agent", type: "upsert", id: withOmitted.id, value: withOmitted },
+    ]);
+    await writer.flush();
+
+    const omittedRow = storage.rows.get(`${SERVER_ID}:agent:${withOmitted.id}`)!;
+    const omittedRaw = JSON.parse(omittedRow.payload) as { snapshot: Record<string, unknown> };
+    expect(omittedRaw.snapshot).not.toHaveProperty("controls");
+    expect(omittedRaw.snapshot).not.toHaveProperty("options");
+    expect(omittedRaw.snapshot).not.toHaveProperty("runtimeInfo");
+
+    const reader = createCache(storage);
+    const restoredEmpty = await reader.readAgent(SERVER_ID, withEmpty.id);
+    const restoredOmitted = await reader.readAgent(SERVER_ID, withOmitted.id);
+
+    expect(restoredEmpty?.availableModes).toEqual([]);
+    expect(restoredEmpty?.controls).toEqual([]);
+    expect(restoredEmpty?.options).toEqual({});
+    expect(restoredEmpty?.runtimeInfo).toBeUndefined();
+
+    expect(restoredOmitted?.availableModes).toEqual([]);
+    expect(restoredOmitted?.controls).toBeUndefined();
+    expect(restoredOmitted?.options).toBeUndefined();
+    expect(restoredOmitted?.runtimeInfo).toBeUndefined();
+  });
+
+  it("restores pre-T3 agent rows missing new fields while revalidating the v4 checkpoint", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory(fullCheckpoint);
+    baseline.agents.set("agent-1", richAgent());
+    writer.replaceDirectoryBaseline(SERVER_ID, baseline);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+
+    const agentKey = `${SERVER_ID}:agent:agent-1`;
+    const agentRow = storage.rows.get(agentKey)!;
+    const legacyAgent = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
+    legacyAgent.snapshot.availableModes = [];
+    delete legacyAgent.snapshot.controls;
+    delete legacyAgent.snapshot.options;
+    delete legacyAgent.snapshot.runtimeInfo;
+    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(legacyAgent) });
+
+    await storage.apply({
+      deletes: [],
+      upserts: [
+        {
+          serverId: SERVER_ID,
+          kind: "checkpoint",
+          id: "singleton",
+          payload: JSON.stringify({ version: 4, cursors: fullCheckpoint }),
+        },
+      ],
+    });
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+
+    expect(restored.checkpoint).toBeUndefined();
+    expect(restored.agents.get("agent-1")?.availableModes).toEqual([]);
+    expect(restored.agents.get("agent-1")?.controls).toBeUndefined();
+    expect(restored.agents.get("agent-1")?.options).toBeUndefined();
+    expect(restored.agents.get("agent-1")?.runtimeInfo).toBeUndefined();
+    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+    expect(await reader.readAgent(SERVER_ID, "agent-1")).toBeDefined();
+  });
+
+  it("accepts forward-compatible extra fields inside nested modes, controls, and runtimeInfo", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory(fullCheckpoint);
+    baseline.agents.set("agent-1", richAgent());
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const agentKey = `${SERVER_ID}:agent:agent-1`;
+    const agentRow = storage.rows.get(agentKey)!;
+    const future = JSON.parse(agentRow.payload) as {
+      snapshot: {
+        availableModes: Array<Record<string, unknown>>;
+        controls: Array<Record<string, unknown>>;
+        runtimeInfo: Record<string, unknown>;
+      };
+    };
+    future.snapshot.availableModes[0].futureModeField = true;
+    future.snapshot.controls[0].futureControlField = "v2";
+    future.snapshot.runtimeInfo.futureRuntimeField = 123;
+    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(future) });
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect(restored.agents.get("agent-1")?.availableModes[0]?.id).toBe("auto");
+    expect(restored.agents.get("agent-1")?.controls?.[0]?.key).toBe("fast");
+    expect(restored.agents.get("agent-1")?.runtimeInfo?.sessionId).toBe("sess-1");
+    expect(restored.checkpoint).toEqual(fullCheckpoint);
+  });
+
+  it.each([
+    [
+      "malformed availableModes",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.availableModes = [{ id: "auto" }];
+      },
+    ],
+    [
+      "malformed controls",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.controls = [{ type: "slider", key: "temp", label: "Temperature" }];
+      },
+    ],
+    [
+      "malformed options",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.options = ["not-a-record"];
+      },
+    ],
+    [
+      "malformed runtimeInfo",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.runtimeInfo = { provider: "codex" };
+      },
+    ],
+    [
+      "unknown top-level snapshot field",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.futureField = "incompatible";
+      },
+    ],
+  ])(
+    "self-heals %s via readDirectory without losing other entities or timelines",
+    async (_caseName, mutateSnapshot) => {
+      const storage = new MemoryStorage();
+      const writer = createCache(storage);
+      const baseline = directory(fullCheckpoint);
+      baseline.agents.set("agent-1", richAgent());
+      writer.replaceDirectoryBaseline(SERVER_ID, baseline);
+      writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+      await writer.flush();
+
+      const agentKey = `${SERVER_ID}:agent:agent-1`;
+      const agentRow = storage.rows.get(agentKey)!;
+      const raw = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
+      mutateSnapshot(raw.snapshot);
+      storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+
+      const reader = createCache(storage);
+      const restored = await reader.readDirectory(SERVER_ID);
+
+      expect(restored.agents.size).toBe(0);
+      expect(restored.workspaces.size).toBe(1);
+      expect(restored.projects.size).toBe(1);
+      expect(restored.checkpoint).toEqual({
+        workspaces: fullCheckpoint.workspaces,
+        projects: fullCheckpoint.projects,
+      });
+      expect(storage.rows.has(agentKey)).toBe(false);
+      expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+    },
+  );
+
+  it("self-heals malformed agent row via readAgent without losing other cursors or timelines", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory(fullCheckpoint);
+    baseline.agents.set("agent-1", richAgent());
+    writer.replaceDirectoryBaseline(SERVER_ID, baseline);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+
+    const agentKey = `${SERVER_ID}:agent:agent-1`;
+    const agentRow = storage.rows.get(agentKey)!;
+    const raw = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
+    raw.snapshot.runtimeInfo = { provider: "codex" };
+    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+
+    const reader = createCache(storage);
+    expect(await reader.readAgent(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(storage.rows.has(agentKey)).toBe(false);
+    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+    expect((await reader.readDirectory(SERVER_ID)).checkpoint).toEqual({
+      workspaces: fullCheckpoint.workspaces,
+      projects: fullCheckpoint.projects,
+    });
+  });
 });
