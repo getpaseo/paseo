@@ -133,6 +133,7 @@ import {
   type AgentCapabilityFlags,
   type AgentClient,
   type AgentCreateSessionOptions,
+  type AgentResumeSessionOptions,
   type AgentDraftControls,
   type AgentOptionControl,
   type AgentLaunchContext,
@@ -1976,9 +1977,12 @@ export class ClaudeAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = coerceSessionMetadata(handle.metadata);
-    const merged: Partial<AgentSessionConfig> = { ...metadata, ...overrides };
+    const merged: Partial<AgentSessionConfig> = options?.authoritativeConfig
+      ? { ...overrides, cwd: overrides?.cwd ?? metadata.cwd }
+      : { ...metadata, ...overrides };
     if (!merged.cwd) {
       throw new Error("Claude resume requires the original working directory in metadata");
     }
@@ -2846,12 +2850,12 @@ class ClaudeAgentSession implements AgentSession {
   // The append of a new conversation whose session id Claude Code has not reported yet.
   private unboundAppendHash: string | null = null;
   private recentStderr = "";
+  private invalidModeId: string | null = null;
   private closed = false;
   readonly openOptionsPatch: Record<string, unknown> = {};
 
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
-    assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
     this.paseoTools = options.paseoTools;
@@ -2887,12 +2891,9 @@ class ClaudeAgentSession implements AgentSession {
       this.persistence = null;
     }
 
-    // Validate mode if provided
+    // Validate mode on turn execution rather than wedging resume on stale stored config.
     if (config.modeId && !VALID_CLAUDE_MODES.has(config.modeId)) {
-      const validModesList = Array.from(VALID_CLAUDE_MODES).join(", ");
-      throw new Error(
-        `Invalid mode '${config.modeId}' for Claude provider. Valid modes: ${validModesList}`,
-      );
+      this.invalidModeId = config.modeId;
     }
 
     this.currentMode = isPermissionMode(config.modeId) ? config.modeId : "default";
@@ -3248,6 +3249,7 @@ class ClaudeAgentSession implements AgentSession {
     } else {
       this.planResumeMode = normalized;
     }
+    this.invalidModeId = null;
     this.currentMode = normalized;
     this.config.modeId = normalized;
     this.cachedRuntimeInfo = null;
@@ -3258,15 +3260,30 @@ class ClaudeAgentSession implements AgentSession {
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : null;
-    const activeQuery = await this.ensureQuery();
     const previousUltracode = this.resolveUltracodeSetting();
-    try {
-      await activeQuery.setModel(normalizedModelId ?? undefined);
-    } catch (error) {
-      throw normalizeClaudeSdkError(error);
+    let activeQuery: Query;
+    if (this.query && !this.queryRestartNeeded) {
+      activeQuery = this.query;
+      try {
+        await activeQuery.setModel(normalizedModelId ?? undefined);
+      } catch (error) {
+        throw normalizeClaudeSdkError(error);
+      }
+      this.config.model = normalizedModelId ?? undefined;
+      this.reconcileThinkingOptionForModel(normalizedModelId);
+    } else {
+      const previousModel = this.config.model;
+      const previousThinkingOptionId = this.config.thinkingOptionId;
+      this.config.model = normalizedModelId ?? undefined;
+      this.reconcileThinkingOptionForModel(normalizedModelId);
+      try {
+        activeQuery = await this.ensureQuery();
+      } catch (error) {
+        this.config.model = previousModel;
+        this.config.thinkingOptionId = previousThinkingOptionId;
+        throw error;
+      }
     }
-    this.config.model = normalizedModelId ?? undefined;
-    this.reconcileThinkingOptionForModel(normalizedModelId);
     const ultracode = this.resolveUltracodeSetting();
     if (previousUltracode !== ultracode && this.config.providerOptions.ultracode !== undefined) {
       await activeQuery.applyFlagSettings({ ultracode: ultracode ?? false });
@@ -3289,7 +3306,7 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage.setInitialContextWindowMaxTokens(
       getClaudeContextWindowMaxTokens(this.config.model),
     );
-    this.lastOptionsModel = normalizedModelId ?? this.lastOptionsModel;
+    this.lastOptionsModel = normalizedModelId;
     this.lastRuntimeModel = null;
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
@@ -3340,6 +3357,8 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error(`Unknown thinking option: ${normalizedThinkingOptionId}`);
     }
     this.cachedRuntimeInfo = null;
+    // Thinking option is part of persistence metadata, so invalidate cached handle.
+    this.persistence = null;
     if (
       !this.independentUltracode &&
       normalizedThinkingOptionId !== CLAUDE_ULTRACODE_THINKING_OPTION_ID &&
@@ -4601,6 +4620,16 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
+  private assertValidMode(): void {
+    if (!this.invalidModeId) {
+      return;
+    }
+    const validModesList = Array.from(VALID_CLAUDE_MODES).join(", ");
+    throw new Error(
+      `Invalid mode '${this.invalidModeId}' for Claude provider. Valid modes: ${validModesList}`,
+    );
+  }
+
   private async buildOptions(
     permissionMode: PermissionMode,
     skipExternalMcp?: { version?: string },
@@ -4609,6 +4638,7 @@ class ClaudeAgentSession implements AgentSession {
     promptSnapshot: ClaudePromptSnapshotPlan;
     mcpPlan: ClaudeMcpLaunchPlan;
   }> {
+    this.assertValidMode();
     const { thinking, effort } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const {

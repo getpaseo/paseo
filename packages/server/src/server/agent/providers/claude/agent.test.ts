@@ -2349,7 +2349,7 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
-  test("rejects an initial disabled-thinking config for an unsupported model", async () => {
+  test("opens an incompatible disabled-thinking config without wedging and rejects it on prompt send", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
       logger,
@@ -2357,14 +2357,27 @@ describe("ClaudeAgentSession features", () => {
       resolveBinary: async () => "/test/claude/bin",
     });
 
-    await expect(
-      client.createSession({
-        provider: "claude",
-        cwd: process.cwd(),
-        model: "claude-fable-5",
-        thinkingOptionId: "off",
-      }),
-    ).rejects.toThrow("Thinking option 'off' is not available for model 'claude-fable-5'");
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-fable-5",
+      thinkingOptionId: "off",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      await session.startTurn("hello");
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "turn_failed",
+          error: expect.stringContaining(
+            "Thinking option 'off' is not available for model 'claude-fable-5'",
+          ),
+        }),
+      );
+    } finally {
+      await session.close();
+    }
   });
 
   test("returns a next-turn notice when changing Claude thinking during an active turn", async () => {

@@ -170,22 +170,42 @@ export class OpenCodeV2AgentClient implements AgentClient {
           : this.connections.get(handle.nativeHandle ?? handle.sessionId)?.retain();
         return live ?? (await this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }));
       },
-      { handle, overrides, launch, historyOnly: options?.purpose === "history" },
+      {
+        handle,
+        overrides,
+        launch,
+        historyOnly: options?.purpose === "history",
+        authoritativeConfig: options?.authoritativeConfig === true,
+      },
     );
   }
   private async resumeOn(
     connect: () => Promise<V2Connection>,
-    { handle, overrides, launch, historyOnly }: ResumeTarget,
+    {
+      handle,
+      overrides,
+      launch,
+      historyOnly,
+      authoritativeConfig = false,
+    }: ResumeTarget & {
+      authoritativeConfig?: boolean;
+    },
   ): Promise<AgentSession> {
     const cwd = overrides?.cwd ?? handle.metadata?.cwd;
     if (typeof cwd !== "string")
       throw new Error("OpenCode resume requires the original working directory");
-    const config: AgentSessionConfig = {
-      ...handle.metadata,
-      ...overrides,
-      provider: "opencode",
-      cwd,
-    };
+    const config: AgentSessionConfig = authoritativeConfig
+      ? {
+          ...overrides,
+          provider: "opencode",
+          cwd,
+        }
+      : {
+          ...handle.metadata,
+          ...overrides,
+          provider: "opencode",
+          cwd,
+        };
     const prepared = await this.prepareLaunch(config, launch, historyOnly);
     try {
       const connection = await connect();
@@ -193,7 +213,17 @@ export class OpenCodeV2AgentClient implements AgentClient {
         const info = await connection.client.session.get({
           sessionID: handle.nativeHandle ?? handle.sessionId,
         });
-        await applyResumeOverrides(connection.client, info, overrides);
+        if (!historyOnly) {
+          if (authoritativeConfig) {
+            await connection.client.session.update({
+              sessionID: info.id,
+              permissions: permissionRules(config),
+            });
+          }
+          await applyResumeOverrides(connection.client, info, overrides, {
+            authoritativeConfig,
+          });
+        }
         return await this.attach(connection, info, config, prepared, true, historyOnly);
       } catch (error) {
         await connection.release();

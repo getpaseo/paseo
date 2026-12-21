@@ -208,6 +208,7 @@ export class V2Harness {
         if (this.sessionGetError) throw this.sessionGetError;
         return this.info;
       },
+      update: async () => undefined,
       list: async () => ({ data: [], cursor: {} }),
       active: async () => {
         this.activeReads += 1;

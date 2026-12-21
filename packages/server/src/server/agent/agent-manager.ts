@@ -192,7 +192,12 @@ import {
 } from "./background-work/index.js";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildSessionConfig,
+  extractAttention,
+  resolveStoredAgentUpdatedAt,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -1029,6 +1034,7 @@ const HISTORY_SAVE_ERROR_PREFIX = "Conversation history could not be saved";
 function normalizePersistenceForConfig(
   handle: AgentPersistenceHandle | null,
   config: AgentSessionConfig,
+  options?: { stripConfig?: boolean },
 ): AgentPersistenceHandle | null {
   if (!handle) {
     return null;
@@ -1037,8 +1043,22 @@ function normalizePersistenceForConfig(
     mcpServers: _launchMcpServers,
     pluginAppendSystemPrompt: _pluginAppendSystemPrompt,
     daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
-    ...metadata
+    ...rest
   } = handle.metadata ?? {};
+  const metadata = options?.stripConfig
+    ? (() => {
+        const {
+          modeId: _modeId,
+          model: _model,
+          thinkingOptionId: _thinkingOptionId,
+          providerOptions: _providerOptions,
+          toolPolicy: _toolPolicy,
+          systemPrompt: _systemPrompt,
+          ...providerMetadata
+        } = rest;
+        return providerMetadata;
+      })()
+    : rest;
   return {
     ...handle,
     metadata: {
@@ -1263,24 +1283,33 @@ function toPersistenceHandle(
   };
 }
 
-function toResumeConfigFromStored(storedRecord: StoredAgentRecord): AgentSessionConfig {
-  return {
-    provider: storedRecord.provider,
-    cwd: storedRecord.cwd,
-    modeId: storedRecord.lastModeId ?? storedRecord.config?.modeId ?? undefined,
-    model: storedRecord.config?.model ?? undefined,
-    thinkingOptionId: storedRecord.config?.thinkingOptionId ?? undefined,
-    providerOptions: storedRecord.config?.providerOptions ?? undefined,
-    toolPolicy: storedRecord.config?.toolPolicy ?? undefined,
-    systemPrompt: storedRecord.config?.systemPrompt ?? undefined,
-    mcpServers: storedRecord.config?.mcpServers ?? undefined,
-  };
+function resolveResumeConfigAndHandle(
+  handle: AgentPersistenceHandle,
+  overrides: Partial<AgentSessionConfig> | undefined,
+  authoritativeConfig: boolean,
+): { mergedConfig: AgentSessionConfig; resumeHandle: AgentPersistenceHandle } {
+  const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+  const mergedConfig = authoritativeConfig
+    ? ({
+        ...overrides,
+        provider: handle.provider,
+        cwd: overrides?.cwd ?? metadata.cwd,
+      } as AgentSessionConfig)
+    : ({
+        ...metadata,
+        ...overrides,
+        provider: handle.provider,
+      } as AgentSessionConfig);
+  const resumeHandle = authoritativeConfig
+    ? (normalizePersistenceForConfig(handle, mergedConfig, { stripConfig: true }) ?? handle)
+    : handle;
+  return { mergedConfig, resumeHandle };
 }
 
 function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
   return {
     createdAt: new Date(storedRecord.createdAt),
-    updatedAt: new Date(storedRecord.updatedAt),
+    updatedAt: new Date(resolveStoredAgentUpdatedAt(storedRecord)),
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
@@ -2903,6 +2932,48 @@ export class AgentManager {
       : { persistSession: options.persistSession };
   }
 
+  /**
+   * Reconstruct an agent from its stored record, reading handle, desired config, timestamps, and
+   * attention inside the lifecycle lane. Callers should explicitly hydrate timeline history.
+   */
+  resumeAgentFromRecord(
+    agentId: string,
+    purpose?: AgentResumePurpose,
+    options?: { caller?: DaemonCaller },
+  ): Promise<ManagedAgent> {
+    const resolvedAgentId = validateAgentId(agentId, "resumeAgentFromRecord");
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(resolvedAgentId, async () => {
+        const record = await this.requireRegistry().get(resolvedAgentId);
+        if (!record) throw new AgentNotFoundError(resolvedAgentId);
+        const validProviders = this.getRegisteredProviderIds();
+        const config = buildSessionConfig(record, { validProviders });
+        if (!config) {
+          throw new Error(
+            `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
+          );
+        }
+        const handle = toAgentPersistenceHandle(validProviders, record.persistence);
+        if (!handle) {
+          throw new Error(`Agent ${resolvedAgentId} is missing a resumable persistence handle`);
+        }
+        return this.resumeAgentFromPersistenceInternal(
+          handle,
+          config,
+          resolvedAgentId,
+          {
+            ...toResumeOptionsFromStored(record),
+            ...(options?.caller ? { caller: options.caller } : {}),
+          },
+          {
+            ...(purpose ? { purpose } : {}),
+            authoritativeConfig: true,
+          },
+        );
+      }),
+    );
+  }
+
   // Reconstruct an agent from provider persistence. Callers should explicitly
   // hydrate timeline history after resume.
   resumeAgentFromPersistence(
@@ -2953,12 +3024,12 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
-    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const mergedConfig = {
-      ...metadata,
-      ...overrides,
-      provider: handle.provider,
-    } as AgentSessionConfig;
+    const authoritativeConfig = resumeOptions?.authoritativeConfig === true;
+    const { mergedConfig, resumeHandle } = resolveResumeConfigAndHandle(
+      handle,
+      overrides,
+      authoritativeConfig,
+    );
     // Decide residency from durable state inside the lifecycle lane. A loader may
     // have read the record before a queued archive or restore completed. Residency is
     // settled before the config is prepared, because a history load reads an archived
@@ -2966,13 +3037,16 @@ export class AgentManager {
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
     const requestedPurpose = resumeOptions?.purpose;
     const purpose = await resolveResumePurpose(record, requestedPurpose, mergedConfig.cwd);
-    const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
+    const currentResumeOptions: AgentResumeSessionOptions = {
+      purpose,
+      ...(authoritativeConfig ? { authoritativeConfig: true } : {}),
+    };
 
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
-      { purpose, env: launchEnv },
+      { purpose, env: launchEnv, resolveDefaultModel: !authoritativeConfig },
     );
     const client = this.requireClient(handle.provider);
     await this.requireProviderAvailableForSession(handle.provider, {
@@ -3004,7 +3078,7 @@ export class AgentManager {
     );
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.resumeSession(
-      handle,
+      resumeHandle,
       providerLaunchConfig,
       launchContext,
       currentResumeOptions,
@@ -3029,8 +3103,8 @@ export class AgentManager {
       launchEnv,
       persistence:
         purpose === "interactive" && session.persistenceUpdatedOnResume
-          ? (session.describePersistence() ?? handle)
-          : handle,
+          ? (session.describePersistence() ?? resumeHandle)
+          : resumeHandle,
       restoring: true,
       importMissingHistory: true,
       // A history read can need an interactive runtime when the working directory still exists.
@@ -3330,11 +3404,18 @@ export class AgentManager {
       return null;
     }
     const handle = toPersistenceHandle(storedRecord.persistence);
+    const config = buildSessionConfig(storedRecord);
+    if (!config) {
+      throw new Error(
+        `Agent ${agentId} references unavailable provider '${storedRecord.provider}'`,
+      );
+    }
     await this.resumeAgentFromPersistenceInternal(
       handle,
-      toResumeConfigFromStored(storedRecord),
+      config,
       agentId,
       toResumeOptionsFromStored(storedRecord),
+      { authoritativeConfig: true },
     );
     return this.requireSessionAgent(agentId);
   }
@@ -3385,16 +3466,23 @@ export class AgentManager {
     if (!storedRecord) {
       throw new AgentNotFoundError(agentId);
     }
+    const config = buildSessionConfig(storedRecord);
+    if (!config) {
+      throw new Error(
+        `Agent ${agentId} references unavailable provider '${storedRecord.provider}'`,
+      );
+    }
     if (storedRecord.persistence) {
       return await this.resumeAgentFromPersistenceInternal(
         toPersistenceHandle(storedRecord.persistence),
-        toResumeConfigFromStored(storedRecord),
+        config,
         agentId,
         toResumeOptionsFromStored(storedRecord),
+        { authoritativeConfig: true },
       );
     }
     return await this.createAgentInternal(
-      toResumeConfigFromStored(storedRecord),
+      config,
       agentId,
       {
         approveProjectResources: !storedRecord.archivedAt,
@@ -4733,6 +4821,7 @@ export class AgentManager {
               thinkingOptionId: effectiveThinkingOptionId,
             };
           }
+          this.refreshSessionPersistence(agent);
           this.touchUpdatedAt(agent);
           this.emitState(agent);
           return notice;

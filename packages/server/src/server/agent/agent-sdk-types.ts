@@ -839,6 +839,11 @@ export type AgentResumePurpose = "interactive" | "history";
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
+  /**
+   * When true, `overrides` is the complete desired config (omitted fields mean cleared back to
+   * provider defaults) rather than a partial patch over persistence metadata.
+   */
+  authoritativeConfig?: boolean;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
 }

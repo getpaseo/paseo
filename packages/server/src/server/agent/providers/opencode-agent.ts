@@ -1565,7 +1565,7 @@ export class OpenCodeAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
-    _options?: AgentResumeSessionOptions,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     const cwd = overrides?.cwd ?? metadata.cwd;
@@ -1573,12 +1573,19 @@ export class OpenCodeAgentClient implements AgentClient {
       throw new Error("OpenCode resume requires the original working directory");
     }
 
-    const config: AgentSessionConfig = {
-      ...metadata,
-      ...overrides,
-      provider: "opencode",
-      cwd,
-    };
+    const authoritativeConfig = options?.authoritativeConfig === true;
+    const config: AgentSessionConfig = authoritativeConfig
+      ? {
+          ...overrides,
+          provider: "opencode",
+          cwd,
+        }
+      : {
+          ...metadata,
+          ...overrides,
+          provider: "opencode",
+          cwd,
+        };
     const openCodeConfig = this.assertConfig(config);
     // A registered parent server runs outside this launch's wrap, so a wrapped resume starts its own.
     const registeredServerUrl = launchContext?.wrap
@@ -1594,7 +1601,9 @@ export class OpenCodeAgentClient implements AgentClient {
     const { client } = connection;
 
     try {
-      await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId);
+      await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId, {
+        authoritativeConfig,
+      });
       await this.populateModelContextWindowCache(client, openCodeConfig.cwd);
       const unbindBridge = this.bindBridgeSession(handle.sessionId, launchContext);
 
@@ -1625,9 +1634,35 @@ export class OpenCodeAgentClient implements AgentClient {
     client: OpencodeClient,
     config: OpenCodeAgentConfig,
     sessionId: string,
+    options?: { authoritativeConfig?: boolean },
   ): Promise<void> {
     const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
-    if (!permission) return;
+    if (!permission) {
+      if (!options?.authoritativeConfig) return;
+      // OpenCode v1 PATCH /session/{id} is append-only; `permission: []` and `permission: null`
+      // are no-ops (verified live against OpenCode 1.19.5). To clear prior session rules without
+      // overriding OpenCode's default allow rules, append the active agent's default ruleset.
+      const current = readOpenCodeRecord(
+        await client.session.get({ sessionID: sessionId, directory: config.cwd }),
+      );
+      const existing = readOpenCodeRecord(current?.data)?.permission;
+      if (!Array.isArray(existing) || existing.length === 0) return;
+      const defaultRules = await this.readDefaultAgentPermissionRules(client, config);
+      if (!defaultRules || endsWithPermissionRules(existing, defaultRules)) return;
+      const response = readOpenCodeRecord(
+        await client.session.update({
+          sessionID: sessionId,
+          directory: config.cwd,
+          permission: defaultRules,
+        }),
+      );
+      if (response?.error) {
+        throw new Error(
+          `Failed to reset OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
+        );
+      }
+      return;
+    }
     // OpenCode appends updated rules to the session's list and applies the last matching rule,
     // so a session whose list already ends with these rules is already governed by them.
     const current = readOpenCodeRecord(
@@ -1641,6 +1676,43 @@ export class OpenCodeAgentClient implements AgentClient {
       throw new Error(
         `Failed to apply OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
       );
+    }
+  }
+
+  private async readDefaultAgentPermissionRules(
+    client: OpencodeClient,
+    config: OpenCodeAgentConfig,
+  ): Promise<OpenCodePermissionRule[] | null> {
+    try {
+      const response = await client.app.agents({ directory: config.cwd });
+      if (response.error || !Array.isArray(response.data)) {
+        return null;
+      }
+      const targetName = normalizeOpenCodeModeId(config.modeId) ?? OPENCODE_BUILD_MODE_ID;
+      const agent =
+        response.data.find((entry) => entry.name === targetName) ??
+        response.data.find((entry) => entry.name === OPENCODE_BUILD_MODE_ID);
+      const rawRules = readOpenCodeRecord(agent)?.permission;
+      if (!Array.isArray(rawRules) || rawRules.length === 0) {
+        return null;
+      }
+      const rules = rawRules.flatMap((entry): OpenCodePermissionRule[] => {
+        const rule = readOpenCodeRecord(entry);
+        const permission = typeof rule?.permission === "string" ? rule.permission : null;
+        const pattern = typeof rule?.pattern === "string" ? rule.pattern : null;
+        const action =
+          rule?.action === "ask" || rule?.action === "allow" || rule?.action === "deny"
+            ? rule.action
+            : null;
+        return permission && pattern && action ? [{ permission, pattern, action }] : [];
+      });
+      return rules.length > 0 ? rules : null;
+    } catch (error) {
+      this.logger.warn(
+        { err: error },
+        "Failed to read OpenCode default agent permissions when clearing session rules",
+      );
+      return null;
     }
   }
 

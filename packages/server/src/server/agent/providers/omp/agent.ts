@@ -466,12 +466,22 @@ function buildResumeConfig(
   metadata: OmpPersistenceMetadata,
   overrides: Partial<AgentSessionConfig> | undefined,
   provider: AgentProvider,
+  authoritativeConfig = false,
 ): OmpResumeConfig {
   const overrideConfig = overrides ?? {};
   const cwd = overrideConfig.cwd ?? metadata.cwd ?? process.cwd();
-  const model = overrideConfig.model ?? metadata.model;
-  const thinkingOptionId = overrideConfig.thinkingOptionId ?? metadata.thinkingOptionId;
-  const modeId = overrideConfig.modeId ?? metadata.modeId;
+  const model = authoritativeConfig
+    ? overrideConfig.model
+    : (overrideConfig.model ?? metadata.model);
+  const thinkingOptionId = authoritativeConfig
+    ? overrideConfig.thinkingOptionId
+    : (overrideConfig.thinkingOptionId ?? metadata.thinkingOptionId);
+  const modeId = authoritativeConfig
+    ? overrideConfig.modeId
+    : (overrideConfig.modeId ?? metadata.modeId);
+  const systemPrompt = authoritativeConfig
+    ? overrideConfig.systemPrompt
+    : (overrideConfig.systemPrompt ?? metadata.systemPrompt);
   return {
     cwd,
     model,
@@ -484,7 +494,7 @@ function buildResumeConfig(
       model,
       thinkingOptionId,
       modeId,
-      systemPrompt: overrideConfig.systemPrompt ?? metadata.systemPrompt,
+      systemPrompt,
     },
   };
 }
@@ -494,6 +504,7 @@ function buildResumeStartInput(input: {
   sessionFile: string;
   launchContext: AgentLaunchContext | undefined;
   launchMode: { modeId: string | null; extraArgs?: string[] };
+  authoritativeConfig?: boolean;
 }): OmpStartSessionInput {
   return {
     cwd: input.resumeConfig.cwd,
@@ -501,7 +512,9 @@ function buildResumeStartInput(input: {
     env: input.launchContext?.env,
     wrap: input.launchContext?.wrap,
     session: input.sessionFile,
-    thinkingOptionId: normalizeOmpThinkingOption(input.resumeConfig.thinkingOptionId) ?? undefined,
+    thinkingOptionId:
+      normalizeOmpThinkingOption(input.resumeConfig.thinkingOptionId) ??
+      (input.authoritativeConfig ? DEFAULT_OMP_THINKING_LEVEL : undefined),
     ...(input.launchMode.modeId ? { modeId: input.launchMode.modeId } : {}),
     ...(input.launchMode.extraArgs ? { extraArgs: input.launchMode.extraArgs } : {}),
     systemPrompt: composeSystemPromptParts(
@@ -2911,8 +2924,15 @@ export class OmpAgentClient implements AgentClient {
     runtimeSession: OmpRuntimeSession,
     config: AgentSessionConfig,
     state: OmpSessionState,
+    options?: { authoritativeConfig?: boolean },
   ): Promise<OmpSessionState> {
-    const value = config.providerOptions?.fast_mode;
+    const raw = config.providerOptions?.fast_mode;
+    let value: boolean | undefined;
+    if (typeof raw === "boolean") {
+      value = raw;
+    } else if (options?.authoritativeConfig) {
+      value = false;
+    }
     if (typeof value !== "boolean" || !hasOmpFastMode(state) || value === state.fastModeEnabled)
       return state;
     const result = await runtimeSession.setFastMode(value);
@@ -2993,7 +3013,13 @@ export class OmpAgentClient implements AgentClient {
     }
 
     const persistenceMetadata = parsePersistenceMetadata(handle.metadata);
-    const resumeConfig = buildResumeConfig(persistenceMetadata, overrides, this.provider);
+    const authoritativeConfig = options?.authoritativeConfig === true;
+    const resumeConfig = buildResumeConfig(
+      persistenceMetadata,
+      overrides,
+      this.provider,
+      authoritativeConfig,
+    );
 
     if (options?.purpose === "history") {
       return new OmpHistorySession(
@@ -3019,6 +3045,7 @@ export class OmpAgentClient implements AgentClient {
       sessionFile,
       launchContext,
       launchMode,
+      authoritativeConfig,
     });
     const runtimeSession = await this.startResumeRuntime({ resumeConfig, startInput });
     let hostTools: OmpHostToolRouter | undefined;
@@ -3029,12 +3056,23 @@ export class OmpAgentClient implements AgentClient {
         resumeConfig.config,
         startInput,
       );
-      const resumedState = await this.applyResumeModel(runtimeSession, resumeConfig.model);
+      const resumedState = await this.applyResumeModel(
+        runtimeSession,
+        resumeConfig.model,
+        authoritativeConfig
+          ? {
+              runtime: this.resolveRuntime(resumeConfig.config.providerOptions),
+              startInput,
+            }
+          : undefined,
+      );
       const config = {
         ...resumeConfig.config,
         model: modelToId(resumedState.model) ?? resumeConfig.config.model,
       };
-      const initialState = await this.restoreFastMode(runtimeSession, config, resumedState);
+      const initialState = await this.restoreFastMode(runtimeSession, config, resumedState, {
+        authoritativeConfig,
+      });
       return new OmpAgentSession({
         runtimeSession,
         runtimeSettings: this.runtimeSettings,
@@ -3125,9 +3163,19 @@ export class OmpAgentClient implements AgentClient {
   private async applyResumeModel(
     runtimeSession: OmpRuntimeSession,
     requestedModel: string | undefined,
+    defaultProbe?: { runtime: OmpRuntime; startInput: OmpStartSessionInput },
   ): Promise<OmpSessionState> {
     const state = await runtimeSession.getState();
-    const reference = parseModelReference(requestedModel ?? null);
+    let targetModel = requestedModel;
+    if (!targetModel && defaultProbe) {
+      targetModel =
+        (await this.findResumeFallbackModel({
+          runtime: defaultProbe.runtime,
+          startInput: defaultProbe.startInput,
+          requestedModel: undefined,
+        })) ?? undefined;
+    }
+    const reference = parseModelReference(targetModel ?? null);
     if (!reference?.provider) {
       return state;
     }
@@ -3140,7 +3188,7 @@ export class OmpAgentClient implements AgentClient {
     const availableModels = await runtimeSession.getAvailableModels();
     if (!availableModels.some(isRequested)) {
       this.logger.warn(
-        { requestedModel, sessionModel: modelToId(state.model) },
+        { requestedModel: targetModel, sessionModel: modelToId(state.model) },
         "OMP resumed on the session's model because the requested model is unavailable",
       );
       return state;

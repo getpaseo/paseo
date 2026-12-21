@@ -5,13 +5,7 @@ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import type { DaemonCaller } from "../authorization/index.js";
-import {
-  buildConfigOverrides,
-  extractAttention,
-  extractTimestamps,
-  isStoredAgentProviderAvailable,
-  toAgentPersistenceHandle,
-} from "../persistence-hooks.js";
+import { isStoredAgentProviderAvailable, toAgentPersistenceHandle } from "../persistence-hooks.js";
 
 export class AgentNotFoundError extends Error {
   constructor(agentId: string) {
@@ -27,6 +21,7 @@ export type AgentLoaderManager = Pick<
   | "getAgent"
   | "getRegisteredProviderIds"
   | "resumeAgentFromPersistence"
+  | "resumeAgentFromRecord"
 > &
   Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
 
@@ -189,19 +184,12 @@ export async function ensureAgentLoaded(
 
     let snapshot: ManagedAgent;
     if (handle) {
-      snapshot = await deps.agentManager.resumeAgentFromPersistence(
-        handle,
-        buildConfigOverrides(record),
+      snapshot = await deps.agentManager.resumeAgentFromRecord(
         agentId,
-        {
-          ...extractTimestamps(record),
-          attention: extractAttention(record),
-          approveProjectResources: !record.archivedAt,
-          ...(deps.caller ? { caller: deps.caller } : {}),
-        },
-        deps.purpose ? { purpose: deps.purpose } : undefined,
+        deps.purpose,
+        deps.caller ? { caller: deps.caller } : undefined,
       );
-      deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from persistence");
+      deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from stored record");
     } else {
       // No provider handle to resume: this starts the agent's first session rather than
       // bringing one back, so it stamps activity and carries no stored attention. Records

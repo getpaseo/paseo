@@ -41,10 +41,56 @@ function nativePermissionAction(action: string): string {
   if (action === "task") return "subagent";
   return action;
 }
+async function applyAuthoritativeModelOverride(
+  client: V2Api,
+  info: SessionInfo,
+  overrides?: Partial<AgentSessionConfig>,
+) {
+  const currentId = info.model ? `${info.model.providerID}/${info.model.id}` : undefined;
+  let targetId = overrides?.model;
+  if (!targetId && info.model) {
+    const defaultModel = (
+      await client.model.default({ location: { directory: info.location.directory } })
+    ).data;
+    targetId = defaultModel ? `${defaultModel.providerID}/${defaultModel.id}` : currentId;
+  }
+  if (!targetId) {
+    return;
+  }
+  const targetVariant =
+    overrides?.thinkingOptionId && overrides.thinkingOptionId !== "default"
+      ? overrides.thinkingOptionId
+      : undefined;
+  if (targetId === currentId && targetVariant === info.model?.variant) {
+    return;
+  }
+  const model = modelRef(targetId, targetVariant);
+  await client.session.switchModel({ sessionID: info.id, model });
+  info.model = model;
+}
+
+async function applyPartialModelOverride(
+  client: V2Api,
+  info: SessionInfo,
+  overrides?: Partial<AgentSessionConfig>,
+) {
+  if (!overrides?.model && overrides?.thinkingOptionId === undefined) {
+    return;
+  }
+  const id = overrides.model ?? (info.model && `${info.model.providerID}/${info.model.id}`);
+  if (!id) throw new Error("Select an OpenCode model before changing its variant");
+  const variant =
+    overrides.thinkingOptionId === undefined ? info.model?.variant : overrides.thinkingOptionId;
+  const model = modelRef(id, variant);
+  await client.session.switchModel({ sessionID: info.id, model });
+  info.model = model;
+}
+
 export async function applyResumeOverrides(
   client: V2Api,
   info: SessionInfo,
   overrides?: Partial<AgentSessionConfig>,
+  options?: { authoritativeConfig?: boolean },
 ) {
   if (overrides?.modeId) {
     await client.session.switchAgent({
@@ -53,13 +99,9 @@ export async function applyResumeOverrides(
     });
     info.agent = overrides.modeId;
   }
-  if (overrides?.model || overrides?.thinkingOptionId !== undefined) {
-    const id = overrides.model ?? (info.model && `${info.model.providerID}/${info.model.id}`);
-    if (!id) throw new Error("Select an OpenCode model before changing its variant");
-    const variant =
-      overrides.thinkingOptionId === undefined ? info.model?.variant : overrides.thinkingOptionId;
-    const model = modelRef(id, variant);
-    await client.session.switchModel({ sessionID: info.id, model });
-    info.model = model;
+  if (options?.authoritativeConfig) {
+    await applyAuthoritativeModelOverride(client, info, overrides);
+    return;
   }
+  await applyPartialModelOverride(client, info, overrides);
 }

@@ -1239,12 +1239,18 @@ export class ACPAgentClient implements AgentClient {
       throw new Error(`${this.provider} resume requires the original working directory`);
     }
 
-    const mergedConfig: AgentSessionConfig = {
-      ...storedConfig,
-      ...overrides,
-      provider: this.provider,
-      cwd,
-    };
+    const mergedConfig: AgentSessionConfig = options?.authoritativeConfig
+      ? {
+          ...overrides,
+          provider: this.provider,
+          cwd,
+        }
+      : {
+          ...storedConfig,
+          ...overrides,
+          provider: this.provider,
+          cwd,
+        };
     const providerOptions = ACPProviderOptionsSchema.parse(mergedConfig.providerOptions ?? {});
     const session = new ACPAgentSession(mergedConfig, {
       provider: this.provider,
