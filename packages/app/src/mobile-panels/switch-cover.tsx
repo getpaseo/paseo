@@ -275,6 +275,35 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
 }
 
 /**
+ * Returns a stable reader for whether any compact native workspace switch is active (closing or
+ * opening). Never subscribes the caller to switch state.
+ */
+export function useGetIsWorkspaceSwitchActive(): () => boolean {
+  const controller = useContext(SwitchContext)?.controller ?? null;
+  return useCallback(() => (controller ? controller.getSnapshot() !== null : false), [controller]);
+}
+
+/**
+ * Returns a stable subscriber notified whenever compact native workspace switch activity flips
+ * between idle and active (covers both closing and opening).
+ */
+export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
+  const controller = useContext(SwitchContext)?.controller ?? null;
+  return useCallback(
+    (listener: () => void) =>
+      controller ? controller.subscribeActivity(listener) : noopUnsubscribe,
+    [controller],
+  );
+}
+
+/** True while a compact native workspace switch is in flight (closing or opening). */
+export function useIsWorkspaceSwitchActive(): boolean {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getSnapshot = useGetIsWorkspaceSwitchActive();
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/**
  * Reads the active opening attempt for the matching focused workspace destination only.
  * Returns null for outgoing workspaces and while closing, so beginning a switch never rerenders
  * the outgoing workspace or navigator during the drawer slide.
