@@ -138,10 +138,10 @@ bool unmountedSnapshotsStayWithinBudget() {
 #ifdef ENRICHED_MARKDOWN_STRESS_COUNTS_HEAP
   const size_t before = __sanitizer_get_current_allocated_bytes();
   for (int i = 0; i < 300; ++i) {
-    mountAndUnmount(std::string(32 * 1024, 'a') + std::to_string(i), 15.0f);
+    mountAndUnmount(std::string(256 * 1024, 'a') + std::to_string(i), 15.0f);
   }
   const size_t kept = __sanitizer_get_current_allocated_bytes() - before;
-  std::printf("kept after 300 unmounted 32 KiB messages: %zu bytes\n", kept);
+  std::printf("kept after 300 unmounted 256 KiB messages: %zu bytes\n", kept);
   return kept < 8 * 1024 * 1024;
 #else
   return true;
