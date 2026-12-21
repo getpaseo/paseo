@@ -25,24 +25,56 @@ function bind(params: readonly SqliteValue[]): SqliteValue[] {
   return [...params];
 }
 
-function createConnection(database: SQLiteDatabase): ReplicaSqliteConnection {
+async function enableWalMode(database: SQLiteDatabase): Promise<boolean> {
+  const result = await database.getFirstAsync<{ journal_mode: string }>(
+    "PRAGMA journal_mode = WAL",
+  );
+  return result?.journal_mode.toLowerCase() === "wal";
+}
+
+function createConnection(
+  database: SQLiteDatabase,
+  reader?: SQLiteDatabase,
+): ReplicaSqliteConnection {
+  const syncSource = reader ?? database;
   return {
     exec: (sql) => database.execAsync(sql),
     run: async (sql, params = []) => {
       await database.runAsync(sql, bind(params));
     },
     all: (sql, params = []) => database.getAllAsync(sql, bind(params)),
-    allSync: (sql, params = []) => database.getAllSync(sql, bind(params)),
+    allSync: (sql, params = []) => syncSource.getAllSync(sql, bind(params)),
+    supportsConcurrentReads: reader !== undefined,
     transaction: (operation) =>
       database.withExclusiveTransactionAsync(async (transaction) => {
         await operation(createConnection(transaction));
       }),
+    close: async () => {
+      const results = await Promise.allSettled([
+        ...(reader ? [reader.closeAsync()] : []),
+        database.closeAsync(),
+      ]);
+      const rejected = results.find((result) => result.status === "rejected");
+      if (rejected) throw rejected.reason;
+    },
   };
 }
 
 const expoSqliteDriver: ReplicaSqliteDriver = {
   async open() {
-    return createConnection(await openDatabaseAsync(DATABASE_NAME));
+    const writer = await openDatabaseAsync(DATABASE_NAME);
+    let reader: SQLiteDatabase | undefined;
+    try {
+      const walEnabled = await enableWalMode(writer);
+      if (walEnabled) {
+        reader = await openDatabaseAsync(DATABASE_NAME, { useNewConnection: true });
+        await reader.execAsync("PRAGMA query_only = ON");
+      }
+      return createConnection(writer, reader);
+    } catch (error) {
+      await Promise.allSettled([...(reader ? [reader.closeAsync()] : []), writer.closeAsync()]);
+      throw error;
+    }
   },
 };
 

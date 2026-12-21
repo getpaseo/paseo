@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import { ReplicaCache } from ".";
 import { createDeferred } from "@/test-utils/deferred";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
-import { createNodeSqliteDriver, wrapSqliteDriver } from "./row-store-sqlite.test-driver";
+import {
+  createNodeSqliteDriver,
+  createWalNodeSqliteDriver,
+  wrapSqliteDriver,
+} from "./row-store-sqlite.test-driver";
 import type { ReplicaRowStore } from "./row-store";
 
 // The SQLite store keeps rows in native memory, so any payload string left on the JS heap after a
@@ -76,6 +80,7 @@ describe("ReplicaCache over SQLite", () => {
     const marker = `written-${crypto.randomUUID()}`;
     const cache = openCache(createNodeSqliteDriver());
     commitLargeTimeline(cache, SERVER_ID, marker);
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
     await cache.flush();
 
     expect(await retainedPayloadStrings(marker)).toEqual([]);
@@ -174,8 +179,15 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     expect(allAsyncCalls).toBe(asyncBefore);
   });
 
-  it("returns undefined while writes are pending or in-flight between drain and apply", async () => {
-    const driver = createNodeSqliteDriver();
+  it("serves pending upserts and in-flight drained upserts synchronously without querying SQLite, then releases retention on flush", async () => {
+    let allSyncCalls = 0;
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
+      ...connection,
+      allSync(sql, params) {
+        allSyncCalls += 1;
+        return connection.allSync(sql, params);
+      },
+    }));
     const writer = openCache(driver);
     writer.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v1"));
     await writer.flush();
@@ -197,73 +209,252 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     // Prepare the store via an initial read without triggering readIndex.
     await cache.readDirectory(SERVER_ID);
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v1" });
+    const syncBeforePending = allSyncCalls;
 
-    // Queued (unflushed) write blocks sync reads.
+    // Pending upsert for this exact key returns immediately without querying SQLite.
     cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v2"));
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v2" });
+    expect(allSyncCalls).toBe(syncBeforePending);
 
-    // Pause the cold writer inside readIndex: pending maps are already drained, and
-    // rowStore.apply() has not started yet, so only ReplicaCache's write guard blocks readSync.
+    // Pause the cold writer inside readIndex: pending maps are drained into inFlightChanges, and
+    // SQLite still holds v1. readTimelineSync must still serve v2 without touching SQLite.
     const flushing = cache.flush();
     await enteredReadIndex.promise;
-    expect(baseStore.readSync?.(SERVER_ID, ["timeline"], ["agent-1"])).toHaveLength(1);
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(baseStore.readSync?.(SERVER_ID, ["timeline"], ["agent-1"])?.[0]?.payload).toContain(
+      "v1",
+    );
+    const syncAfterProbe = allSyncCalls;
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v2" });
+    expect(allSyncCalls).toBe(syncAfterProbe);
+
+    // A newer commit arriving after drain overrides the in-flight payload.
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v3"));
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v3" });
+    expect(allSyncCalls).toBe(syncAfterProbe);
 
     releaseReadIndex.resolve();
     await flushing;
 
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v2" });
+    // Pending v3 is still served before its own flush; flushing clears in-memory retention.
+    await cache.flush();
+    const syncBeforePostFlush = allSyncCalls;
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v3" });
+    expect(allSyncCalls).toBe(syncBeforePostFlush + 1);
+  });
+
+  it("reads an unaffected timeline synchronously from SQLite while other agents, hosts, and directory rows are dirty", async () => {
+    const walDriver = createWalNodeSqliteDriver();
+    try {
+      let allSyncCalls = 0;
+      const enteredApply = createDeferred();
+      const releaseApply = createDeferred();
+      let holdNextApply = false;
+      const driver = wrapSqliteDriver(walDriver, (connection) => {
+        const transaction: typeof connection.transaction = (operation) => {
+          const runHeld: typeof operation = async (tx) => {
+            await operation(tx);
+            if (holdNextApply) {
+              enteredApply.resolve();
+              await releaseApply.promise;
+            }
+          };
+          return connection.transaction(runHeld);
+        };
+        return {
+          ...connection,
+          allSync(sql, params) {
+            allSyncCalls += 1;
+            return connection.allSync(sql, params);
+          },
+          transaction,
+        };
+      });
+      const cache = openCache(driver);
+      cache.commitTimeline(SERVER_ID, "agent-target", timeline("agent-target", "target-v1"));
+      await cache.flush();
+      const syncBefore = allSyncCalls;
+
+      // Dirty another agent, another host, and a directory mutation on the same host.
+      cache.commitTimeline(SERVER_ID, "agent-other", timeline("agent-other", "other-dirty"));
+      cache.commitTimeline(
+        OTHER_SERVER_ID,
+        "agent-remote",
+        timeline("agent-remote", "remote-dirty"),
+      );
+      cache.commitDirectoryMutations(SERVER_ID, [
+        {
+          kind: "workspace",
+          type: "delete",
+          id: "ws-deleted",
+        },
+      ]);
+
+      expect(cache.readTimelineSync(SERVER_ID, "agent-target")?.items[0]).toMatchObject({
+        text: "target-v1",
+      });
+      expect(allSyncCalls).toBe(syncBefore + 1);
+
+      // Keep the unrelated flush in flight inside an active WAL write transaction.
+      holdNextApply = true;
+      const flushing = cache.flush();
+      await enteredApply.promise;
+
+      expect(cache.readTimelineSync(SERVER_ID, "agent-target")?.items[0]).toMatchObject({
+        text: "target-v1",
+      });
+      expect(allSyncCalls).toBe(syncBefore + 2);
+
+      releaseApply.resolve();
+      await flushing;
+      holdNextApply = false;
+
+      // Definitively absent key returns null synchronously after querying SQLite.
+      expect(cache.readTimelineSync(SERVER_ID, "missing-agent")).toBeNull();
+    } finally {
+      walDriver.dispose();
+    }
+  });
+
+  it("returns null synchronously without querying SQLite when the host is removed or the timeline is unanchored", async () => {
+    let allSyncCalls = 0;
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
+      ...connection,
+      allSync(sql, params) {
+        allSyncCalls += 1;
+        return connection.allSync(sql, params);
+      },
+    }));
+    const cache = openCache(driver);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "saved"));
+    await cache.flush();
+    const syncBefore = allSyncCalls;
+
+    cache.setHosts([OTHER_SERVER_ID]);
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeNull();
+    expect(allSyncCalls).toBe(syncBefore);
+    await cache.flush();
+
+    cache.setHosts([OTHER_SERVER_ID]);
+    cache.commitTimeline(OTHER_SERVER_ID, "agent-unanchored", {
+      agentId: "agent-unanchored",
+      items: [
+        {
+          kind: "assistant_message",
+          id: "legacy-2",
+          text: "old",
+          timestamp: new Date("2026-07-18T08:02:00.000Z"),
+          timelineCursor: { epoch: "epoch-1", seq: 1 } as unknown as {
+            epoch: string;
+            seq: number;
+            anchorSeq: number;
+          },
+        },
+      ],
+      range: null,
+      hasOlder: false,
+    });
+    expect(cache.readTimelineSync(OTHER_SERVER_ID, "agent-unanchored")).toBeNull();
+    expect(allSyncCalls).toBe(syncBefore);
+  });
+
+  it("does not flush unrelated pending writes on async readTimeline, and flushes overlapping pending writes", async () => {
+    let applyCalls = 0;
+    const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
+    const countingStore: ReplicaRowStore = {
+      ...baseStore,
+      async apply(changes, options) {
+        applyCalls += 1;
+        return baseStore.apply(changes, options);
+      },
+    };
+    const cache = new ReplicaCache(countingStore, noLegacyCleanup);
+    cache.setHosts([SERVER_ID, OTHER_SERVER_ID]);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v1"));
+    await cache.flush();
+    expect(applyCalls).toBe(1);
+
+    // Dirty an unrelated agent and another host.
+    cache.commitTimeline(SERVER_ID, "agent-other", timeline("agent-other", "other"));
+    cache.commitTimeline(OTHER_SERVER_ID, "agent-2", timeline("agent-2", "remote"));
+
+    // Reading agent-1 does NOT force syncPending() / apply().
+    expect((await cache.readTimeline(SERVER_ID, "agent-1"))?.items[0]).toMatchObject({
+      text: "v1",
+    });
+    expect(applyCalls).toBe(1);
+
+    // Reading the dirty agent itself DOES flush pending changes before reading SQLite.
+    expect((await cache.readTimeline(SERVER_ID, "agent-other"))?.items[0]).toMatchObject({
+      text: "other",
+    });
+    expect(applyCalls).toBe(2);
   });
 
   it.each([
     {
-      name: "deleteHost",
+      name: "deleteHost (re-added before delete finishes)",
       run(cache: ReplicaCache) {
         cache.setHosts([SERVER_ID, "temp-host"]);
         cache.setHosts([SERVER_ID]);
+        cache.setHosts([SERVER_ID, "temp-host"]);
       },
+      blockedHost: "temp-host",
+      unblockedHost: SERVER_ID,
     },
     {
       name: "renameHost",
       run(cache: ReplicaCache) {
         cache.reconcileServerId("temp-host", "renamed-host");
       },
+      blockedHost: "renamed-host",
+      unblockedHost: SERVER_ID,
     },
-  ])("returns undefined while a queued $name is in flight", async ({ name, run }) => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
-    const gatedStore: ReplicaRowStore = {
-      ...baseStore,
-      async deleteHost(serverId) {
-        if (name === "deleteHost") {
-          entered.resolve();
-          await release.promise;
-        }
-        return baseStore.deleteHost(serverId);
-      },
-      async renameHost(oldServerId, newServerId) {
-        if (name === "renameHost") {
-          entered.resolve();
-          await release.promise;
-        }
-        return baseStore.renameHost(oldServerId, newServerId);
-      },
-    };
-    const cache = new ReplicaCache(gatedStore, noLegacyCleanup);
-    cache.setHosts([SERVER_ID, "temp-host"]);
-    cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "keep"));
-    await cache.flush();
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "keep" });
+  ])(
+    "returns undefined only for affected hosts while a queued $name is in flight",
+    async ({ name, run, blockedHost, unblockedHost }) => {
+      const entered = createDeferred();
+      const release = createDeferred();
+      const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
+      const gatedStore: ReplicaRowStore = {
+        ...baseStore,
+        async deleteHost(serverId) {
+          if (name.startsWith("deleteHost")) {
+            entered.resolve();
+            await release.promise;
+          }
+          return baseStore.deleteHost(serverId);
+        },
+        async renameHost(oldServerId, newServerId) {
+          if (name === "renameHost") {
+            entered.resolve();
+            await release.promise;
+          }
+          return baseStore.renameHost(oldServerId, newServerId);
+        },
+      };
+      const cache = new ReplicaCache(gatedStore, noLegacyCleanup);
+      cache.setHosts([SERVER_ID, "temp-host"]);
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "keep"));
+      cache.commitTimeline("temp-host", "agent-2", timeline("agent-2", "temp"));
+      await cache.flush();
+      expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({
+        text: "keep",
+      });
 
-    run(cache);
-    await entered.promise;
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
+      run(cache);
+      await entered.promise;
+      expect(cache.readTimelineSync(blockedHost, "agent-2")).toBeUndefined();
+      expect(cache.readTimelineSync(unblockedHost, "agent-1")?.items[0]).toMatchObject({
+        text: "keep",
+      });
 
-    release.resolve();
-    await cache.flush();
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "keep" });
-  });
+      release.resolve();
+      await cache.flush();
+      expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({
+        text: "keep",
+      });
+    },
+  );
 
   it("returns undefined when readSync throws and lets async readTimeline succeed", async () => {
     const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);

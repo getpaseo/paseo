@@ -1047,6 +1047,12 @@ interface PendingReplicaChanges {
   baselines: Set<string>;
 }
 
+interface PendingReplicaChangesMaps {
+  upserts: Map<string, StructuredReplicaUpsert>;
+  deletes: Map<string, ReplicaRowKey>;
+  baselines: Set<string>;
+}
+
 function applyDirectoryRow(
   serverId: string,
   row: ReplicaRow,
@@ -1114,13 +1120,16 @@ export class ReplicaCache {
   private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
   private pendingDeletes = new Map<string, ReplicaRowKey>();
   private pendingBaselines = new Set<string>();
+  // Drained maps held only while a persist() write executes, so sync/async reads see in-flight
+  // changes without blocking on unrelated keys or retaining payloads after flush.
+  private inFlightChanges: PendingReplicaChangesMaps | null = null;
+  private readonly pendingHostMutations = new Map<string, number>();
   // Hosts whose stored directory was evicted. Only a baseline stores their directory again.
   private readonly invalidatedHosts = new Set<string>();
   private readonly maxBytes: number;
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
-  private inFlightWriteCount = 0;
   private preparePromise: Promise<void> | null = null;
   private storePrepared = false;
   private storedIndexPromise: Promise<void> | null = null;
@@ -1221,20 +1230,41 @@ export class ReplicaCache {
   }
 
   /**
-   * Reads a cached timeline synchronously without retaining payloads in memory. Returns `undefined`
-   * when the store is not open, does not support sync reads, has pending or in-flight writes, or
-   * the row is missing or unreadable, letting the caller fall back to `readTimeline()`.
+   * Reads a cached timeline synchronously without retaining payloads in memory. Returns:
+   * - `CachedTimeline` when present in pending writes or SQLite,
+   * - `null` when definitely absent (removed host, pending delete, or SQLite miss),
+   * - `undefined` when unavailable (store not open, no sync read support, host mutation in flight,
+   *   store returned `undefined` / threw, or stored row is unreadable) so callers fall back to
+   *   `readTimeline()`.
    */
-  readTimelineSync(serverId: string, agentId: string): CachedTimeline | undefined {
-    if (!this.canReadSync(serverId)) return undefined;
+  readTimelineSync(serverId: string, agentId: string): CachedTimeline | null | undefined {
+    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
+    if (!this.activeServerIds.has(serverId)) return null;
+
+    const key = pendingRowKey({ serverId, kind: "timeline", id: agentId });
+    if (this.pendingDeletes.has(key)) return null;
+    const pendingUpsert = this.pendingUpserts.get(key);
+    if (pendingUpsert?.kind === "timeline") {
+      return this.parsePendingTimeline(pendingUpsert.value);
+    }
+
+    if (this.hasPendingHostMutation(serverId)) return undefined;
+
+    if (this.inFlightChanges?.deletes.has(key)) return null;
+    const inFlightUpsert = this.inFlightChanges?.upserts.get(key);
+    if (inFlightUpsert?.kind === "timeline") {
+      return this.parsePendingTimeline(inFlightUpsert.value);
+    }
+
     let rows: ReplicaRow[] | undefined;
     try {
-      rows = this.rowStore.readSync?.(serverId, ["timeline"], [agentId]);
+      rows = this.rowStore.readSync(serverId, ["timeline"], [agentId]);
     } catch {
       return undefined;
     }
-    const row = rows?.[0];
-    if (!row) return undefined;
+    if (rows === undefined) return undefined;
+    const row = rows[0];
+    if (!row) return null;
     try {
       return parseTimelineRow(row, agentId) ?? undefined;
     } catch {
@@ -1243,14 +1273,12 @@ export class ReplicaCache {
     }
   }
 
-  private canReadSync(serverId: string): boolean {
-    return (
-      this.storePrepared &&
-      this.activeServerIds.has(serverId) &&
-      typeof this.rowStore.readSync === "function" &&
-      !this.hasPendingChanges() &&
-      this.inFlightWriteCount === 0
-    );
+  private parsePendingTimeline(timeline: CachedTimeline): CachedTimeline | null | undefined {
+    try {
+      return deserializeTimeline(serializeTimeline(timeline));
+    } catch {
+      return undefined;
+    }
   }
 
   private async readRows(
@@ -1262,20 +1290,22 @@ export class ReplicaCache {
     try {
       await this.prepareStore();
       while (this.activeServerIds.has(serverId)) {
-        // A read may only answer from rows the store already holds, so it waits for this host's
-        // accepted commits to land. A store that rejects them will keep rejecting them: fail closed
-        // rather than re-attempt the write on every pass. A write rejected for another host leaves
-        // this host's stored rows readable.
+        // A read may only answer from rows the store already holds, so it waits only for
+        // overlapping accepted commits or host mutations to land. A store that rejects them will
+        // keep rejecting them: fail closed rather than re-attempt the write on every pass. A
+        // write rejected for another host leaves this host's stored rows readable.
         const read: ReplicaRead = { serverId, kinds, ids, invalidated: false };
         this.activeReads.add(read);
         try {
-          if (!(await this.syncPending()) && this.hasPendingHostChanges(serverId)) return [];
+          const canRead = await this.waitForReadVisibility(read);
+          if (!canRead) return [];
           if (read.invalidated || this.hasPendingReadChanges(read)) continue;
           const rows = await this.rowStore.read(serverId, kinds, ids);
           if (
             this.activeServerIds.has(serverId) &&
             !read.invalidated &&
-            !this.hasPendingReadChanges(read)
+            !this.hasPendingReadChanges(read) &&
+            !this.hasInFlightReadChanges(read)
           ) {
             return rows;
           }
@@ -1287,6 +1317,17 @@ export class ReplicaCache {
     } catch {
       return [];
     }
+  }
+
+  private async waitForReadVisibility(read: ReplicaRead): Promise<boolean> {
+    if (this.hasPendingReadChanges(read)) {
+      const persisted = await this.syncPending();
+      return persisted || !this.hasPendingHostChanges(read.serverId);
+    }
+    if (this.hasInFlightReadChanges(read) || this.hasPendingHostMutation(read.serverId)) {
+      await this.waitForQueuedWrites();
+    }
+    return true;
   }
 
   private async deleteInvalidRow(row: ReplicaRow): Promise<void> {
@@ -1438,7 +1479,7 @@ export class ReplicaCache {
       this.removeStoredHost(serverId);
       this.dropPendingHostChanges(serverId);
       this.invalidatedHosts.delete(serverId);
-      this.queueOperation(() => this.rowStore.deleteHost(serverId));
+      this.queueHostMutation([serverId], () => this.rowStore.deleteHost(serverId));
     }
   }
 
@@ -1462,7 +1503,8 @@ export class ReplicaCache {
     }
     this.renamePendingHostChanges(oldServerId, newServerId);
     if (this.activeServerIds.delete(oldServerId)) this.activeServerIds.add(newServerId);
-    this.queueOperation(() => this.rowStore.renameHost(oldServerId, newServerId));
+    const affectedHosts = oldServerId === newServerId ? [oldServerId] : [oldServerId, newServerId];
+    this.queueHostMutation(affectedHosts, () => this.rowStore.renameHost(oldServerId, newServerId));
   }
 
   async flush(): Promise<void> {
@@ -1472,8 +1514,12 @@ export class ReplicaCache {
   /** Resolves to whether every pending change reached the store. */
   private async syncPending(): Promise<boolean> {
     const persisted = await this.persist();
-    await this.writeQueue.catch(() => undefined);
+    await this.waitForQueuedWrites();
     return persisted;
+  }
+
+  private waitForQueuedWrites(): Promise<void> {
+    return this.writeQueue.catch(() => undefined);
   }
 
   private async flushPending(): Promise<void> {
@@ -1487,7 +1533,13 @@ export class ReplicaCache {
     }
     if (!this.hasPendingChanges()) return true;
     return this.enqueueWrite(async () => {
-      const pending = this.drainPendingChanges();
+      const drained = this.drainPendingChanges();
+      const pending: PendingReplicaChanges = {
+        upserts: [...drained.upserts.values()],
+        deletes: [...drained.deletes.values()],
+        baselines: drained.baselines,
+      };
+      this.inFlightChanges = drained;
       try {
         await this.prepareStore();
         await this.ensureStoredIndex();
@@ -1513,6 +1565,8 @@ export class ReplicaCache {
         this.restorePendingChanges(pending);
         if (this.hasPendingChanges()) this.schedulePersist();
         return false;
+      } finally {
+        this.inFlightChanges = null;
       }
       return true;
     });
@@ -1542,17 +1596,75 @@ export class ReplicaCache {
     );
   }
 
-  private hasPendingReadChanges(read: ReplicaRead): boolean {
-    if (
-      this.pendingBaselines.has(read.serverId) &&
-      read.kinds.some((kind) => kind !== "timeline")
-    ) {
+  private hasChangesForRead(changes: PendingReplicaChangesMaps, read: ReplicaRead): boolean {
+    if (changes.baselines.has(read.serverId) && read.kinds.some((kind) => kind !== "timeline")) {
       return true;
     }
-    return (
-      [...this.pendingUpserts.values()].some((row) => matchesReplicaRead(read, row)) ||
-      [...this.pendingDeletes.values()].some((row) => matchesReplicaRead(read, row))
+    for (const row of changes.upserts.values()) {
+      if (matchesReplicaRead(read, row)) return true;
+    }
+    for (const row of changes.deletes.values()) {
+      if (matchesReplicaRead(read, row)) return true;
+    }
+    return false;
+  }
+
+  private hasPendingReadChanges(read: ReplicaRead): boolean {
+    return this.hasChangesForRead(
+      {
+        upserts: this.pendingUpserts,
+        deletes: this.pendingDeletes,
+        baselines: this.pendingBaselines,
+      },
+      read,
     );
+  }
+
+  private hasInFlightReadChanges(read: ReplicaRead): boolean {
+    return this.inFlightChanges ? this.hasChangesForRead(this.inFlightChanges, read) : false;
+  }
+
+  private hasPendingHostMutation(serverId: string): boolean {
+    return (this.pendingHostMutations.get(serverId) ?? 0) > 0;
+  }
+
+  private incrementHostMutations(serverIds: readonly string[]): void {
+    for (const serverId of serverIds) {
+      this.pendingHostMutations.set(serverId, (this.pendingHostMutations.get(serverId) ?? 0) + 1);
+    }
+  }
+
+  private decrementHostMutations(serverIds: readonly string[]): void {
+    for (const serverId of serverIds) {
+      const next = (this.pendingHostMutations.get(serverId) ?? 1) - 1;
+      if (next <= 0) {
+        this.pendingHostMutations.delete(serverId);
+      } else {
+        this.pendingHostMutations.set(serverId, next);
+      }
+    }
+  }
+
+  private queueHostMutation(serverIds: readonly string[], operation: () => Promise<void>): void {
+    this.incrementHostMutations(serverIds);
+    void this.queueOperation(async () => {
+      try {
+        await operation();
+      } finally {
+        this.decrementHostMutations(serverIds);
+      }
+    });
+  }
+
+  private dropInFlightHostChanges(serverId: string): void {
+    if (!this.inFlightChanges) return;
+    this.inFlightChanges.baselines.delete(serverId);
+    for (const [key, row] of this.inFlightChanges.upserts) {
+      if (row.serverId === serverId) this.inFlightChanges.upserts.delete(key);
+    }
+    for (const [key, row] of this.inFlightChanges.deletes) {
+      if (row.serverId === serverId) this.inFlightChanges.deletes.delete(key);
+    }
   }
 
   private invalidateRowReads(row: ReplicaRowKey): void {
@@ -1583,10 +1695,10 @@ export class ReplicaCache {
     return false;
   }
 
-  private drainPendingChanges(): PendingReplicaChanges {
-    const changes = {
-      upserts: [...this.pendingUpserts.values()],
-      deletes: [...this.pendingDeletes.values()],
+  private drainPendingChanges(): PendingReplicaChangesMaps {
+    const changes: PendingReplicaChangesMaps = {
+      upserts: this.pendingUpserts,
+      deletes: this.pendingDeletes,
       baselines: this.pendingBaselines,
     };
     this.pendingUpserts = new Map();
@@ -1752,10 +1864,18 @@ export class ReplicaCache {
       projectedTotal -= bytes;
       projectedBytes.delete(serverId);
       evicted.add(serverId);
-      if (this.storedRows.has(serverId)) await this.rowStore.deleteHost(serverId);
+      if (this.storedRows.has(serverId)) {
+        this.incrementHostMutations([serverId]);
+        try {
+          await this.rowStore.deleteHost(serverId);
+        } finally {
+          this.decrementHostMutations([serverId]);
+        }
+      }
       // Only after the delete commits: a failed eviction leaves the rows stored, and writers that
       // check this set must keep their checkpoint in step with those rows.
       this.invalidatedHosts.add(serverId);
+      this.dropInFlightHostChanges(serverId);
       this.removeStoredHost(serverId);
     }
 
@@ -1787,10 +1907,10 @@ export class ReplicaCache {
 
   private renamePendingHostChanges(oldServerId: string, newServerId: string): void {
     const changes = this.drainPendingChanges();
-    for (const key of changes.deletes) {
+    for (const key of changes.deletes.values()) {
       this.queueDelete(key.serverId === oldServerId ? { ...key, serverId: newServerId } : key);
     }
-    for (const row of changes.upserts) {
+    for (const row of changes.upserts.values()) {
       this.queueUpsert(row.serverId === oldServerId ? { ...row, serverId: newServerId } : row);
     }
     for (const serverId of changes.baselines) {
@@ -1833,13 +1953,7 @@ export class ReplicaCache {
   }
 
   private enqueueWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
-    this.inFlightWriteCount += 1;
-    const task = this.writeQueue
-      .catch(() => undefined)
-      .then(operation)
-      .finally(() => {
-        this.inFlightWriteCount -= 1;
-      });
+    const task = this.writeQueue.catch(() => undefined).then(operation);
     // The queue only sequences writes; every consumer decides for itself what a failure means.
     this.writeQueue = task.then(
       () => undefined,

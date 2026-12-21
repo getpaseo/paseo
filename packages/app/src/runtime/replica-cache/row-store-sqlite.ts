@@ -13,7 +13,10 @@ export interface ReplicaSqliteConnection {
   run(sql: string, params?: readonly SqliteValue[]): Promise<void>;
   all<Row>(sql: string, params?: readonly SqliteValue[]): Promise<Row[]>;
   allSync?<Row>(sql: string, params?: readonly SqliteValue[]): Row[];
+  /** True when `allSync` runs on a WAL reader safe alongside non-destructive async writes. */
+  supportsConcurrentReads?: boolean;
   transaction(operation: (connection: ReplicaSqliteConnection) => Promise<void>): Promise<void>;
+  close?(): Promise<void>;
 }
 
 export interface ReplicaSqliteDriver {
@@ -85,7 +88,9 @@ export function createSqliteReplicaRowStore(
 ): ReplicaRowStore {
   let connection: ReplicaSqliteConnection | null = null;
   let opening: Promise<void> | null = null;
-  let activeWriteCount = 0;
+  let activeApplyCount = 0;
+  let activeClearCount = 0;
+  const activeHostMutations = new Map<string, number>();
 
   function getConnection(): ReplicaSqliteConnection {
     if (!connection) {
@@ -94,36 +99,71 @@ export function createSqliteReplicaRowStore(
     return connection;
   }
 
-  async function withWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
-    activeWriteCount += 1;
+  async function withApply<Result>(operation: () => Promise<Result>): Promise<Result> {
+    activeApplyCount += 1;
     try {
       return await operation();
     } finally {
-      activeWriteCount -= 1;
+      activeApplyCount -= 1;
+    }
+  }
+
+  async function withClear<Result>(operation: () => Promise<Result>): Promise<Result> {
+    activeClearCount += 1;
+    try {
+      return await operation();
+    } finally {
+      activeClearCount -= 1;
+    }
+  }
+
+  async function withHostMutation<Result>(
+    serverIds: readonly string[],
+    operation: () => Promise<Result>,
+  ): Promise<Result> {
+    for (const serverId of serverIds) {
+      activeHostMutations.set(serverId, (activeHostMutations.get(serverId) ?? 0) + 1);
+    }
+    try {
+      return await operation();
+    } finally {
+      for (const serverId of serverIds) {
+        const next = (activeHostMutations.get(serverId) ?? 1) - 1;
+        if (next <= 0) {
+          activeHostMutations.delete(serverId);
+        } else {
+          activeHostMutations.set(serverId, next);
+        }
+      }
     }
   }
 
   async function open(): Promise<void> {
     opening ??= (async () => {
       const openedConnection = await driver.open();
-      await openedConnection.exec(CREATE_META_SQL);
-      const storedMeta = await openedConnection.all<StoredMeta>(
-        "SELECT value FROM meta WHERE key = ?",
-        ["schema_version"],
-      );
+      try {
+        await openedConnection.exec(CREATE_META_SQL);
+        const storedMeta = await openedConnection.all<StoredMeta>(
+          "SELECT value FROM meta WHERE key = ?",
+          ["schema_version"],
+        );
 
-      if (storedMeta[0]?.value !== String(schemaVersion)) {
-        await openedConnection.transaction(async (transaction) => {
-          await transaction.exec("DROP TABLE IF EXISTS rows");
-          await transaction.exec(CREATE_ROWS_SQL);
-          await transaction.run("DELETE FROM meta");
-          await transaction.run("INSERT INTO meta (key, value) VALUES (?, ?)", [
-            "schema_version",
-            String(schemaVersion),
-          ]);
-        });
-      } else {
-        await openedConnection.exec(CREATE_ROWS_SQL);
+        if (storedMeta[0]?.value !== String(schemaVersion)) {
+          await openedConnection.transaction(async (transaction) => {
+            await transaction.exec("DROP TABLE IF EXISTS rows");
+            await transaction.exec(CREATE_ROWS_SQL);
+            await transaction.run("DELETE FROM meta");
+            await transaction.run("INSERT INTO meta (key, value) VALUES (?, ?)", [
+              "schema_version",
+              String(schemaVersion),
+            ]);
+          });
+        } else {
+          await openedConnection.exec(CREATE_ROWS_SQL);
+        }
+      } catch (error) {
+        await openedConnection.close?.().catch(() => undefined);
+        throw error;
       }
 
       connection = openedConnection;
@@ -135,6 +175,17 @@ export function createSqliteReplicaRowStore(
       opening = null;
       throw error;
     }
+  }
+
+  async function close(): Promise<void> {
+    const pendingOpen = opening;
+    opening = null;
+    if (pendingOpen) {
+      await pendingOpen.catch(() => undefined);
+    }
+    const active = connection;
+    connection = null;
+    await active?.close?.();
   }
 
   async function readIndex(): Promise<ReplicaHostIndex[]> {
@@ -173,7 +224,14 @@ export function createSqliteReplicaRowStore(
     kinds: readonly ReplicaRow["kind"][],
     ids?: readonly string[],
   ): ReplicaRow[] | undefined {
-    if (!connection?.allSync || activeWriteCount > 0) return undefined;
+    if (
+      !connection?.allSync ||
+      activeClearCount > 0 ||
+      (activeHostMutations.get(serverId) ?? 0) > 0 ||
+      (!connection.supportsConcurrentReads && activeApplyCount > 0)
+    ) {
+      return undefined;
+    }
     if (kinds.length === 0 || ids?.length === 0) return [];
     const { sql, params } = buildReadQuery(serverId, kinds, ids);
     try {
@@ -184,7 +242,7 @@ export function createSqliteReplicaRowStore(
   }
 
   async function apply(changes: ReplicaRowChanges): Promise<void> {
-    await withWrite(() =>
+    await withApply(() =>
       getConnection().transaction(async (transaction) => {
         for (const key of changes.deletes) {
           await transaction.run("DELETE FROM rows WHERE server_id = ? AND kind = ? AND id = ?", [
@@ -205,12 +263,14 @@ export function createSqliteReplicaRowStore(
   }
 
   async function deleteHost(serverId: string): Promise<void> {
-    await withWrite(() => getConnection().run("DELETE FROM rows WHERE server_id = ?", [serverId]));
+    await withHostMutation([serverId], () =>
+      getConnection().run("DELETE FROM rows WHERE server_id = ?", [serverId]),
+    );
   }
 
   async function renameHost(oldServerId: string, newServerId: string): Promise<void> {
     if (oldServerId === newServerId) return;
-    await withWrite(() =>
+    await withHostMutation([oldServerId, newServerId], () =>
       getConnection().transaction(async (transaction) => {
         await transaction.run(
           `INSERT INTO rows (server_id, kind, id, payload)
@@ -224,8 +284,8 @@ export function createSqliteReplicaRowStore(
   }
 
   async function clear(): Promise<void> {
-    await withWrite(() => getConnection().run("DELETE FROM rows"));
+    await withClear(() => getConnection().run("DELETE FROM rows"));
   }
 
-  return { open, read, readSync, readIndex, apply, deleteHost, renameHost, clear };
+  return { open, read, readSync, readIndex, apply, deleteHost, renameHost, clear, close };
 }
