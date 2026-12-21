@@ -8,9 +8,6 @@ export interface TerminalFile {
   bytes: Uint8Array;
 }
 
-/** Shared typed upload-limit error re-exported for terminal paste callers. */
-export { FileUploadTooLargeError as TerminalFileTooLargeError };
-
 /** The pane's host and terminal: where a file is stored and where its path is pasted. */
 export interface TerminalFilePasteTarget {
   /** Stores the file on the host and returns its host path. */

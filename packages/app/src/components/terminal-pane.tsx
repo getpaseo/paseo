@@ -55,7 +55,6 @@ import {
 } from "@/terminal/file-paste";
 import { useToast } from "@/contexts/toast-context";
 import type { DismissToast } from "@/components/toast-host";
-import { FileUploadTooLargeError, formatFileTooLargeMessage } from "@/attachments/upload-limit";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
@@ -380,11 +379,7 @@ export function TerminalPane({
     toast.show(t("workspace.terminal.fileUploaded"), { variant: "success" });
   });
   const reportFilePasteFailure = useStableEvent((error: unknown) => {
-    const reason =
-      error instanceof FileUploadTooLargeError
-        ? formatFileTooLargeMessage(error.fileName)
-        : toErrorMessage(error);
-    toast.error(t("workspace.terminal.pasteFileFailed", { reason }));
+    toast.error(t("workspace.terminal.pasteFileFailed", { reason: toErrorMessage(error) }));
   });
   const [filePastes] = useState(
     () =>

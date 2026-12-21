@@ -125,13 +125,7 @@ export function useDropListeners({
           if (!sink) return;
 
           const items = normalizeDroppedPaths(payload.paths.map((path) => ({ path })));
-          void deliverDroppedPaths({
-            items,
-            sink,
-            onError: (error) => {
-              console.error("[useDropListeners] Failed to persist dropped files:", error);
-            },
-          });
+          void deliverDroppedPaths({ items, sink });
         });
 
         if (disposed) {
