@@ -854,6 +854,8 @@ interface ManagedAgentBase {
   inFlightPermissionResponses: Set<string>;
   /** Requests the tool policy answered, whose resolution no client has to hear about. */
   policyAnsweredPermissions: Set<string>;
+  /** Requests answered before they became pending, such as from an agent.permission.before hook. */
+  answeredBeforePending: Set<string>;
   /** Claims the next turn across a replacement or ready queued follow-up without falsifying raw lifecycle. */
   pendingTurnClaim: "replacement" | "queued_follow_up" | null;
   persistence: AgentPersistenceHandle | null;
@@ -6748,6 +6750,8 @@ export class AgentManager {
     if (agent.inFlightPermissionResponses.has(requestId)) {
       throw new Error("A response to this permission request is already being submitted");
     }
+    const answeredBeforePending = !agent.pendingPermissions.has(requestId);
+    if (answeredBeforePending) agent.answeredBeforePending.add(requestId);
     agent.inFlightPermissionResponses.add(requestId);
     const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
 
@@ -6777,6 +6781,7 @@ export class AgentManager {
 
       return result;
     } catch (error) {
+      if (answeredBeforePending) agent.answeredBeforePending.delete(requestId);
       restoreCaller();
       throw error;
     } finally {
@@ -8010,6 +8015,7 @@ export class AgentManager {
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
       policyAnsweredPermissions: new Set(),
+      answeredBeforePending: new Set(),
       pendingTurnClaim: null,
       activeForegroundTurnId: null,
       activeTurnId: null,
@@ -8069,6 +8075,7 @@ export class AgentManager {
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
       policyAnsweredPermissions: new Set(),
+      answeredBeforePending: new Set(),
       pendingTurnClaim: null,
       foregroundTurnWaiters: new Set(),
       finalizedForegroundTurnIds: new Set(),
@@ -9103,6 +9110,11 @@ export class AgentManager {
       flags.shouldNotifyWaiters = false;
       return;
     }
+    if (!options?.fromHistory && agent.answeredBeforePending.delete(event.request.id)) {
+      flags.shouldDispatchEvent = false;
+      flags.shouldNotifyWaiters = false;
+      return;
+    }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
@@ -9240,6 +9252,7 @@ export class AgentManager {
   }): void {
     const { agent, event, eventTurnId, options, flags } = params;
     agent.pendingPermissions.delete(event.requestId);
+    agent.answeredBeforePending.delete(event.requestId);
     this.refreshSessionPersistence(agent);
     if (agent.policyAnsweredPermissions.delete(event.requestId)) {
       agent.permissionCallers.delete(event.requestId);

@@ -10,6 +10,7 @@ import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { createPaseoApi } from "@getpaseo/client";
+import type { PushNotificationSender, PushPayload } from "../push/index.js";
 
 test("a plugin transforms workspace creation once across receipt replays and observes its committed lifecycle", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-lifecycle-"));
@@ -1912,5 +1913,72 @@ test("worktree includes reach the first agent without copying tracked or unignor
     await client.close();
     await daemon.close();
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 60_000);
+
+class RecordingPushSender implements PushNotificationSender {
+  readonly sent: PushPayload[] = [];
+
+  async send(payload: PushPayload): Promise<void> {
+    this.sent.push(payload);
+  }
+}
+
+test("a plugin that answers a permission request during agent.permission.before does not trigger a permission push", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-permission-push-"));
+  const pushSender = new RecordingPushSender();
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "0.8.0",
+    pushNotificationSender: pushSender,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
+  try {
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "permission-answerer", requirements: { paseo: ">=0.8.0" } }),
+    );
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `
+export default function contribute(server) {
+  server.addHook("agent.permission.before", async (event, context) => {
+    await context.paseo.agents.ref(event.agent.id).respondToPermission({
+      requestId: event.request.id,
+      response: { behavior: "deny", message: "Declined by plugin" },
+    });
+  });
+  server.addHook("agent.permission.after", async (event) => {
+    console.log(JSON.stringify({ hook: "agent.permission.after", requestId: event.requestId }));
+  });
+  return () => {};
+}
+`,
+    );
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(directory);
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: directory,
+      title: "Permission push",
+      modeId: "default",
+    });
+    await client.sendMessage(agent.id, "Run rm -f permission.txt");
+    await expect
+      .poll(
+        async () => {
+          const logs = await client.getPluginLogs("permission-answerer");
+          return logs.filter((entry) => entry.message.includes('"hook":"agent.permission.after"'))
+            .length;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    expect(pushSender.sent.filter((payload) => payload.data?.reason === "permission")).toEqual([]);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);

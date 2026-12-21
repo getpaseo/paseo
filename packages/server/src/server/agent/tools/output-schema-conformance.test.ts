@@ -86,6 +86,7 @@ function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): Idl
     bufferedPermissionResolutions: new Map(),
     inFlightPermissionResponses: new Set(),
     policyAnsweredPermissions: new Set(),
+    answeredBeforePending: new Set(),
     foregroundTurnWaiters: new Set(),
     finalizedForegroundTurnIds: new Set(),
     unsubscribeSession: null,
