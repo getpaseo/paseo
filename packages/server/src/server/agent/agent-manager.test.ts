@@ -22316,6 +22316,7 @@ describe("AgentManager.applyAgentConfig", () => {
     provider?: AgentProvider;
     controls?: AgentOptionControl[];
     omitApplyOptions?: boolean;
+    extraClients?: Partial<Record<AgentProvider, AgentClient>>;
   }) {
     const provider = options?.provider ?? "claude";
     const workdir = mkdtempSync(join(tmpdir(), "agent-apply-config-"));
@@ -22485,7 +22486,7 @@ describe("AgentManager.applyAgentConfig", () => {
       },
     };
     const manager = new AgentManager({
-      clients: { [provider]: client },
+      clients: { ...options?.extraClients, [provider]: client },
       registry: storage,
       timeline,
       pluginLifecycle,
@@ -22882,14 +22883,17 @@ describe("AgentManager.applyAgentConfig", () => {
   });
 
   test("guards reject missing agents, archived agents (unloaded and history-only), expectedProvider mismatch, and reconcile committed provider switch", async () => {
-    const fixture = createConfigFixture({ provider: "codex" });
+    const fixture = createConfigFixture({
+      provider: "codex",
+      extraClients: { claude: new TestAgentClient("claude") },
+    });
     const missingId = randomUUID();
     await expect(fixture.manager.applyAgentConfig(missingId, { modeId: "plan" })).rejects.toThrow(
       AgentNotFoundError,
     );
 
     const created = await fixture.manager.createAgent(
-      { provider: "codex", cwd: fixture.workdir, modeId: "default" },
+      { provider: "claude", cwd: fixture.workdir, modeId: "default" },
       undefined,
       { workspaceId: undefined },
     );
@@ -22900,26 +22904,46 @@ describe("AgentManager.applyAgentConfig", () => {
       fixture.manager.applyAgentConfig(
         created.id,
         { modeId: "plan" },
-        { expectedProvider: "claude" },
+        { expectedProvider: "codex" },
       ),
-    ).rejects.toThrow(/expected|now using 'codex'/);
+    ).rejects.toThrow(/now using 'claude'/);
 
-    // Pending committed provider switch is reconciled before applying config.
+    // Pending committed cross-provider switch (claude -> codex) is reconciled BEFORE checking expectedProvider.
     const existingRecord = (await fixture.storage.get(created.id))!;
     await seedCommittedProviderSwitch({
       timeline: fixture.timeline,
       agentId: created.id,
       messageId: "switch-msg-1",
-      fromProvider: "codex",
+      fromProvider: "claude",
       fromSessionId: existingRecord.persistence!.sessionId,
       toProvider: "codex",
       toSessionId: "switched-session-1",
       toModeId: "default",
     });
-    await fixture.manager.applyAgentConfig(created.id, { modelId: "gpt-5.4-mini" });
+    await expect(
+      fixture.manager.applyAgentConfig(
+        created.id,
+        { modelId: "stale-claude-model" },
+        { expectedProvider: "claude" },
+      ),
+    ).rejects.toThrow(/now using 'codex'/);
+    const repaired = await fixture.storage.get(created.id);
+    expect(repaired?.provider).toBe("codex");
+    expect(repaired?.persistence?.sessionId).toBe("switched-session-1");
+    expect(repaired?.config?.model).toBeUndefined();
+    expect(fixture.resumeCalls).toHaveLength(0);
+
+    // An edit targeting the new provider succeeds without resuming it.
+    await fixture.manager.applyAgentConfig(
+      created.id,
+      { modelId: "gpt-5.4-mini" },
+      { expectedProvider: "codex" },
+    );
     const reconciled = await fixture.storage.get(created.id);
+    expect(reconciled?.provider).toBe("codex");
     expect(reconciled?.persistence?.sessionId).toBe("switched-session-1");
     expect(reconciled?.config?.model).toBe("gpt-5.4-mini");
+    expect(fixture.resumeCalls).toHaveLength(0);
 
     // Archived agent (unloaded) rejects without mutating.
     await fixture.manager.archiveAgent(created.id);
