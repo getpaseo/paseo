@@ -1596,7 +1596,7 @@ export class OpenCodeAgentClient implements AgentClient {
           client,
           sessionId: handle.sessionId,
           config: openCodeConfig,
-          authoritativeConfig,
+          includeAgentDefaults: authoritativeConfig,
         });
       }
       await this.populateModelContextWindowCache(client, openCodeConfig.cwd);
@@ -2253,24 +2253,21 @@ async function syncOpenCodeSessionPermissions(input: {
   client: OpencodeClient;
   sessionId: string;
   config: OpenCodeAgentConfig;
-  authoritativeConfig?: boolean;
-  includeAgentDefaults?: boolean;
+  includeAgentDefaults: boolean;
 }): Promise<void> {
   const { client, sessionId, config } = input;
   const explicitRules = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
-  if (!explicitRules && !input.authoritativeConfig && !input.includeAgentDefaults) return;
+  if (!explicitRules && !input.includeAgentDefaults) return;
   const existing = await readOpenCodeSessionPermissions(client, sessionId, config.cwd);
   const hasStoredRules = Array.isArray(existing) && existing.length > 0;
   if (!explicitRules && !hasStoredRules) return;
   // OpenCode v1 session rules are append-only, so whenever an authoritative wake or live
   // mode switch syncs a session with stored rules, restore the target agent's defaults
   // before appending any remaining overrides (including toolPolicy rules after a clear).
-  const needAgentDefaults =
-    hasStoredRules &&
-    (!explicitRules || input.authoritativeConfig === true || input.includeAgentDefaults === true);
-  const agentDefaults = needAgentDefaults
-    ? await readOpenCodeDefaultAgentPermissionRules(client, config.cwd, config.modeId)
-    : [];
+  const agentDefaults =
+    hasStoredRules && input.includeAgentDefaults
+      ? await readOpenCodeDefaultAgentPermissionRules(client, config.cwd, config.modeId)
+      : [];
   const targetRules = explicitRules ? [...agentDefaults, ...explicitRules] : agentDefaults;
   if (targetRules.length === 0 || endsWithPermissionRules(existing, targetRules)) return;
   const response = readOpenCodeRecord(

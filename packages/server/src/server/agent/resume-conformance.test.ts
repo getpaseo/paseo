@@ -337,6 +337,64 @@ async function readRecordedAcpMethods(logPath: string): Promise<string[]> {
     .filter((method) => method !== "initialize");
 }
 
+async function runQueuedStoredLoad(input: {
+  storageDir: string;
+  logger: ReturnType<typeof createTestLogger>;
+  client: AgentClient;
+  agentId: string;
+  mutateRecord: (
+    record: NonNullable<Awaited<ReturnType<AgentStorage["get"]>>>,
+  ) => NonNullable<Awaited<ReturnType<AgentStorage["get"]>>>;
+}) {
+  const freshStorage = new AgentStorage(input.storageDir, input.logger);
+  let releaseGate!: () => void;
+  let gateEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    gateEntered = resolve;
+  });
+  let holdNextGet = true;
+  let gateReleased = false;
+  let readsWhileHeld = 0;
+  const gatedRegistry = Object.create(freshStorage) as AgentStorage;
+  gatedRegistry.get = async (id: string) => {
+    if (!gateReleased) {
+      readsWhileHeld += 1;
+    }
+    if (holdNextGet) {
+      holdNextGet = false;
+      gateEntered();
+      await new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+    }
+    return await freshStorage.get(id);
+  };
+  let mutateOnUpsert = true;
+  const originalUpsert = freshStorage.upsert.bind(freshStorage);
+  gatedRegistry.upsert = async (record) => {
+    await originalUpsert(record);
+    if (mutateOnUpsert && record.id === input.agentId) {
+      mutateOnUpsert = false;
+      await originalUpsert(input.mutateRecord(record));
+      await freshStorage.flush();
+    }
+  };
+
+  const manager = new AgentManager({
+    clients: { [input.client.provider]: input.client },
+    registry: gatedRegistry,
+    logger: input.logger,
+  });
+  const queuedMeta = manager.setMetadata(input.agentId, { afterClose: true });
+  await entered;
+  const loading = manager.loadAgentFromRecord(input.agentId);
+  gateReleased = true;
+  releaseGate();
+  await queuedMeta;
+  const loaded = await loading;
+  return { manager, loaded, readsWhileHeld, freshStorage };
+}
+
 describe("AgentManager.loadAgentFromRecord", () => {
   test("reads handle, config, timestamps, and attention inside the lane, strips config metadata, and passes authoritativeConfig", async () => {
     await withTempStorage(
@@ -400,73 +458,33 @@ describe("AgentManager.loadAgentFromRecord", () => {
         await seedManager.flush();
         await storage.flush();
 
-        // Reload through a fresh AgentStorage and control the lane via the registry boundary.
-        const freshStorage = new AgentStorage(storageDir, logger);
-        let releaseGate!: () => void;
-        let gateEntered!: () => void;
-        const entered = new Promise<void>((resolve) => {
-          gateEntered = resolve;
-        });
-        let holdNextGet = true;
-        let gateReleased = false;
-        let readsWhileHeld = 0;
-        const gatedRegistry = Object.create(freshStorage) as AgentStorage;
-        gatedRegistry.get = async (id: string) => {
-          if (!gateReleased) {
-            readsWhileHeld += 1;
-          }
-          if (holdNextGet) {
-            holdNextGet = false;
-            gateEntered();
-            await new Promise<void>((resolve) => {
-              releaseGate = resolve;
-            });
-          }
-          return await freshStorage.get(id);
-        };
-
-        const manager = new AgentManager({
-          clients: { pi: client },
-          registry: gatedRegistry,
-          logger,
-        });
-
         const updatedAt = "2099-02-02T03:04:05.000Z";
-        let mutateOnUpsert = true;
-        const originalUpsert = freshStorage.upsert.bind(freshStorage);
-        gatedRegistry.upsert = async (record) => {
-          await originalUpsert(record);
-          if (mutateOnUpsert && record.id === agentId) {
-            mutateOnUpsert = false;
-            // Mutate the persisted record inside the lane-held operation after resume is queued.
-            await originalUpsert({
-              ...record,
-              persistence: {
-                ...record.persistence!,
-                sessionId: "native-updated",
-                nativeHandle: "/tmp/native-updated.jsonl",
-              },
-              lastModeId: null,
-              config: {},
-              updatedAt,
-              lastActivityAt: updatedAt,
-              requiresAttention: true,
-              attentionReason: "finished",
-              attentionTimestamp: updatedAt,
-            });
-            await freshStorage.flush();
-          }
-        };
-
-        const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
-        await entered;
-
-        // Queue load while the lane is held so it must observe the mutation committed above.
-        const resuming = manager.loadAgentFromRecord(agentId);
-        gateReleased = true;
-        releaseGate();
-        await queuedMeta;
-        const resumed = await resuming;
+        const {
+          manager,
+          loaded: resumed,
+          readsWhileHeld,
+          freshStorage,
+        } = await runQueuedStoredLoad({
+          storageDir,
+          logger,
+          client,
+          agentId,
+          mutateRecord: (record) => ({
+            ...record,
+            persistence: {
+              ...record.persistence!,
+              sessionId: "native-updated",
+              nativeHandle: "/tmp/native-updated.jsonl",
+            },
+            lastModeId: null,
+            config: {},
+            updatedAt,
+            lastActivityAt: updatedAt,
+            requiresAttention: true,
+            attentionReason: "finished",
+            attentionTimestamp: updatedAt,
+          }),
+        });
 
         const last = received.at(-1)!;
         expect(readsWhileHeld).toBe(1);
@@ -532,47 +550,15 @@ describe("AgentManager.loadAgentFromRecord", () => {
         createCalls = 0;
         resumeCalls = 0;
 
-        const freshStorage = new AgentStorage(storageDir, logger);
-        let releaseGate!: () => void;
-        let gateEntered!: () => void;
-        const entered = new Promise<void>((resolve) => {
-          gateEntered = resolve;
-        });
-        let holdNextGet = true;
-        const gatedRegistry = Object.create(freshStorage) as AgentStorage;
-        gatedRegistry.get = async (id: string) => {
-          if (holdNextGet) {
-            holdNextGet = false;
-            gateEntered();
-            await new Promise<void>((resolve) => {
-              releaseGate = resolve;
-            });
-          }
-          return await freshStorage.get(id);
-        };
-        let clearPersistenceOnUpsert = true;
-        const originalUpsert = freshStorage.upsert.bind(freshStorage);
-        gatedRegistry.upsert = async (record) => {
-          await originalUpsert(record);
-          if (clearPersistenceOnUpsert && record.id === agentId) {
-            clearPersistenceOnUpsert = false;
-            await originalUpsert({ ...record, persistence: null });
-            await freshStorage.flush();
-          }
-        };
-
-        const manager = new AgentManager({
-          clients: { pi: client },
-          registry: gatedRegistry,
+        const { manager, readsWhileHeld, freshStorage } = await runQueuedStoredLoad({
+          storageDir,
           logger,
+          client,
+          agentId,
+          mutateRecord: (record) => ({ ...record, persistence: null }),
         });
-        const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
-        await entered;
-        const loading = manager.loadAgentFromRecord(agentId);
-        releaseGate();
-        await queuedMeta;
-        await loading;
 
+        expect(readsWhileHeld).toBe(1);
         expect(createCalls).toBe(1);
         expect(resumeCalls).toBe(0);
         await manager.closeAgent(agentId);

@@ -2770,29 +2770,6 @@ export class AgentManager {
     );
   }
 
-  /**
-   * Opens a stored agent whose provider left no session to resume: its first session, created
-   * from the record as it is when the lane reaches it. A write queued ahead (`setMetadata`,
-   * `setLabels`) is in that record; one queued behind applies to the live agent.
-   */
-  createAgentFromRecord(
-    agentId: string,
-    purpose?: AgentResumePurpose,
-    options?: { caller?: DaemonCaller },
-  ): Promise<ManagedAgent> {
-    const resolvedAgentId = validateAgentId(agentId, "createAgentFromRecord");
-    return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(resolvedAgentId, async () => {
-        const record = await this.requireRegistry().get(resolvedAgentId);
-        if (!record) throw new AgentNotFoundError(resolvedAgentId);
-        return this.createFromRecordUnlocked(record, {
-          caller: options?.caller,
-          publishWhenReady: purpose === "history",
-        });
-      }),
-    );
-  }
-
   private createFromRecordUnlocked(
     record: StoredAgentRecord,
     options?: { caller?: DaemonCaller; publishWhenReady?: boolean },
@@ -2938,16 +2915,14 @@ export class AgentManager {
 
   private resumeStoredRecordUnlocked(
     record: StoredAgentRecord,
+    handle: AgentPersistenceHandle,
     options?: { purpose?: AgentResumePurpose; caller?: DaemonCaller },
   ): Promise<ManagedAgent> {
-    const validProviders = this.getRegisteredProviderIds();
-    const config = buildSessionConfig(record, { validProviders });
+    const config = buildSessionConfig(record, {
+      validProviders: this.getRegisteredProviderIds(),
+    });
     if (!config) {
       throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
-    }
-    const handle = toAgentPersistenceHandle(validProviders, record.persistence);
-    if (!handle) {
-      throw new Error(`Agent ${record.id} is missing a resumable persistence handle`);
     }
     return this.resumeAgentFromPersistenceInternal(
       handle,
@@ -2997,7 +2972,7 @@ export class AgentManager {
   ): Promise<ManagedAgent> {
     const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
     if (handle) {
-      return this.resumeStoredRecordUnlocked(record, {
+      return this.resumeStoredRecordUnlocked(record, handle, {
         purpose: options?.purpose,
         caller: options?.caller,
       });
@@ -3433,11 +3408,15 @@ export class AgentManager {
     if (existingHead) {
       return null;
     }
-    if (!storedRecord.persistence) {
+    const handle = toAgentPersistenceHandle(
+      this.getRegisteredProviderIds(),
+      storedRecord.persistence,
+    );
+    if (!handle) {
       await this.timeline.open(scope);
       return null;
     }
-    await this.resumeStoredRecordUnlocked(storedRecord);
+    await this.resumeStoredRecordUnlocked(storedRecord, handle);
     return this.requireSessionAgent(agentId);
   }
 
