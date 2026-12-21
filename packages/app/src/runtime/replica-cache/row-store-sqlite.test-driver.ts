@@ -28,6 +28,11 @@ export interface TransactionHoldGate {
   holdNextTransaction(): { entered: Promise<void>; release: () => void };
 }
 
+export interface SyncReadCounter {
+  readonly driver: NodeSqliteDriver;
+  count(): number;
+}
+
 export function wrapSqliteDriver(
   base: NodeSqliteDriver,
   wrapConnection: (connection: NodeSqliteConnection) => ReplicaSqliteConnection,
@@ -35,6 +40,28 @@ export function wrapSqliteDriver(
   return {
     async open() {
       return wrapConnection(await base.open());
+    },
+  };
+}
+
+/** Counts synchronous SQLite reads executed through `allSync`. */
+export function createSyncReadCountingDriver(base: NodeSqliteDriver): SyncReadCounter {
+  let calls = 0;
+  return {
+    driver: {
+      async open() {
+        const connection = await base.open();
+        return {
+          ...connection,
+          allSync(sql, params) {
+            calls += 1;
+            return connection.allSync(sql, params);
+          },
+        };
+      },
+    },
+    count() {
+      return calls;
     },
   };
 }

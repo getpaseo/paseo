@@ -1,3 +1,27 @@
+export interface ScopedCounter {
+  isActive(): boolean;
+  track<Result>(operation: () => Promise<Result>): Promise<Result>;
+}
+
+/** Tracks overlapping async operations with an exception-safe refcount. */
+export function createScopedCounter(): ScopedCounter {
+  let count = 0;
+
+  return {
+    isActive() {
+      return count > 0;
+    },
+    async track(operation) {
+      count += 1;
+      try {
+        return await operation();
+      } finally {
+        count -= 1;
+      }
+    },
+  };
+}
+
 export interface HostMutationTracker {
   has(serverId: string): boolean;
   track<Result>(serverIds: readonly string[], operation: () => Promise<Result>): Promise<Result>;

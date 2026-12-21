@@ -1582,7 +1582,7 @@ export class ReplicaCache {
         await this.prepareStore();
         await this.ensureStoredIndex();
         const changes = this.materializePendingChanges(batch);
-        const { changes: boundedChanges } = await this.fitChangesToBudget(changes);
+        const boundedChanges = await this.fitChangesToBudget(changes, batch);
         const baselines = new Set(batch.baselines);
         if (
           baselines.size > 0 ||
@@ -1795,7 +1795,8 @@ export class ReplicaCache {
 
   private async fitChangesToBudget(
     changes: ReplicaRowChanges,
-  ): Promise<{ changes: ReplicaRowChanges; evicted: Set<string> }> {
+    batch: PendingReplicaBatch,
+  ): Promise<ReplicaRowChanges> {
     const touchedServerIds = new Set<string>();
     for (const key of changes.deletes) touchedServerIds.add(key.serverId);
     for (const row of changes.upserts) touchedServerIds.add(row.serverId);
@@ -1834,18 +1835,15 @@ export class ReplicaCache {
       // Only after the delete commits: a failed eviction leaves the rows stored, and writers that
       // check this set must keep their checkpoint in step with those rows.
       this.invalidatedHosts.add(serverId);
-      // Drop the evicted host from the in-flight batch so neither sync reads nor retry on a
-      // later apply() failure reintroduce rows that were already evicted.
-      if (this.inFlightBatch) dropBatchHost(this.inFlightBatch, serverId);
+      // Drop the evicted host immediately so neither sync reads nor retry on a later apply()
+      // failure reintroduce rows or baselines that were already evicted.
+      dropBatchHost(batch, serverId);
       this.removeStoredHost(serverId);
     }
 
     return {
-      changes: {
-        upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
-        deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
-      },
-      evicted,
+      upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
+      deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
     };
   }
 

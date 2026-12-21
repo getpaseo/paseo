@@ -5,6 +5,7 @@ import { createDeferred } from "@/test-utils/deferred";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
 import {
   createNodeSqliteDriver,
+  createSyncReadCountingDriver,
   createTransactionHoldDriver,
   createWalNodeSqliteDriver,
   wrapSqliteDriver,
@@ -181,21 +182,14 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
   });
 
   it("serves pending upserts and in-flight drained upserts synchronously without querying SQLite, then releases retention on flush", async () => {
-    let allSyncCalls = 0;
-    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
-      ...connection,
-      allSync(sql, params) {
-        allSyncCalls += 1;
-        return connection.allSync(sql, params);
-      },
-    }));
-    const writer = openCache(driver);
+    const syncCounter = createSyncReadCountingDriver(createNodeSqliteDriver());
+    const writer = openCache(syncCounter.driver);
     writer.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v1"));
     await writer.flush();
 
     const enteredReadIndex = createDeferred();
     const releaseReadIndex = createDeferred();
-    const baseStore = createSqliteReplicaRowStore(driver, 1);
+    const baseStore = createSqliteReplicaRowStore(syncCounter.driver, 1);
     const gatedStore: ReplicaRowStore = {
       ...baseStore,
       async readIndex() {
@@ -210,55 +204,48 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     // Prepare the store via an initial read without triggering readIndex.
     await cache.readDirectory(SERVER_ID);
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v1" });
-    const syncBeforePending = allSyncCalls;
+    const syncBeforePending = syncCounter.count();
 
     // Pending upsert for this exact key returns immediately without querying SQLite.
     cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v2"));
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v2" });
-    expect(allSyncCalls).toBe(syncBeforePending);
+    expect(syncCounter.count()).toBe(syncBeforePending);
 
-    // Pause the cold writer inside readIndex: pending maps are drained into inFlightChanges, and
+    // Pause the cold writer inside readIndex: pending maps are drained into inFlightBatch, and
     // SQLite still holds v1. readTimelineSync must still serve v2 without touching SQLite.
     const flushing = cache.flush();
     await enteredReadIndex.promise;
     expect(baseStore.readSync?.(SERVER_ID, ["timeline"], ["agent-1"])?.[0]?.payload).toContain(
       "v1",
     );
-    const syncAfterProbe = allSyncCalls;
+    const syncAfterProbe = syncCounter.count();
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v2" });
-    expect(allSyncCalls).toBe(syncAfterProbe);
+    expect(syncCounter.count()).toBe(syncAfterProbe);
 
     // A newer commit arriving after drain overrides the in-flight payload.
     cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v3"));
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v3" });
-    expect(allSyncCalls).toBe(syncAfterProbe);
+    expect(syncCounter.count()).toBe(syncAfterProbe);
 
     releaseReadIndex.resolve();
     await flushing;
 
     // Pending v3 is still served before its own flush; flushing clears in-memory retention.
     await cache.flush();
-    const syncBeforePostFlush = allSyncCalls;
+    const syncBeforePostFlush = syncCounter.count();
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v3" });
-    expect(allSyncCalls).toBe(syncBeforePostFlush + 1);
+    expect(syncCounter.count()).toBe(syncBeforePostFlush + 1);
   });
 
   it("reads an unaffected timeline synchronously from SQLite while other agents, hosts, and directory rows are dirty", async () => {
     const walDriver = createWalNodeSqliteDriver();
     try {
-      let allSyncCalls = 0;
       const gate = createTransactionHoldDriver(walDriver);
-      const driver = wrapSqliteDriver(gate.driver, (connection) => ({
-        ...connection,
-        allSync(sql, params) {
-          allSyncCalls += 1;
-          return connection.allSync(sql, params);
-        },
-      }));
-      const cache = openCache(driver);
+      const syncCounter = createSyncReadCountingDriver(gate.driver);
+      const cache = openCache(syncCounter.driver);
       cache.commitTimeline(SERVER_ID, "agent-target", timeline("agent-target", "target-v1"));
       await cache.flush();
-      const syncBefore = allSyncCalls;
+      const syncBefore = syncCounter.count();
 
       // Dirty another agent, another host, and a directory mutation on the same host.
       cache.commitTimeline(SERVER_ID, "agent-other", timeline("agent-other", "other-dirty"));
@@ -278,7 +265,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       expect(cache.readTimelineSync(SERVER_ID, "agent-target")?.items[0]).toMatchObject({
         text: "target-v1",
       });
-      expect(allSyncCalls).toBe(syncBefore + 1);
+      expect(syncCounter.count()).toBe(syncBefore + 1);
 
       // Keep the unrelated flush in flight inside an active WAL write transaction.
       const hold = gate.holdNextTransaction();
@@ -288,10 +275,18 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       expect(cache.readTimelineSync(SERVER_ID, "agent-target")?.items[0]).toMatchObject({
         text: "target-v1",
       });
-      expect(allSyncCalls).toBe(syncBefore + 2);
+      expect(syncCounter.count()).toBe(syncBefore + 2);
+
+      // Unrelated async read resolves before the held write commits; overlapping async read waits.
+      expect((await cache.readTimeline(SERVER_ID, "agent-target"))?.items[0]).toMatchObject({
+        text: "target-v1",
+      });
+      const overlappingRead = cache.readTimeline(SERVER_ID, "agent-other");
 
       hold.release();
       await flushing;
+
+      expect((await overlappingRead)?.items[0]).toMatchObject({ text: "other-dirty" });
 
       // Definitively absent key returns null synchronously after querying SQLite.
       expect(cache.readTimelineSync(SERVER_ID, "missing-agent")).toBeNull();
@@ -301,33 +296,28 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
   });
 
   it("returns null synchronously without querying SQLite when the host is removed", async () => {
-    let allSyncCalls = 0;
-    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
-      ...connection,
-      allSync(sql, params) {
-        allSyncCalls += 1;
-        return connection.allSync(sql, params);
-      },
-    }));
-    const cache = openCache(driver);
+    const syncCounter = createSyncReadCountingDriver(createNodeSqliteDriver());
+    const cache = openCache(syncCounter.driver);
     cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "saved"));
     await cache.flush();
-    const syncBefore = allSyncCalls;
+    const syncBefore = syncCounter.count();
 
     cache.setHosts([OTHER_SERVER_ID]);
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeNull();
-    expect(allSyncCalls).toBe(syncBefore);
+    expect(syncCounter.count()).toBe(syncBefore);
     await cache.flush();
   });
 
   it("keeps an evicted host dropped when apply fails for another host in the same batch", async () => {
     const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
     let failNextApply = false;
+    let injectedFailures = 0;
     const failingStore: ReplicaRowStore = {
       ...baseStore,
       async apply(changes, options) {
         if (failNextApply) {
           failNextApply = false;
+          injectedFailures += 1;
           throw new Error("disk full");
         }
         return baseStore.apply(changes, options);
@@ -337,6 +327,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     cache.setHosts([SERVER_ID, OTHER_SERVER_ID]);
     cache.commitTimeline(SERVER_ID, "agent-old", timeline("agent-old", "x".repeat(300)));
     await cache.flush();
+    expect(await baseStore.read(SERVER_ID, ["timeline"], ["agent-old"])).toHaveLength(1);
 
     // Queue a replacement batch that evicts SERVER_ID and fails when applying OTHER_SERVER_ID.
     failNextApply = true;
@@ -349,13 +340,16 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     cache.commitTimeline(OTHER_SERVER_ID, "agent-new", timeline("agent-new", "y".repeat(300)));
     await cache.flush();
 
-    // Evicted host stays empty (not resurrected by retry); non-evicted host retries and persists.
-    expect(cache.readTimelineSync(SERVER_ID, "agent-old")).toBeNull();
-    expect((await cache.readDirectory(SERVER_ID)).checkpoint).toBeUndefined();
+    expect(injectedFailures).toBe(1);
+    expect(await baseStore.read(SERVER_ID, ["timeline", "checkpoint"])).toEqual([]);
+    expect(await baseStore.read(OTHER_SERVER_ID, ["timeline"], ["agent-new"])).toEqual([]);
+
+    // Retry persists only the surviving host; the evicted host is not resurrected.
     await cache.flush();
-    expect(cache.readTimelineSync(OTHER_SERVER_ID, "agent-new")?.items[0]).toMatchObject({
-      text: "y".repeat(300),
-    });
+    expect(await baseStore.read(SERVER_ID, ["timeline", "checkpoint"])).toEqual([]);
+    const persisted = await baseStore.read(OTHER_SERVER_ID, ["timeline"], ["agent-new"]);
+    expect(persisted).toHaveLength(1);
+    expect(JSON.parse(persisted[0].payload).items[0]).toMatchObject({ text: "y".repeat(300) });
   });
 
   it("does not flush unrelated pending writes on async readTimeline, and flushes overlapping pending writes", async () => {

@@ -1,4 +1,4 @@
-import { createHostMutationTracker } from "./host-mutation-tracker";
+import { createHostMutationTracker, createScopedCounter } from "./host-mutation-tracker";
 import type {
   ReplicaHostIndex,
   ReplicaRow,
@@ -92,8 +92,8 @@ export function createSqliteReplicaRowStore(
 ): ReplicaRowStore {
   let connection: ReplicaSqliteConnection | null = null;
   let opening: Promise<void> | null = null;
-  let activeApplyCount = 0;
-  let activeClearCount = 0;
+  const activeApplies = createScopedCounter();
+  const activeClears = createScopedCounter();
   const hostMutations = createHostMutationTracker();
 
   function getConnection(): ReplicaSqliteConnection {
@@ -101,24 +101,6 @@ export function createSqliteReplicaRowStore(
       throw new Error("Replica row store has not been opened");
     }
     return connection;
-  }
-
-  async function withApply<Result>(operation: () => Promise<Result>): Promise<Result> {
-    activeApplyCount += 1;
-    try {
-      return await operation();
-    } finally {
-      activeApplyCount -= 1;
-    }
-  }
-
-  async function withClear<Result>(operation: () => Promise<Result>): Promise<Result> {
-    activeClearCount += 1;
-    try {
-      return await operation();
-    } finally {
-      activeClearCount -= 1;
-    }
   }
 
   async function open(): Promise<void> {
@@ -209,9 +191,9 @@ export function createSqliteReplicaRowStore(
   ): ReplicaRow[] | undefined {
     if (
       !connection?.allSync ||
-      activeClearCount > 0 ||
+      activeClears.isActive() ||
       hostMutations.has(serverId) ||
-      (!connection.supportsConcurrentReads && activeApplyCount > 0)
+      (!connection.supportsConcurrentReads && activeApplies.isActive())
     ) {
       return undefined;
     }
@@ -225,7 +207,7 @@ export function createSqliteReplicaRowStore(
   }
 
   async function apply(changes: ReplicaRowChanges): Promise<void> {
-    await withApply(() =>
+    await activeApplies.track(() =>
       getConnection().transaction(async (transaction) => {
         for (const key of changes.deletes) {
           await transaction.run("DELETE FROM rows WHERE server_id = ? AND kind = ? AND id = ?", [
@@ -267,7 +249,7 @@ export function createSqliteReplicaRowStore(
   }
 
   async function clear(): Promise<void> {
-    await withClear(() => getConnection().run("DELETE FROM rows"));
+    await activeClears.track(() => getConnection().run("DELETE FROM rows"));
   }
 
   return { open, read, readSync, readIndex, apply, deleteHost, renameHost, clear, close };
