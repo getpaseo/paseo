@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { ReplicaSqliteConnection, ReplicaSqliteDriver, SqliteValue } from "./row-store-sqlite";
+import { createDeferred } from "@/test-utils/deferred";
+import type {
+  ReplicaSqliteConnection,
+  ReplicaSqliteDriver,
+  ReplicaSqliteTransaction,
+  SqliteValue,
+} from "./row-store-sqlite";
 
 export interface NodeSqliteConnection extends ReplicaSqliteConnection {
   allSync<Row>(sql: string, params?: readonly SqliteValue[]): Row[];
@@ -17,6 +23,11 @@ export interface WalNodeSqliteDriver extends NodeSqliteDriver {
   dispose(): void;
 }
 
+export interface TransactionHoldGate {
+  readonly driver: NodeSqliteDriver;
+  holdNextTransaction(): { entered: Promise<void>; release: () => void };
+}
+
 export function wrapSqliteDriver(
   base: NodeSqliteDriver,
   wrapConnection: (connection: NodeSqliteConnection) => ReplicaSqliteConnection,
@@ -28,40 +39,91 @@ export function wrapSqliteDriver(
   };
 }
 
+/** Wraps a driver so a caller can pause the next transaction right after its work, before commit. */
+export function createTransactionHoldDriver(base: NodeSqliteDriver): TransactionHoldGate {
+  let activeHold: {
+    entered: ReturnType<typeof createDeferred<void>>;
+    release: ReturnType<typeof createDeferred<void>>;
+  } | null = null;
+  return {
+    driver: {
+      async open() {
+        const connection = await base.open();
+        const transaction: NodeSqliteConnection["transaction"] = (operation) => {
+          const runHeld: typeof operation = async (tx) => {
+            await operation(tx);
+            if (!activeHold) return;
+            const hold = activeHold;
+            activeHold = null;
+            hold.entered.resolve();
+            await hold.release.promise;
+          };
+          return connection.transaction(runHeld);
+        };
+        return { ...connection, transaction };
+      },
+    },
+    holdNextTransaction() {
+      const hold = { entered: createDeferred<void>(), release: createDeferred<void>() };
+      activeHold = hold;
+      return {
+        entered: hold.entered.promise,
+        release: () => hold.release.resolve(),
+      };
+    },
+  };
+}
+
+function createNodeSqliteTransaction(database: DatabaseSync): ReplicaSqliteTransaction {
+  return {
+    async exec(sql) {
+      database.exec(sql);
+    },
+    async run(sql, params = []) {
+      database.prepare(sql).run(...(params as SQLInputValue[]));
+    },
+    async all<Row>(sql: string, params: readonly SqliteValue[] = []) {
+      return database.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
+    },
+  };
+}
+
+function createNodeSqliteConnection(
+  writer: DatabaseSync,
+  reader?: DatabaseSync,
+  onClose?: () => void,
+): NodeSqliteConnection {
+  const syncSource = reader ?? writer;
+  return {
+    ...createNodeSqliteTransaction(writer),
+    allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
+      return syncSource.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
+    },
+    supportsConcurrentReads: reader !== undefined,
+    async transaction(operation) {
+      writer.exec("BEGIN IMMEDIATE");
+      try {
+        await operation(createNodeSqliteTransaction(writer));
+        writer.exec("COMMIT");
+      } catch (error) {
+        writer.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    async close() {
+      if (reader?.isOpen) reader.close();
+      if (writer.isOpen) writer.close();
+      onClose?.();
+    },
+  };
+}
+
 /** Test driver over Node's built-in SQLite. Rows live in native memory, outside the JS heap. */
 export function createNodeSqliteDriver(): NodeSqliteDriver {
   const database = new DatabaseSync(":memory:");
-
-  function connection(): NodeSqliteConnection {
-    return {
-      async exec(sql) {
-        database.exec(sql);
-      },
-      async run(sql, params = []) {
-        database.prepare(sql).run(...(params as SQLInputValue[]));
-      },
-      async all<Row>(sql: string, params: readonly SqliteValue[] = []) {
-        return database.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
-      },
-      allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
-        return database.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
-      },
-      async transaction(operation) {
-        database.exec("BEGIN IMMEDIATE");
-        try {
-          await operation(connection());
-          database.exec("COMMIT");
-        } catch (error) {
-          database.exec("ROLLBACK");
-          throw error;
-        }
-      },
-    };
-  }
-
   return {
     async open() {
-      return connection();
+      return createNodeSqliteConnection(database);
     },
   };
 }
@@ -83,45 +145,6 @@ export function createWalNodeSqliteDriver(): WalNodeSqliteDriver {
     rmSync(dir, { recursive: true, force: true });
   }
 
-  function createConnection(writer: DatabaseSync, reader?: DatabaseSync): NodeSqliteConnection {
-    const syncSource = reader ?? writer;
-    return {
-      async exec(sql) {
-        writer.exec(sql);
-      },
-      async run(sql, params = []) {
-        writer.prepare(sql).run(...(params as SQLInputValue[]));
-      },
-      async all<Row>(sql: string, params: readonly SqliteValue[] = []) {
-        return writer.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
-      },
-      allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
-        return syncSource.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
-      },
-      supportsConcurrentReads: reader !== undefined,
-      async transaction(operation) {
-        writer.exec("BEGIN IMMEDIATE");
-        try {
-          await operation(createConnection(writer));
-          writer.exec("COMMIT");
-        } catch (error) {
-          writer.exec("ROLLBACK");
-          throw error;
-        }
-      },
-      async close() {
-        if (reader?.isOpen) {
-          reader.close();
-          handles.delete(reader);
-        }
-        if (writer.isOpen) {
-          writer.close();
-          handles.delete(writer);
-        }
-      },
-    };
-  }
-
   return {
     filePath,
     dispose,
@@ -134,7 +157,10 @@ export function createWalNodeSqliteDriver(): WalNodeSqliteDriver {
         reader = new DatabaseSync(filePath, { readOnly: true });
         handles.add(reader);
       }
-      return createConnection(writer, reader);
+      return createNodeSqliteConnection(writer, reader, () => {
+        if (reader) handles.delete(reader);
+        handles.delete(writer);
+      });
     },
   };
 }

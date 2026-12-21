@@ -29,6 +29,7 @@ import {
 import type { UnsettledTurn } from "@/timeline/turn-liveness";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
+import { createHostMutationTracker } from "./host-mutation-tracker";
 import { replicaPayloadBytes } from "./payload-bytes";
 import {
   REPLICA_SINGLETON_ROW_ID,
@@ -1041,16 +1042,52 @@ interface DirectoryReadAccumulator {
   checkpoint?: DirectoryCheckpoint;
 }
 
-interface PendingReplicaChanges {
-  upserts: StructuredReplicaUpsert[];
-  deletes: ReplicaRowKey[];
-  baselines: Set<string>;
-}
-
-interface PendingReplicaChangesMaps {
+interface PendingReplicaBatch {
   upserts: Map<string, StructuredReplicaUpsert>;
   deletes: Map<string, ReplicaRowKey>;
   baselines: Set<string>;
+}
+
+function createPendingBatch(): PendingReplicaBatch {
+  return { upserts: new Map(), deletes: new Map(), baselines: new Set() };
+}
+
+function isPendingBatchEmpty(batch: PendingReplicaBatch): boolean {
+  return batch.upserts.size === 0 && batch.deletes.size === 0 && batch.baselines.size === 0;
+}
+
+function dropBatchHost(batch: PendingReplicaBatch, serverId: string): void {
+  batch.baselines.delete(serverId);
+  for (const [key, row] of batch.upserts) {
+    if (row.serverId === serverId) batch.upserts.delete(key);
+  }
+  for (const [key, row] of batch.deletes) {
+    if (row.serverId === serverId) batch.deletes.delete(key);
+  }
+}
+
+function hasBatchChangesForRead(batch: PendingReplicaBatch, read: ReplicaRead): boolean {
+  if (batch.baselines.has(read.serverId) && read.kinds.some((kind) => kind !== "timeline")) {
+    return true;
+  }
+  for (const row of batch.upserts.values()) {
+    if (matchesReplicaRead(read, row)) return true;
+  }
+  for (const row of batch.deletes.values()) {
+    if (matchesReplicaRead(read, row)) return true;
+  }
+  return false;
+}
+
+function hasBatchHostChanges(batch: PendingReplicaBatch, serverId: string): boolean {
+  if (batch.baselines.has(serverId)) return true;
+  for (const row of batch.upserts.values()) {
+    if (row.serverId === serverId) return true;
+  }
+  for (const row of batch.deletes.values()) {
+    if (row.serverId === serverId) return true;
+  }
+  return false;
 }
 
 function applyDirectoryRow(
@@ -1117,13 +1154,11 @@ export class ReplicaCache {
   private readonly storedRows = new Map<string, Map<string, ReplicaRowSize>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
-  private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
-  private pendingDeletes = new Map<string, ReplicaRowKey>();
-  private pendingBaselines = new Set<string>();
-  // Drained maps held only while a persist() write executes, so sync/async reads see in-flight
+  private pending = createPendingBatch();
+  // Drained batch held only while a persist() write executes, so sync/async reads see in-flight
   // changes without blocking on unrelated keys or retaining payloads after flush.
-  private inFlightChanges: PendingReplicaChangesMaps | null = null;
-  private readonly pendingHostMutations = new Map<string, number>();
+  private inFlightBatch: PendingReplicaBatch | null = null;
+  private readonly hostMutations = createHostMutationTracker();
   // Hosts whose stored directory was evicted. Only a baseline stores their directory again.
   private readonly invalidatedHosts = new Set<string>();
   private readonly maxBytes: number;
@@ -1242,18 +1277,14 @@ export class ReplicaCache {
     if (!this.activeServerIds.has(serverId)) return null;
 
     const key = pendingRowKey({ serverId, kind: "timeline", id: agentId });
-    if (this.pendingDeletes.has(key)) return null;
-    const pendingUpsert = this.pendingUpserts.get(key);
-    if (pendingUpsert?.kind === "timeline") {
-      return this.parsePendingTimeline(pendingUpsert.value);
-    }
+    const pendingMatch = this.readTimelineFromBatch(this.pending, key);
+    if (pendingMatch.found) return pendingMatch.value;
 
-    if (this.hasPendingHostMutation(serverId)) return undefined;
+    if (this.hostMutations.has(serverId)) return undefined;
 
-    if (this.inFlightChanges?.deletes.has(key)) return null;
-    const inFlightUpsert = this.inFlightChanges?.upserts.get(key);
-    if (inFlightUpsert?.kind === "timeline") {
-      return this.parsePendingTimeline(inFlightUpsert.value);
+    if (this.inFlightBatch) {
+      const inFlightMatch = this.readTimelineFromBatch(this.inFlightBatch, key);
+      if (inFlightMatch.found) return inFlightMatch.value;
     }
 
     let rows: ReplicaRow[] | undefined;
@@ -1271,6 +1302,18 @@ export class ReplicaCache {
       // Leave invalid-row deletion to the async read path.
       return undefined;
     }
+  }
+
+  private readTimelineFromBatch(
+    batch: PendingReplicaBatch,
+    key: string,
+  ): { found: true; value: CachedTimeline | null | undefined } | { found: false } {
+    if (batch.deletes.has(key)) return { found: true, value: null };
+    const upsert = batch.upserts.get(key);
+    if (upsert?.kind === "timeline") {
+      return { found: true, value: this.parsePendingTimeline(upsert.value) };
+    }
+    return { found: false };
   }
 
   private parsePendingTimeline(timeline: CachedTimeline): CachedTimeline | null | undefined {
@@ -1324,7 +1367,7 @@ export class ReplicaCache {
       const persisted = await this.syncPending();
       return persisted || !this.hasPendingHostChanges(read.serverId);
     }
-    if (this.hasInFlightReadChanges(read) || this.hasPendingHostMutation(read.serverId)) {
+    if (this.hasInFlightReadChanges(read) || this.hostMutations.has(read.serverId)) {
       await this.waitForQueuedWrites();
     }
     return true;
@@ -1434,13 +1477,13 @@ export class ReplicaCache {
     if (!this.activeServerIds.has(serverId)) return;
     this.invalidateHostReads(serverId, ["agent", "workspace", "project", "checkpoint"]);
     // Replacing the directory must not discard independently accepted timeline changes.
-    for (const [key, row] of this.pendingUpserts) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pendingUpserts.delete(key);
+    for (const [key, row] of this.pending.upserts) {
+      if (row.serverId === serverId && row.kind !== "timeline") this.pending.upserts.delete(key);
     }
-    for (const [key, row] of this.pendingDeletes) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pendingDeletes.delete(key);
+    for (const [key, row] of this.pending.deletes) {
+      if (row.serverId === serverId && row.kind !== "timeline") this.pending.deletes.delete(key);
     }
-    this.pendingBaselines.add(serverId);
+    this.pending.baselines.add(serverId);
     for (const [id, value] of directory.agents) {
       this.queueUpsert({ serverId, kind: "agent", id, value });
     }
@@ -1533,21 +1576,14 @@ export class ReplicaCache {
     }
     if (!this.hasPendingChanges()) return true;
     return this.enqueueWrite(async () => {
-      const drained = this.drainPendingChanges();
-      const pending: PendingReplicaChanges = {
-        upserts: [...drained.upserts.values()],
-        deletes: [...drained.deletes.values()],
-        baselines: drained.baselines,
-      };
-      this.inFlightChanges = drained;
+      const batch = this.drainPendingChanges();
+      this.inFlightBatch = batch;
       try {
         await this.prepareStore();
         await this.ensureStoredIndex();
-        const changes = this.materializePendingChanges(pending);
-        const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
-        const baselines = new Set(
-          [...pending.baselines].filter((serverId) => !evicted.has(serverId)),
-        );
+        const changes = this.materializePendingChanges(batch);
+        const { changes: boundedChanges } = await this.fitChangesToBudget(changes);
+        const baselines = new Set(batch.baselines);
         if (
           baselines.size > 0 ||
           boundedChanges.upserts.length > 0 ||
@@ -1562,11 +1598,11 @@ export class ReplicaCache {
           this.invalidatedHosts.delete(serverId);
         }
       } catch {
-        this.restorePendingChanges(pending);
+        this.restorePendingChanges(batch);
         if (this.hasPendingChanges()) this.schedulePersist();
         return false;
       } finally {
-        this.inFlightChanges = null;
+        this.inFlightBatch = null;
       }
       return true;
     });
@@ -1579,92 +1615,31 @@ export class ReplicaCache {
   private queueUpsert(row: StructuredReplicaUpsert): void {
     this.invalidateRowReads(row);
     const key = pendingRowKey(row);
-    this.pendingDeletes.delete(key);
-    this.pendingUpserts.set(key, row);
+    this.pending.deletes.delete(key);
+    this.pending.upserts.set(key, row);
   }
 
   private queueDelete(key: ReplicaRowKey): void {
     this.invalidateRowReads(key);
     const pendingKey = pendingRowKey(key);
-    this.pendingUpserts.delete(pendingKey);
-    this.pendingDeletes.set(pendingKey, key);
+    this.pending.upserts.delete(pendingKey);
+    this.pending.deletes.set(pendingKey, key);
   }
 
   private hasPendingChanges(): boolean {
-    return (
-      this.pendingUpserts.size > 0 || this.pendingDeletes.size > 0 || this.pendingBaselines.size > 0
-    );
-  }
-
-  private hasChangesForRead(changes: PendingReplicaChangesMaps, read: ReplicaRead): boolean {
-    if (changes.baselines.has(read.serverId) && read.kinds.some((kind) => kind !== "timeline")) {
-      return true;
-    }
-    for (const row of changes.upserts.values()) {
-      if (matchesReplicaRead(read, row)) return true;
-    }
-    for (const row of changes.deletes.values()) {
-      if (matchesReplicaRead(read, row)) return true;
-    }
-    return false;
+    return !isPendingBatchEmpty(this.pending);
   }
 
   private hasPendingReadChanges(read: ReplicaRead): boolean {
-    return this.hasChangesForRead(
-      {
-        upserts: this.pendingUpserts,
-        deletes: this.pendingDeletes,
-        baselines: this.pendingBaselines,
-      },
-      read,
-    );
+    return hasBatchChangesForRead(this.pending, read);
   }
 
   private hasInFlightReadChanges(read: ReplicaRead): boolean {
-    return this.inFlightChanges ? this.hasChangesForRead(this.inFlightChanges, read) : false;
-  }
-
-  private hasPendingHostMutation(serverId: string): boolean {
-    return (this.pendingHostMutations.get(serverId) ?? 0) > 0;
-  }
-
-  private incrementHostMutations(serverIds: readonly string[]): void {
-    for (const serverId of serverIds) {
-      this.pendingHostMutations.set(serverId, (this.pendingHostMutations.get(serverId) ?? 0) + 1);
-    }
-  }
-
-  private decrementHostMutations(serverIds: readonly string[]): void {
-    for (const serverId of serverIds) {
-      const next = (this.pendingHostMutations.get(serverId) ?? 1) - 1;
-      if (next <= 0) {
-        this.pendingHostMutations.delete(serverId);
-      } else {
-        this.pendingHostMutations.set(serverId, next);
-      }
-    }
+    return this.inFlightBatch ? hasBatchChangesForRead(this.inFlightBatch, read) : false;
   }
 
   private queueHostMutation(serverIds: readonly string[], operation: () => Promise<void>): void {
-    this.incrementHostMutations(serverIds);
-    void this.queueOperation(async () => {
-      try {
-        await operation();
-      } finally {
-        this.decrementHostMutations(serverIds);
-      }
-    });
-  }
-
-  private dropInFlightHostChanges(serverId: string): void {
-    if (!this.inFlightChanges) return;
-    this.inFlightChanges.baselines.delete(serverId);
-    for (const [key, row] of this.inFlightChanges.upserts) {
-      if (row.serverId === serverId) this.inFlightChanges.upserts.delete(key);
-    }
-    for (const [key, row] of this.inFlightChanges.deletes) {
-      if (row.serverId === serverId) this.inFlightChanges.deletes.delete(key);
-    }
+    void this.hostMutations.track(serverIds, () => this.queueOperation(operation));
   }
 
   private invalidateRowReads(row: ReplicaRowKey): void {
@@ -1685,45 +1660,34 @@ export class ReplicaCache {
   }
 
   private hasPendingHostChanges(serverId: string): boolean {
-    if (this.pendingBaselines.has(serverId)) return true;
-    for (const row of this.pendingUpserts.values()) {
-      if (row.serverId === serverId) return true;
-    }
-    for (const row of this.pendingDeletes.values()) {
-      if (row.serverId === serverId) return true;
-    }
-    return false;
+    return hasBatchHostChanges(this.pending, serverId);
   }
 
-  private drainPendingChanges(): PendingReplicaChangesMaps {
-    const changes: PendingReplicaChangesMaps = {
-      upserts: this.pendingUpserts,
-      deletes: this.pendingDeletes,
-      baselines: this.pendingBaselines,
-    };
-    this.pendingUpserts = new Map();
-    this.pendingDeletes = new Map();
-    this.pendingBaselines = new Set();
-    return changes;
+  private drainPendingChanges(): PendingReplicaBatch {
+    const batch = this.pending;
+    this.pending = createPendingBatch();
+    return batch;
   }
 
-  private materializePendingChanges(pending: PendingReplicaChanges): ReplicaRowChanges {
+  private materializePendingChanges(batch: PendingReplicaBatch): ReplicaRowChanges {
     // Decided here, inside the serialized write, because eviction happens there too. A mutation
     // queued before its host was evicted would otherwise store a checkpoint without its directory.
     const isStorable = (row: ReplicaRowKey): boolean =>
       row.kind === "timeline" ||
       !this.invalidatedHosts.has(row.serverId) ||
-      pending.baselines.has(row.serverId);
-    const deletes = new Map(
-      pending.deletes.filter(isStorable).map((row) => [pendingRowKey(row), row]),
-    );
+      batch.baselines.has(row.serverId);
+    const deletes = new Map<string, ReplicaRowKey>();
+    for (const row of batch.deletes.values()) {
+      if (isStorable(row)) deletes.set(pendingRowKey(row), row);
+    }
     const upserts: ReplicaRow[] = [];
-    for (const upsert of pending.upserts.filter(isStorable)) {
+    for (const upsert of batch.upserts.values()) {
+      if (!isStorable(upsert)) continue;
       const row = this.materializeUpsert(upsert);
       if (row) upserts.push(row);
       else deletes.set(pendingRowKey(upsert), upsert);
     }
-    for (const serverId of pending.baselines) {
+    for (const serverId of batch.baselines) {
       const replacementKeys = new Set(
         upserts.filter((row) => row.serverId === serverId && row.kind !== "timeline").map(rowKey),
       );
@@ -1764,26 +1728,26 @@ export class ReplicaCache {
     };
   }
 
-  private restorePendingChanges(changes: PendingReplicaChanges): void {
-    for (const serverId of changes.baselines) {
-      if (this.activeServerIds.has(serverId)) this.pendingBaselines.add(serverId);
+  private restorePendingChanges(batch: PendingReplicaBatch): void {
+    for (const serverId of batch.baselines) {
+      if (this.activeServerIds.has(serverId)) this.pending.baselines.add(serverId);
     }
-    for (const key of changes.deletes) {
+    for (const key of batch.deletes.values()) {
       const pendingKey = pendingRowKey(key);
       if (
         this.activeServerIds.has(key.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
+        !this.pending.upserts.has(pendingKey) &&
+        !this.pending.deletes.has(pendingKey)
       ) {
         this.queueDelete(key);
       }
     }
-    for (const row of changes.upserts) {
+    for (const row of batch.upserts.values()) {
       const pendingKey = pendingRowKey(row);
       if (
         this.activeServerIds.has(row.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
+        !this.pending.upserts.has(pendingKey) &&
+        !this.pending.deletes.has(pendingKey)
       ) {
         this.queueUpsert(row);
       }
@@ -1865,17 +1829,14 @@ export class ReplicaCache {
       projectedBytes.delete(serverId);
       evicted.add(serverId);
       if (this.storedRows.has(serverId)) {
-        this.incrementHostMutations([serverId]);
-        try {
-          await this.rowStore.deleteHost(serverId);
-        } finally {
-          this.decrementHostMutations([serverId]);
-        }
+        await this.hostMutations.track([serverId], () => this.rowStore.deleteHost(serverId));
       }
       // Only after the delete commits: a failed eviction leaves the rows stored, and writers that
       // check this set must keep their checkpoint in step with those rows.
       this.invalidatedHosts.add(serverId);
-      this.dropInFlightHostChanges(serverId);
+      // Drop the evicted host from the in-flight batch so neither sync reads nor retry on a
+      // later apply() failure reintroduce rows that were already evicted.
+      if (this.inFlightBatch) dropBatchHost(this.inFlightBatch, serverId);
       this.removeStoredHost(serverId);
     }
 
@@ -1896,13 +1857,7 @@ export class ReplicaCache {
   }
 
   private dropPendingHostChanges(serverId: string): void {
-    this.pendingBaselines.delete(serverId);
-    for (const [key, row] of this.pendingUpserts) {
-      if (row.serverId === serverId) this.pendingUpserts.delete(key);
-    }
-    for (const [key, row] of this.pendingDeletes) {
-      if (row.serverId === serverId) this.pendingDeletes.delete(key);
-    }
+    dropBatchHost(this.pending, serverId);
   }
 
   private renamePendingHostChanges(oldServerId: string, newServerId: string): void {
@@ -1914,7 +1869,7 @@ export class ReplicaCache {
       this.queueUpsert(row.serverId === oldServerId ? { ...row, serverId: newServerId } : row);
     }
     for (const serverId of changes.baselines) {
-      this.pendingBaselines.add(serverId === oldServerId ? newServerId : serverId);
+      this.pending.baselines.add(serverId === oldServerId ? newServerId : serverId);
     }
     if (this.invalidatedHosts.delete(oldServerId)) this.invalidatedHosts.add(newServerId);
   }

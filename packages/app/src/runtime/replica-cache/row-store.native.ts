@@ -5,6 +5,7 @@ import {
   createSqliteReplicaRowStore,
   type ReplicaSqliteConnection,
   type ReplicaSqliteDriver,
+  type ReplicaSqliteTransaction,
   type SqliteValue,
 } from "./row-store-sqlite";
 
@@ -25,11 +26,30 @@ function bind(params: readonly SqliteValue[]): SqliteValue[] {
   return [...params];
 }
 
-async function enableWalMode(database: SQLiteDatabase): Promise<boolean> {
-  const result = await database.getFirstAsync<{ journal_mode: string }>(
-    "PRAGMA journal_mode = WAL",
-  );
-  return result?.journal_mode.toLowerCase() === "wal";
+function createTransaction(database: SQLiteDatabase): ReplicaSqliteTransaction {
+  return {
+    exec: (sql) => database.execAsync(sql),
+    run: async (sql, params = []) => {
+      await database.runAsync(sql, bind(params));
+    },
+    all: (sql, params = []) => database.getAllAsync(sql, bind(params)),
+  };
+}
+
+async function openWalReader(writer: SQLiteDatabase): Promise<SQLiteDatabase | undefined> {
+  let reader: SQLiteDatabase | undefined;
+  try {
+    const result = await writer.getFirstAsync<{ journal_mode: string }>(
+      "PRAGMA journal_mode = WAL",
+    );
+    if (result?.journal_mode.toLowerCase() !== "wal") return undefined;
+    reader = await openDatabaseAsync(DATABASE_NAME, { useNewConnection: true });
+    await reader.execAsync("PRAGMA query_only = ON");
+    return reader;
+  } catch {
+    await reader?.closeAsync().catch(() => undefined);
+    return undefined;
+  }
 }
 
 function createConnection(
@@ -38,16 +58,12 @@ function createConnection(
 ): ReplicaSqliteConnection {
   const syncSource = reader ?? database;
   return {
-    exec: (sql) => database.execAsync(sql),
-    run: async (sql, params = []) => {
-      await database.runAsync(sql, bind(params));
-    },
-    all: (sql, params = []) => database.getAllAsync(sql, bind(params)),
+    ...createTransaction(database),
     allSync: (sql, params = []) => syncSource.getAllSync(sql, bind(params)),
     supportsConcurrentReads: reader !== undefined,
     transaction: (operation) =>
       database.withExclusiveTransactionAsync(async (transaction) => {
-        await operation(createConnection(transaction));
+        await operation(createTransaction(transaction));
       }),
     close: async () => {
       const results = await Promise.allSettled([
@@ -63,18 +79,8 @@ function createConnection(
 const expoSqliteDriver: ReplicaSqliteDriver = {
   async open() {
     const writer = await openDatabaseAsync(DATABASE_NAME);
-    let reader: SQLiteDatabase | undefined;
-    try {
-      const walEnabled = await enableWalMode(writer);
-      if (walEnabled) {
-        reader = await openDatabaseAsync(DATABASE_NAME, { useNewConnection: true });
-        await reader.execAsync("PRAGMA query_only = ON");
-      }
-      return createConnection(writer, reader);
-    } catch (error) {
-      await Promise.allSettled([...(reader ? [reader.closeAsync()] : []), writer.closeAsync()]);
-      throw error;
-    }
+    const reader = await openWalReader(writer);
+    return createConnection(writer, reader);
   },
 };
 

@@ -1,3 +1,4 @@
+import { createHostMutationTracker } from "./host-mutation-tracker";
 import type {
   ReplicaHostIndex,
   ReplicaRow,
@@ -8,14 +9,17 @@ import type {
 
 export type SqliteValue = string | number | null;
 
-export interface ReplicaSqliteConnection {
+export interface ReplicaSqliteTransaction {
   exec(sql: string): Promise<void>;
   run(sql: string, params?: readonly SqliteValue[]): Promise<void>;
   all<Row>(sql: string, params?: readonly SqliteValue[]): Promise<Row[]>;
+}
+
+export interface ReplicaSqliteConnection extends ReplicaSqliteTransaction {
   allSync?<Row>(sql: string, params?: readonly SqliteValue[]): Row[];
   /** True when `allSync` runs on a WAL reader safe alongside non-destructive async writes. */
   supportsConcurrentReads?: boolean;
-  transaction(operation: (connection: ReplicaSqliteConnection) => Promise<void>): Promise<void>;
+  transaction(operation: (connection: ReplicaSqliteTransaction) => Promise<void>): Promise<void>;
   close?(): Promise<void>;
 }
 
@@ -90,7 +94,7 @@ export function createSqliteReplicaRowStore(
   let opening: Promise<void> | null = null;
   let activeApplyCount = 0;
   let activeClearCount = 0;
-  const activeHostMutations = new Map<string, number>();
+  const hostMutations = createHostMutationTracker();
 
   function getConnection(): ReplicaSqliteConnection {
     if (!connection) {
@@ -114,27 +118,6 @@ export function createSqliteReplicaRowStore(
       return await operation();
     } finally {
       activeClearCount -= 1;
-    }
-  }
-
-  async function withHostMutation<Result>(
-    serverIds: readonly string[],
-    operation: () => Promise<Result>,
-  ): Promise<Result> {
-    for (const serverId of serverIds) {
-      activeHostMutations.set(serverId, (activeHostMutations.get(serverId) ?? 0) + 1);
-    }
-    try {
-      return await operation();
-    } finally {
-      for (const serverId of serverIds) {
-        const next = (activeHostMutations.get(serverId) ?? 1) - 1;
-        if (next <= 0) {
-          activeHostMutations.delete(serverId);
-        } else {
-          activeHostMutations.set(serverId, next);
-        }
-      }
     }
   }
 
@@ -227,7 +210,7 @@ export function createSqliteReplicaRowStore(
     if (
       !connection?.allSync ||
       activeClearCount > 0 ||
-      (activeHostMutations.get(serverId) ?? 0) > 0 ||
+      hostMutations.has(serverId) ||
       (!connection.supportsConcurrentReads && activeApplyCount > 0)
     ) {
       return undefined;
@@ -263,14 +246,14 @@ export function createSqliteReplicaRowStore(
   }
 
   async function deleteHost(serverId: string): Promise<void> {
-    await withHostMutation([serverId], () =>
+    await hostMutations.track([serverId], () =>
       getConnection().run("DELETE FROM rows WHERE server_id = ?", [serverId]),
     );
   }
 
   async function renameHost(oldServerId: string, newServerId: string): Promise<void> {
     if (oldServerId === newServerId) return;
-    await withHostMutation([oldServerId, newServerId], () =>
+    await hostMutations.track([oldServerId, newServerId], () =>
       getConnection().transaction(async (transaction) => {
         await transaction.run(
           `INSERT INTO rows (server_id, kind, id, payload)

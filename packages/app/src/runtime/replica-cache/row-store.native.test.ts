@@ -4,6 +4,7 @@ import { runReplicaRowStoreContract } from "./row-store.contract";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
 import {
   createNodeSqliteDriver,
+  createTransactionHoldDriver,
   createWalNodeSqliteDriver,
   wrapSqliteDriver,
 } from "./row-store-sqlite.test-driver";
@@ -179,35 +180,20 @@ describe("SQLite replica row store readSync", () => {
   it("reads the committed snapshot concurrently during an in-flight WAL write transaction", async () => {
     const walDriver = createWalNodeSqliteDriver();
     try {
-      const entered = createDeferred();
-      const release = createDeferred();
-      let holdNextWrite = false;
-      const driver = wrapSqliteDriver(walDriver, (connection) => {
-        const transaction: typeof connection.transaction = (operation) => {
-          const runHeld: typeof operation = async (tx) => {
-            await operation(tx);
-            if (holdNextWrite) {
-              entered.resolve();
-              await release.promise;
-            }
-          };
-          return connection.transaction(runHeld);
-        };
-        return { ...connection, transaction };
-      });
-      const store = createSqliteReplicaRowStore(driver, 1);
+      const gate = createTransactionHoldDriver(walDriver);
+      const store = createSqliteReplicaRowStore(gate.driver, 1);
       await store.open();
       await store.apply({
         upserts: [{ serverId: "server-a", kind: "timeline", id: "agent-1", payload: "v1" }],
         deletes: [],
       });
 
-      holdNextWrite = true;
+      const hold = gate.holdNextTransaction();
       const write = store.apply({
         upserts: [{ serverId: "server-a", kind: "timeline", id: "agent-2", payload: "v2" }],
         deletes: [],
       });
-      await entered.promise;
+      await hold.entered;
 
       // Reader sees committed v1 and does not see uncommitted v2 while writer holds BEGIN IMMEDIATE.
       expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toEqual([
@@ -215,9 +201,8 @@ describe("SQLite replica row store readSync", () => {
       ]);
       expect(store.readSync?.("server-a", ["timeline"], ["agent-2"])).toEqual([]);
 
-      release.resolve();
+      hold.release();
       await write;
-      holdNextWrite = false;
 
       expect(store.readSync?.("server-a", ["timeline"], ["agent-2"])).toEqual([
         { serverId: "server-a", kind: "timeline", id: "agent-2", payload: "v2" },

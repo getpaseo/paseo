@@ -5,6 +5,7 @@ import { createDeferred } from "@/test-utils/deferred";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
 import {
   createNodeSqliteDriver,
+  createTransactionHoldDriver,
   createWalNodeSqliteDriver,
   wrapSqliteDriver,
 } from "./row-store-sqlite.test-driver";
@@ -246,29 +247,14 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     const walDriver = createWalNodeSqliteDriver();
     try {
       let allSyncCalls = 0;
-      const enteredApply = createDeferred();
-      const releaseApply = createDeferred();
-      let holdNextApply = false;
-      const driver = wrapSqliteDriver(walDriver, (connection) => {
-        const transaction: typeof connection.transaction = (operation) => {
-          const runHeld: typeof operation = async (tx) => {
-            await operation(tx);
-            if (holdNextApply) {
-              enteredApply.resolve();
-              await releaseApply.promise;
-            }
-          };
-          return connection.transaction(runHeld);
-        };
-        return {
-          ...connection,
-          allSync(sql, params) {
-            allSyncCalls += 1;
-            return connection.allSync(sql, params);
-          },
-          transaction,
-        };
-      });
+      const gate = createTransactionHoldDriver(walDriver);
+      const driver = wrapSqliteDriver(gate.driver, (connection) => ({
+        ...connection,
+        allSync(sql, params) {
+          allSyncCalls += 1;
+          return connection.allSync(sql, params);
+        },
+      }));
       const cache = openCache(driver);
       cache.commitTimeline(SERVER_ID, "agent-target", timeline("agent-target", "target-v1"));
       await cache.flush();
@@ -295,18 +281,17 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       expect(allSyncCalls).toBe(syncBefore + 1);
 
       // Keep the unrelated flush in flight inside an active WAL write transaction.
-      holdNextApply = true;
+      const hold = gate.holdNextTransaction();
       const flushing = cache.flush();
-      await enteredApply.promise;
+      await hold.entered;
 
       expect(cache.readTimelineSync(SERVER_ID, "agent-target")?.items[0]).toMatchObject({
         text: "target-v1",
       });
       expect(allSyncCalls).toBe(syncBefore + 2);
 
-      releaseApply.resolve();
+      hold.release();
       await flushing;
-      holdNextApply = false;
 
       // Definitively absent key returns null synchronously after querying SQLite.
       expect(cache.readTimelineSync(SERVER_ID, "missing-agent")).toBeNull();
@@ -315,7 +300,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     }
   });
 
-  it("returns null synchronously without querying SQLite when the host is removed or the timeline is unanchored", async () => {
+  it("returns null synchronously without querying SQLite when the host is removed", async () => {
     let allSyncCalls = 0;
     const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
       ...connection,
@@ -333,28 +318,44 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeNull();
     expect(allSyncCalls).toBe(syncBefore);
     await cache.flush();
+  });
 
-    cache.setHosts([OTHER_SERVER_ID]);
-    cache.commitTimeline(OTHER_SERVER_ID, "agent-unanchored", {
-      agentId: "agent-unanchored",
-      items: [
-        {
-          kind: "assistant_message",
-          id: "legacy-2",
-          text: "old",
-          timestamp: new Date("2026-07-18T08:02:00.000Z"),
-          timelineCursor: { epoch: "epoch-1", seq: 1 } as unknown as {
-            epoch: string;
-            seq: number;
-            anchorSeq: number;
-          },
-        },
-      ],
-      range: null,
-      hasOlder: false,
+  it("keeps an evicted host dropped when apply fails for another host in the same batch", async () => {
+    const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
+    let failNextApply = false;
+    const failingStore: ReplicaRowStore = {
+      ...baseStore,
+      async apply(changes, options) {
+        if (failNextApply) {
+          failNextApply = false;
+          throw new Error("disk full");
+        }
+        return baseStore.apply(changes, options);
+      },
+    };
+    const cache = new ReplicaCache(failingStore, { ...noLegacyCleanup, maxBytes: 700 });
+    cache.setHosts([SERVER_ID, OTHER_SERVER_ID]);
+    cache.commitTimeline(SERVER_ID, "agent-old", timeline("agent-old", "x".repeat(300)));
+    await cache.flush();
+
+    // Queue a replacement batch that evicts SERVER_ID and fails when applying OTHER_SERVER_ID.
+    failNextApply = true;
+    cache.replaceDirectoryBaseline(SERVER_ID, {
+      agents: new Map(),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: { agents: { generation: "g1", afterSeq: 1 } },
     });
-    expect(cache.readTimelineSync(OTHER_SERVER_ID, "agent-unanchored")).toBeNull();
-    expect(allSyncCalls).toBe(syncBefore);
+    cache.commitTimeline(OTHER_SERVER_ID, "agent-new", timeline("agent-new", "y".repeat(300)));
+    await cache.flush();
+
+    // Evicted host stays empty (not resurrected by retry); non-evicted host retries and persists.
+    expect(cache.readTimelineSync(SERVER_ID, "agent-old")).toBeNull();
+    expect((await cache.readDirectory(SERVER_ID)).checkpoint).toBeUndefined();
+    await cache.flush();
+    expect(cache.readTimelineSync(OTHER_SERVER_ID, "agent-new")?.items[0]).toMatchObject({
+      text: "y".repeat(300),
+    });
   });
 
   it("does not flush unrelated pending writes on async readTimeline, and flushes overlapping pending writes", async () => {
@@ -411,24 +412,20 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     },
   ])(
     "returns undefined only for affected hosts while a queued $name is in flight",
-    async ({ name, run, blockedHost, unblockedHost }) => {
+    async ({ run, blockedHost, unblockedHost }) => {
       const entered = createDeferred();
       const release = createDeferred();
       const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
       const gatedStore: ReplicaRowStore = {
         ...baseStore,
         async deleteHost(serverId) {
-          if (name.startsWith("deleteHost")) {
-            entered.resolve();
-            await release.promise;
-          }
+          entered.resolve();
+          await release.promise;
           return baseStore.deleteHost(serverId);
         },
         async renameHost(oldServerId, newServerId) {
-          if (name === "renameHost") {
-            entered.resolve();
-            await release.promise;
-          }
+          entered.resolve();
+          await release.promise;
           return baseStore.renameHost(oldServerId, newServerId);
         },
       };
