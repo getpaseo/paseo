@@ -82,6 +82,10 @@ class FakeBrowserBridge {
   }> = [];
   public response: BrowserAutomationResponsePayload | null = null;
   public thrownError: unknown = null;
+  public filterListTabsToLive = false;
+  public liveTabIds = new Set<string>();
+  public listTabsCalls = 0;
+  public failListTabsAfter = -1;
 
   public executeAutomationCommand = async (
     request: BrowserAutomationExecuteRequest,
@@ -92,7 +96,52 @@ class FakeBrowserBridge {
     if (this.thrownError) {
       throw this.thrownError;
     }
-    return this.response ?? currentListTabsPayload(request.requestId);
+    if (this.response) {
+      return this.response;
+    }
+    if (this.filterListTabsToLive && request.command.command === "list_tabs") {
+      this.listTabsCalls += 1;
+      if (this.failListTabsAfter >= 0 && this.listTabsCalls > this.failListTabsAfter) {
+        throw new Error("IPC registration poll failed");
+      }
+      return {
+        requestId: request.requestId,
+        ok: true,
+        result: {
+          command: "list_tabs",
+          tabs: Object.values(useBrowserStore.getState().browsersById)
+            .filter((browser) => this.liveTabIds.has(browser.browserId))
+            .map((browser) => ({
+              browserId: browser.browserId,
+              workspaceId: request.workspaceId ?? "wks_workspace_a",
+              url: browser.url,
+              title: browser.title,
+              isActive: false,
+              isLoading: false,
+            })),
+        },
+      };
+    }
+    if (this.filterListTabsToLive && request.command.command === "evaluate") {
+      const browserId = request.command.args.browserId;
+      if (!this.liveTabIds.has(browserId)) {
+        return {
+          requestId: request.requestId,
+          ok: false,
+          error: {
+            code: "browser_tab_not_found",
+            message: `No browser tab found for ID: ${browserId}`,
+            retryable: false,
+          },
+        };
+      }
+      return {
+        requestId: request.requestId,
+        ok: true,
+        result: { command: "evaluate", browserId, resultJson: "1", truncated: false },
+      };
+    }
+    return currentListTabsPayload(request.requestId);
   };
 
   public unregisterWorkspaceBrowser = async (browserId: string): Promise<void> => {
@@ -116,6 +165,18 @@ class FakeResidentBrowser {
     url: string;
     partition?: string;
   }> = [];
+  public onEnsure:
+    | ((input: {
+        browserId: string;
+        serverId: string;
+        workspaceId: string;
+        url: string;
+        partition?: string;
+      }) => void)
+    | null = null;
+
+  public readonly removedWebviews: string[] = [];
+  public ensureReturnsNull = false;
 
   public ensure = (input: {
     browserId: string;
@@ -125,7 +186,12 @@ class FakeResidentBrowser {
     partition?: string;
   }): HTMLElement | null => {
     this.ensuredWebviews.push(input);
-    return null;
+    this.onEnsure?.(input);
+    return this.ensureReturnsNull ? null : ({} as HTMLElement);
+  };
+
+  public remove = (browserId: string): void => {
+    this.removedWebviews.push(browserId);
   };
 }
 
@@ -154,6 +220,7 @@ class BrowserAutomationHandlerHarness {
       ...(input.serverId ? { serverId: input.serverId } : {}),
       getHost: () => (input.host === undefined ? { browser: this.browser } : input.host),
       ensureResidentBrowserWebview: this.resident.ensure,
+      removeResidentBrowserWebview: this.resident.remove,
       ...(readHostBrowserRouting ? { readHostBrowserRouting } : {}),
       ...(input.prepareHostBrowserPartition
         ? { prepareHostBrowserPartition: input.prepareHostBrowserPartition }
@@ -200,6 +267,64 @@ function browserNewTabRequest(input?: { url?: string }): BrowserAutomationExecut
       args: { url: input?.url ?? "https://example.com" },
     },
   };
+}
+
+function browserEvaluateRequest(
+  browserId: string,
+  requestId = "req-evaluate",
+): BrowserAutomationExecuteRequest {
+  return {
+    type: "browser.automation.execute.request",
+    requestId,
+    agentId: "agent-1",
+    workspaceId: "wks_workspace_a",
+    command: {
+      command: "evaluate",
+      args: { browserId, function: "() => 1" },
+    },
+  };
+}
+
+function seedSavedBrowserTab(input: {
+  browserId: string;
+  workspaceId: string;
+  url: string;
+  title: string;
+  profileSlug?: string;
+  serverId?: string;
+}): string {
+  const workspaceKey = buildWorkspaceTabPersistenceKey({
+    serverId: input.serverId ?? "server-1",
+    workspaceId: input.workspaceId,
+  });
+  if (!workspaceKey) {
+    throw new Error("Expected workspace key");
+  }
+  const browsersById = useBrowserStore.getState().browsersById;
+  useBrowserStore.setState({
+    browsersById: {
+      ...browsersById,
+      [input.browserId]: {
+        profileSlug: input.profileSlug ?? "default",
+        browserId: input.browserId,
+        url: input.url,
+        title: input.title,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        faviconUrl: null,
+        lastError: null,
+        viewport: { mode: "responsive" },
+        createdAt: 1,
+      },
+    },
+  });
+  useWorkspaceLayoutStore.getState().openTab({
+    workspaceKey,
+    target: { kind: "browser", browserId: input.browserId },
+    intent: "background",
+  });
+  return input.browserId;
 }
 
 function browserResizeRequest(
@@ -301,6 +426,35 @@ useBrowserStore.persist.setOptions({
 useWorkspaceLayoutStore.persist.setOptions({
   storage: createJSONStorage(() => browserAutomationStorage),
 });
+
+function deferLayoutHydration(): {
+  listenerCount: () => number;
+  release: () => void;
+  restore: () => void;
+} {
+  const finishListeners: Array<() => void> = [];
+  const hasHydratedSpy = vi
+    .spyOn(useWorkspaceLayoutStore.persist, "hasHydrated")
+    .mockReturnValue(false);
+  const onFinishSpy = vi
+    .spyOn(useWorkspaceLayoutStore.persist, "onFinishHydration")
+    .mockImplementation((listener) => {
+      finishListeners.push(listener as unknown as () => void);
+      return () => {};
+    });
+  return {
+    listenerCount: () => finishListeners.length,
+    release: () => {
+      for (const finish of finishListeners) {
+        finish();
+      }
+    },
+    restore: () => {
+      hasHydratedSpy.mockRestore();
+      onFinishSpy.mockRestore();
+    },
+  };
+}
 
 describe("mountBrowserAutomationHandler", () => {
   beforeEach(async () => {
@@ -891,6 +1045,362 @@ describe("mountBrowserAutomationHandler", () => {
         message: "Update this host daemon to browse through the host proxy.",
         retryable: false,
       },
+    });
+  });
+
+  test("list_tabs waits for workspace layout hydration before reading saved tabs", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111101",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    const gate = deferLayoutHydration();
+    browser.mount({ serverId: "server-1" });
+    try {
+      browser.receive(browserAutomationRequest());
+      await flushAsyncWork();
+      expect(browser.client.sentResponses).toEqual([]);
+      expect(gate.listenerCount()).toBe(1);
+      gate.release();
+      await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+    } finally {
+      gate.restore();
+    }
+    const payload = browser.client.payloadAt(0);
+    if (!payload.ok || payload.result.command !== "list_tabs") {
+      throw new Error("Expected list_tabs success payload");
+    }
+    expect(payload.result.tabs.map((tab) => tab.browserId)).toEqual([browserId]);
+  });
+
+  test("list_tabs lists a restored browser tab that has not loaded yet", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111102",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    browser.mount({ serverId: "server-1" });
+
+    browser.receive(browserAutomationRequest());
+    await flushAsyncWork();
+
+    expect(browser.client.sentResponses).toEqual([
+      {
+        type: "browser.automation.execute.response",
+        payload: {
+          requestId: "req-1",
+          ok: true,
+          result: {
+            command: "list_tabs",
+            tabs: [
+              {
+                browserId,
+                workspaceId: "wks_workspace_a",
+                url: "https://saved.test/",
+                title: "Saved page",
+                isActive: false,
+                isLoading: false,
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(browser.resident.ensuredWebviews).toEqual([]);
+  });
+
+  test("list_tabs omits live duplicates and tabs from other workspaces", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const liveBrowserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111103",
+      workspaceId: "wks_workspace_a",
+      url: "https://live.test/",
+      title: "Live page",
+    });
+    seedSavedBrowserTab({
+      browserId: "22222222-2222-4222-8222-222222222203",
+      workspaceId: "wks_workspace_b",
+      url: "https://other.test/",
+      title: "Other workspace page",
+    });
+    browser.browser.liveTabIds.add(liveBrowserId);
+    browser.mount({ serverId: "server-1" });
+
+    browser.receive(browserAutomationRequest());
+    await flushAsyncWork();
+
+    const payload = browser.client.payloadAt(0);
+    if (!payload.ok || payload.result.command !== "list_tabs") {
+      throw new Error("Expected list_tabs success payload");
+    }
+    expect(payload.result.tabs.map((tab) => tab.browserId)).toEqual([liveBrowserId]);
+  });
+
+  test("a tab-scoped command loads a restored browser tab before forwarding", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111104",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    browser.resident.onEnsure = (input) => {
+      browser.browser.liveTabIds.add(input.browserId);
+    };
+    browser.mount({ serverId: "server-1" });
+
+    browser.receive(browserEvaluateRequest(browserId));
+    await flushAsyncWork();
+
+    expect(browser.resident.ensuredWebviews).toEqual([
+      {
+        browserId,
+        serverId: "server-1",
+        workspaceId: "wks_workspace_a",
+        url: "https://saved.test/",
+        partition: "persist:paseo-browser",
+      },
+    ]);
+    expect(browser.browser.executedRequests.map((request) => request.command.command)).toEqual([
+      "list_tabs",
+      "list_tabs",
+      "evaluate",
+    ]);
+    expect(browser.client.sentResponses).toEqual([
+      {
+        type: "browser.automation.execute.response",
+        payload: {
+          requestId: "req-evaluate",
+          ok: true,
+          result: { command: "evaluate", browserId, resultJson: "1", truncated: false },
+        },
+      },
+    ]);
+  });
+
+  test("a tab-scoped command leaves an already mounted restored browser tab mounted", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111105",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    browser.browser.liveTabIds.add(browserId);
+    browser.mount({ serverId: "server-1" });
+
+    browser.receive(browserEvaluateRequest(browserId));
+    await flushAsyncWork();
+
+    expect(browser.resident.ensuredWebviews).toEqual([]);
+    expect(browser.browser.executedRequests.map((request) => request.command.command)).toEqual([
+      "list_tabs",
+      "evaluate",
+    ]);
+    expect(browser.client.payloadAt(0)).toMatchObject({ requestId: "req-evaluate", ok: true });
+  });
+
+  test("a restored browser tab that does not register returns a retryable timeout", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111106",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    browser.mount({
+      serverId: "server-1",
+      registrationWaitTimeoutMs: 20,
+      registrationPollIntervalMs: 2,
+    });
+
+    browser.receive(browserEvaluateRequest(browserId));
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+
+    expect(browser.resident.ensuredWebviews).toEqual([
+      {
+        browserId,
+        serverId: "server-1",
+        workspaceId: "wks_workspace_a",
+        url: "https://saved.test/",
+        partition: "persist:paseo-browser",
+      },
+    ]);
+    expect(browser.resident.removedWebviews).toEqual([browserId]);
+    expect(browser.client.sentResponses).toEqual([
+      {
+        type: "browser.automation.execute.response",
+        payload: {
+          requestId: "req-evaluate",
+          ok: false,
+          error: {
+            code: "browser_timeout",
+            message: `Timed out waiting for browser tab ${browserId} to load in the browser automation host. Retry the request.`,
+            retryable: true,
+          },
+        },
+      },
+    ]);
+  });
+
+  test("a restored browser tab that times out can be retried", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111107",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    let registerOnEnsure = false;
+    browser.resident.onEnsure = (input) => {
+      if (registerOnEnsure) {
+        browser.browser.liveTabIds.add(input.browserId);
+      }
+    };
+    browser.mount({
+      serverId: "server-1",
+      registrationWaitTimeoutMs: 20,
+      registrationPollIntervalMs: 2,
+    });
+
+    browser.receive(browserEvaluateRequest(browserId, "req-evaluate-timeout"));
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+    expect(browser.client.payloadAt(0)).toMatchObject({
+      ok: false,
+      error: { code: "browser_timeout", retryable: true },
+    });
+    expect(browser.resident.removedWebviews).toEqual([browserId]);
+
+    registerOnEnsure = true;
+    browser.receive(browserEvaluateRequest(browserId, "req-evaluate-retry"));
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(2));
+
+    expect(browser.resident.ensuredWebviews).toHaveLength(2);
+    expect(browser.resident.removedWebviews).toEqual([browserId]);
+    expect(browser.client.payloadAt(1)).toMatchObject({
+      requestId: "req-evaluate-retry",
+      ok: true,
+    });
+  });
+
+  test("concurrent commands share one restored tab registration wait", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111108",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    browser.mount({
+      serverId: "server-1",
+      registrationWaitTimeoutMs: 2_000,
+      registrationPollIntervalMs: 5,
+    });
+
+    browser.receive(browserEvaluateRequest(browserId, "req-concurrent-1"));
+    browser.receive(browserEvaluateRequest(browserId, "req-concurrent-2"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(browser.resident.ensuredWebviews).toHaveLength(1);
+    expect(browser.client.sentResponses).toEqual([]);
+
+    browser.browser.liveTabIds.add(browserId);
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(2));
+
+    expect(browser.resident.ensuredWebviews).toHaveLength(1);
+    expect(browser.resident.removedWebviews).toEqual([]);
+    expect(browser.client.payloadAt(0)).toMatchObject({ ok: true });
+    expect(browser.client.payloadAt(1)).toMatchObject({ ok: true });
+  });
+
+  test("a registration poll bridge error returns a failure response", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    browser.browser.failListTabsAfter = 1;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111109",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+    });
+    browser.mount({ serverId: "server-1" });
+
+    browser.receive(browserEvaluateRequest(browserId));
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+
+    expect(browser.resident.ensuredWebviews).toHaveLength(1);
+    expect(browser.resident.removedWebviews).toEqual([browserId]);
+    expect(browser.client.payloadAt(0)).toEqual({
+      requestId: "req-evaluate",
+      ok: false,
+      error: {
+        code: "browser_unknown_error",
+        message: "IPC registration poll failed",
+        retryable: false,
+      },
+    });
+  });
+
+  test("remote host named profile loads the restored tab in its own partition", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.browser.filterListTabsToLive = true;
+    const browserId = seedSavedBrowserTab({
+      browserId: "11111111-1111-4111-8111-111111111110",
+      workspaceId: "wks_workspace_a",
+      url: "https://saved.test/",
+      title: "Saved page",
+      profileSlug: "work",
+      serverId: "remote-1",
+    });
+    const preparedCalls: Array<{ serverId: string; profileSlug: string | undefined }> = [];
+    browser.resident.onEnsure = (input) => {
+      browser.browser.liveTabIds.add(input.browserId);
+    };
+    browser.mount({
+      serverId: "remote-1",
+      readHostBrowserRouting: () => ({
+        kind: "remote",
+        support: "supported",
+        target: "tcp://10.0.0.5:6767",
+      }),
+      prepareHostBrowserPartition: async (serverId, options) => {
+        preparedCalls.push({ serverId, profileSlug: options?.profileSlug });
+        return {
+          ok: true,
+          partition: "persist:paseo-browser-host-0123456789abcdef-profile-work",
+          isRemoteHost: true,
+        };
+      },
+    });
+
+    browser.receive(browserEvaluateRequest(browserId));
+    await vi.waitFor(() => expect(browser.client.sentResponses).toHaveLength(1));
+
+    expect(preparedCalls).toEqual([{ serverId: "remote-1", profileSlug: "work" }]);
+    expect(browser.resident.ensuredWebviews).toEqual([
+      {
+        browserId,
+        serverId: "remote-1",
+        workspaceId: "wks_workspace_a",
+        url: "https://saved.test/",
+        partition: "persist:paseo-browser-host-0123456789abcdef-profile-work",
+      },
+    ]);
+    expect(browser.client.payloadAt(0)).toMatchObject({
+      requestId: "req-evaluate",
+      ok: true,
     });
   });
 });
