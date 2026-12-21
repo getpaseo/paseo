@@ -68,18 +68,22 @@ import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
+  AgentCapabilityFlags,
   AgentClient,
   AgentCreateSessionOptions,
   AgentDraftControls,
+  AgentMode,
   AgentOptionControl,
   AgentLaunchContext,
   AgentMetric,
   AgentPromptInput,
   AgentProvider,
+  AgentProviderNotice,
   AgentPersistenceHandle,
   AgentRunOptions,
   AgentResumeSessionOptions,
   AgentRunResult,
+  AgentRuntimeInfo,
   AgentSession,
   AgentSessionConfig,
   AgentSlashCommand,
@@ -194,7 +198,7 @@ function expectArchivedAgentRecord(
 
 class TestAgentClient implements AgentClient {
   readonly provider: AgentProvider;
-  readonly capabilities = TEST_CAPABILITIES;
+  readonly capabilities: AgentCapabilityFlags = TEST_CAPABILITIES;
   readonly createdConfigs: AgentSessionConfig[] = [];
   readonly resumeOverrides: Array<Partial<AgentSessionConfig> | undefined> = [];
 
@@ -22338,8 +22342,8 @@ describe("AgentManager.applyAgentConfig", () => {
       readonly id: string;
       readonly controls: AgentOptionControl[] | undefined = options?.controls;
       callLog: string[] = [];
-      modeNotice: AgentProviderNotice | null = null;
-      thinkingNotice: AgentProviderNotice | null = null;
+      modeNotice: AgentProviderNotice | undefined = undefined;
+      thinkingNotice: AgentProviderNotice | undefined = undefined;
       failOnMode: Error | null = null;
       closeCalls = 0;
       private currentModel: string | null;
@@ -22395,7 +22399,7 @@ describe("AgentManager.applyAgentConfig", () => {
         return { model: modelId };
       }
 
-      async setMode(modeId: string): Promise<AgentProviderNotice | null> {
+      async setMode(modeId: string): Promise<AgentProviderNotice | void> {
         this.callLog.push("mode");
         if (this.failOnMode) throw this.failOnMode;
         if (!modes.some((mode) => mode.id === modeId)) {
@@ -22407,7 +22411,7 @@ describe("AgentManager.applyAgentConfig", () => {
 
       async setThinkingOption(
         thinkingOptionId: string | null,
-      ): Promise<AgentProviderNotice | null> {
+      ): Promise<AgentProviderNotice | void> {
         this.callLog.push("thinking");
         this.currentThinkingOptionId = thinkingOptionId;
         return this.thinkingNotice;
@@ -22458,7 +22462,7 @@ describe("AgentManager.applyAgentConfig", () => {
       override async resumeSession(
         handle: AgentPersistenceHandle,
         config: AgentSessionConfig,
-        _context?: AgentSessionLaunchContext,
+        _context?: AgentLaunchContext,
         resumeOptions?: AgentResumeSessionOptions,
       ): Promise<AgentSession> {
         resumeCalls.push({ handle, config, resumeOptions });
@@ -22527,7 +22531,7 @@ describe("AgentManager.applyAgentConfig", () => {
   test("asleep set and explicit null clear update config, lastModeId, runtimeInfo, preserve extra, clear controls, emit stored_agent_updated, preserve last* truth, and wake zero sessions", async () => {
     const controls: AgentOptionControl[] = [
       {
-        kind: "toggle",
+        type: "toggle",
         key: "fast_mode",
         label: "Fast mode",
         defaultValue: false,
@@ -22657,7 +22661,7 @@ describe("AgentManager.applyAgentConfig", () => {
 
   test("asleep edit evicts resident history-only session without stale overwrite", async () => {
     const fixture = createConfigFixture({
-      controls: [{ kind: "toggle", key: "keep_ctrl", label: "Keep", defaultValue: true }],
+      controls: [{ type: "toggle", key: "keep_ctrl", label: "Keep", defaultValue: true }],
     });
     const { created, historySession } = await openHistoryOnlySession(fixture, "missing-later", {
       model: "claude-opus-4-5",
@@ -22672,7 +22676,7 @@ describe("AgentManager.applyAgentConfig", () => {
     const existingStored = (await fixture.storage.get(created.id))!;
     await fixture.storage.upsert({
       ...existingStored,
-      controls: [{ kind: "toggle", key: "newer_stored_ctrl", label: "Newer", defaultValue: false }],
+      controls: [{ type: "toggle", key: "newer_stored_ctrl", label: "Newer", defaultValue: false }],
     });
     expect(fixture.manager.getAgent(created.id)?.controls?.map((c) => c.key)).toEqual([
       "keep_ctrl",
