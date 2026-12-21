@@ -1,3 +1,4 @@
+import { mapAcpTokenUsage } from "./usage.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
@@ -24,6 +25,7 @@ import {
   type SessionInfo,
   type SessionNotification,
   type SessionUpdate,
+  type Usage,
   type ToolCall,
   type ToolCallUpdate,
   type Stream,
@@ -2900,15 +2902,10 @@ class AcpRuntime {
     this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
   }
 
-  private recordTurnUsage(
-    turnId: string,
-    usage: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null },
-  ): void {
+  private recordTurnUsage(turnId: string, usage: Usage): void {
     this.lastUsage = {
       ...this.lastUsage,
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      cachedInputTokens: usage.cachedReadTokens ?? undefined,
+      ...mapAcpTokenUsage(usage),
     };
     this.emit({
       type: "session.usage",

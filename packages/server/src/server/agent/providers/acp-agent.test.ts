@@ -33,7 +33,6 @@ import {
   createLoggedNdJsonStream,
   deriveModelDefinitionsFromACP,
   deriveModesFromACP,
-  mapACPUsage,
   resolveACPModeSelection,
   resolveACPModelSelection,
   summarizeACPRequestError,
@@ -994,23 +993,6 @@ describe("ACPAgentSession terminal tools", () => {
       output: "ab",
       truncated: true,
       exitStatus: { exitCode: 0, signal: null },
-    });
-  });
-});
-
-describe("mapACPUsage", () => {
-  test("maps ACP usage fields into Paseo usage", () => {
-    expect(
-      mapACPUsage({
-        inputTokens: 11,
-        outputTokens: 7,
-        totalTokens: 18,
-        cachedReadTokens: 5,
-      }),
-    ).toEqual({
-      inputTokens: 11,
-      outputTokens: 7,
-      cachedInputTokens: 5,
     });
   });
 });
@@ -4310,20 +4292,25 @@ describe("ACPAgentSession", () => {
 
   test("startTurn returns before the ACP prompt settles and completes later via subscribers", async () => {
     const session = createSession();
-    const events: Array<{ type: string; turnId?: string }> = [];
+    const events: AgentStreamEvent[] = [];
     let resolvePrompt!: (value: PromptResponse) => void;
     const prompt = vi.fn(
       () =>
         new Promise((resolve) => {
-          resolvePrompt = resolve;
+          resolvePrompt = (value) => setImmediate(resolve, value);
         }),
     );
 
     asInternals<ACPSessionInternals>(session).sessionId = "session-1";
     asInternals<ACPSessionInternals>(session).connection = openPromptConnection(prompt);
 
-    session.subscribe((event) => {
-      events.push(event as { type: string; turnId?: string });
+    const completed = new Promise<AgentStreamEvent>((resolve) => {
+      session.subscribe((event) => {
+        events.push(event);
+        if (event.type === "turn_completed") {
+          resolve(event);
+        }
+      });
     });
 
     const { turnId } = await session.startTurn("hello");
@@ -4335,12 +4322,26 @@ describe("ACPAgentSession", () => {
     });
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBe(turnId);
 
-    resolvePrompt({ stopReason: "end_turn", usage: { outputTokens: 3 } });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(events.find((event) => event.type === "turn_completed")).toMatchObject({
+    resolvePrompt({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 11,
+        outputTokens: 7,
+        totalTokens: 18,
+        cachedReadTokens: 5,
+        cachedWriteTokens: 3,
+        thoughtTokens: 2,
+      },
+    });
+    expect(await completed).toMatchObject({
       type: "turn_completed",
+      usage: {
+        inputTokens: 11,
+        outputTokens: 7,
+        cachedInputTokens: 5,
+        cacheWriteTokens: 3,
+        reasoningTokens: 2,
+      },
       turnId,
     });
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();

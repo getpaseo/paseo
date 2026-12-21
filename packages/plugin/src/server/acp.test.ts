@@ -1807,6 +1807,36 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   it.each([
     { counts: null, context: false, expected: [] },
     {
+      counts: {
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 18,
+        cachedReadTokens: null,
+        cachedWriteTokens: 3,
+        thoughtTokens: 2,
+      },
+      context: false,
+      expected: [
+        {
+          turnId: "acp:first",
+          usage: { inputTokens: 10, outputTokens: 5, cacheWriteTokens: 3, reasoningTokens: 2 },
+        },
+      ],
+    },
+    {
+      counts: {
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+        cachedWriteTokens: 0,
+        thoughtTokens: null,
+      },
+      context: false,
+      expected: [
+        { turnId: "acp:first", usage: { inputTokens: 10, outputTokens: 5, cacheWriteTokens: 0 } },
+      ],
+    },
+    {
       counts: { totalTokens: 0, inputTokens: 0, outputTokens: 0 },
       context: false,
       expected: [

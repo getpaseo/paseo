@@ -3,6 +3,7 @@ export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
+  type AgentUsage,
   type AgentModePermissionTier,
   type AgentOptionControl,
   type AgentOptionSelectControl,
@@ -32,6 +33,7 @@ import type { PaseoToolCatalog } from "./tools/types.js";
 export { AGENT_MODE_PERMISSION_TIERS };
 export type {
   AgentMetric,
+  AgentUsage,
   AgentModePermissionTier,
   AgentOptionControl,
   AgentOptionSelectControl,
@@ -268,15 +270,6 @@ export type SteerResult =
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
-}
-
-export interface AgentUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  outputTokens?: number;
-  totalCostUsd?: number;
-  contextWindowMaxTokens?: number;
-  contextWindowUsedTokens?: number;
 }
 
 export const TOOL_CALL_ICON_NAMES = [

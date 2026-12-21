@@ -1,3 +1,4 @@
+import { AgentUsageSchema } from "@getpaseo/protocol/agent-usage";
 import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
@@ -646,12 +647,12 @@ function projectSessionMetrics(metrics: AgentMetric[] | undefined): {
   return metrics?.length ? { sessionMetrics: metrics.map((metric) => ({ ...metric })) } : {};
 }
 
-type UsageNumericField = Exclude<keyof AgentUsage, never>;
+const usageFields = AgentUsageSchema.keyof().options;
 
 function assignFiniteNumber(
   source: { [key: string]: JsonValue },
   target: AgentUsage,
-  field: UsageNumericField,
+  field: keyof AgentUsage,
 ): boolean {
   const raw = source[field];
   if (typeof raw === "number" && Number.isFinite(raw)) {
@@ -667,15 +668,7 @@ function sanitizeUsage(value: unknown): AgentUsage | undefined {
     return undefined;
   }
   const result: AgentUsage = {};
-  const fields: UsageNumericField[] = [
-    "inputTokens",
-    "cachedInputTokens",
-    "outputTokens",
-    "totalCostUsd",
-    "contextWindowMaxTokens",
-    "contextWindowUsedTokens",
-  ];
-  for (const field of fields) {
+  for (const field of usageFields) {
     if (!assignFiniteNumber(sanitized, result, field)) {
       return undefined;
     }
