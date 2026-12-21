@@ -207,12 +207,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
     const unrevoked: ActiveAuthLease[] = [];
     for (const lease of leases) {
-      const integration = registry.get(lease.integrationId);
-      if (integration?.auth === undefined) {
+      const auth = registry.get(lease.integrationId)?.auth;
+      // The integration may be back after a restart. Until then the lease may be live.
+      if (auth === undefined) {
+        unrevoked.push(lease);
         continue;
       }
       try {
-        await integration.auth.revoke(lease.leaseId, makeIntegrationContext(lease.integrationId));
+        await auth.revoke(lease.leaseId, makeIntegrationContext(lease.integrationId));
       } catch {
         unrevoked.push(lease);
       }
@@ -411,6 +413,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return run?.status === "running" && attempt?.status === "running";
   };
 
+  const isAttemptCancelled = async (runId: string, attemptId: string): Promise<boolean> => {
+    const run = await store.loadRun(runId);
+    return run?.attempts.find((item) => item.id === attemptId)?.status === "cancelled";
+  };
+
   const parkAgentStep = async (
     runId: string,
     attemptId: string,
@@ -548,6 +555,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: true };
     } catch (error) {
       await revokeLeases(attempt.id, mintedLeases);
+      // cancel() or pause() can land during the await that threw. Their outcome stands.
+      if (await isAttemptCancelled(run.id, attempt.id)) {
+        return { done: false };
+      }
       const message = error instanceof Error ? error.message : String(error);
       await store.completeStepAttempt({
         runId: run.id,
