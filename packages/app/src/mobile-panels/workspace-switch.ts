@@ -27,6 +27,9 @@ export function loadingSwitchContent(source: "cache" | "host"): FirstContent {
   return source === "cache" ? LOCAL_LOADING : HOST_LOADING;
 }
 
+/** What a destination reports when all it has to show is what went wrong. */
+export const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
+
 export interface SwitchPresentation {
   covering: boolean;
 }

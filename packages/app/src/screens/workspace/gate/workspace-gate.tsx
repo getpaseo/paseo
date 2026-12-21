@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
+  SWITCH_ERROR_CONTENT,
   SwitchDestinationProvider,
   useSwitchDestinationReport,
   type FirstContent,
@@ -16,7 +17,6 @@ import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-st
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
-const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
 const SWITCH_RECOVERY_CONTENT: FirstContent = { kind: "fallthrough", view: "recovery" };
 
 function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstContent | null {

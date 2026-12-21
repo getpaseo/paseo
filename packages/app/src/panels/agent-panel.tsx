@@ -2,6 +2,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
   loadingSwitchContent,
+  SWITCH_ERROR_CONTENT,
   useSwitchDestination,
   useSwitchDestinationReport,
   type FirstContent,
@@ -245,7 +246,6 @@ function buildChatAgentFromState(
   };
 }
 
-const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
 const SWITCH_DRAFT_CONTENT: FirstContent = { kind: "fallthrough", view: "draft" };
 const SWITCH_CHAT_CONTENT: FirstContent = { kind: "fallthrough", view: "chat" };
 

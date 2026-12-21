@@ -49,13 +49,14 @@ import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
   loadingSwitchContent,
+  SWITCH_ERROR_CONTENT,
   type FirstContent,
   type SwitchDestination,
   type WorkspaceSwitchCommand,
   type WorkspaceSwitchController,
 } from "./workspace-switch";
 
-export { loadingSwitchContent };
+export { loadingSwitchContent, SWITCH_ERROR_CONTENT };
 export type { FirstContent, SwitchDestination, WorkspaceSwitchCommand };
 
 /** Switches that finish sooner than this never show a spinner behind the closing drawer. */
