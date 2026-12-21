@@ -1,4 +1,4 @@
-import type { OidcUsageInput, UsageInput } from "../shared/input.js";
+import type { UsageInput } from "../shared/input.js";
 import { z } from "zod";
 import {
   toneFromUsedPct,
@@ -11,14 +11,12 @@ import {
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
 import {
+  ACCOUNT_SWITCHED_ERROR,
   discoverActiveLogin,
   isValidHttpsOrigin,
-  oidcIdTokenExpiresAtMs,
-  oidcSubjectKey,
   reopenLogin,
-  selectKnownOidcTenant,
   systemEnvironment,
-  type OidcTokens,
+  type ReopenedLogin,
   type UsageEnvironment,
 } from "./credentials.js";
 
@@ -168,14 +166,14 @@ async function discoverTenant(
   return { status: "missing" };
 }
 
+type ReopenedOidcLogin = Extract<ReopenedLogin, { kind: "oidc" }>;
+
 async function resolveOidcTenant(
-  input: OidcUsageInput,
-  tokens: OidcTokens,
+  login: ReopenedOidcLogin,
   env: UsageEnvironment,
 ): Promise<TenantResolution> {
-  const known = selectKnownOidcTenant(tokens, input);
-  if (known) return { status: "ok", tenant: known };
-  return discoverTenant(input.audience, tokens.id_token, input.workspaceId, env);
+  if (login.knownTenant) return { status: "ok", tenant: login.knownTenant };
+  return discoverTenant(login.audience, login.idToken, login.workspaceId, env);
 }
 
 async function fetchBudgetReport({
@@ -267,28 +265,19 @@ async function fetchBudgetReport({
   return { status: "available", windows, details };
 }
 
-const ACCOUNT_SWITCHED_ERROR =
-  "This Mistral Vibe login now belongs to a different account. Refresh the usage list.";
-
 async function fetchOidcUsage(
-  input: OidcUsageInput,
-  tokens: OidcTokens,
+  login: ReopenedOidcLogin,
   env: UsageEnvironment,
 ): Promise<UsageReport> {
-  if (oidcSubjectKey(tokens) !== input.subjectKey) {
-    throw new Error(ACCOUNT_SWITCHED_ERROR);
-  }
-
-  const expiresAtMs = oidcIdTokenExpiresAtMs(tokens);
-  if (expiresAtMs <= env.now()) {
+  if (login.expiresAtMs <= env.now()) {
     return unavailable({
       kind: "expired",
-      expiresAt: new Date(expiresAtMs).toISOString(),
+      expiresAt: new Date(login.expiresAtMs).toISOString(),
       refreshedBy: "vibe",
     });
   }
 
-  const resolved = await resolveOidcTenant(input, tokens, env);
+  const resolved = await resolveOidcTenant(login, env);
   if (resolved.status === "rejected") {
     return unavailable({ kind: "rejected", status: resolved.httpStatus, refreshedBy: "vibe" });
   }
@@ -298,7 +287,7 @@ async function fetchOidcUsage(
       detail: "No accessible Mistral workspace found for this account.",
     });
   }
-  if (input.expectedOrgId && resolved.tenant.organizationId !== input.expectedOrgId) {
+  if (login.expectedOrgId && resolved.tenant.organizationId !== login.expectedOrgId) {
     throw new Error(ACCOUNT_SWITCHED_ERROR);
   }
 
@@ -310,8 +299,8 @@ async function fetchOidcUsage(
   };
 
   return fetchBudgetReport({
-    origin: input.audience,
-    bearerToken: tokens.id_token,
+    origin: login.audience,
+    bearerToken: login.idToken,
     invalidTokenMessage: "Mistral Vibe OIDC token is invalid",
     extraHeaders,
     forbiddenActor: "account",
@@ -329,7 +318,7 @@ export async function fetchUsage(
   const reopened = await reopenLogin(input, env);
   if (!reopened) throw new Error("Mistral Vibe login store no longer exists");
   if (reopened.kind === "oidc") {
-    return fetchOidcUsage(reopened.input, reopened.tokens, env);
+    return fetchOidcUsage(reopened, env);
   }
 
   return fetchBudgetReport({

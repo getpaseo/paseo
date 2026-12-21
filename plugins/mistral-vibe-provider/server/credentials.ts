@@ -99,7 +99,18 @@ export interface UsageEnvironment {
 
 export type ReopenedLogin =
   | { kind: "api_key"; apiKey: string }
-  | { kind: "oidc"; tokens: OidcTokens; input: OidcUsageInput };
+  | {
+      kind: "oidc";
+      idToken: string;
+      expiresAtMs: number;
+      audience: string;
+      workspaceId?: string;
+      expectedOrgId?: string;
+      knownTenant?: { organizationId: string; workspaceId?: string };
+    };
+
+export const ACCOUNT_SWITCHED_ERROR =
+  "This Mistral Vibe login now belongs to a different account. Refresh the usage list.";
 
 interface OidcLookup {
   vibeHome: string;
@@ -503,11 +514,7 @@ async function readOidcTokens(
   return pickFresher(overflowTokens, plainTokens) ?? fallbackTokens;
 }
 
-/**
- * Single organization/workspace selection rule shared by account identity, expected-org
- * pinning, and OIDC request headers.
- */
-export function selectKnownOidcTenant(
+function selectKnownOidcTenant(
   tokens: Pick<OidcTokens, "tenant">,
   overrides: Pick<OidcLookup, "organizationId" | "workspaceId">,
 ): { organizationId: string; workspaceId?: string } | undefined {
@@ -527,12 +534,16 @@ export function selectKnownOidcTenant(
   return undefined;
 }
 
-export function oidcSubjectKey(
+function oidcIdentityParts(
+  tokens: Pick<OidcTokens, "issuer" | "client_id" | "audience" | "subject">,
+): readonly [string, string, string, string] {
+  return [tokens.issuer, tokens.client_id, tokens.audience, tokens.subject];
+}
+
+function oidcSubjectKey(
   tokens: Pick<OidcTokens, "issuer" | "client_id" | "audience" | "subject">,
 ): string {
-  return hashAccountKey(
-    `mistral-vibe:oidc-subject:${JSON.stringify([tokens.issuer, tokens.client_id, tokens.audience, tokens.subject])}`,
-  );
+  return hashAccountKey(`mistral-vibe:oidc-subject:${JSON.stringify(oidcIdentityParts(tokens))}`);
 }
 
 function oidcAccountKey(
@@ -543,12 +554,12 @@ function oidcAccountKey(
   const organizationId = knownTenant?.organizationId ?? "";
   const workspaceScope = organizationId ? "" : (overrides.workspaceId ?? "");
   return hashAccountKey(
-    `mistral-vibe:oidc:${JSON.stringify([tokens.issuer, tokens.client_id, tokens.audience, tokens.subject, organizationId, workspaceScope])}`,
+    `mistral-vibe:oidc:${JSON.stringify([...oidcIdentityParts(tokens), organizationId, workspaceScope])}`,
   );
 }
 
 /** Expiration timestamp of the OIDC ID token in epoch milliseconds. */
-export function oidcIdTokenExpiresAtMs(tokens: OidcTokens): number {
+function oidcIdTokenExpiresAtMs(tokens: OidcTokens): number {
   const expSeconds =
     tokens.id_token_expires_at ?? jwtNumericClaim(tokens.id_token, "exp") ?? tokens.expires_at;
   return expSeconds * 1000;
@@ -640,15 +651,12 @@ function scopedVariables(
   scope: UsageScope,
   env: UsageEnvironment,
 ): { variables: Readonly<Record<string, string | undefined>>; homeDir: string } {
-  if (scope.kind === "session") {
-    const variables = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
-    const homeDir = variables["HOME"] || variables["USERPROFILE"] || env.homeDir;
-    return { variables, homeDir };
-  }
-  const variables = scope.launch ? { ...env.variables, ...scope.launch.env } : env.variables;
-  const homeDir = scope.launch
-    ? variables["HOME"] || variables["USERPROFILE"] || env.homeDir
-    : env.homeDir;
+  const base = scope.kind === "session" ? scope.env : env.variables;
+  const variables = scope.launch ? { ...base, ...scope.launch.env } : base;
+  const homeDir =
+    scope.kind === "session" || scope.launch
+      ? variables["HOME"] || variables["USERPROFILE"] || env.homeDir
+      : env.homeDir;
   return { variables, homeDir };
 }
 
@@ -691,14 +699,30 @@ export async function discoverActiveLogin(
   );
 }
 
-/** Reopens a previously discovered login locator using the same credential readers. */
+/**
+ * Reopens a previously discovered login locator using the same credential readers, verifying
+ * OIDC subject identity at the boundary and returning only the token/metadata billing needs.
+ */
 export async function reopenLogin(
   input: UsageInput,
   env: UsageEnvironment,
 ): Promise<ReopenedLogin | undefined> {
   if (input.store === "oidc") {
     const tokens = await readOidcTokens(input, env);
-    return tokens ? { kind: "oidc", tokens, input } : undefined;
+    if (!tokens) return undefined;
+    if (oidcSubjectKey(tokens) !== input.subjectKey) {
+      throw new Error(ACCOUNT_SWITCHED_ERROR);
+    }
+    const knownTenant = selectKnownOidcTenant(tokens, input);
+    return {
+      kind: "oidc",
+      idToken: tokens.id_token,
+      expiresAtMs: oidcIdTokenExpiresAtMs(tokens),
+      audience: input.audience,
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(input.expectedOrgId ? { expectedOrgId: input.expectedOrgId } : {}),
+      ...(knownTenant ? { knownTenant } : {}),
+    };
   }
   const apiKey = await readApiKey(input, env);
   return apiKey ? { kind: "api_key", apiKey } : undefined;

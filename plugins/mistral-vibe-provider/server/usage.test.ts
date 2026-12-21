@@ -113,6 +113,9 @@ interface CredentialStores {
   oidcFile(): string;
   setEnv(name: string, value: string | undefined): void;
   setEnvKey(key: string): void;
+  setApiKeyring(value: string | undefined): void;
+  setOidcKeyring(value: string | undefined): void;
+  keyringQueries(): ReadonlyArray<readonly [string, string]>;
   writeEnvFile(content: string): void;
   writeAuthMechanism(data: Record<string, unknown>, dir?: string): void;
   writeOidcFile(entries: Record<string, string>, dir?: string, version?: number): string;
@@ -132,13 +135,18 @@ function recordRequest(input: RequestInfo | URL, init?: RequestInit): RecordedRe
 }
 
 /** A billing API that answers every request, recording what it was sent. */
-function fakeBilling(stores: CredentialStores, body: unknown, status = 200) {
+function fakeBilling(
+  stores: CredentialStores,
+  body: unknown,
+  status = 200,
+  overrides: Partial<UsageEnvironment> = {},
+) {
   const requests: RecordedRequest[] = [];
   const answer: typeof fetch = async (input, init) => {
     requests.push(recordRequest(input, init));
     return new Response(JSON.stringify(body), { status });
   };
-  return { requests, env: stores.environment({ fetch: answer }) };
+  return { requests, env: stores.environment({ ...overrides, fetch: answer }) };
 }
 
 function billingEnv(stores: CredentialStores, body: unknown, status = 200): UsageEnvironment {
@@ -153,10 +161,14 @@ function billingEnv(stores: CredentialStores, body: unknown, status = 200): Usag
 function useCredentialStores(): CredentialStores {
   let homeDir = "";
   let variables: Record<string, string | undefined> = {};
+  let keyring = new Map<string, string>();
+  let queries: Array<readonly [string, string]> = [];
 
   beforeEach(() => {
     homeDir = mkdtempSync(join(tmpdir(), "vibe-home-"));
     variables = { VIBE_HOME: homeDir };
+    keyring = new Map();
+    queries = [];
   });
   afterEach(() => {
     rmSync(homeDir, { recursive: true, force: true });
@@ -171,7 +183,10 @@ function useCredentialStores(): CredentialStores {
       variables,
       homeDir,
       now: () => FIXED_NOW_MS,
-      readKeyring: async () => undefined,
+      readKeyring: async (service, account) => {
+        queries.push([service, account]);
+        return keyring.get(`${service}\0${account}`);
+      },
       ...overrides,
     }),
     vibeHome: () => homeDir,
@@ -184,6 +199,17 @@ function useCredentialStores(): CredentialStores {
     setEnvKey(key) {
       variables["MISTRAL_API_KEY"] = key;
     },
+    setApiKeyring(value) {
+      const slot = `${VIBE_API_KEY_SERVICE}\0MISTRAL_API_KEY`;
+      if (value === undefined) keyring.delete(slot);
+      else keyring.set(slot, value);
+    },
+    setOidcKeyring(value) {
+      const slot = `${VIBE_OIDC_SERVICE}\0${VIBE_OIDC_TOKENS_SLOT}`;
+      if (value === undefined) keyring.delete(slot);
+      else keyring.set(slot, value);
+    },
+    keyringQueries: () => queries,
     writeEnvFile(content) {
       writeFileSync(join(homeDir, ".env"), content);
     },
@@ -264,30 +290,20 @@ describe("mistral vibe API-key credential discovery", () => {
   });
 
   it("falls back to the OS keyring on macOS and Linux using Vibe's ai.mistral.vibe service", async () => {
+    stores.setApiKeyring("keyring-key");
     for (const platform of ["darwin", "linux"] as const) {
-      const queries: Array<[string, string]> = [];
-      const env = stores.environment({
-        platform,
-        readKeyring: async (service, account) => {
-          queries.push([service, account]);
-          return service === VIBE_API_KEY_SERVICE && account === "MISTRAL_API_KEY"
-            ? "keyring-key"
-            : undefined;
-        },
-      });
+      const env = stores.environment({ platform });
 
       const [account] = await discover(GLOBAL_SCOPE, env);
       expect(inputSchema.parse(account?.input)).toEqual({ store: "keychain" });
       expect(await discoveredBearer(stores, env)).toBe("keyring-key");
-      expect(queries).toContainEqual(["ai.mistral.vibe", "MISTRAL_API_KEY"]);
+      expect(stores.keyringQueries()).toContainEqual(["ai.mistral.vibe", "MISTRAL_API_KEY"]);
     }
 
     stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
-    const mac = stores.environment({
-      platform: "darwin",
-      readKeyring: async (service) => (service === "ai.mistral.vibe" ? "keychain-key" : undefined),
-    });
-    expect(await discoveredBearer(stores, mac)).toBe("dotenv-key");
+    expect(await discoveredBearer(stores, stores.environment({ platform: "darwin" }))).toBe(
+      "dotenv-key",
+    );
   });
 
   it("never reads the OS keyring on Windows or when VIBE_TEST_DISABLE_KEYRING=1", async () => {
@@ -366,39 +382,32 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
       email: "alex@example.com",
       tenant: { selection: "", organization_id: "org-mac", workspace_id: "ws-mac" },
     });
-    const hexEncoded = Buffer.from(bundle.json, "utf8").toString("hex");
+    stores.setOidcKeyring(Buffer.from(bundle.json, "utf8").toString("hex"));
     stores.writeAuthMechanism({
       version: 1,
       mechanism: "oidc",
       source: "explicit",
       ignore_shell_api_key: true,
     });
-    const requests: RecordedRequest[] = [];
-    const env = stores.environment({
-      platform: "darwin",
-      readKeyring: async (service, account) =>
-        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT ? hexEncoded : undefined,
-      fetch: async (input, init) => {
-        requests.push(recordRequest(input, init));
-        return new Response(
-          JSON.stringify({
-            vibe_budget: {
-              usage_percentage: 14.5,
-              reset_at: "2026-12-01T00:00:00Z",
-              payg_enabled: true,
-            },
-            api_budget: {
-              usage_percentage: 2,
-              reset_at: "2026-12-01T00:00:00Z",
-              payg_enabled: false,
-            },
-          }),
-          { status: 200 },
-        );
+    const billing = fakeBilling(
+      stores,
+      {
+        vibe_budget: {
+          usage_percentage: 14.5,
+          reset_at: "2026-12-01T00:00:00Z",
+          payg_enabled: true,
+        },
+        api_budget: {
+          usage_percentage: 2,
+          reset_at: "2026-12-01T00:00:00Z",
+          payg_enabled: false,
+        },
       },
-    });
+      200,
+      { platform: "darwin" },
+    );
 
-    const accounts = await discover(GLOBAL_SCOPE, env);
+    const accounts = await discover(GLOBAL_SCOPE, billing.env);
     expect(accounts).toHaveLength(1);
     const account = accounts[0]!;
     expect(account.label).toBe("alex@example.com");
@@ -413,9 +422,9 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
     expect(serialized).not.toContain("alex@example.com");
 
     const parsedInput = inputSchema.parse(account.input);
-    const report = await fetchUsage(parsedInput, env);
+    const report = await fetchUsage(parsedInput, billing.env);
 
-    expect(requests).toEqual([
+    expect(billing.requests).toEqual([
       {
         url: BUDGET_URL,
         method: "GET",
@@ -759,57 +768,41 @@ describe("mistral vibe cross-platform OIDC store precedence", () => {
   it("macOS: prefers Keychain over an older SSH fallback entry", async () => {
     const newerKeychain = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "mac-kc" });
     const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "mac-fb" });
+    stores.setOidcKeyring(newerKeychain.json);
     stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json });
-    const env = stores.environment({
-      platform: "darwin",
-      readKeyring: async (service, account) =>
-        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
-          ? newerKeychain.json
-          : undefined,
-    });
-    expect(await discoveredBearer(stores, env)).toBe(newerKeychain.idToken);
+    expect(await discoveredBearer(stores, stores.environment({ platform: "darwin" }))).toBe(
+      newerKeychain.idToken,
+    );
   });
 
   it("macOS: prefers a newer SSH fallback entry over a stale Keychain entry", async () => {
     const olderKeychain = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "mac-kc" });
     const newerFallback = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "mac-fb" });
+    stores.setOidcKeyring(olderKeychain.json);
     stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: newerFallback.json });
-    const env = stores.environment({
-      platform: "darwin",
-      readKeyring: async (service, account) =>
-        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
-          ? olderKeychain.json
-          : undefined,
-    });
-    expect(await discoveredBearer(stores, env)).toBe(newerFallback.idToken);
+    expect(await discoveredBearer(stores, stores.environment({ platform: "darwin" }))).toBe(
+      newerFallback.idToken,
+    );
   });
 
   it("Linux: prefers Secret Service over an older fallback entry", async () => {
     const newerKeyring = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-kr" });
     const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-fb" });
+    stores.setOidcKeyring(newerKeyring.json);
     stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json });
-    const env = stores.environment({
-      platform: "linux",
-      readKeyring: async (service, account) =>
-        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
-          ? newerKeyring.json
-          : undefined,
-    });
-    expect(await discoveredBearer(stores, env)).toBe(newerKeyring.idToken);
+    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
+      newerKeyring.idToken,
+    );
   });
 
   it("Linux: prefers a newer fallback entry over a stale Secret Service entry", async () => {
     const olderKeyring = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-kr" });
     const newerFallback = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-fb" });
+    stores.setOidcKeyring(olderKeyring.json);
     stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: newerFallback.json });
-    const env = stores.environment({
-      platform: "linux",
-      readKeyring: async (service, account) =>
-        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
-          ? olderKeyring.json
-          : undefined,
-    });
-    expect(await discoveredBearer(stores, env)).toBe(newerFallback.idToken);
+    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
+      newerFallback.idToken,
+    );
   });
 
   it("Linux without keyring: prefers a strictly newer plain entry over an older fallback entry", async () => {
