@@ -22082,6 +22082,44 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
   });
 
+  test("discards in-flight post-turn listCommands result arriving after close or session replacement", async () => {
+    const entered = deferred<void>();
+    const gate = deferred<AgentSlashCommand[]>();
+    let firstCall = true;
+    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
+      options: {
+        modes: [{ id: "default", label: "Default" }],
+        onListCommands: () => {
+          if (firstCall) {
+            firstCall = false;
+            entered.resolve();
+            return gate.promise;
+          }
+          return Promise.resolve([{ name: "fresh", description: "Fresh", argumentHint: "" }]);
+        },
+      },
+    }));
+    const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-late-result-", {
+      claude: claudeClient,
+    });
+
+    const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const firstSession = claudeClient.sessions[0]!;
+    firstSession.emit({ type: "turn_started", provider: "claude", turnId: "t-late" });
+    firstSession.emit({ type: "turn_completed", provider: "claude", turnId: "t-late" });
+    await entered.promise;
+
+    // Close the first session while listCommands() is still in flight, then release the stale result.
+    await manager.closeAgent(created.id);
+    gate.resolve([{ name: "stale", description: "Stale", argumentHint: "" }]);
+    await manager.flush();
+    await storage.flush();
+
+    expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
+  });
+
   test("clears lastCapabilities, lastAvailableModes, and lastCommands on active provider switch and crash recovery", async () => {
     const timeline = new AgentTimeline();
     const claudeCaps = makeCaps({ supportsRewindConversation: true, supportsRewindBoth: true });
