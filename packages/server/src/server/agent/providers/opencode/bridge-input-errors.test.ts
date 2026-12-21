@@ -197,7 +197,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
       issues: expect.arrayContaining([
         expect.objectContaining({
           path: ["provider"],
-          message: expect.stringContaining("provider/model"),
+          message: expect.stringContaining("<provider>/<model>"),
         }),
       ]),
     });
