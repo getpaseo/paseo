@@ -151,21 +151,35 @@ class TimelineReplicaOwner implements TimelineReplica {
     if (beforeTimeline.status !== "synced") {
       const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
       if (stored) {
-        const applied = applyCachedTimeline({
-          serverId: this.serverId,
-          agentId,
-          stored,
-          beforeTimeline,
-          isTurnSettled: () => this.settledDuringPreparation.has(agentId),
-        });
-        useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
-        if (applied?.range) {
-          this.cachedRanges.set(agentId, applied.range);
-        }
+        this.completeRestoration(agentId, () =>
+          applyCachedTimeline({
+            serverId: this.serverId,
+            agentId,
+            stored,
+            beforeTimeline,
+            isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+          }),
+        );
         return this.trackPreparation(agentId, () => this.prepareAgent(agentId));
       }
     }
     return this.trackPreparation(agentId, () => this.load(agentId));
+  }
+
+  private publishRestoredRange(agentId: string, stored: CachedTimeline | undefined): void {
+    if (stored?.range) {
+      this.cachedRanges.set(agentId, stored.range);
+    }
+  }
+
+  private completeRestoration(agentId: string, apply: () => CachedTimeline | undefined): void {
+    let applied: CachedTimeline | undefined;
+    try {
+      applied = apply();
+    } finally {
+      useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
+    }
+    this.publishRestoredRange(agentId, applied);
   }
 
   private trackPreparation(agentId: string, work: () => Promise<void>): Promise<void> {
@@ -189,10 +203,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       prepareAgent: this.prepareAgent,
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
     }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
-    if (!stored) return;
-    if (stored.range) {
-      this.cachedRanges.set(agentId, stored.range);
-    }
+    this.publishRestoredRange(agentId, stored);
   }
 
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined {

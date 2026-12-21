@@ -1,12 +1,12 @@
 import { getHeapSnapshot } from "node:v8";
 import { describe, expect, it } from "vitest";
 import { ReplicaCache } from ".";
+import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
 import {
-  createSqliteReplicaRowStore,
-  type ReplicaSqliteConnection,
-  type ReplicaSqliteDriver,
-} from "./row-store-sqlite";
-import { createNodeSqliteDriver } from "./row-store-sqlite.test-driver";
+  createDeferred,
+  createNodeSqliteDriver,
+  wrapSqliteDriver,
+} from "./row-store-sqlite.test-driver";
 import type { ReplicaRowStore } from "./row-store";
 
 // The SQLite store keeps rows in native memory, so any payload string left on the JS heap after a
@@ -132,30 +132,11 @@ async function sumStoredPayloadBytes(driver: ReplicaSqliteDriver): Promise<numbe
   return rows.reduce((total, row) => total + Buffer.byteLength(row.payload, "utf8"), 0);
 }
 
-function deferred<Value = void>() {
-  let resolve!: (value: Value | PromiseLike<Value>) => void;
-  const promise = new Promise<Value>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
-function wrapDriver(
-  base: ReplicaSqliteDriver,
-  wrapConnection: (connection: ReplicaSqliteConnection) => ReplicaSqliteConnection,
-): ReplicaSqliteDriver {
-  return {
-    async open() {
-      return wrapConnection(await base.open());
-    },
-  };
-}
-
 describe("ReplicaCache readTimelineSync over SQLite", () => {
-  it("reads synchronously from SQLite on every call without retaining payloads", async () => {
+  it("reads synchronously from SQLite on every call and observes out-of-band updates", async () => {
     let allSyncCalls = 0;
     let allAsyncCalls = 0;
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
       ...connection,
       all(sql, params) {
         allAsyncCalls += 1;
@@ -163,7 +144,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       },
       allSync(sql, params) {
         allSyncCalls += 1;
-        return connection.allSync!(sql, params);
+        return connection.allSync(sql, params);
       },
     }));
     const writer = openCache(driver);
@@ -184,20 +165,9 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     expect(allSyncCalls).toBe(1);
     expect(allAsyncCalls).toBe(asyncBefore);
 
-    // Update the underlying row out-of-band to prove there is zero JS timeline retention.
+    // Update the stored row out-of-band so the next sync read must re-query SQLite.
     const connection = await driver.open();
-    const updatedPayload = JSON.stringify({
-      ...timeline("agent-1", "updated"),
-      items: [
-        {
-          kind: "assistant_message",
-          id: "message-1",
-          text: "updated",
-          timestamp: "2026-07-18T08:02:00.000Z",
-          timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
-        },
-      ],
-    });
+    const updatedPayload = JSON.stringify(timeline("agent-1", "updated"));
     await connection.run(
       "UPDATE rows SET payload = ? WHERE server_id = ? AND kind = 'timeline' AND id = ?",
       [updatedPayload, SERVER_ID, "agent-1"],
@@ -209,64 +179,94 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     expect(allAsyncCalls).toBe(asyncBefore);
   });
 
-  it("returns undefined while writes are pending or in-flight", async () => {
-    const gate = deferred();
-    let holdApply = false;
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
-      ...connection,
-      async transaction(operation) {
-        if (holdApply) await gate.promise;
-        return connection.transaction(operation);
-      },
-    }));
-    const cache = openCache(driver);
-    cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v1"));
-    await cache.flush();
+  it("returns undefined while writes are pending or in-flight between drain and apply", async () => {
+    const driver = createNodeSqliteDriver();
+    const writer = openCache(driver);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v1"));
+    await writer.flush();
 
-    // Verify clean sync read before queueing new work.
+    const enteredReadIndex = createDeferred();
+    const releaseReadIndex = createDeferred();
+    const baseStore = createSqliteReplicaRowStore(driver, 1);
+    const gatedStore: ReplicaRowStore = {
+      ...baseStore,
+      async readIndex() {
+        enteredReadIndex.resolve();
+        await releaseReadIndex.promise;
+        return baseStore.readIndex();
+      },
+    };
+    const cache = new ReplicaCache(gatedStore, noLegacyCleanup);
+    cache.setHosts([SERVER_ID, OTHER_SERVER_ID]);
+
+    // Prepare the store via an initial read without triggering readIndex.
+    await cache.readDirectory(SERVER_ID);
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v1" });
 
     // Queued (unflushed) write blocks sync reads.
     cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "v2"));
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
 
-    // In-flight write (after drainPendingChanges cleared pending maps) also blocks sync reads.
-    holdApply = true;
+    // Pause the cold writer inside readIndex: pending maps are already drained, and
+    // rowStore.apply() has not started yet, so only ReplicaCache's write guard blocks readSync.
     const flushing = cache.flush();
+    await enteredReadIndex.promise;
+    expect(baseStore.readSync?.(SERVER_ID, ["timeline"], ["agent-1"])).toHaveLength(1);
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
 
-    gate.resolve();
+    releaseReadIndex.resolve();
     await flushing;
-    holdApply = false;
 
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "v2" });
   });
 
-  it("returns undefined while a queued deleteHost or renameHost is in flight", async () => {
-    const gate = deferred();
-    let holdDelete = false;
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
-      ...connection,
-      async run(sql, params) {
-        if (holdDelete && sql.startsWith("DELETE FROM rows WHERE server_id")) {
-          await gate.promise;
-        }
-        return connection.run(sql, params);
+  it.each([
+    {
+      name: "deleteHost",
+      run(cache: ReplicaCache) {
+        cache.setHosts([SERVER_ID, "temp-host"]);
+        cache.setHosts([SERVER_ID]);
       },
-    }));
-    const cache = openCache(driver);
+    },
+    {
+      name: "renameHost",
+      run(cache: ReplicaCache) {
+        cache.reconcileServerId("temp-host", "renamed-host");
+      },
+    },
+  ])("returns undefined while a queued $name is in flight", async ({ name, run }) => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    const baseStore = createSqliteReplicaRowStore(createNodeSqliteDriver(), 1);
+    const gatedStore: ReplicaRowStore = {
+      ...baseStore,
+      async deleteHost(serverId) {
+        if (name === "deleteHost") {
+          entered.resolve();
+          await release.promise;
+        }
+        return baseStore.deleteHost(serverId);
+      },
+      async renameHost(oldServerId, newServerId) {
+        if (name === "renameHost") {
+          entered.resolve();
+          await release.promise;
+        }
+        return baseStore.renameHost(oldServerId, newServerId);
+      },
+    };
+    const cache = new ReplicaCache(gatedStore, noLegacyCleanup);
+    cache.setHosts([SERVER_ID, "temp-host"]);
     cache.commitTimeline(SERVER_ID, "agent-1", timeline("agent-1", "keep"));
     await cache.flush();
-    expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeDefined();
+    expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "keep" });
 
-    holdDelete = true;
-    cache.setHosts([SERVER_ID, "temp-host"]);
-    cache.setHosts([SERVER_ID]); // queues deleteHost("temp-host")
+    run(cache);
+    await entered.promise;
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
 
-    gate.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    holdDelete = false;
+    release.resolve();
+    await cache.flush();
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")?.items[0]).toMatchObject({ text: "keep" });
   });
 

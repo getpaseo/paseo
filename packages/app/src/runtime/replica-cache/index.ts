@@ -1486,48 +1486,36 @@ export class ReplicaCache {
       this.persistTimer = null;
     }
     if (!this.hasPendingChanges()) return true;
-    this.inFlightWriteCount += 1;
-    const write = this.writeQueue
-      .catch(() => undefined)
-      .then(async () => {
-        const pending = this.drainPendingChanges();
-        try {
-          await this.prepareStore();
-          await this.ensureStoredIndex();
-          const changes = this.materializePendingChanges(pending);
-          const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
-          const baselines = new Set(
-            [...pending.baselines].filter((serverId) => !evicted.has(serverId)),
-          );
-          if (
-            baselines.size > 0 ||
-            boundedChanges.upserts.length > 0 ||
-            boundedChanges.deletes.length > 0
-          ) {
-            const accepted = await this.rowStore.apply(boundedChanges, {
-              directoryBaselines: baselines,
-            });
-            this.applyStoredChanges(accepted ?? boundedChanges);
-          }
-          for (const serverId of baselines) {
-            this.invalidatedHosts.delete(serverId);
-          }
-        } catch {
-          this.restorePendingChanges(pending);
-          if (this.hasPendingChanges()) this.schedulePersist();
-          return false;
+    return this.enqueueWrite(async () => {
+      const pending = this.drainPendingChanges();
+      try {
+        await this.prepareStore();
+        await this.ensureStoredIndex();
+        const changes = this.materializePendingChanges(pending);
+        const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
+        const baselines = new Set(
+          [...pending.baselines].filter((serverId) => !evicted.has(serverId)),
+        );
+        if (
+          baselines.size > 0 ||
+          boundedChanges.upserts.length > 0 ||
+          boundedChanges.deletes.length > 0
+        ) {
+          const accepted = await this.rowStore.apply(boundedChanges, {
+            directoryBaselines: baselines,
+          });
+          this.applyStoredChanges(accepted ?? boundedChanges);
         }
-        return true;
-      })
-      .finally(() => {
-        this.inFlightWriteCount -= 1;
-      });
-    // The queue only sequences writes; every consumer decides for itself what a failure means.
-    this.writeQueue = write.then(
-      () => undefined,
-      () => undefined,
-    );
-    return write;
+        for (const serverId of baselines) {
+          this.invalidatedHosts.delete(serverId);
+        }
+      } catch {
+        this.restorePendingChanges(pending);
+        if (this.hasPendingChanges()) this.schedulePersist();
+        return false;
+      }
+      return true;
+    });
   }
 
   private queueEntityDelete(serverId: string, kind: ReplicaRowKind, id: string): void {
@@ -1844,20 +1832,27 @@ export class ReplicaCache {
     return this.storedIndexPromise;
   }
 
-  private queueOperation(operation: () => Promise<void>): Promise<void> {
+  private enqueueWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
     this.inFlightWriteCount += 1;
-    this.writeQueue = this.writeQueue
+    const task = this.writeQueue
       .catch(() => undefined)
-      .then(async () => {
-        await this.prepareStore();
-        await operation();
-        return undefined;
-      })
-      .catch(() => undefined)
+      .then(operation)
       .finally(() => {
         this.inFlightWriteCount -= 1;
       });
-    return this.writeQueue;
+    // The queue only sequences writes; every consumer decides for itself what a failure means.
+    this.writeQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private queueOperation(operation: () => Promise<void>): Promise<void> {
+    return this.enqueueWrite(async () => {
+      await this.prepareStore();
+      await operation();
+    }).catch(() => undefined);
   }
 
   private schedulePersist(): void {

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { runReplicaRowStoreContract } from "./row-store.contract";
+import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
 import {
-  createSqliteReplicaRowStore,
-  type ReplicaSqliteConnection,
-  type ReplicaSqliteDriver,
-} from "./row-store-sqlite";
-import { createNodeSqliteDriver } from "./row-store-sqlite.test-driver";
+  createDeferred,
+  createNodeSqliteDriver,
+  wrapSqliteDriver,
+} from "./row-store-sqlite.test-driver";
 
 runReplicaRowStoreContract("SQLite", async () => {
   const driver = createNodeSqliteDriver();
@@ -19,28 +19,9 @@ runReplicaRowStoreContract("SQLite", async () => {
   };
 });
 
-function deferred<Value = void>() {
-  let resolve!: (value: Value | PromiseLike<Value>) => void;
-  const promise = new Promise<Value>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
-function wrapDriver(
-  base: ReplicaSqliteDriver,
-  wrapConnection: (connection: ReplicaSqliteConnection) => ReplicaSqliteConnection,
-): ReplicaSqliteDriver {
-  return {
-    async open() {
-      return wrapConnection(await base.open());
-    },
-  };
-}
-
 describe("SQLite replica row store readSync", () => {
   it("returns undefined before open completes and while open is in flight", async () => {
-    const gate = deferred();
+    const gate = createDeferred();
     const base = createNodeSqliteDriver();
     const driver: ReplicaSqliteDriver = {
       async open() {
@@ -62,11 +43,11 @@ describe("SQLite replica row store readSync", () => {
 
   it("reads rows synchronously when open and idle, and skips allSync for empty filters", async () => {
     let allSyncCalls = 0;
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
       ...connection,
       allSync(sql, params) {
         allSyncCalls += 1;
-        return connection.allSync!(sql, params);
+        return connection.allSync(sql, params);
       },
     }));
     const store = createSqliteReplicaRowStore(driver, 1);
@@ -87,17 +68,17 @@ describe("SQLite replica row store readSync", () => {
   });
 
   it("returns undefined while a write is in flight and resumes afterward", async () => {
-    const gate = deferred();
+    const entered = createDeferred();
+    const release = createDeferred();
     let holdNextWrite = false;
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
       ...connection,
       async transaction(operation) {
-        if (holdNextWrite) await gate.promise;
+        if (holdNextWrite) {
+          entered.resolve();
+          await release.promise;
+        }
         return connection.transaction(operation);
-      },
-      async run(sql, params) {
-        if (holdNextWrite) await gate.promise;
-        return connection.run(sql, params);
       },
     }));
     const store = createSqliteReplicaRowStore(driver, 1);
@@ -112,9 +93,10 @@ describe("SQLite replica row store readSync", () => {
       upserts: [{ serverId: "server-a", kind: "timeline", id: "agent-1", payload: "v2" }],
       deletes: [],
     });
+    await entered.promise;
     expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toBeUndefined();
 
-    gate.resolve();
+    release.resolve();
     await write;
     holdNextWrite = false;
 
@@ -124,16 +106,23 @@ describe("SQLite replica row store readSync", () => {
   });
 
   it("returns undefined while deleteHost, renameHost, or clear is in flight", async () => {
-    let gate = deferred();
+    let entered = createDeferred();
+    let release = createDeferred();
     let holdWrites = false;
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
       ...connection,
       async run(sql, params) {
-        if (holdWrites) await gate.promise;
+        if (holdWrites) {
+          entered.resolve();
+          await release.promise;
+        }
         return connection.run(sql, params);
       },
       async transaction(operation) {
-        if (holdWrites) await gate.promise;
+        if (holdWrites) {
+          entered.resolve();
+          await release.promise;
+        }
         return connection.transaction(operation);
       },
     }));
@@ -150,10 +139,12 @@ describe("SQLite replica row store readSync", () => {
       () => store.renameHost("server-b", "server-c"),
       () => store.clear(),
     ]) {
-      gate = deferred();
+      entered = createDeferred();
+      release = createDeferred();
       const pending = op();
+      await entered.promise;
       expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toBeUndefined();
-      gate.resolve();
+      release.resolve();
       await pending;
     }
     holdWrites = false;
@@ -161,7 +152,7 @@ describe("SQLite replica row store readSync", () => {
   });
 
   it("returns undefined when the driver omits allSync", async () => {
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => {
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => {
       const { allSync: _ignored, ...asyncOnly } = connection;
       return asyncOnly;
     });
@@ -172,7 +163,7 @@ describe("SQLite replica row store readSync", () => {
   });
 
   it("returns undefined when allSync throws", async () => {
-    const driver = wrapDriver(createNodeSqliteDriver(), (connection) => ({
+    const driver = wrapSqliteDriver(createNodeSqliteDriver(), (connection) => ({
       ...connection,
       allSync() {
         throw new Error("SQLITE_BUSY");
