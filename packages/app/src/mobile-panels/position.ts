@@ -1,0 +1,59 @@
+import { Easing } from "react-native-reanimated";
+
+export const PANEL_SLIDE_DURATION_MS = 220;
+export const PANEL_SLIDE_BEZIER = [0.25, 0.1, 0.25, 1] as const;
+
+/**
+ * Where the drawers are, as the UI thread knows it: held at `to` when `from === to`, otherwise
+ * sliding there since `startMs`. A platform driver renders each new `seq`.
+ */
+export interface PanelPosition {
+  seq: number;
+  from: number;
+  to: number;
+  startMs: number;
+}
+
+/**
+ * The position at `nowMs`. A native-driven slide never reports its frames back, so the UI thread
+ * derives them from the same curve and duration.
+ */
+export function samplePanelPosition(position: PanelPosition, nowMs: number): number {
+  "worklet";
+  if (position.from === position.to) {
+    return position.to;
+  }
+  const elapsed = (nowMs - position.startMs) / PANEL_SLIDE_DURATION_MS;
+  const ease = Easing.bezierFn(...PANEL_SLIDE_BEZIER);
+  const progress = ease(Math.max(0, Math.min(1, elapsed)));
+  return position.from + (position.to - position.from) * progress;
+}
+
+/** What a platform animates. Both calls replace whatever is running. */
+export interface PanelPositionSurface {
+  set(position: number): void;
+  slide(to: number, onFinished: () => void): void;
+}
+
+/**
+ * Feeds positions to a surface in the order the UI thread issued them. A position can reach JS
+ * twice (inline and queued) and a queued one can arrive after a newer inline one, so anything not
+ * newer than the last applied is dropped.
+ */
+export function createPanelPositionSink(
+  surface: PanelPositionSurface,
+  onArrive: (seq: number) => void,
+): (position: PanelPosition) => void {
+  let appliedSeq = 0;
+  return ({ seq, from, to }) => {
+    if (seq <= appliedSeq) {
+      return;
+    }
+    appliedSeq = seq;
+    if (from === to) {
+      surface.set(to);
+      return;
+    }
+    surface.slide(to, () => onArrive(seq));
+  };
+}

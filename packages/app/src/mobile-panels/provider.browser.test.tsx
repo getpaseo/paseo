@@ -413,7 +413,7 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     // 1. Open-left pan cancelled without onEnd returns cleanly to 0 and unlocks future swipes.
     simulateFinalizeWithoutEnd(openLeft!, 60);
     expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value)).toBeLessThan(0.002);
+    await expect.poll(() => Math.abs(runtime!.readPosition())).toBeLessThan(0.002);
 
     const opened = waitForPanelTarget("agent-list");
     await swipeTouch(10, 220, 300);
@@ -423,7 +423,7 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     // 2. Close-left pan cancelled without onEnd returns cleanly to -1 and unlocks future swipes.
     simulateFinalizeWithoutEnd(closeLeft!, -60);
     expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value - -1)).toBeLessThan(0.002);
+    await expect.poll(() => Math.abs(runtime!.readPosition() - -1)).toBeLessThan(0.002);
 
     const closed = waitForPanelTarget("agent");
     await swipeTouch(220, 20, 300);
@@ -433,7 +433,7 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     // 3. Open-right pan cancelled without onEnd returns cleanly to 0.
     simulateFinalizeWithoutEnd(openRight!, -60);
     expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value)).toBeLessThan(0.002);
+    await expect.poll(() => Math.abs(runtime!.readPosition())).toBeLessThan(0.002);
 
     // 4. Close-right pan cancelled without onEnd returns cleanly to 1.
     await act(async () => {
@@ -448,7 +448,7 @@ it("recovers when an active gesture finalizes without onEnd so subsequent swipes
     await expect.poll(() => latestSettled.target).toBe("file-explorer");
     simulateFinalizeWithoutEnd(closeRight!, 60);
     expect(runtime!.motionState.value.gesture).toBeNull();
-    await expect.poll(() => Math.abs(runtime!.position.value - 1)).toBeLessThan(0.002);
+    await expect.poll(() => Math.abs(runtime!.readPosition() - 1)).toBeLessThan(0.002);
   } finally {
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
@@ -533,12 +533,17 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
       });
     }
     await expect.poll(() => runtime!.motionState.value.gesture).not.toBeNull();
-    expect(runtime!.position.value).toBeLessThan(-0.05);
+    expect(runtime!.readPosition()).toBeLessThan(-0.05);
+    // The rendered panel is where the finger left it, not only the UI-thread position.
+    const panelLeft = () =>
+      host.querySelector('[data-testid="agent-list-panel"]')!.getBoundingClientRect().x;
+    await expect.poll(panelLeft).toBeCloseTo(-(runtime!.readPosition() + 1) * 390, 0);
+    expect(panelLeft()).toBeGreaterThan(-390);
 
     // Leave the app mid-drag without delivering touchEnd/onEnd/onFinalize.
     setDocumentVisibility("hidden");
     await expect.poll(() => runtime!.motionState.value.gesture).toBeNull();
-    expect(runtime!.position.value).toBe(0);
+    expect(runtime!.readPosition()).toBe(0);
 
     // Release the orphaned touch and return to the app; subsequent swipes must still work.
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -548,6 +553,7 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     await swipeTouch(10, 220, 300);
     await opened;
     await expect.poll(() => latestSettled.target).toBe("agent-list");
+    expect(panelLeft()).toBe(0);
   } finally {
     if (originalVisibilityDescriptor) {
       Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);

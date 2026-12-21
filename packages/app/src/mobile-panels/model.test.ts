@@ -651,15 +651,14 @@ describe("mobile panel ownership", () => {
       type: "command",
       selection: { target: "agent-list", revision: 1 },
     }).state;
-    expect(isMobilePanelOverlayInteractive(opening, "agent-list", 0)).toBe(false);
-    expect(isMobilePanelOverlayInteractive(opening, "agent-list", -0.25)).toBe(true);
-    expect(isMobilePanelOverlayInteractive(opening, "file-explorer", -0.25)).toBe(false);
+    expect(isMobilePanelOverlayInteractive(opening, "agent-list")).toBe(true);
+    expect(isMobilePanelOverlayInteractive(opening, "file-explorer")).toBe(false);
 
     const closing = transitionMobilePanel(opening, {
       type: "command",
       selection: { target: "agent", revision: 2 },
     }).state;
-    expect(isMobilePanelOverlayInteractive(closing, "agent-list", -0.6)).toBe(false);
+    expect(isMobilePanelOverlayInteractive(closing, "agent-list")).toBe(false);
   });
 
   it("projects mid-slide gesture positions without jumping and clamps to the active side", () => {
