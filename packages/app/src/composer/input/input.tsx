@@ -1604,6 +1604,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       canStart: canStartDictation,
       canConfirm: canConfirmDictation,
       enableDuration: true,
+      pendingKey: voiceServerId && voiceAgentId ? `${voiceServerId}:${voiceAgentId}` : undefined,
+      isAutoSendArmed: () => sendAfterTranscriptRef.current,
+      onPendingTranscript: (entry) => {
+        sendAfterTranscriptRef.current = entry.autoSend;
+        handleDictationTranscript(entry.text, { requestId: entry.requestId });
+      },
     });
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(

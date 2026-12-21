@@ -1,4 +1,5 @@
 import type { AudioCaptureStartFailure } from "@/audio";
+import type { PendingDictationTranscript } from "@/dictation/pending-dictation";
 import type { DictationResult } from "@/dictation/result";
 import { i18n } from "@/i18n/i18next";
 
@@ -20,6 +21,24 @@ export interface UseDictationOptions {
   canStart?: () => boolean;
   canConfirm?: () => boolean;
   enableDuration?: boolean;
+  /**
+   * Identifies the conversation a dictation belongs to. When set, a transcript
+   * that finishes after the composer unmounts mid-confirmation is kept under
+   * this key and delivered to the next composer mounted with the same key
+   * instead of being silently discarded.
+   */
+  pendingKey?: string;
+  /**
+   * Read when a confirmation starts. The result is recorded with a transcript
+   * that ends up delivered after a remount, so the composer can still honor
+   * an armed send-after-transcript.
+   */
+  isAutoSendArmed?: () => boolean;
+  /**
+   * Receives a pending transcript delivered on mount. When omitted, pending
+   * transcripts are delivered through onTranscript.
+   */
+  onPendingTranscript?: (entry: PendingDictationTranscript) => void;
 }
 
 export interface UseDictationResult {

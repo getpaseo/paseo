@@ -3,6 +3,10 @@ import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import {
+  stashPendingDictationTranscript,
+  takePendingDictationTranscript,
+} from "@/dictation/pending-dictation";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
 import { generateMessageId } from "@/types/stream";
@@ -31,6 +35,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     canStart,
     canConfirm,
     enableDuration = false,
+    pendingKey,
+    isAutoSendArmed,
+    onPendingTranscript,
   } = options;
 
   const [isRecording, setIsRecording] = useState(false);
@@ -63,6 +70,38 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     onPermanentFailureRef.current = onPermanentFailure;
   }, [onPermanentFailure]);
 
+  const pendingKeyRef = useRef(pendingKey);
+  useEffect(() => {
+    pendingKeyRef.current = pendingKey;
+  }, [pendingKey]);
+
+  const isAutoSendArmedRef = useRef(isAutoSendArmed);
+  useEffect(() => {
+    isAutoSendArmedRef.current = isAutoSendArmed;
+  }, [isAutoSendArmed]);
+
+  const onPendingTranscriptRef = useRef(onPendingTranscript);
+  useEffect(() => {
+    onPendingTranscriptRef.current = onPendingTranscript;
+  }, [onPendingTranscript]);
+
+  // Deliver a transcript that finished after a previous composer for this
+  // conversation unmounted while its confirmation was still in flight.
+  useEffect(() => {
+    if (!pendingKey) {
+      return;
+    }
+    const entry = takePendingDictationTranscript(pendingKey);
+    if (!entry) {
+      return;
+    }
+    if (onPendingTranscriptRef.current) {
+      onPendingTranscriptRef.current(entry);
+    } else {
+      onTranscriptRef.current?.(entry.text, { requestId: entry.requestId });
+    }
+  }, [pendingKey]);
+
   const isRecordingRef = useRef(isRecording);
   useEffect(() => {
     isRecordingRef.current = isRecording;
@@ -78,6 +117,13 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
+  // A confirmation whose transcription request is still in flight, and
+  // whether the composer unmounted while waiting for it. A detached
+  // confirmation is allowed to settle: its transcript is stashed under the
+  // pending key instead of being delivered to a dead composer or dropped.
+  const confirmInFlightRef = useRef<{ key: string | null } | null>(null);
+  const confirmAutoSendRef = useRef(false);
+  const detachedRef = useRef(false);
   const actionGateRef = useRef<{ starting: boolean; confirming: boolean; cancelling: boolean }>({
     starting: false,
     confirming: false,
@@ -213,6 +259,14 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       setDuration(0);
       setStatus({ kind: "idle" });
       clearTranscriptState();
+      if (detachedRef.current && confirmInFlightRef.current?.key) {
+        stashPendingDictationTranscript(confirmInFlightRef.current.key, {
+          text: result.text,
+          requestId,
+          autoSend: confirmAutoSendRef.current,
+        });
+        return;
+      }
       onTranscriptRef.current?.(result.text, { requestId });
     },
     [clearTranscriptState],
@@ -379,6 +433,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     isProcessingRef.current = true;
 
     const attemptId = attemptGuardRef.current.next();
+    confirmInFlightRef.current = { key: pendingKeyRef.current ?? null };
+    confirmAutoSendRef.current = isAutoSendArmedRef.current?.() ?? false;
 
     try {
       await audio.stop();
@@ -404,6 +460,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       handleDictationFailure(err);
     } finally {
       actionGateRef.current.confirming = false;
+      confirmInFlightRef.current = null;
+      if (detachedRef.current) {
+        senderRef.current?.dispose();
+      }
     }
   }, [
     audio,
@@ -471,9 +531,18 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     const attemptGuard = attemptGuardRef.current;
     const audioStop = audioStopRef;
     return () => {
-      attemptGuard.cancel();
       stopDurationTracking();
       void audioStop.current().catch(() => undefined);
+      if (confirmInFlightRef.current) {
+        // A confirmed dictation is still being transcribed. Cancelling the
+        // attempt or disposing the sender here would silently discard the
+        // finished transcript, so let the attempt settle detached; the
+        // confirmation disposes the sender when it finishes and the result
+        // is delivered when a composer for the same conversation remounts.
+        detachedRef.current = true;
+        return;
+      }
+      attemptGuard.cancel();
       senderRef.current?.dispose();
     };
   }, [stopDurationTracking]);
