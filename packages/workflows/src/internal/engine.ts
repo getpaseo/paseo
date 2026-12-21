@@ -1594,7 +1594,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
           continue;
         }
         if (entry.wait.kind === "pending") {
-          wokenRuns.push(await advanceRun(run.id));
+          // The list predates earlier entries: a host may have retried and re-parked this run since.
+          if (isRetryDue(run, now)) {
+            wokenRuns.push(await advanceRun(run.id));
+          }
           continue;
         }
         const workflow = getWorkflowOrThrow(run.workflowId);
@@ -1656,6 +1659,11 @@ function findParkedAttempt(run: WorkflowRunSnapshot): StepAttemptRecord | undefi
       attempt.status === "waiting" &&
       attempt.wait?.kind === "pending",
   );
+}
+
+function isRetryDue(run: WorkflowRunSnapshot, now: Date): boolean {
+  const wait = findParkedAttempt(run)?.wait;
+  return wait?.kind === "pending" && wait.wakeAt !== undefined && wait.wakeAt <= now;
 }
 
 function errorMessage(error: unknown): string {

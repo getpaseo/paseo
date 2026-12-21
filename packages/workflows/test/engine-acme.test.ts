@@ -9,6 +9,7 @@ import {
   type JsonObject,
   type NormalizedIntegrationEvent,
   type WorkflowIntegration,
+  type AgentTargetIR,
   type WorkflowIR,
 } from "../src/index.js";
 import {
@@ -1091,7 +1092,9 @@ describe("fake acme integration end-to-end engine contract", () => {
   });
 });
 
-function makeAuthedAgentWorkflow(options: { readonly maxLoops?: number } = {}): WorkflowIR {
+function makeAuthedAgentWorkflow(
+  options: { readonly maxLoops?: number; readonly target?: AgentTargetIR } = {},
+): WorkflowIR {
   return roundTripIR(
     defineWorkflow({
       id: "acme-authed-agent",
@@ -1100,6 +1103,7 @@ function makeAuthedAgentWorkflow(options: { readonly maxLoops?: number } = {}): 
       steps: {
         work: step.agent({
           maxLoops: options.maxLoops,
+          target: options.target,
           env: { REPO: "acme/widget" },
           auth: { acme: { connection: "acme-main" } },
           prompt: "work",
@@ -1118,11 +1122,16 @@ function createUnreachableTargetHarness(workflow: WorkflowIR = makeAuthedAgentWo
   const acme = createAcmeIntegration();
   const clock = createFakeClock();
   const fake = createFakeAgentRunner(() => ({ status: "running" }));
-  const target = { online: true, onProbe: async (): Promise<unknown> => undefined };
+  const target = {
+    online: true,
+    probed: [] as (AgentTargetIR | undefined)[],
+    onProbe: async (): Promise<unknown> => undefined,
+  };
   const runner: AgentRunner = {
     start: (request) => fake.start(request),
     cancel: (executionId, reason) => fake.cancel(executionId, reason),
-    canStart: async () => {
+    canStart: async (probedTarget) => {
+      target.probed.push(probedTarget);
       await target.onProbe();
       return target.online;
     },
@@ -1183,6 +1192,40 @@ describe("agent step auth and temporarily unavailable targets", () => {
     });
     expect(acme.mintedLeases).toHaveLength(0);
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it("asks about the target it then starts on", async () => {
+    const configured = { daemon: "daemon-a", cwd: "/repo" };
+    const { fake, target, engine, start } = createUnreachableTargetHarness(
+      makeAuthedAgentWorkflow({ target: configured }),
+    );
+    target.online = false;
+    const parked = await start();
+
+    target.online = true;
+    await engine.advance(parked.id);
+
+    expect(target.probed).toEqual([configured, configured]);
+    expect(fake.requests[0]?.target).toEqual(configured);
+  });
+
+  it("leaves a run to its host when it parks again without a timer during a tick", async () => {
+    const { clock, fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(() => ({ status: "pending", reason: "daemon_offline", retryAfterMs: 5_000 }));
+    const first = await start();
+    const second = await start();
+    fake.setHandler(async ({ runId }) => {
+      // The host retries the second run while the tick is still busy with the first.
+      if (runId === first.id) {
+        await engine.advance(second.id);
+      }
+      return { status: "pending", reason: "daemon_offline" };
+    });
+
+    clock.advance(5_000);
+    await engine.tick();
+
+    expect(fake.requests.filter((request) => request.runId === second.id)).toHaveLength(2);
   });
 
   it("revokes immediately on a pending start and retries without consuming a loop", async () => {
@@ -1714,7 +1757,24 @@ describe("memory store resumeStepAttempt", () => {
     expect(claims.filter((claim) => claim !== undefined)).toHaveLength(1);
   });
 
-  it("changes nothing when the run is no longer waiting", async () => {
+  it("claims a waiting attempt on a run that is already running", async () => {
+    const { store, runId, attempt, now } = await createParkedAttempt();
+    await store.transitionRun({ runId, status: "running", now });
+
+    expect(await store.resumeStepAttempt(attempt.id)).toEqual(attempt);
+  });
+
+  it("changes nothing when the run is paused", async () => {
+    const { store, runId, attempt, now } = await createParkedAttempt();
+    await store.transitionRun({ runId, status: "paused", pausedFromStatus: "waiting", now });
+
+    expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
+    const run = await store.loadRun(runId);
+    expect(run?.status).toBe("paused");
+    expect(run?.attempts[0]?.status).toBe("waiting");
+  });
+
+  it("changes nothing when the run is cancelled", async () => {
     const { store, runId, attempt, now } = await createParkedAttempt();
     await store.transitionRun({ runId, status: "cancelled", now });
 
