@@ -4565,7 +4565,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
   const firstSessionId = "00000000-0000-4000-8000-000000000495";
   const record = (await storage.get(trusted.id))!;
   await storage.upsert({ ...record, id: firstSessionId, persistence: null });
-  const firstSession = await manager.createAgentFromRecord(firstSessionId);
+  const firstSession = await manager.loadAgentFromRecord(firstSessionId);
   expect(client.launchContexts[5]?.approveProjectResources).toBe(true);
   await firstSession.session.close();
 

@@ -839,8 +839,49 @@ export type AgentResumePurpose = "interactive" | "history";
 export interface AgentResumeSessionOptions {
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
+  /**
+   * When true, `overrides` is the complete desired config (omitted fields mean cleared back to
+   * provider defaults) rather than a partial patch over persistence metadata.
+   */
+  authoritativeConfig?: boolean;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
+}
+
+/**
+ * Resolves the effective session config for a resume. When `authoritativeConfig` is true,
+ * `overrides` is required and treated as the complete desired config (only `cwd` may fall back
+ * to persistence metadata); otherwise `overrides` is a partial patch over `metadata`.
+ */
+export function resolveResumeSessionConfig(input: {
+  provider: AgentProvider;
+  metadata: Partial<AgentSessionConfig>;
+  overrides?: Partial<AgentSessionConfig>;
+  authoritativeConfig?: boolean;
+  fallbackCwd?: string;
+}): AgentSessionConfig {
+  const cwd = input.overrides?.cwd ?? input.metadata.cwd ?? input.fallbackCwd;
+  if (!cwd) {
+    throw new Error(`${input.provider} resume requires the original working directory`);
+  }
+  if (input.authoritativeConfig) {
+    if (!input.overrides) {
+      throw new Error(
+        `authoritativeConfig resume for provider '${input.provider}' requires a complete config`,
+      );
+    }
+    return {
+      ...input.overrides,
+      provider: input.provider,
+      cwd,
+    };
+  }
+  return {
+    ...input.metadata,
+    ...input.overrides,
+    provider: input.provider,
+    cwd,
+  };
 }
 
 /**
