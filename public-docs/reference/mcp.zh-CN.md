@@ -43,18 +43,13 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 :::entry[`list_profiles` — 列出已保存的 Agent 配置方案 {#list_profiles}]
 **作用域**：`both` · **分组**：`orchestration` · **权限**：`daemon.read`
 
-返回主机已保存的 Agent 配置方案（`profiles`），包含备注与启动设置。当主机启用用量上报时，还会包含以 Report ID 为键的顶层 `usage` 映射，并在匹配的配置方案上附带 `usageReportIds`。无参数。
+返回主机已保存的 Agent 配置方案（`profiles`），包含备注与启动设置。当主机启用用量上报时，还会包含以 Report ID 为键的顶层 `usage` 映射，并在匹配的配置方案上附带 `usageReportIds`。
 
-`create_agent` 不接受 `profile` 参数。请将选定配置方案的值复制到 `create_agent`（若配置方案未指定 `model`，先调用 `list_models`）：
+| 参数      | 类型      | 必填 | 说明                                                                                                                        |
+| --------- | --------- | ---- | --------------------------------------------------------------------------------------------------------------------------- |
+| `compact` | `boolean` | 否   | 仅返回 `id`、`name`、`provider`、`model`、`modeId`、`thinkingOptionId`、`notes` 与 `usageReportIds`，不含系统提示词与选项。 |
 
-| 配置方案字段              | `create_agent` 字段                     |
-| ------------------------- | --------------------------------------- |
-| `provider` 与可选 `model` | 组合为 `provider/model` 填入 `provider` |
-| `modeId`                  | `settings.modeId`                       |
-| `thinkingOptionId`        | `settings.thinkingOptionId`             |
-| `systemPrompt`            | `settings.systemPrompt`                 |
-| `options`                 | `settings.features`                     |
-| `notes`                   | 供编排 Agent 选择方案的指引             |
+将选定配置方案的 `id` 作为 `profileId` 传给 `create_agent`。主机会应用该配置方案的 Provider、模型、模式、思考选项、系统提示词与选项。`notes` 是供编排 Agent 选择方案的指引。
 
 :::
 
@@ -170,18 +165,19 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 
 创建 Agent 并异步启动首轮任务（不等待完成即返回）。在 Agent 作用域中省略 `workspaceId` 会将其作为子 Agent 放入当前工作区；在顶层作用域省略 `workspaceId` 会新建一个本地工作区。
 
-| 参数            | 类型                     | 必填 | 说明                                                                                                                          |
-| --------------- | ------------------------ | ---- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `title`         | `string`                 | 是   | 简短描述性标题（1–60 个字符）。                                                                                               |
-| `provider`      | `string`                 | 是   | 必填 `provider/model` 对（例如 `codex/gpt-5.4`）。                                                                            |
-| `initialPrompt` | `string`                 | 是   | 创建后立即执行的首条任务提示词。                                                                                              |
-| `workspaceId`   | `string`                 | 否   | 已有工作区 ID。                                                                                                               |
-| `labels`        | `Record<string, string>` | 否   | 要设置在 Agent 上的标签。                                                                                                     |
-| `settings`      | `object`                 | 否   | 初始运行时设置：`{ modeId?, thinkingOptionId?, features?, systemPrompt? }`。                                                  |
-| `background`    | `boolean`                | 否   | 在标签页、默认列表、子 Agent 轨道与通知中隐藏。省略时继承调用方可见性。                                                       |
-| `detached`      | `boolean`                | 否   | Agent 作用域：创建无父级关联、不随父级级联归档的独立 Agent。默认 `false`；设为 `true` 会将 `subscribe` 默认值翻转为 `false`。 |
-| `subscribe`     | `boolean`                | 否   | Agent 作用域：创建持久生命周期订阅。附加子 Agent 默认 `true`，`detached: true` 或顶层作用域默认 `false`。                     |
-| `serverId`      | `string`                 | 否   | 来自 `list_hosts` 的目标主机 ID；省略表示当前主机。                                                                           |
+| 参数            | 类型                     | 必填                      | 说明                                                                                                                                                |
+| --------------- | ------------------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`         | `string`                 | 是                        | 简短描述性标题（1–60 个字符）。                                                                                                                     |
+| `provider`      | `string`                 | 未设置 `profileId` 时必填 | `provider/model` 对（例如 `codex/gpt-5.4`）。会覆盖配置方案的 Provider 与模型。                                                                     |
+| `profileId`     | `string`                 | 否                        | `list_profiles` 返回的配置方案 `id`，在目标主机上解析。显式的 `provider` 与 `settings` 会覆盖配置方案。若配置方案与 `provider` 都未指定模型则报错。 |
+| `initialPrompt` | `string`                 | 是                        | 创建后立即执行的首条任务提示词。                                                                                                                    |
+| `workspaceId`   | `string`                 | 否                        | 已有工作区 ID。                                                                                                                                     |
+| `labels`        | `Record<string, string>` | 否                        | 要设置在 Agent 上的标签。                                                                                                                           |
+| `settings`      | `object`                 | 否                        | 初始运行时设置：`{ modeId?, thinkingOptionId?, features?, systemPrompt? }`。                                                                        |
+| `background`    | `boolean`                | 否                        | 在标签页、默认列表、子 Agent 轨道与通知中隐藏。省略时继承调用方可见性。                                                                             |
+| `detached`      | `boolean`                | 否                        | Agent 作用域：创建无父级关联、不随父级级联归档的独立 Agent。默认 `false`；设为 `true` 会将 `subscribe` 默认值翻转为 `false`。                       |
+| `subscribe`     | `boolean`                | 否                        | Agent 作用域：创建持久生命周期订阅。附加子 Agent 默认 `true`，`detached: true` 或顶层作用域默认 `false`。                                           |
+| `serverId`      | `string`                 | 否                        | 来自 `list_hosts` 的目标主机 ID；省略表示当前主机。                                                                                                 |
 
 :::
 

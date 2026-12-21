@@ -128,15 +128,7 @@ A steer the agent has not read is lost if its turn stops or is interrupted, alon
 
 **`list_profiles`** — named launch bundles configured by the human. Before choosing how to launch a delegated agent, call this tool and read every profile's `notes`. When usage reporting is enabled, matching profiles reference the top-level `usage` map through `usageReportIds`; consider quota, balances, reset times, and staleness when choosing. Pick a named profile the user requested, or the profile whose notes best match the work.
 
-There is no `profile` parameter on `create_agent`. Materialize the selected profile into the call:
-
-- combine `provider` and `model` as the `provider/model` value for `create_agent.provider`
-- copy `modeId` to `settings.modeId`
-- copy `thinkingOptionId` to `settings.thinkingOptionId`
-- copy `systemPrompt` to `settings.systemPrompt`
-- copy `options` to `settings.features`
-
-Omit absent values. Do not remember a selected profile or infer drift later; a profile is only launch configuration.
+Pass `compact: true` to omit system prompts and options when you only need to choose. Launch the selected profile by passing its `id` as `profileId` to `create_agent`; the daemon applies the profile's provider, model, mode, thinking option, system prompt, and options. Explicit `provider` and `settings` override the profile. If the profile has no `model`, pass `provider` as `provider/model` (see `list_models`). Do not remember a selected profile or infer drift later; a profile is only launch configuration.
 
 If no profile fits, or no profiles are configured, use the provider discovery tools below rather than guessing. Tell the user when you fall back because no configured profile fits.
 

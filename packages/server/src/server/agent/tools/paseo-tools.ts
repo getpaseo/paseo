@@ -33,6 +33,7 @@ import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
   AgentProfileSchema,
+  type AgentProfile,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
@@ -419,6 +420,12 @@ function resolveWorkspaceWorktreeTarget(input: WorkspaceWorktreeOptions): Worksp
         },
       };
   }
+}
+
+// Allowlist, so profile fields added later stay out of compact listings until chosen here.
+function compactProfile<T extends AgentProfile & { usageReportIds?: string[] }>(profile: T) {
+  const { id, name, provider, model, modeId, thinkingOptionId, notes, usageReportIds } = profile;
+  return { id, name, provider, model, modeId, thinkingOptionId, notes, usageReportIds };
 }
 
 function toProviderSummary(entry: {
@@ -1135,6 +1142,55 @@ function createToolCatalog(
     };
   };
 
+  // The profile supplies defaults; explicit provider and settings win field by field.
+  const resolveCreateAgentLaunch = (args: {
+    provider?: string;
+    profileId?: string;
+    settings?: z.infer<typeof CreateAgentSettingsInputSchema>;
+  }): { provider: string; settings: z.infer<typeof CreateAgentSettingsInputSchema> } => {
+    const settings = args.settings ?? {};
+    if (!args.profileId) {
+      if (!args.provider) {
+        throw new PaseoToolInputError("provider or profileId is required");
+      }
+      return { provider: args.provider, settings };
+    }
+    const profile = daemonConfigStore
+      ?.get()
+      .agentProfiles?.find((candidate) => candidate.id === args.profileId);
+    if (!profile) {
+      throw new PaseoToolInputError(
+        `Unknown profileId "${args.profileId}". Call list_profiles for valid ids.`,
+      );
+    }
+    let provider = args.provider;
+    if (!provider) {
+      if (!profile.model) {
+        throw new PaseoToolInputError(
+          `create_agent needs a model: profile "${profile.id}" has no model. Pass provider as provider/model (see list_models).`,
+        );
+      }
+      provider = `${profile.provider}/${profile.model}`;
+    }
+    const selectedProvider = resolveRequiredProviderModel(provider).provider;
+    if (selectedProvider !== profile.provider) {
+      throw new PaseoToolInputError(
+        `Profile "${profile.id}" is for provider ${profile.provider}; omit profileId to launch ${selectedProvider}.`,
+      );
+    }
+    // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Read as `options`.
+    const features = { ...profile.featureValues, ...profile.options, ...settings.features };
+    return {
+      provider,
+      settings: {
+        modeId: settings.modeId ?? profile.modeId,
+        thinkingOptionId: settings.thinkingOptionId ?? profile.thinkingOptionId,
+        systemPrompt: settings.systemPrompt ?? profile.systemPrompt,
+        ...(Object.keys(features).length ? { features } : {}),
+      },
+    };
+  };
+
   const resolveCreateAgentConfig = (
     selectedProvider: string,
     rawSystemPrompt?: string,
@@ -1475,9 +1531,16 @@ function createToolCatalog(
       .min(1, "Title is required")
       .max(60, "Title must be 60 characters or fewer")
       .describe("Short descriptive title (<= 60 chars) summarizing the agent's focus."),
-    provider: ProviderModelInputSchema.describe(
-      "Required provider/model pair, for example codex/gpt-5.4.",
+    provider: ProviderModelInputSchema.optional().describe(
+      "Provider/model pair, for example codex/gpt-5.4. Required unless profileId is set; overrides the profile's provider and model.",
     ),
+    profileId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Agent profile id from list_profiles. The daemon applies the profile's provider, model, mode, thinking option, system prompt and options. Explicit provider and settings override them.",
+      ),
     labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
     settings: CreateAgentSettingsInputSchema.optional().describe(
       "Initial runtime settings for the new agent.",
@@ -2166,11 +2229,11 @@ function createToolCatalog(
     async (args: unknown) => {
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
-      const settings = parsedArgs.settings ?? {};
+      const { provider, settings } = resolveCreateAgentLaunch(parsedArgs);
       const detached = resolvedArgs.detached;
       const subscribe =
         resolvedArgs.kind === "agent-scoped" ? (parsedArgs.subscribe ?? !detached) : false;
-      const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
+      const selectedProvider = resolveRequiredProviderModel(provider).provider;
       const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
       callerPolicy.assertMutableLabels(parsedArgs.labels);
       const { snapshot } = await createAgentCommand(
@@ -2190,7 +2253,7 @@ function createToolCatalog(
         },
         {
           kind: "mcp",
-          provider: parsedArgs.provider,
+          provider,
           title: parsedArgs.title,
           initialPrompt: parsedArgs.initialPrompt,
           config: createConfig,
@@ -4100,14 +4163,21 @@ function createToolCatalog(
       description:
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating, then map it into create_agent (there is no `profile` parameter): " +
-        "`provider` and `model` combined as `provider/model` go to `provider`, `modeId` to " +
-        "`settings.modeId`, `thinkingOptionId` to `settings.thinkingOptionId`, `systemPrompt` " +
-        "to `settings.systemPrompt`, and `options` to `settings.features`. " +
+        "delegating, then pass its `id` as `profileId` to create_agent: the daemon applies the " +
+        "profile's provider, model, mode, thinking option, system prompt and options. Explicit " +
+        "`provider` and `settings` on create_agent override the profile. Pass `compact: true` to " +
+        "omit system prompts and provider options and keep only what you need to choose. " +
         "Returns an empty list if none are configured. When host usage reporting is enabled, " +
         "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
         "Factor usage, exhaustion, reset times and staleness into profile choice alongside notes.",
-      inputSchema: {},
+      inputSchema: {
+        compact: z
+          .boolean()
+          .optional()
+          .describe(
+            "Return only id, name, provider, model, modeId, thinkingOptionId, notes and usageReportIds.",
+          ),
+      },
       outputSchema: {
         usage: z.record(z.string(), CompactUsageReportSchema).optional(),
         profiles: z.array(
@@ -4115,7 +4185,7 @@ function createToolCatalog(
         ),
       },
     },
-    async () => {
+    async (args: { compact?: boolean }) => {
       const profiles = daemonConfigStore?.get().agentProfiles ?? [];
       let output: {
         usage?: Record<string, z.infer<typeof CompactUsageReportSchema>>;
@@ -4138,6 +4208,9 @@ function createToolCatalog(
         } catch (error) {
           childLogger.warn({ err: error }, "Failed to resolve profile usage");
         }
+      }
+      if (args?.compact) {
+        output = { ...output, profiles: output.profiles.map(compactProfile) };
       }
       return {
         content: [],

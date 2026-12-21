@@ -1263,6 +1263,31 @@ describe("Suite D: Provider Tools", () => {
     const profiles = recordArr(payload.profiles);
     expect(profiles).toEqual([seededAgentProfile]);
   });
+
+  test("list_profiles compact keeps the fields needed to choose", async () => {
+    const payload = await callToolStructured(topLevelClient, "list_profiles", { compact: true });
+    expect(recordArr(payload.profiles)).toEqual([seededAgentProfile]);
+  });
+
+  test("create_agent profileId launches with the profile's model and mode", async () => {
+    const launches = launchConfigsByProvider.claude;
+    const before = launches.length;
+    const agentId = await createTopLevelAgent({
+      profileId: seededAgentProfile.id,
+      provider: undefined,
+      settings: undefined,
+    });
+    try {
+      expect(launches.length).toBeGreaterThan(before);
+      expect(launches.at(-1)).toMatchObject({
+        provider: "claude",
+        model: seededAgentProfile.model,
+        modeId: seededAgentProfile.modeId,
+      });
+    } finally {
+      await archiveAgentIfPresent(agentId);
+    }
+  });
 });
 
 describe("Suite E: Workspace Tools", () => {

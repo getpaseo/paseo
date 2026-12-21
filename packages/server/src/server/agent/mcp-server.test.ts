@@ -1070,7 +1070,7 @@ describe("bundled Paseo skill", () => {
     }
   });
 
-  it("materializes the same profile fields that list_profiles advertises", async () => {
+  it("documents profileId and compact where agents read them", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,
       agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
@@ -1085,38 +1085,16 @@ describe("bundled Paseo skill", () => {
         new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
         "utf8",
       );
-      const section = skill.split("Materialize the selected profile into the call:")[1]!;
-      const bullets = section.split(/\r?\n\r?\n/)[1]!;
       const { tools } = await client.listTools();
-      const tool = tools.find((entry) => entry.name === "list_profiles")!;
-      const expected = [
-        ["provider", "model", "provider/model", "provider"],
-        ["modeId", "settings.modeId"],
-        ["thinkingOptionId", "settings.thinkingOptionId"],
-        ["systemPrompt", "settings.systemPrompt"],
-        ["options", "settings.features"],
-      ];
-      const instructions = tool.description!.split("create_agent")[1]!.split(/\.\s/)[0]!;
-      const mappingFields = (clause: string) =>
-        [...clause.matchAll(/`([^`]+)`/g)]
-          .map((match) => match[1]!.replace(/^create_agent\./, ""))
-          .filter((field) => field !== "profile");
-      for (const clauses of [instructions.split(","), bullets.split(/\r?\n/)]) {
-        const mappings = clauses.map(mappingFields);
-        expect(mappings).toHaveLength(expected.length);
-        expect(mappings).toEqual(expect.arrayContaining(expected));
-      }
-      // Every `settings.X` destination must be a setting create_agent accepts.
+      const listProfiles = tools.find((entry) => entry.name === "list_profiles")!;
       const createAgent = tools.find((entry) => entry.name === "create_agent")!;
-      const settingsSchema = (
-        createAgent.inputSchema.properties as Record<
-          string,
-          { properties?: Record<string, unknown> }
-        >
-      ).settings;
-      const accepted = Object.keys(settingsSchema?.properties ?? {});
-      const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
-      for (const destination of destinations) expect(accepted).toContain(destination);
+
+      expect(Object.keys(listProfiles.inputSchema.properties ?? {})).toEqual(["compact"]);
+      expect(Object.keys(createAgent.inputSchema.properties ?? {})).toContain("profileId");
+      expect(listProfiles.description).toContain("`profileId`");
+      expect(listProfiles.description).toContain("`compact: true`");
+      expect(skill).toContain("`profileId`");
+      expect(skill).toContain("`compact: true`");
     } finally {
       await client.close();
       await server.close();
@@ -2104,7 +2082,7 @@ describe("create_agent MCP tool", () => {
     );
   });
 
-  it("requires provider as provider/model and rejects the old model field", async () => {
+  it("requires provider to be provider/model when set and rejects the old model field", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({
       agentManager,
@@ -2121,12 +2099,9 @@ describe("create_agent MCP tool", () => {
       title: "Short title",
       initialPrompt: "test",
     });
-    expect(missingProvider.success).toBe(false);
-    expect(
-      missingProvider.error.issues.some(
-        (issue: { path: Array<string | number> }) => issue.path[0] === "provider",
-      ),
-    ).toBe(true);
+    // The schema accepts a missing provider because profileId can supply it; the handler
+    // rejects a call with neither (see "requires provider or profileId").
+    expect(missingProvider.success).toBe(true);
 
     const providerWithoutModel = await tool.inputSchema.safeParseAsync({
       ...detachedDirectoryWorkspace(existingCwd),
@@ -8272,6 +8247,203 @@ describe("agent profile listing MCP tool", () => {
       undefined,
       expect.any(Object),
     );
+  });
+
+  it("omits prompts and provider options from compact profile listings", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const profile: AgentProfile = {
+      id: "ui-profile",
+      name: "UI work",
+      icon: "palette",
+      color: "blue",
+      provider: "claude",
+      model: "claude-test-model",
+      modeId: "bypassPermissions",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+      featureValues: { fast_mode: true },
+      systemPrompt: "Focus on layout, accessibility, and design tokens.",
+      notes: "Use for UI work.",
+    };
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub([profile]),
+      logger,
+    });
+    const tool = registeredTool(server, "list_profiles");
+
+    const response = await tool.handler({ compact: true });
+
+    expect(response.structuredContent).toEqual({
+      profiles: [
+        {
+          id: "ui-profile",
+          name: "UI work",
+          provider: "claude",
+          model: "claude-test-model",
+          modeId: "bypassPermissions",
+          thinkingOptionId: "high",
+          notes: "Use for UI work.",
+        },
+      ],
+    });
+  });
+
+  describe("create_agent profileId", () => {
+    const profile: AgentProfile = {
+      id: "worker",
+      name: "Worker",
+      provider: "opencode",
+      model: "test-model",
+      modeId: "build",
+      thinkingOptionId: "high",
+      options: { fast_mode: true, verbose: false },
+      systemPrompt: "  You are a careful worker.  ",
+    };
+
+    async function createServerWithProfiles(profiles: AgentProfile[]) {
+      const deps = createTestDeps();
+      deps.spies.agentManager.createAgent.mockResolvedValue({
+        id: "profile-agent",
+        provider: "opencode",
+        cwd: process.cwd(),
+        workspaceId: "ws-profile",
+        lifecycle: "idle",
+        currentModeId: null,
+        availableModes: [],
+        config: { title: "Profile agent" },
+      } as ManagedAgent);
+      const server = await createAgentMcpServer({
+        agentManager: deps.agentManager,
+        agentStorage: deps.agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        daemonConfigStore: daemonConfigStoreStub(profiles),
+        ensureWorkspaceForCreate: async () => "ws-profile",
+        logger,
+      });
+      return { server, createAgent: deps.spies.agentManager.createAgent };
+    }
+
+    it("launches with the profile's provider, model, mode, thinking, prompt and options", async () => {
+      const { server, createAgent } = await createServerWithProfiles([profile]);
+      const tool = registeredTool(server, "create_agent");
+      const input = { title: "Worker", profileId: "worker", initialPrompt: "Do the task" };
+
+      expect((await tool.inputSchema.safeParseAsync(input)).success).toBe(true);
+      await tool.handler(input);
+
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "opencode",
+          model: "test-model",
+          modeId: "build",
+          thinkingOptionId: "high",
+          systemPrompt: "You are a careful worker.",
+          providerOptions: { fast_mode: true, verbose: false },
+        }),
+        undefined,
+        expect.any(Object),
+      );
+    });
+
+    it("lets explicit provider and settings override the profile field by field", async () => {
+      const { server, createAgent } = await createServerWithProfiles([profile]);
+
+      await registeredTool(server, "create_agent").handler({
+        title: "Worker",
+        profileId: "worker",
+        provider: "opencode/other-model",
+        initialPrompt: "Do the task",
+        settings: { modeId: "plan", features: { verbose: true } },
+      });
+
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "opencode",
+          model: "other-model",
+          modeId: "plan",
+          thinkingOptionId: "high",
+          systemPrompt: "You are a careful worker.",
+          providerOptions: { fast_mode: true, verbose: true },
+        }),
+        undefined,
+        expect.any(Object),
+      );
+    });
+
+    it("reads the legacy featureValues when a profile has no options", async () => {
+      const { server, createAgent } = await createServerWithProfiles([
+        { id: "legacy", name: "Legacy", provider: "opencode", model: "m", featureValues: { a: 1 } },
+      ]);
+
+      await registeredTool(server, "create_agent").handler({
+        title: "Legacy",
+        profileId: "legacy",
+        initialPrompt: "Do the task",
+      });
+
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ providerOptions: { a: 1 } }),
+        undefined,
+        expect.any(Object),
+      );
+    });
+
+    it("fails clearly for an unknown profile id", async () => {
+      const { server, createAgent } = await createServerWithProfiles([profile]);
+
+      await expect(
+        registeredTool(server, "create_agent").handler({
+          title: "Worker",
+          profileId: "missing",
+          initialPrompt: "Do the task",
+        }),
+      ).rejects.toThrow(/Unknown profileId "missing"/);
+      expect(createAgent).not.toHaveBeenCalled();
+    });
+
+    it("fails clearly when neither the profile nor the caller supplies a model", async () => {
+      const { server, createAgent } = await createServerWithProfiles([
+        { id: "no-model", name: "No model", provider: "opencode" },
+      ]);
+
+      await expect(
+        registeredTool(server, "create_agent").handler({
+          title: "Worker",
+          profileId: "no-model",
+          initialPrompt: "Do the task",
+        }),
+      ).rejects.toThrow(/profile "no-model" has no model/);
+      expect(createAgent).not.toHaveBeenCalled();
+    });
+
+    it("rejects an explicit provider that differs from the profile's provider", async () => {
+      const { server, createAgent } = await createServerWithProfiles([profile]);
+
+      await expect(
+        registeredTool(server, "create_agent").handler({
+          title: "Worker",
+          profileId: "worker",
+          provider: "codex/gpt-5.4",
+          initialPrompt: "Do the task",
+        }),
+      ).rejects.toThrow(/Profile "worker" is for provider opencode/);
+      expect(createAgent).not.toHaveBeenCalled();
+    });
+
+    it("requires provider or profileId", async () => {
+      const { server, createAgent } = await createServerWithProfiles([profile]);
+
+      await expect(
+        registeredTool(server, "create_agent").handler({
+          title: "Worker",
+          initialPrompt: "Do the task",
+        }),
+      ).rejects.toThrow(/provider or profileId is required/);
+      expect(createAgent).not.toHaveBeenCalled();
+    });
   });
 
   it("returns an empty array when no profiles are configured", async () => {

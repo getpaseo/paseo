@@ -43,18 +43,13 @@ Lists available models and thinking options for a provider.
 :::entry[`list_profiles` — List saved agent profiles {#list_profiles}]
 **Scope**: `both` · **Group**: `orchestration` · **Permission**: `daemon.read`
 
-Returns the host's saved agent profiles (`profiles`) with notes and launch settings. When host usage reporting is enabled, includes a top-level `usage` map keyed by Report ID and attaches matching `usageReportIds` to each profile. Takes no parameters.
+Returns the host's saved agent profiles (`profiles`) with notes and launch settings. When host usage reporting is enabled, includes a top-level `usage` map keyed by Report ID and attaches matching `usageReportIds` to each profile.
 
-`create_agent` has no `profile` parameter. Copy values from the selected profile into `create_agent` (call `list_models` first if the profile omits `model`):
+| Parameter | Type      | Required | Description                                                                                                                                   |
+| --------- | --------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `compact` | `boolean` | No       | Return only `id`, `name`, `provider`, `model`, `modeId`, `thinkingOptionId`, `notes`, and `usageReportIds`. Omits system prompts and options. |
 
-| Profile field                   | `create_agent` field                    |
-| ------------------------------- | --------------------------------------- |
-| `provider` and optional `model` | `provider` as `provider/model`          |
-| `modeId`                        | `settings.modeId`                       |
-| `thinkingOptionId`              | `settings.thinkingOptionId`             |
-| `systemPrompt`                  | `settings.systemPrompt`                 |
-| `options`                       | `settings.features`                     |
-| `notes`                         | Selection guidance for the orchestrator |
+Pass the selected profile's `id` as `profileId` to `create_agent`. The host applies the profile's provider, model, mode, thinking option, system prompt, and options. `notes` is selection guidance for the orchestrator.
 
 :::
 
@@ -170,18 +165,19 @@ Archives a workspace and its sessions. If archiving would interrupt work or dele
 
 Creates an agent and starts its initial turn asynchronously (returns without waiting for completion). In agent scope, omitting `workspaceId` attaches the agent as a subagent in the caller's workspace; in top-level scope, omitting `workspaceId` creates a new local workspace.
 
-| Parameter       | Type                     | Required | Description                                                                                                                                              |
-| --------------- | ------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `title`         | `string`                 | Yes      | Short descriptive title (1–60 characters).                                                                                                               |
-| `provider`      | `string`                 | Yes      | Required `provider/model` pair (for example `codex/gpt-5.4`).                                                                                            |
-| `initialPrompt` | `string`                 | Yes      | First task to run immediately after creation.                                                                                                            |
-| `workspaceId`   | `string`                 | No       | Existing workspace ID.                                                                                                                                   |
-| `labels`        | `Record<string, string>` | No       | Labels to set on the agent.                                                                                                                              |
-| `settings`      | `object`                 | No       | Initial runtime settings: `{ modeId?, thinkingOptionId?, features?, systemPrompt? }`.                                                                    |
-| `background`    | `boolean`                | No       | Hide from tabs, default lists, subagent track, and notifications. Inherits caller visibility when omitted.                                               |
-| `detached`      | `boolean`                | No       | Agent-scoped: create an independent agent with no parent link or archive cascade. Default: `false`. Setting `true` flips default `subscribe` to `false`. |
-| `subscribe`     | `boolean`                | No       | Agent-scoped: create a durable lifecycle subscription. Default: `true` for attached subagents, `false` when `detached: true` or in top-level scope.      |
-| `serverId`      | `string`                 | No       | Destination host ID from `list_hosts`. Omit for this host.                                                                                               |
+| Parameter       | Type                     | Required                       | Description                                                                                                                                                                      |
+| --------------- | ------------------------ | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`         | `string`                 | Yes                            | Short descriptive title (1–60 characters).                                                                                                                                       |
+| `provider`      | `string`                 | Yes, unless `profileId` is set | `provider/model` pair (for example `codex/gpt-5.4`). Overrides the profile's provider and model.                                                                                 |
+| `profileId`     | `string`                 | No                             | Profile `id` from `list_profiles`, resolved on the destination host. Explicit `provider` and `settings` override the profile. Fails if the profile and `provider` have no model. |
+| `initialPrompt` | `string`                 | Yes                            | First task to run immediately after creation.                                                                                                                                    |
+| `workspaceId`   | `string`                 | No                             | Existing workspace ID.                                                                                                                                                           |
+| `labels`        | `Record<string, string>` | No                             | Labels to set on the agent.                                                                                                                                                      |
+| `settings`      | `object`                 | No                             | Initial runtime settings: `{ modeId?, thinkingOptionId?, features?, systemPrompt? }`.                                                                                            |
+| `background`    | `boolean`                | No                             | Hide from tabs, default lists, subagent track, and notifications. Inherits caller visibility when omitted.                                                                       |
+| `detached`      | `boolean`                | No                             | Agent-scoped: create an independent agent with no parent link or archive cascade. Default: `false`. Setting `true` flips default `subscribe` to `false`.                         |
+| `subscribe`     | `boolean`                | No                             | Agent-scoped: create a durable lifecycle subscription. Default: `true` for attached subagents, `false` when `detached: true` or in top-level scope.                              |
+| `serverId`      | `string`                 | No                             | Destination host ID from `list_hosts`. Omit for this host.                                                                                                                       |
 
 :::
 

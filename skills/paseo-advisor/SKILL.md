@@ -21,7 +21,7 @@ Read the **paseo** skill. Call `list_profiles` before choosing the advisor. Do n
 2. **Otherwise** choose the profile whose `notes` best fit the question. Match the actual work: design and approach, audit and review, or research and root-cause analysis.
 3. **Contrast helps.** When several profiles fit, prefer a different provider family from your own so the second opinion is genuinely fresh.
 
-Materialize the selected profile into `create_agent` as described by the **paseo** skill. If no profile fits, use Paseo's provider discovery fallback.
+Launch the selected profile with `create_agent.profileId` as described by the **paseo** skill. If no profile fits, use Paseo's provider discovery fallback.
 
 ## The briefing
 
