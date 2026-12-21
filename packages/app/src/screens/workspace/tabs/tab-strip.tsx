@@ -43,6 +43,7 @@ import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
+import { usePruneStaleTabKeys } from "./tab-map-pruning";
 import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
 import {
   WorkspaceTabIcon,
@@ -783,32 +784,7 @@ function useTabLabelMeasurements(
   expectedTabKeys: ReadonlySet<string>,
 ) {
   const [labelMeasurements, setLabelMeasurements] = useState(() => tabMeasurements.read());
-
-  useEffect(() => {
-    let hasStale = false;
-    for (const key of labelMeasurements.keys()) {
-      if (!expectedTabKeys.has(key)) {
-        hasStale = true;
-        break;
-      }
-    }
-    if (!hasStale) {
-      return;
-    }
-    setLabelMeasurements((current) => {
-      let next: Map<string, TabLabelMeasurement> | null = null;
-      for (const key of current.keys()) {
-        if (expectedTabKeys.has(key)) {
-          continue;
-        }
-        if (!next) {
-          next = new Map(current);
-        }
-        next.delete(key);
-      }
-      return next ?? current;
-    });
-  }, [expectedTabKeys, labelMeasurements]);
+  usePruneStaleTabKeys(labelMeasurements, setLabelMeasurements, expectedTabKeys);
 
   const handleTabLabelLayout = useCallback(
     (key: string, label: string, event: LayoutChangeEvent) => {
@@ -909,19 +885,9 @@ export function TabStrip({
   const isCompact = useIsCompactFormFactor();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabScrollBoundary = useHorizontalScrollBoundary();
-  const expectedTabKeysSignature = useMemo(() => {
-    const keys = new Set<string>();
-    for (const item of tabs) {
-      keys.add(item.tab.key);
-    }
-    for (const key of pendingTabKeys) {
-      keys.add(key);
-    }
-    return JSON.stringify([...keys].sort());
-  }, [pendingTabKeys, tabs]);
   const expectedTabKeys = useMemo(
-    () => new Set<string>(JSON.parse(expectedTabKeysSignature) as string[]),
-    [expectedTabKeysSignature],
+    () => new Set([...tabs.map((item) => item.tab.key), ...pendingTabKeys]),
+    [pendingTabKeys, tabs],
   );
   usePostUnarchiveRevealHold(pendingTabKeys.length > 0);
   const { labelMeasurements, handleTabLabelLayout } = useTabLabelMeasurements(

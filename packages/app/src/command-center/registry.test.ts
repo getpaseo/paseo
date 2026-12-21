@@ -168,17 +168,9 @@ describe("Command Center registry", () => {
     expect(notifications).toBe(notificationsBefore);
   });
 
-  it("publishes when any contribution field, callback, or order changes", () => {
-    const registry = createCommandCenterRegistry();
-    const source = owner("root");
-    let notifications = 0;
-    registry.subscribe(() => {
-      notifications += 1;
-    });
-
-    const base = action("item", 0, {
-      keywords: ["one", "two"],
-      presentation: {
+  it("publishes when any single contribution field, callback, or order changes", () => {
+    const basePresentation: Extract<CommandCenterContribution["presentation"], { kind: "action" }> =
+      {
         kind: "action",
         title: "Title",
         subtitle: "Subtitle",
@@ -187,85 +179,20 @@ describe("Command Center registry", () => {
         icon: IconA,
         shortcutKeys: [["mod", "a"]],
         testId: "tid",
-      },
+      };
+    const base = action("item", 0, {
+      keywords: ["one", "two"],
+      presentation: basePresentation,
     });
-    registry.replace({ owner: source, contributions: [base] });
-
-    const assertPublishes = (next: CommandCenterContribution) => {
-      const before = notifications;
-      const prevSnapshot = registry.getSnapshot();
-      registry.replace({ owner: source, contributions: [next] });
-      expect(notifications).toBe(before + 1);
-      expect(registry.getSnapshot()).not.toBe(prevSnapshot);
+    const baseChoicePresentation: ChoicePresentation = {
+      kind: "choice",
+      path: ["A", "B"],
+      icon: IconA,
+      selected: false,
+      testId: "c1",
     };
-
-    assertPublishes({ ...base, group: "other" });
-    assertPublishes({ ...base, groupRank: 2 });
-    assertPublishes({ ...base, rank: 3 });
-    assertPublishes({ ...base, keywords: ["two", "one"] });
-    assertPublishes({ ...base, keywords: ["one"] });
-    assertPublishes({ ...base, visibility: "query" });
-    assertPublishes({ ...base, run: () => undefined });
-    assertPublishes({
-      ...base,
-      presentation: { ...base.presentation, kind: "action", title: "Changed" },
-    });
-    assertPublishes({
-      ...base,
-      presentation: {
-        ...base.presentation,
-        kind: "action",
-        title: "Title",
-        subtitle: "Changed",
-      },
-    });
-    assertPublishes({
-      ...base,
-      presentation: { ...base.presentation, kind: "action", title: "Title", value: "new" },
-    });
-    assertPublishes({
-      ...base,
-      presentation: {
-        ...base.presentation,
-        kind: "action",
-        title: "Title",
-        sectionTitle: "Other",
-      },
-    });
-    assertPublishes({
-      ...base,
-      presentation: { ...base.presentation, kind: "action", title: "Title", icon: IconB },
-    });
-    assertPublishes({
-      ...base,
-      presentation: {
-        ...base.presentation,
-        kind: "action",
-        title: "Title",
-        shortcutKeys: [["mod", "b"]],
-      },
-    });
-    assertPublishes({
-      ...base,
-      presentation: { ...base.presentation, kind: "action", title: "Title", testId: "tid-2" },
-    });
-
-    const baseChoice = choice("c", 0, {
-      presentation: { path: ["A", "B"], icon: IconA, selected: false, testId: "c1" },
-    });
-    assertPublishes(baseChoice);
-    assertPublishes(
-      choice("c", 0, {
-        presentation: { path: ["A", "C"], icon: IconA, selected: false, testId: "c1" },
-      }),
-    );
-    assertPublishes(
-      choice("c", 0, {
-        presentation: { path: ["A", "B"], icon: IconA, selected: true, testId: "c1" },
-      }),
-    );
-
-    const sublistFiles: CommandCenterContribution = {
+    const baseChoice = choice("c", 0, { presentation: baseChoicePresentation });
+    const baseSublistFiles: CommandCenterContribution = {
       id: "s",
       group: "actions",
       groupRank: 0,
@@ -280,13 +207,8 @@ describe("Command Center registry", () => {
       },
       presentation: { kind: "action", title: "Files" },
     };
-    assertPublishes(sublistFiles);
-    assertPublishes({
-      ...sublistFiles,
-      sublist: { ...sublistFiles.sublist!, placeholder: "Search files..." },
-    });
-    const sublistItems: CommandCenterContribution = {
-      ...sublistFiles,
+    const baseSublistItems: CommandCenterContribution = {
+      ...baseSublistFiles,
       sublist: {
         kind: "items",
         id: "files",
@@ -295,15 +217,73 @@ describe("Command Center registry", () => {
         items: [action("child", 0)],
       },
     };
-    assertPublishes(sublistItems);
-    assertPublishes({
-      ...sublistItems,
-      sublist: {
-        ...sublistItems.sublist!,
-        kind: "items",
-        items: [action("child", 0, { run: () => undefined })],
-      },
-    });
+
+    const assertSingleFieldPublishes = (
+      baseline: CommandCenterContribution,
+      next: CommandCenterContribution,
+    ) => {
+      const registry = createCommandCenterRegistry();
+      const source = owner("root");
+      let notifications = 0;
+      registry.subscribe(() => {
+        notifications += 1;
+      });
+      registry.replace({ owner: source, contributions: [baseline] });
+      const prevSnapshot = registry.getSnapshot();
+
+      registry.replace({ owner: source, contributions: [next] });
+      expect(notifications).toBe(2);
+      expect(registry.getSnapshot()).not.toBe(prevSnapshot);
+    };
+
+    const variants: Array<[CommandCenterContribution, CommandCenterContribution]> = [
+      [base, { ...base, group: "other" }],
+      [base, { ...base, groupRank: 2 }],
+      [base, { ...base, rank: 3 }],
+      [base, { ...base, keywords: ["two", "one"] }],
+      [base, { ...base, keywords: ["one"] }],
+      [base, { ...base, visibility: "query" }],
+      [base, { ...base, run: () => undefined }],
+      [base, { ...base, presentation: { ...basePresentation, title: "Changed" } }],
+      [base, { ...base, presentation: { ...basePresentation, subtitle: "Changed" } }],
+      [base, { ...base, presentation: { ...basePresentation, value: "new" } }],
+      [base, { ...base, presentation: { ...basePresentation, sectionTitle: "Other" } }],
+      [base, { ...base, presentation: { ...basePresentation, icon: IconB } }],
+      [base, { ...base, presentation: { ...basePresentation, shortcutKeys: [["mod", "b"]] } }],
+      [base, { ...base, presentation: { ...basePresentation, testId: "tid-2" } }],
+      [base, baseChoice],
+      [
+        baseChoice,
+        { ...baseChoice, presentation: { ...baseChoicePresentation, path: ["A", "C"] } },
+      ],
+      [baseChoice, { ...baseChoice, presentation: { ...baseChoicePresentation, icon: IconB } }],
+      [baseChoice, { ...baseChoice, presentation: { ...baseChoicePresentation, selected: true } }],
+      [baseChoice, { ...baseChoice, presentation: { ...baseChoicePresentation, testId: "c2" } }],
+      [base, baseSublistFiles],
+      [
+        baseSublistFiles,
+        {
+          ...baseSublistFiles,
+          sublist: { ...baseSublistFiles.sublist!, placeholder: "Search files..." },
+        },
+      ],
+      [baseSublistFiles, baseSublistItems],
+      [
+        baseSublistItems,
+        {
+          ...baseSublistItems,
+          sublist: {
+            ...baseSublistItems.sublist!,
+            kind: "items",
+            items: [action("child", 0, { run: () => undefined })],
+          },
+        },
+      ],
+    ];
+
+    for (const [baseline, next] of variants) {
+      assertSingleFieldPublishes(baseline, next);
+    }
   });
 
   it("does not let stale cleanup remove a replacement owner", () => {

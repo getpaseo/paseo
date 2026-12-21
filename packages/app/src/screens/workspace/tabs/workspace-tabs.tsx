@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { AgentTabTooltipBody, toSingleLineTitle } from "@/screens/workspace/tabs/agent-tab-tooltip";
+import { usePruneStaleTabKeys } from "./tab-map-pruning";
 import { TabMenu } from "@/screens/workspace/tabs/tab-menu";
 import {
   TabStrip,
@@ -212,32 +213,8 @@ function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
     };
   }
   useLayoutEffect(flushPresentations);
-  useEffect(() => {
-    const currentTabKeys = new Set(tabs.map((tab) => tab.key));
-    let hasStale = false;
-    for (const key of presentations.keys()) {
-      if (!currentTabKeys.has(key)) {
-        hasStale = true;
-        break;
-      }
-    }
-    if (!hasStale) {
-      return;
-    }
-    setPresentations((current) => {
-      let next: Map<string, WorkspaceTabPresentation> | null = null;
-      for (const key of current.keys()) {
-        if (currentTabKeys.has(key)) {
-          continue;
-        }
-        if (!next) {
-          next = new Map(current);
-        }
-        next.delete(key);
-      }
-      return next ?? current;
-    });
-  }, [presentations, tabs]);
+  const expectedTabKeys = useMemo(() => new Set(tabs.map((tab) => tab.key)), [tabs]);
+  usePruneStaleTabKeys(presentations, setPresentations, expectedTabKeys);
   return { presentations, handlePresentation };
 }
 

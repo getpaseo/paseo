@@ -1,10 +1,9 @@
+import equal from "fast-deep-equal";
 import type {
   CommandCenterContribution,
-  CommandCenterContributionPresentation,
   CommandCenterContributionSnapshot,
   CommandCenterRegistration,
   CommandCenterRegistrationOwner,
-  CommandCenterSublist,
 } from "./contributions";
 import { compareText } from "@/utils/collation";
 
@@ -38,91 +37,11 @@ function compareContributions(
   return compareText(left.id, right.id);
 }
 
-function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index]);
-}
-
-function sameShortcutKeys(
-  left: readonly (readonly string[])[] | undefined,
-  right: readonly (readonly string[])[] | undefined,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return (
-    left.length === right.length &&
-    left.every((chord, index) => sameStringArray(chord, right[index]!))
-  );
-}
-
-function samePresentation(
-  left: CommandCenterContributionPresentation,
-  right: CommandCenterContributionPresentation,
-): boolean {
-  if (left === right) return true;
-  if (left.kind !== right.kind || left.icon !== right.icon || left.testId !== right.testId) {
-    return false;
-  }
-  if (left.kind === "action" && right.kind === "action") {
-    return (
-      left.title === right.title &&
-      left.subtitle === right.subtitle &&
-      left.value === right.value &&
-      left.sectionTitle === right.sectionTitle &&
-      sameShortcutKeys(left.shortcutKeys, right.shortcutKeys)
-    );
-  }
-  if (left.kind === "choice" && right.kind === "choice") {
-    return left.selected === right.selected && sameStringArray(left.path, right.path);
-  }
-  return false;
-}
-
-function sameSublist(
-  left: CommandCenterSublist | undefined,
-  right: CommandCenterSublist | undefined,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  if (
-    left.kind !== right.kind ||
-    left.id !== right.id ||
-    left.title !== right.title ||
-    left.placeholder !== right.placeholder
-  ) {
-    return false;
-  }
-  if (left.kind === "items" && right.kind === "items") {
-    return sameContributions(left.items, right.items);
-  }
-  return true;
-}
-
-function sameContribution(
-  left: CommandCenterContribution,
-  right: CommandCenterContribution,
-): boolean {
-  if (left === right) return true;
-  return (
-    left.id === right.id &&
-    left.group === right.group &&
-    left.groupRank === right.groupRank &&
-    left.rank === right.rank &&
-    left.visibility === right.visibility &&
-    left.run === right.run &&
-    sameStringArray(left.keywords, right.keywords) &&
-    samePresentation(left.presentation, right.presentation) &&
-    sameSublist(left.sublist, right.sublist)
-  );
-}
-
 function sameContributions(
   left: readonly CommandCenterContribution[],
   right: readonly CommandCenterContribution[],
 ): boolean {
-  return (
-    left.length === right.length &&
-    left.every((item, index) => sameContribution(item, right[index]!))
-  );
+  return equal(left, right);
 }
 
 export function createCommandCenterRegistry(): CommandCenterRegistry {

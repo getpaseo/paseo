@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ReviewDraftComment } from "../state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -91,7 +92,7 @@ function createFeedbackView(
   const listeners = new Set<() => void>();
   function publish() {
     const next = deriveState(ports.read(), getPhase());
-    if (sameState(state, next)) return;
+    if (equal(state, next)) return;
     state = next;
     listeners.forEach((listener) => listener());
   }
@@ -128,9 +129,9 @@ function createFeedbackView(
   return {
     getState: () => {
       const nextPhase = getPhase();
-      if (!samePhase(state.phase, nextPhase)) {
+      if (!equal(state.phase, nextPhase)) {
         const next = deriveState(ports.read(), nextPhase);
-        if (!sameState(state, next)) state = next;
+        if (!equal(state, next)) state = next;
       }
       return state;
     },
@@ -179,64 +180,4 @@ function deriveState(snapshot: ReviewFeedbackSnapshot, phase: FeedbackPhase): Re
     disabledReason,
     canSend: snapshot.comments.length > 0 && disabledReason === null && phase.kind !== "sending",
   };
-}
-
-function sameTarget(
-  left: WorkspaceTabDescriptor["target"],
-  right: WorkspaceTabDescriptor["target"],
-): boolean {
-  if (left === right) return true;
-  if (left.kind === "agent" && right.kind === "agent") return left.agentId === right.agentId;
-  return false;
-}
-
-function sameRecipient(left: FeedbackRecipient, right: FeedbackRecipient): boolean {
-  if (left === right) return true;
-  if (left.agentId !== right.agentId) return false;
-  return (
-    left.tab.key === right.tab.key &&
-    left.tab.tabId === right.tab.tabId &&
-    left.tab.kind === right.tab.kind &&
-    sameTarget(left.tab.target, right.tab.target) &&
-    Object.is(left.tab.state, right.tab.state)
-  );
-}
-
-function sameRecipients(
-  left: readonly FeedbackRecipient[],
-  right: readonly FeedbackRecipient[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((recipient, index) => sameRecipient(recipient, right[index]!))
-  );
-}
-
-function samePhase(left: FeedbackPhase, right: FeedbackPhase): boolean {
-  if (left === right) return true;
-  if (left.kind !== right.kind) return false;
-  switch (left.kind) {
-    case "idle":
-    case "choosing":
-      return true;
-    case "failed":
-      return right.kind === "failed" && left.message === right.message;
-    case "sending":
-      return (
-        right.kind === "sending" &&
-        left.commentCount === right.commentCount &&
-        sameRecipient(left.recipient, right.recipient)
-      );
-  }
-}
-
-function sameState(left: ReviewFeedbackState, right: ReviewFeedbackState): boolean {
-  return (
-    left.commentCount === right.commentCount &&
-    left.sendableCommentCount === right.sendableCommentCount &&
-    left.disabledReason === right.disabledReason &&
-    left.canSend === right.canSend &&
-    samePhase(left.phase, right.phase) &&
-    sameRecipients(left.recipients, right.recipients)
-  );
 }
