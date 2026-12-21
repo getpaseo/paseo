@@ -13129,8 +13129,8 @@ test.each([
     const emittedLabels: Array<Record<string, string>> = [];
     const unsubscribe = manager.subscribe(
       (event) => {
-        if (event.type === "agent_state" && event.agent.id === child.id) {
-          emittedLabels.push(event.agent.labels);
+        if (event.type === "stored_agent_updated" && event.record.id === child.id) {
+          emittedLabels.push(event.record.labels ?? {});
         }
       },
       { replayState: false },
@@ -13433,11 +13433,16 @@ test("archiveAgent cascade notifies subscribers for in-memory and off-memory chi
   const cascadedChildEvents: string[] = [];
   const unsubscribe = manager.subscribe(
     (event) => {
-      if (event.type !== "agent_state") {
+      if (event.type === "agent_state") {
+        if (event.agent.id === inMemoryChild.id || event.agent.id === offMemoryChild.id) {
+          cascadedChildEvents.push(event.agent.id);
+        }
         return;
       }
-      if (event.agent.id === inMemoryChild.id || event.agent.id === offMemoryChild.id) {
-        cascadedChildEvents.push(event.agent.id);
+      if (event.type === "stored_agent_updated") {
+        if (event.record.id === inMemoryChild.id || event.record.id === offMemoryChild.id) {
+          cascadedChildEvents.push(event.record.id);
+        }
       }
     },
     { replayState: false },
