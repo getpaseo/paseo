@@ -481,13 +481,25 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.executionId = executionId;
     },
 
-    async suspendStepAttempt(attemptId: string, wait: StepWaitSpec): Promise<void> {
+    async suspendStepAttempt(
+      attemptId: string,
+      wait: StepWaitSpec,
+      now: Date,
+    ): Promise<StepAttemptRecord | undefined> {
       const attempt = attemptsById.get(attemptId);
-      if (attempt === undefined) {
-        throw new Error(`attempt "${attemptId}" not found`);
+      const run = attempt === undefined ? undefined : runs.get(attempt.runId);
+      if (
+        attempt?.status !== "running" ||
+        (run?.status !== "waiting" && run?.status !== "running")
+      ) {
+        return undefined;
       }
+      run.status = "waiting";
+      run.currentState = attempt.stepId;
+      run.updatedAt = new Date(now.getTime());
       attempt.status = "waiting";
       attempt.wait = structuredClone(wait);
+      return cloneAttempt(attempt);
     },
 
     async resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined> {

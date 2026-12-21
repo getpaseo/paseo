@@ -436,15 +436,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   };
 
   const parkAgentStep = async (
-    runId: string,
     attemptId: string,
     reason: string,
     retryAfterMs: number | undefined,
   ): Promise<void> => {
     const now = clock.now();
     const wakeAt = retryAfterMs === undefined ? undefined : new Date(now.getTime() + retryAfterMs);
-    await store.suspendStepAttempt(attemptId, { kind: "pending", reason, wakeAt });
-    await store.transitionRun({ runId, status: "waiting", now });
+    await store.suspendStepAttempt(attemptId, { kind: "pending", reason, wakeAt }, now);
   };
 
   const failAgentStep = async (
@@ -526,7 +524,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: false };
     }
     if (result.status === "pending") {
-      await parkAgentStep(runId, attempt.id, result.reason, result.retryAfterMs);
+      await parkAgentStep(attempt.id, result.reason, result.retryAfterMs);
       return { done: false };
     }
     if (result.status === "failed") {
@@ -657,22 +655,20 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
       if (execResult.status === "suspended") {
         const timeoutMs = execResult.timeoutMs ?? step.timeoutMs;
-        const wakeAt =
-          timeoutMs !== undefined ? new Date(clock.now().getTime() + timeoutMs) : undefined;
-        await store.suspendStepAttempt(attempt.id, {
-          kind: "integration",
-          integrationId: step.integration,
-          stepName: step.step,
-          waitKey: execResult.waitKey,
-          input: evaluatedInput,
-          wakeAt,
-        });
-        await store.transitionRun({
-          runId: run.id,
-          status: "waiting",
-          currentState: step.id,
-          now: clock.now(),
-        });
+        const now = clock.now();
+        const wakeAt = timeoutMs !== undefined ? new Date(now.getTime() + timeoutMs) : undefined;
+        await store.suspendStepAttempt(
+          attempt.id,
+          {
+            kind: "integration",
+            integrationId: step.integration,
+            stepName: step.step,
+            waitKey: execResult.waitKey,
+            input: evaluatedInput,
+            wakeAt,
+          },
+          now,
+        );
         return { done: false };
       }
 
@@ -744,20 +740,18 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     // 2. Register suspended wait BEFORE dispatching child workflow so synchronous child
     //    publications atomically resolve this wait with zero race window.
+    const now = clock.now();
     const wakeAt =
-      step.timeoutMs !== undefined ? new Date(clock.now().getTime() + step.timeoutMs) : undefined;
-    await store.suspendStepAttempt(attempt.id, {
-      kind: "wait_workflow",
-      workflowId: step.workflow,
-      outputKey,
-      wakeAt,
-    });
-    await store.transitionRun({
-      runId: run.id,
-      status: "waiting",
-      currentState: step.id,
-      now: clock.now(),
-    });
+      step.timeoutMs !== undefined ? new Date(now.getTime() + step.timeoutMs) : undefined;
+    const suspended = await store.suspendStepAttempt(
+      attempt.id,
+      { kind: "wait_workflow", workflowId: step.workflow, outputKey, wakeAt },
+      now,
+    );
+    // The run was cancelled or paused meanwhile, so it needs no child.
+    if (suspended === undefined) {
+      return { done: false };
+    }
 
     if (step.dispatchIfMissing === true) {
       const childInputs = evaluateExprMap(step.inputs, ctx);
@@ -802,17 +796,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       expiresAt,
     });
 
-    await store.suspendStepAttempt(attempt.id, {
-      kind: "gate",
-      gateId: gate.id,
-      wakeAt: expiresAt,
-    });
-    await store.transitionRun({
-      runId: run.id,
-      status: "waiting",
-      currentState: step.id,
-      now: openedAt,
-    });
+    const suspended = await store.suspendStepAttempt(
+      attempt.id,
+      { kind: "gate", gateId: gate.id, wakeAt: expiresAt },
+      openedAt,
+    );
+    // The run was cancelled or paused while the gate opened, so nobody should answer it.
+    if (suspended === undefined) {
+      await store.cancelRunGates(run.id);
+      return { done: false };
+    }
     await gates.onGateOpened(gate);
     return { done: false };
   };
@@ -860,16 +853,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: true };
     }
 
-    await store.suspendStepAttempt(attempt.id, {
-      kind: "sleep",
-      wakeAt,
-    });
-    await store.transitionRun({
-      runId: run.id,
-      status: "waiting",
-      currentState: step.id,
-      now,
-    });
+    await store.suspendStepAttempt(attempt.id, { kind: "sleep", wakeAt }, now);
     return { done: false };
   };
 

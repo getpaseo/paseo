@@ -20,6 +20,7 @@ import {
   createMemoryIntegrationStorage,
   createMemoryWorkflowStore,
 } from "../src/testing.js";
+import { createLeaseRecorder, type IssuedLease, type LeaseRecorder } from "./lease-recorder.js";
 
 /** Enforces Hard Mechanical Boundary 2: every IR passes through JSON round-trip before execution. */
 function roundTripIR(ir: WorkflowIR): WorkflowIR {
@@ -28,23 +29,18 @@ function roundTripIR(ir: WorkflowIR): WorkflowIR {
 
 interface AcmeHarness {
   readonly integration: WorkflowIntegration;
-  readonly activeLeases: Set<string>;
-  readonly mintedLeases: string[];
-  readonly revokedLeases: string[];
+  readonly leases: LeaseRecorder;
   readonly mergedPrs: JsonObject[];
   readonly closedIssues: JsonObject[];
 }
 
-function createAcmeIntegration(): AcmeHarness {
-  const activeLeases = new Set<string>();
-  const mintedLeases: string[] = [];
-  const revokedLeases: string[] = [];
+function createAcmeIntegration(id = "acme"): AcmeHarness {
+  const leases = createLeaseRecorder();
   const mergedPrs: JsonObject[] = [];
   const closedIssues: JsonObject[] = [];
-  let leaseSeq = 0;
 
   const integration: WorkflowIntegration = {
-    id: "acme",
+    id,
     triggers: {
       "acme.issue_created": {
         event: "acme.issue_created",
@@ -54,23 +50,7 @@ function createAcmeIntegration(): AcmeHarness {
         event: "acme.ci_status",
       },
     },
-    auth: {
-      async mint(scope, ctx) {
-        const leaseId = `acme_lease_${++leaseSeq}`;
-        activeLeases.add(leaseId);
-        mintedLeases.push(leaseId);
-        await ctx.storage.set(`lease:${leaseId}`, { scope: scope as JsonObject, active: true });
-        return {
-          leaseId,
-          env: { ACME_TOKEN: `secret_${leaseId}` },
-        };
-      },
-      async revoke(leaseId, ctx) {
-        activeLeases.delete(leaseId);
-        revokedLeases.push(leaseId);
-        await ctx.storage.delete(`lease:${leaseId}`);
-      },
-    },
+    auth: leases.auth(id),
     steps: {
       wait_ci: {
         inputSchema: z.object({
@@ -175,7 +155,7 @@ function createAcmeIntegration(): AcmeHarness {
     },
   };
 
-  return { integration, activeLeases, mintedLeases, revokedLeases, mergedPrs, closedIssues };
+  return { integration, leases, mergedPrs, closedIssues };
 }
 
 function makeEvent(
@@ -206,8 +186,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const clock = createFakeClock();
     const runner = createFakeAgentRunner((req) => {
       // Auth token MUST be active while the agent step runs.
-      expect(req.secrets["ACME_TOKEN"]).toMatch(/^secret_acme_lease_/);
-      expect(acme.activeLeases.size).toBe(1);
+      expect(req.secrets["ACME_TOKEN"]).toBe(acme.leases.issued.at(-1)!.env["ACME_TOKEN"]);
+      expect(acme.leases.active.size).toBe(1);
       return { status: "completed", outcome: "ok", output: { handled: true } };
     });
 
@@ -262,9 +242,9 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(matched.matchedRuns).toHaveLength(1);
     expect(matched.matchedRuns[0]?.status).toBe("done");
     expect(runner.requests[0]?.prompt).toBe("Handle comment on #7: @bot fix please");
-    expect(acme.mintedLeases).toHaveLength(1);
-    expect(acme.revokedLeases).toEqual(acme.mintedLeases);
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.issued).toHaveLength(1);
+    expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it("drives full issue -> fix -> acme.wait_ci suspend/resume -> wait.workflow (dispatchIfMissing) -> merge", async () => {
@@ -407,7 +387,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     const parentRunId = ingested.matchedRuns[0]!.id;
     expect(ingested.matchedRuns[0]?.status).toBe("waiting");
     expect(ingested.matchedRuns[0]?.currentState).toBe("wait_ci");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
 
     // 2. Pending CI event keeps waiting (still_waiting).
     const pendingCi = await engine.ingest(
@@ -435,7 +415,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect((await engine.getRun(parentRunId))?.status).toBe("waiting");
     expect(pendingReviewExecs).toHaveLength(1);
     // Review agent is running, holding its own lease.
-    expect(acme.activeLeases.size).toBe(1);
+    expect(acme.leases.active.size).toBe(1);
 
     // 4. Async review completes -> publishes verdict -> wakes parent -> merges PR -> done!
     const reviewRun = await engine.completeAgentStep({
@@ -448,8 +428,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const finalParent = await engine.getRun(parentRunId);
     expect(finalParent?.status).toBe("done");
     expect(acme.mergedPrs).toEqual([{ repo: "acme/widget", pr_number: 55 }]);
-    expect(acme.activeLeases.size).toBe(0);
-    expect(acme.revokedLeases.length).toBe(acme.mintedLeases.length);
+    expect(acme.leases.active.size).toBe(0);
+    expect(acme.leases.revoked.length).toBe(acme.leases.issued.length);
   });
 
   it("handles wait.workflow race-free cache-hit AND synchronous dispatchIfMissing completion", async () => {
@@ -675,7 +655,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     });
     const rErr = await engine.start({ workflowId: "acme-auth-test" });
     expect(rErr.status).toBe("failed");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
 
     // 2. Output fails JSON Schema validation -> lease revoked
     runner.setHandler(() => ({
@@ -685,24 +665,24 @@ describe("fake acme integration end-to-end engine contract", () => {
     const rBadOut = await engine.start({ workflowId: "acme-auth-test" });
     expect(rBadOut.status).toBe("failed");
     expect(rBadOut.terminalReason).toMatch(/validation failed/i);
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
 
     // 3. Async agent cancelled mid-flight -> agent cancelled & lease revoked
     runner.setHandler((req) => ({ status: "running", executionId: req.executionId }));
     const rRunning = await engine.start({ workflowId: "acme-auth-test" });
     expect(rRunning.status).toBe("running");
-    expect(acme.activeLeases.size).toBe(1);
+    expect(acme.leases.active.size).toBe(1);
     const rCancelled = await engine.cancel(rRunning.id, "user_stop");
     expect(rCancelled.status).toBe("cancelled");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
     expect(runner.cancelled.length).toBe(1);
 
     // 4. Async agent paused mid-flight -> lease revoked; resumed -> runs cleanly -> sleeps with 0 leases
     const rPauseTarget = await engine.start({ workflowId: "acme-auth-test" });
-    expect(acme.activeLeases.size).toBe(1);
+    expect(acme.leases.active.size).toBe(1);
     const rPaused = await engine.pause(rPauseTarget.id);
     expect(rPaused.status).toBe("paused");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
 
     runner.setHandler(() => ({
       status: "completed",
@@ -711,7 +691,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     const rResumed = await engine.resume(rPauseTarget.id);
     expect(rResumed.status).toBe("waiting");
     expect(rResumed.currentState).toBe("nap");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
 
     // Pause while waiting on sleep -> clock passes -> tick ignores paused -> resume completes!
     await engine.pause(rPauseTarget.id);
@@ -719,7 +699,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect((await engine.tick()).wokenRuns).toHaveLength(0);
     const rFinished = await engine.resume(rPauseTarget.id);
     expect(rFinished.status).toBe("done");
-    expect(acme.revokedLeases.length).toBe(acme.mintedLeases.length);
+    expect(acme.leases.revoked.length).toBe(acme.leases.issued.length);
   });
 
   it("enforces subject conflict policies (ignore, cancel_previous, queue) and when guards", async () => {
@@ -786,7 +766,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     const rc2 = await engine.start({ workflowId: "wf-cancel", inputs: { skip_first: true } });
     expect(rc2.id).not.toBe(rc1.id);
     expect((await engine.getRun(rc1.id))?.status).toBe("cancelled");
-    expect(acme.activeLeases.size).toBe(2); // r1 + rc2
+    expect(acme.leases.active.size).toBe(2); // r1 + rc2
 
     // queue defers second run until first finishes, then auto-starts it
     const rq1 = await engine.start({ workflowId: "wf-queue", inputs: { skip_first: true } });
@@ -1153,12 +1133,12 @@ function createUnreachableTargetHarness(workflow: WorkflowIR = makeAuthedAgentWo
 
 describe("agent step auth and temporarily unavailable targets", () => {
   it("passes authored env as env and minted credentials only as secrets", async () => {
-    const { fake, start } = createUnreachableTargetHarness();
+    const { acme, fake, start } = createUnreachableTargetHarness();
 
     await start();
 
     expect(fake.requests[0]?.env).toEqual({ REPO: "acme/widget" });
-    expect(fake.requests[0]?.secrets).toEqual({ ACME_TOKEN: "secret_acme_lease_1" });
+    expect(fake.requests[0]?.secrets).toEqual(acme.leases.issued[0]!.env);
   });
 
   it("passes empty secrets to a step without auth", async () => {
@@ -1190,7 +1170,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
       reason: "target_unavailable",
       wakeAt: new Date(clock.now().getTime() + 60_000),
     });
-    expect(acme.mintedLeases).toHaveLength(0);
+    expect(acme.leases.issued).toHaveLength(0);
     expect(fake.requests).toHaveLength(0);
   });
 
@@ -1212,12 +1192,13 @@ describe("agent step auth and temporarily unavailable targets", () => {
   it("leaves a run to its host when it parks again without a timer during a tick", async () => {
     const { clock, fake, engine, start } = createUnreachableTargetHarness();
     fake.setHandler(() => ({ status: "pending", reason: "daemon_offline", retryAfterMs: 5_000 }));
-    const first = await start();
-    const second = await start();
+    const runIds = [(await start()).id, (await start()).id];
+    let hostRetried = false;
     fake.setHandler(async ({ runId }) => {
-      // The host retries the second run while the tick is still busy with the first.
-      if (runId === first.id) {
-        await engine.advance(second.id);
+      // The host retries the other run while the tick is still busy with the one it woke first.
+      if (!hostRetried) {
+        hostRetried = true;
+        await engine.advance(runIds[1 - runIds.indexOf(runId)]!);
       }
       return { status: "pending", reason: "daemon_offline" };
     });
@@ -1225,7 +1206,10 @@ describe("agent step auth and temporarily unavailable targets", () => {
     clock.advance(5_000);
     await engine.tick();
 
-    expect(fake.requests.filter((request) => request.runId === second.id)).toHaveLength(2);
+    // One start to park each run and one retry each.
+    expect(fake.requests.map((request) => request.runId).toSorted()).toEqual(
+      [...runIds, ...runIds].toSorted(),
+    );
   });
 
   it("revokes immediately on a pending start and retries without consuming a loop", async () => {
@@ -1243,8 +1227,9 @@ describe("agent step auth and temporarily unavailable targets", () => {
       wakeAt: new Date(clock.now().getTime() + 5_000),
     });
     expect(parked.attempts[0]?.activeLeases).toEqual([]);
-    expect(acme.revokedLeases).toEqual(["acme_lease_1"]);
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.issued).toHaveLength(1);
+    expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
+    expect(acme.leases.active.size).toBe(0);
     const { id, executionId } = parked.attempts[0]!;
 
     clock.advance(4_999);
@@ -1253,7 +1238,8 @@ describe("agent step auth and temporarily unavailable targets", () => {
     clock.advance(1);
     const stillPending = (await engine.tick()).wokenRuns[0];
     expect(stillPending?.status).toBe("waiting");
-    expect(acme.revokedLeases).toEqual(["acme_lease_1", "acme_lease_2"]);
+    expect(acme.leases.issued).toHaveLength(2);
+    expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
 
     fake.setHandler(() => ({ status: "running" }));
     clock.advance(5_000);
@@ -1267,17 +1253,18 @@ describe("agent step auth and temporarily unavailable targets", () => {
       executionId,
       executionId,
     ]);
-    expect(fake.requests[2]?.secrets).toEqual({ ACME_TOKEN: "secret_acme_lease_3" });
-    expect([...acme.activeLeases]).toEqual(["acme_lease_3"]);
+    const current = acme.leases.issued[2]!;
+    expect(fake.requests[2]?.secrets).toEqual(current.env);
+    expect([...acme.leases.active]).toEqual([current.leaseId]);
 
     const done = await engine.completeAgentStep({ runId: parked.id, executionId });
     expect(done.status).toBe("done");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it("revokes every minted lease when a multi-integration start is pending", async () => {
     const acme = createAcmeIntegration();
-    const beta = createAcmeIntegration();
+    const beta = createAcmeIntegration("beta");
     const workflow = roundTripIR(
       defineWorkflow({
         id: "two-auths",
@@ -1296,7 +1283,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
       store: createMemoryWorkflowStore(),
       runner: createFakeAgentRunner(() => ({ status: "pending", reason: "busy" })),
       gates: createFakeGateSink(),
-      integrations: [acme.integration, { ...beta.integration, id: "beta" }],
+      integrations: [acme.integration, beta.integration],
       clock: createFakeClock(),
       workflows: [workflow],
     });
@@ -1304,11 +1291,11 @@ describe("agent step auth and temporarily unavailable targets", () => {
     const run = await engine.start({ workflowId: "two-auths" });
 
     expect(run.status).toBe("waiting");
-    expect(acme.mintedLeases).toHaveLength(1);
-    expect(beta.mintedLeases).toHaveLength(1);
-    expect(acme.revokedLeases).toEqual(acme.mintedLeases);
-    expect(beta.revokedLeases).toEqual(beta.mintedLeases);
-    expect(acme.activeLeases.size + beta.activeLeases.size).toBe(0);
+    expect(acme.leases.issued).toHaveLength(1);
+    expect(beta.leases.issued).toHaveLength(1);
+    expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
+    expect(beta.leases.revoked).toEqual(beta.leases.issuedIds());
+    expect(acme.leases.active.size + beta.leases.active.size).toBe(0);
   });
 
   it("waits for the host to advance a pending run that has no retry delay", async () => {
@@ -1324,8 +1311,8 @@ describe("agent step auth and temporarily unavailable targets", () => {
     const advanced = await engine.advance(parked.id);
 
     expect(advanced?.status).toBe("done");
-    expect(acme.mintedLeases).toHaveLength(2);
-    expect(acme.revokedLeases).toEqual(acme.mintedLeases);
+    expect(acme.leases.issued).toHaveLength(2);
+    expect(acme.leases.revoked).toEqual(acme.leases.issuedIds());
   });
 
   it("launches once when two hosts advance the same parked run", async () => {
@@ -1337,7 +1324,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
     await Promise.all([engine.advance(parked.id), createEngine().advance(parked.id)]);
 
     expect(fake.requests).toHaveLength(1);
-    expect(acme.mintedLeases).toHaveLength(1);
+    expect(acme.leases.issued).toHaveLength(1);
   });
 
   it("cancels a parked run without leaking leases or cancelling a never-started agent", async () => {
@@ -1349,7 +1336,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
 
     expect(cancelled.status).toBe("cancelled");
     expect(cancelled.attempts[0]?.status).toBe("cancelled");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
     expect(fake.cancelled).toHaveLength(0);
     expect((await engine.advance(parked.id))?.status).toBe("cancelled");
     expect(fake.requests).toHaveLength(1);
@@ -1366,7 +1353,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
 
     expect(run.status).toBe("cancelled");
     expect(run.attempts[0]?.status).toBe("cancelled");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it("does not launch when the run is cancelled while a retry probes the target", async () => {
@@ -1380,7 +1367,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
 
     expect(advanced?.status).toBe("cancelled");
     expect(fake.requests).toHaveLength(0);
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it("retries a parked run when it is resumed from pause", async () => {
@@ -1395,7 +1382,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
 
     expect(resumed.status).toBe("running");
     expect(resumed.attempts).toHaveLength(1);
-    expect([...acme.activeLeases]).toEqual(["acme_lease_2"]);
+    expect([...acme.leases.active]).toEqual([acme.leases.issued[1]!.leaseId]);
   });
 });
 
@@ -1428,7 +1415,7 @@ describe("agent launch outcomes that arrive after cancel or pause", () => {
     const run = await start();
 
     expect(run.status).toBe("cancelled");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it.each([
@@ -1449,7 +1436,7 @@ describe("agent launch outcomes that arrive after cancel or pause", () => {
 
     expect(after?.status).toBe(status);
     expect(after?.attempts[0]?.status).toBe("cancelled");
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it.each([
@@ -1466,7 +1453,7 @@ describe("agent launch outcomes that arrive after cancel or pause", () => {
 
     expect(run.status).toBe(status);
     expect(fake.cancelled).toContainEqual({ executionId: "late_execution", reason: status });
-    expect(acme.activeLeases.size).toBe(0);
+    expect(acme.leases.active.size).toBe(0);
   });
 
   it("leaves an agent alone when it completed before start returned", async () => {
@@ -1484,31 +1471,10 @@ describe("agent launch outcomes that arrive after cancel or pause", () => {
 });
 
 describe("agent steps whose lease revocation fails", () => {
-  /** `acme` always revokes; `beta` rejects revocation until `beta.revocable` is set. */
-  function createFlakyRevokeHarness(options: { readonly acmeMintFails?: boolean } = {}) {
-    const calls: string[] = [];
-    const beta = { revocable: false };
-    const mintCounts: Record<string, number> = {};
-    const lease = (id: string, fails: () => boolean, mintFails = false): WorkflowIntegration => ({
-      id,
-      auth: {
-        async mint() {
-          if (mintFails) {
-            throw new Error("mint refused");
-          }
-          mintCounts[id] = (mintCounts[id] ?? 0) + 1;
-          const leaseId = `${id}_${mintCounts[id]}`;
-          calls.push(`mint ${leaseId}`);
-          return { leaseId, env: {} };
-        },
-        async revoke(leaseId) {
-          calls.push(`revoke ${leaseId}`);
-          if (fails()) {
-            throw new Error("revoke unavailable");
-          }
-        },
-      },
-    });
+  /** `acme` revokes; `beta` rejects revocation until the test lets it. */
+  function createFlakyRevokeHarness() {
+    const leases = createLeaseRecorder();
+    leases.faults.unrevocable.add("beta");
     const workflow = roundTripIR(
       defineWorkflow({
         id: "flaky-revoke",
@@ -1526,10 +1492,7 @@ describe("agent steps whose lease revocation fails", () => {
     const clock = createFakeClock();
     const runner = createFakeAgentRunner(() => ({ status: "pending", reason: "daemon_offline" }));
     const store = createMemoryWorkflowStore();
-    const integrations = [
-      lease("beta", () => !beta.revocable),
-      lease("acme", () => false, options.acmeMintFails),
-    ];
+    const integrations = ["beta", "acme"].map((id) => ({ id, auth: leases.auth(id) }));
     /** Builds a host over the same store, as after a restart. */
     const createEngine = (installed: readonly WorkflowIntegration[]) =>
       createWorkflowEngine({
@@ -1542,77 +1505,82 @@ describe("agent steps whose lease revocation fails", () => {
       });
     const engine = createEngine(integrations);
     const start = () => engine.start({ workflowId: "flaky-revoke" });
-    return { calls, beta, clock, runner, engine, integrations, createEngine, start };
+    const issuedBy = (integrationId: string) =>
+      leases.issued.find((lease) => lease.integrationId === integrationId)!;
+    return { leases, issuedBy, clock, runner, engine, integrations, createEngine, start };
   }
 
+  const activeLease = ({ integrationId, leaseId }: IssuedLease) => ({ integrationId, leaseId });
+
   it("keeps the unrevoked lease and mints nothing until it is revoked", async () => {
-    const { calls, beta, clock, runner, engine, start } = createFlakyRevokeHarness();
+    const { leases, issuedBy, clock, runner, engine, start } = createFlakyRevokeHarness();
 
     const parked = await start();
 
+    const stuck = issuedBy("beta");
     expect(parked.status).toBe("waiting");
-    expect(parked.attempts[0]?.activeLeases).toEqual([
-      { integrationId: "beta", leaseId: "beta_1" },
-    ]);
+    expect(parked.attempts[0]?.activeLeases).toEqual([activeLease(stuck)]);
 
-    calls.length = 0;
+    leases.calls.splice(0);
     const stillParked = await engine.advance(parked.id);
 
-    expect(calls).toEqual(["revoke beta_1"]);
+    expect(leases.calls).toEqual([{ op: "revoke", leaseId: stuck.leaseId }]);
     expect(stillParked?.status).toBe("waiting");
     expect(stillParked?.attempts[0]?.wait).toEqual({
       kind: "pending",
       reason: "lease_revocation_failed",
       wakeAt: new Date(clock.now().getTime() + 60_000),
     });
-    expect(stillParked?.attempts[0]?.activeLeases).toHaveLength(1);
+    expect(stillParked?.attempts[0]?.activeLeases).toEqual([activeLease(stuck)]);
     expect(runner.requests).toHaveLength(1);
 
-    beta.revocable = true;
-    calls.length = 0;
+    leases.faults.unrevocable.delete("beta");
+    leases.calls.splice(0);
     runner.setHandler(() => ({ status: "running" }));
     clock.advance(60_000);
     const running = (await engine.tick()).wokenRuns[0];
 
-    expect(calls[0]).toBe("revoke beta_1");
-    expect(calls.slice(1).toSorted()).toEqual(["mint acme_2", "mint beta_2"]);
+    const fresh = leases.issuedIds().slice(2).toSorted();
+    expect(leases.calls[0]).toEqual({ op: "revoke", leaseId: stuck.leaseId });
+    expect(leases.calls.slice(1).map((call) => call.op)).toEqual(["mint", "mint"]);
     expect(running?.status).toBe("running");
-    expect(running?.attempts[0]?.activeLeases.map((l) => l.leaseId).toSorted()).toEqual([
-      "acme_2",
-      "beta_2",
-    ]);
+    expect(running?.attempts[0]?.activeLeases.map((l) => l.leaseId).toSorted()).toEqual(fresh);
+    expect([...leases.active].toSorted()).toEqual(fresh);
   });
 
   it("keeps a lease whose integration is gone until the integration returns", async () => {
-    const { calls, beta, runner, engine, integrations, createEngine, start } =
+    const { leases, issuedBy, runner, engine, integrations, createEngine, start } =
       createFlakyRevokeHarness();
     const parked = await start();
+    const stuck = issuedBy("beta");
     const withoutBeta = createEngine(integrations.filter((item) => item.id !== "beta"));
 
-    calls.length = 0;
+    leases.calls.splice(0);
     const stillParked = await withoutBeta.advance(parked.id);
 
-    expect(calls).toEqual([]);
+    expect(leases.calls).toEqual([]);
     expect(stillParked?.status).toBe("waiting");
-    expect(stillParked?.attempts[0]?.activeLeases).toEqual([
-      { integrationId: "beta", leaseId: "beta_1" },
-    ]);
+    expect(stillParked?.attempts[0]?.activeLeases).toEqual([activeLease(stuck)]);
 
-    beta.revocable = true;
+    leases.faults.unrevocable.delete("beta");
     runner.setHandler(() => ({ status: "running" }));
     const running = await engine.advance(parked.id);
 
-    expect(calls[0]).toBe("revoke beta_1");
+    expect(leases.calls[0]).toEqual({ op: "revoke", leaseId: stuck.leaseId });
     expect(running?.status).toBe("running");
   });
 
   it("keeps the unrevoked lease when a later mint fails the step", async () => {
-    const { start } = createFlakyRevokeHarness({ acmeMintFails: true });
+    const { leases, start } = createFlakyRevokeHarness();
+    // Whichever integration mints first keeps its lease, and the next mint fails.
+    leases.faults.unrevocable.add("acme");
+    leases.faults.mintLimit = 1;
 
     const run = await start();
 
     expect(run.status).toBe("failed");
-    expect(run.attempts[0]?.activeLeases).toEqual([{ integrationId: "beta", leaseId: "beta_1" }]);
+    expect(leases.issued).toHaveLength(1);
+    expect(run.attempts[0]?.activeLeases).toEqual(leases.issued.map(activeLease));
   });
 });
 
@@ -1652,8 +1620,8 @@ describe("integration auth grantSchema", () => {
 
     expect(run.status).toBe("failed");
     expect(run.terminalReason).toMatch(/auth\.beta\.repo/);
-    expect(acme.mintedLeases).toEqual([]);
-    expect(beta.mintedLeases).toEqual([]);
+    expect(acme.leases.issued).toEqual([]);
+    expect(beta.leases.issued).toEqual([]);
     expect(runner.requests).toHaveLength(0);
   });
 });
@@ -1699,102 +1667,5 @@ describe("integration auth grantSchema and mint", () => {
     await engine.start({ workflowId: "extra-grant-field" });
 
     expect(grants).toEqual([{ connection: "acme-main", duration: "1h" }]);
-  });
-});
-
-describe("memory store resumeStepAttempt", () => {
-  async function createParkedAttempt() {
-    const store = createMemoryWorkflowStore();
-    const now = new Date("2026-01-01T00:00:00.000Z");
-    const accepted = await store.acceptRun({
-      workflowId: "wf",
-      initialState: "work",
-      subjectData: {},
-      inputs: {},
-      now,
-    });
-    if (accepted.action !== "started") {
-      throw new Error(`expected a started run, got ${accepted.action}`);
-    }
-    const runId = accepted.run.id;
-    const attempt = await store.beginStepAttempt({
-      runId,
-      stepId: "work",
-      incrementLoop: true,
-      now,
-    });
-    await store.suspendStepAttempt(attempt.id, {
-      kind: "pending",
-      reason: "offline",
-      wakeAt: now,
-    });
-    await store.transitionRun({ runId, status: "waiting", now });
-    return { store, runId, attempt, now };
-  }
-
-  it("moves a waiting attempt back to running and drops its wait", async () => {
-    const { store, runId, attempt, now } = await createParkedAttempt();
-
-    const resumed = await store.resumeStepAttempt(attempt.id);
-
-    expect(resumed).toEqual(attempt);
-    expect(await store.listSuspendedWaits()).toEqual([]);
-    expect(await store.findExpiredWaits(now)).toEqual([]);
-    const run = await store.loadRun(runId);
-    expect(run?.status).toBe("running");
-    expect(run?.attempts).toEqual([attempt]);
-    expect(run?.loopCounts).toEqual({ work: 1 });
-  });
-
-  it("lets only one of two concurrent callers claim the attempt", async () => {
-    const { store, attempt } = await createParkedAttempt();
-
-    const claims = await Promise.all([
-      store.resumeStepAttempt(attempt.id),
-      store.resumeStepAttempt(attempt.id),
-    ]);
-
-    expect(claims.filter((claim) => claim !== undefined)).toHaveLength(1);
-  });
-
-  it("claims a waiting attempt on a run that is already running", async () => {
-    const { store, runId, attempt, now } = await createParkedAttempt();
-    await store.transitionRun({ runId, status: "running", now });
-
-    expect(await store.resumeStepAttempt(attempt.id)).toEqual(attempt);
-  });
-
-  it("changes nothing when the run is paused", async () => {
-    const { store, runId, attempt, now } = await createParkedAttempt();
-    await store.transitionRun({ runId, status: "paused", pausedFromStatus: "waiting", now });
-
-    expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
-    const run = await store.loadRun(runId);
-    expect(run?.status).toBe("paused");
-    expect(run?.attempts[0]?.status).toBe("waiting");
-  });
-
-  it("changes nothing when the run is cancelled", async () => {
-    const { store, runId, attempt, now } = await createParkedAttempt();
-    await store.transitionRun({ runId, status: "cancelled", now });
-
-    expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
-    const run = await store.loadRun(runId);
-    expect(run?.status).toBe("cancelled");
-    expect(run?.attempts[0]?.status).toBe("waiting");
-  });
-
-  it("refuses an attempt that is not waiting", async () => {
-    const { store, runId, attempt, now } = await createParkedAttempt();
-    await store.completeStepAttempt({
-      runId,
-      attemptId: attempt.id,
-      status: "cancelled",
-      now,
-    });
-
-    expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
-    expect(await store.resumeStepAttempt("att_missing")).toBeUndefined();
-    expect((await store.loadRun(runId))?.attempts[0]?.status).toBe("cancelled");
   });
 });

@@ -437,7 +437,17 @@ export interface WorkflowStore {
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
-  suspendStepAttempt(attemptId: string, wait: StepWaitSpec): Promise<void>;
+  /**
+   * Parks a running attempt in one atomic write: the attempt moves to `waiting` with its wait, and
+   * its run moves to `waiting` on the attempt's step, updated at `now`. Resolves to `undefined`,
+   * changing nothing, unless the attempt is running and its run is waiting or running. So a
+   * waiting run always has its timer, and a cancelled or paused run stays that way.
+   */
+  suspendStepAttempt(
+    attemptId: string,
+    wait: StepWaitSpec,
+    now: Date,
+  ): Promise<StepAttemptRecord | undefined>;
   /**
    * Claims a waiting attempt in one atomic write: the attempt and its run both move to `running`
    * and the wait is dropped, keeping the attempt number and execution id. Resolves to
