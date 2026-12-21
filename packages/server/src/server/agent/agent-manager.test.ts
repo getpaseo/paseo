@@ -138,7 +138,7 @@ function makeCaps(overrides: Partial<AgentCapabilityFlags> = {}): AgentCapabilit
   };
 }
 
-function disableLiveOptions(session: TestAgentSession): void {
+function disableLiveOptions(session: AgentSession): void {
   Object.defineProperty(session, "applyOptions", { value: undefined });
 }
 
@@ -22332,49 +22332,70 @@ describe("AgentManager.applyAgentConfig", () => {
       { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
     ];
 
-    class ConfigTestSession extends TestAgentSession {
+    class ConfigTestSession implements AgentSession {
+      readonly provider: AgentProvider = provider;
+      readonly capabilities: AgentCapabilityFlags = caps;
+      readonly id: string;
+      readonly controls: AgentOptionControl[] | undefined = options?.controls;
       callLog: string[] = [];
       modeNotice: AgentProviderNotice | null = null;
       thinkingNotice: AgentProviderNotice | null = null;
       failOnMode: Error | null = null;
       closeCalls = 0;
+      private currentModel: string | null;
+      private currentThinkingOptionId: string | null;
+      private currentMode: string | null;
 
       constructor(
         config: AgentSessionConfig,
         private readonly sessionId: string,
       ) {
-        super(config);
-        this.capabilities = caps;
-        this.controls = options?.controls;
+        this.id = sessionId;
+        this.currentModel = config.model ?? null;
+        this.currentThinkingOptionId = config.thinkingOptionId ?? null;
         this.currentMode = config.modeId ?? null;
         if (options?.omitApplyOptions) {
           disableLiveOptions(this);
         }
       }
 
-      override describePersistence(): AgentPersistenceHandle {
-        return { provider, sessionId: this.sessionId };
+      async run(): Promise<AgentRunResult> {
+        return { sessionId: this.sessionId, finalText: "", timeline: [] };
       }
 
-      override async getAvailableModes(): Promise<AgentMode[]> {
+      async startTurn(): Promise<{ turnId: string }> {
+        return { turnId: `turn-${this.sessionId}` };
+      }
+
+      subscribe(): () => void {
+        return () => {};
+      }
+
+      async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
+
+      describePersistence(): AgentPersistenceHandle {
+        return { provider: this.provider, sessionId: this.sessionId };
+      }
+
+      async getAvailableModes(): Promise<AgentMode[]> {
         return modes;
       }
 
-      override async getCurrentMode(): Promise<string | null> {
+      async getCurrentMode(): Promise<string | null> {
         return this.currentMode;
       }
 
-      override async listCommands(): Promise<AgentSlashCommand[]> {
+      async listCommands(): Promise<AgentSlashCommand[]> {
         return commands;
       }
 
-      override async setModel(modelId: string | null): Promise<{ model: string | null } | void> {
+      async setModel(modelId: string | null): Promise<{ model: string | null } | void> {
         this.callLog.push("model");
-        this.config = { ...this.config, model: modelId ?? undefined };
+        this.currentModel = modelId;
         return { model: modelId };
       }
 
-      override async setMode(modeId: string): Promise<AgentProviderNotice | null> {
+      async setMode(modeId: string): Promise<AgentProviderNotice | null> {
         this.callLog.push("mode");
         if (this.failOnMode) throw this.failOnMode;
         if (!modes.some((mode) => mode.id === modeId)) {
@@ -22384,36 +22405,43 @@ describe("AgentManager.applyAgentConfig", () => {
         return this.modeNotice;
       }
 
-      override async setThinkingOption(
+      async setThinkingOption(
         thinkingOptionId: string | null,
       ): Promise<AgentProviderNotice | null> {
         this.callLog.push("thinking");
-        this.config = { ...this.config, thinkingOptionId: thinkingOptionId ?? undefined };
+        this.currentThinkingOptionId = thinkingOptionId;
         return this.thinkingNotice;
       }
 
-      override async applyOptions(_patch: Record<string, unknown>) {
+      async applyOptions(_patch: Record<string, unknown>) {
         this.callLog.push("options");
         return undefined;
       }
 
-      override async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
+      async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
         return {
-          provider,
-          sessionId: this.describePersistence()?.sessionId ?? null,
-          model: this.config.model ?? null,
-          thinkingOptionId: this.config.thinkingOptionId ?? null,
+          provider: this.provider,
+          sessionId: this.sessionId,
+          model: this.currentModel,
+          thinkingOptionId: this.currentThinkingOptionId,
           modeId: this.currentMode,
           extra: {
-            runtimeModel: this.config.model ? `${this.config.model}-resolved` : undefined,
+            runtimeModel: this.currentModel ? `${this.currentModel}-resolved` : undefined,
             keepMe: "yes",
           },
         };
       }
 
-      override async close(): Promise<void> {
+      getPendingPermissions() {
+        return [];
+      }
+
+      async respondToPermission(): Promise<void> {}
+
+      async interrupt(): Promise<void> {}
+
+      async close(): Promise<void> {
         this.closeCalls += 1;
-        await super.close();
       }
     }
 
