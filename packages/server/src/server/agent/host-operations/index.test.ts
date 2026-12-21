@@ -1,4 +1,4 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
 import {
@@ -1684,3 +1684,57 @@ test("remote observation does not report an error when aborted cleanly", async (
   expect(h.directoryReads()).toBe(readsBeforeAbort);
   expect(errors).toEqual([]);
 });
+
+for (const kind of ["agent", "workspace"] as const) {
+  test.each(["during send", "after send", "on a closed route"])(
+    `rejects remote ${kind} creation on disconnect %s without retry`,
+    async (when) => {
+      const reason = "Host srv_remote disconnected";
+      const requests: string[] = [];
+      let closed = false;
+      const hosts = createToolHosts(
+        {
+          list: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+          openRoute: async ({ frame, ended }) => ({
+            send(data) {
+              const envelope = JSON.parse(
+                typeof data === "string" ? data : new TextDecoder().decode(data),
+              );
+              if (envelope.type === "hello") {
+                void frame(
+                  JSON.stringify({
+                    type: "session",
+                    message: serverInfo("srv_remote", {
+                      creationLifecycle: true,
+                      ownedSubscriptions: true,
+                      projectlessWorkspaces: true,
+                    }),
+                  }),
+                );
+              } else if (envelope.message?.type === kind + ".create.request") {
+                requests.push(envelope.message.type);
+                if (when === "on a closed route")
+                  throw Object.assign(new Error(reason), { code: "host_offline" });
+                if (when === "during send")
+                  throw new DaemonConnectionError(reason, "DAEMON_CONNECTION_LOST");
+                queueMicrotask(() => ended("host_offline", reason));
+              }
+            },
+            close() {
+              closed = true;
+            },
+          }),
+        },
+        [],
+      );
+      await expect(
+        hosts.use("srv_remote", async (client) => {
+          if (kind === "agent") return client.createAgent({ provider: "claude", cwd: "/project" });
+          return client.createWorkspace({ source: { kind: "directory", path: "/project" } });
+        }),
+      ).rejects.toMatchObject({ code: "DAEMON_CONNECTION_LOST", message: reason });
+      expect(requests).toEqual([kind + ".create.request"]);
+      expect(closed).toBe(true);
+    },
+  );
+}
