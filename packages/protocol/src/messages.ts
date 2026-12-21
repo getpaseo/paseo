@@ -473,7 +473,7 @@ import type {
 
 export const AgentStatusSchema = z.enum(AGENT_LIFECYCLE_STATUSES);
 
-const AgentModeSchema: z.ZodType<AgentMode> = z.object({
+export const AgentModeSchema: z.ZodType<AgentMode> = z.object({
   id: z.string(),
   label: z.string(),
   description: z.string().optional(),
@@ -683,7 +683,7 @@ const McpServerConfigSchema = z.discriminatedUnion("type", [
   McpSseServerConfigSchema,
 ]);
 
-const ProviderOptionsSchema = z.record(z.string(), z.unknown());
+export const ProviderOptionsSchema = z.record(z.string(), z.unknown());
 
 const McpToolRefSchema = z.object({
   kind: z.literal("mcp"),
@@ -1108,7 +1108,7 @@ const AgentPersistenceHandleSchema: z.ZodType<AgentPersistenceHandle | null> = z
   })
   .nullable();
 
-const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
+export const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
   provider: AgentProviderSchema,
   sessionId: z.string().nullable(),
   model: z.string().nullable().optional(),
