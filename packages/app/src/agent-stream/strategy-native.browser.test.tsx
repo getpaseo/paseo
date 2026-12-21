@@ -47,6 +47,14 @@ function makeRows(count: number): StreamItem[] {
   }));
 }
 
+/** A timeline whose rows are all mounted history, with the boundary flags that say so. */
+function mountedHistory(rows: StreamItem[]): Pick<StreamRenderInput, "segments" | "boundary"> {
+  return {
+    segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
+    boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+  };
+}
+
 let root: Root;
 let host: HTMLDivElement;
 
@@ -173,16 +181,7 @@ describe("NativeStreamViewport", () => {
           <View style={FILL}>
             {strategy.render({
               agentId: "agent-1",
-              segments: {
-                historyVirtualized: [],
-                historyMounted: rows,
-                liveHead: [],
-              },
-              boundary: {
-                hasVirtualizedHistory: false,
-                hasMountedHistory: true,
-                hasLiveHead: false,
-              },
+              ...mountedHistory(rows),
               renderers: {
                 renderHistoryVirtualizedRow: () => null,
                 renderHistoryMountedRow: (item) => (
@@ -255,12 +254,7 @@ describe("NativeStreamViewport", () => {
         <View style={SHORT_VIEWPORT_STYLE}>
           {strategy.render({
             agentId: "agent",
-            segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
-            boundary: {
-              hasVirtualizedHistory: false,
-              hasMountedHistory: true,
-              hasLiveHead: false,
-            },
+            ...mountedHistory(rows),
             renderers,
             listEmptyComponent: null,
             viewportRef,
