@@ -178,6 +178,7 @@ function SidebarWorkspaceRowBound({
       serverId: workspace.serverId,
       workspaceId: workspace.workspaceId,
       statusBucket: workspace.statusBucket,
+      hasReadAgent: workspace.hasReadAgent,
     });
   const handleMarkAsRead = useCallback(() => {
     void clearAttention().catch((error) => {

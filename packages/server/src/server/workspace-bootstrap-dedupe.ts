@@ -29,6 +29,7 @@ export interface BootstrapUpdateSnapshot {
   waitingOn?: number;
   /** The workspace's active heartbeats; absent means none. */
   heartbeatCount?: number;
+  hasReadAgent?: boolean;
 }
 
 export interface BootstrapUpdateCheckInput {
@@ -49,6 +50,7 @@ export function shouldEmitPendingBootstrapUpdate(input: BootstrapUpdateCheckInpu
     return true;
   }
 
+  if (snapshot.hasReadAgent !== update.hasReadAgent) return true;
   if ((snapshot.waitingOn ?? 0) !== (update.waitingOn ?? 0)) {
     return true;
   }

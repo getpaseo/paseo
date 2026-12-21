@@ -614,6 +614,9 @@ export class WorkspaceDirectory {
       descriptor.status = aggregation.statusHolders.get(workspaceId)?.status ?? "done";
       descriptor.statusEnteredAt = enteredAtByWorkspaceId.get(workspaceId) ?? null;
       const contributingAgents = aggregation.contributingAgentsByWorkspaceId.get(workspaceId) ?? [];
+      descriptor.hasReadAgent = contributingAgents.some((agent) =>
+        isWorkspaceUnreadCandidate(agent, aggregation.visibleAgentsById),
+      );
       descriptor.waitingOn = contributingAgents.reduce(
         (total, agent) => total + getAgentWaitingOn(agent),
         0,
@@ -634,6 +637,7 @@ export class WorkspaceDirectory {
     statusHolders: Map<string, WorkspaceStatusHolder>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: Map<string, AgentSnapshotPayload[]>;
+    visibleAgentsById: Map<string, AgentSnapshotPayload>;
   }> {
     const requestedIds = new Set(input.records.map((workspace) => workspace.workspaceId));
     const [agents, providerSubagentActivity, terminalContributions] = await Promise.all([
@@ -643,12 +647,10 @@ export class WorkspaceDirectory {
     ]);
 
     // Background agents report to their creator; they never move the workspace's status.
-    const activeAgents = agents.filter(
-      (agent) =>
-        !agent.archivedAt &&
-        !agent.background &&
-        this.deps.isProviderVisibleToClient(agent.provider),
+    const visibleAgents = agents.filter((agent) =>
+      this.deps.isProviderVisibleToClient(agent.provider),
     );
+    const activeAgents = visibleAgents.filter((agent) => !agent.archivedAt && !agent.background);
     const statusHolders = new Map<string, WorkspaceStatusHolder>(
       input.records.map((workspace) => [
         workspace.workspaceId,
@@ -672,6 +674,7 @@ export class WorkspaceDirectory {
     return {
       statusHolders,
       activityEntriesByWorkspaceId,
+      visibleAgentsById: new Map(visibleAgents.map((agent) => [agent.id, agent])),
       contributingAgentsByWorkspaceId: groupAgentsByWorkspaceId(
         activeAgents,
         input.activeWorkspaceIds,
@@ -1738,6 +1741,20 @@ export function resolveWorkspaceRootAgent(
     seen.add(parentAgentId);
     current = parent;
   }
+}
+
+export function isWorkspaceUnreadCandidate(
+  agent: AgentSnapshotPayload,
+  agentsById: ReadonlyMap<string, AgentSnapshotPayload>,
+): boolean {
+  return (
+    !agent.archivedAt &&
+    !agent.background &&
+    (agent.status === "idle" || agent.status === "closed" || agent.status === "error") &&
+    agent.requiresAttention !== true &&
+    (agent.pendingPermissions?.length ?? 0) === 0 &&
+    resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id
+  );
 }
 
 export interface WorkspaceObservationPriorityInput {

@@ -5374,6 +5374,7 @@ export const WorkspaceDescriptorPayloadSchema = z
      * `waitingOn`. Absent from older daemons.
      */
     heartbeatCount: z.number().int().nonnegative().optional(),
+    hasReadAgent: z.boolean().optional(),
     // Best-effort workspace status entry timestamp. Old daemons omit the
     // field; old clients treat missing and null equivalently. The transform
     // coerces a missing field to `null` so downstream code never has to

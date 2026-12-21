@@ -11,6 +11,15 @@ const SNAPSHOT_DONE_10_30: BootstrapUpdateSnapshot = {
 };
 
 describe("shouldEmitPendingBootstrapUpdate", () => {
+  test("emits when the last read agent disappears without a status change", () => {
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...SNAPSHOT_DONE_10_30, hasReadAgent: true },
+        update: { ...SNAPSHOT_DONE_10_30, hasReadAgent: false },
+      }),
+    ).toBe(true);
+  });
+
   test("emits when only the heartbeat count changed (a heartbeat paused during the fetch)", () => {
     expect(
       shouldEmitPendingBootstrapUpdate({

@@ -347,7 +347,7 @@ import type { ForgeService } from "../services/forge-service.js";
 import {
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
-  resolveWorkspaceRootAgent,
+  isWorkspaceUnreadCandidate,
   summarizeFetchWorkspacesEntries,
   workspaceIdsOnCheckout,
   WorkspaceDirectory,
@@ -8354,6 +8354,7 @@ export class Session {
                 activityAtMs: snapshot.activityAtMs,
                 waitingOn: snapshot.waitingOn,
                 heartbeatCount: snapshot.heartbeatCount,
+                hasReadAgent: snapshot.hasReadAgent,
               }
             : null,
           update: {
@@ -8362,6 +8363,7 @@ export class Session {
             activityAtMs: Number.isNaN(updateActivityAtMs) ? null : updateActivityAtMs,
             waitingOn: payload.workspace.waitingOn,
             heartbeatCount: payload.workspace.heartbeatCount,
+            hasReadAgent: payload.workspace.hasReadAgent,
           },
         });
         if (!shouldEmit) {
@@ -9486,6 +9488,7 @@ export class Session {
         activityAtMs: Number.isNaN(parsedActivity) ? null : parsedActivity,
         waitingOn: entry.waitingOn,
         heartbeatCount: entry.heartbeatCount,
+        hasReadAgent: entry.hasReadAgent,
       });
     }
     return { snapshotByWorkspaceId };
@@ -10793,15 +10796,11 @@ export class Session {
       ).filter((agent) => this.isProviderVisibleToClient(agent.provider));
       const agentsById = new Map(agents.map((agent) => [agent.id, agent] as const));
       const candidates = agents
-        .filter((agent) => !agent.archivedAt && !agent.background)
-        .filter((agent) => agent.workspaceId === workspace.workspaceId)
-        .filter((agent) => resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id)
         .filter(
           (agent) =>
-            agent.status === "idle" || agent.status === "closed" || agent.status === "error",
+            agent.workspaceId === workspace.workspaceId &&
+            isWorkspaceUnreadCandidate(agent, agentsById),
         )
-        .filter((agent) => agent.requiresAttention !== true)
-        .filter((agent) => (agent.pendingPermissions?.length ?? 0) === 0)
         .sort(
           (left, right) =>
             right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
