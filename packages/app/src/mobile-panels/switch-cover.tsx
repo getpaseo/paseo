@@ -322,23 +322,37 @@ export function AfterWorkspaceSwitch({
 }
 
 /**
- * Returns a stable wait for host reads that nothing on screen needs before a switch reveals its
- * destination. It resolves when the switch in flight ends, or at once when there is none. Never
- * subscribes the caller to switch state.
+ * Returns a stable runner for work that nothing on screen needs before a switch reveals its
+ * destination. Work runs at once outside a switch, otherwise when the switch ends; calling what the
+ * runner returns drops work that has not run. Never subscribes the caller to switch state.
  */
-export function useWaitForWorkspaceSwitch(): () => Promise<void> {
+export function useRunAfterWorkspaceSwitch(): (work: () => void) => () => void {
   const subscribe = useSubscribeToWorkspaceSwitchActivity();
   const getIsActive = useGetIsWorkspaceSwitchActive();
-  return useCallback(() => {
-    if (!getIsActive()) return Promise.resolve();
-    return new Promise<void>((resolve) => {
+  return useCallback(
+    (work: () => void) => {
+      if (!getIsActive()) {
+        work();
+        return noopUnsubscribe;
+      }
       const stop = subscribe(() => {
         if (getIsActive()) return;
         stop();
-        resolve();
+        work();
       });
-    });
-  }, [subscribe, getIsActive]);
+      return stop;
+    },
+    [subscribe, getIsActive],
+  );
+}
+
+/** The same wait as a promise, for a read that is already asynchronous. */
+export function useWaitForWorkspaceSwitch(): () => Promise<void> {
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+  return useCallback(
+    () => new Promise<void>((resolve) => void runAfterSwitch(resolve)),
+    [runAfterSwitch],
+  );
 }
 
 /**

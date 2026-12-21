@@ -39,6 +39,36 @@ export function selectSubagentBucket(
   return index.subagentsByParent.get(parentKey(parent));
 }
 
+export interface IndexedAgents {
+  agents: ReadonlyMap<string, Agent>;
+  agentIndex: SessionAgentIndex;
+}
+
+export interface AgentChange {
+  agent: Agent;
+  /** Absent when the agent was added. */
+  previous: Agent | undefined;
+}
+
+/**
+ * The agents added or replaced between two states of one host. Only looks inside the workspaces
+ * where something changed.
+ */
+export function listChangedAgents(
+  next: IndexedAgents,
+  previous: IndexedAgents | undefined,
+): AgentChange[] {
+  const changes: AgentChange[] = [];
+  for (const [workspaceId, bucket] of next.agentIndex.byWorkspaceId) {
+    if (bucket === previous?.agentIndex.byWorkspaceId.get(workspaceId)) continue;
+    for (const [agentId, agent] of bucket) {
+      const old = previous?.agents.get(agentId);
+      if (old !== agent) changes.push({ agent, previous: old });
+    }
+  }
+  return changes;
+}
+
 /**
  * The index of `next`, given the index of `previous`. Costs one identity comparison per agent and
  * copies only the buckets that changed.

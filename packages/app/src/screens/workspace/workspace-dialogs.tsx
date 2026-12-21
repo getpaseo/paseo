@@ -8,6 +8,7 @@ import { WorkspaceTabRenameModal } from "@/screens/workspace/workspace-tab-renam
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { FOCUSED_PANE_PLACEMENT } from "@/stores/workspace-layout-store";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
+import type { WorkspaceDialogsState } from "@/workspace/screen-model";
 
 /**
  * The dialogs of the enclosing workspace. A hidden workspace keeps its dialog state and shows
@@ -18,15 +19,14 @@ export function WorkspaceDialogs({ visible }: { visible: boolean }) {
   const state = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot);
   return (
     <AfterWorkspaceSwitch needed={state.isImportSheetOpen || state.renamingTab !== null}>
-      <Dialogs visible={visible} />
+      <Dialogs visible={visible} state={state} />
     </AfterWorkspaceSwitch>
   );
 }
 
-function Dialogs({ visible }: { visible: boolean }) {
+function Dialogs({ visible, state }: { visible: boolean; state: WorkspaceDialogsState }) {
   const { serverId, workspaceId } = useWorkspaceRef();
   const { commands, dialogs } = useWorkspaceScreenModel();
-  const state = useSyncExternalStore(dialogs.subscribe, dialogs.getSnapshot);
   const client = useHostRuntimeClient(serverId);
   const directory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
   // A "Show all" import can land in another workspace entirely; that

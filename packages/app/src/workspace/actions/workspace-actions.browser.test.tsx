@@ -55,23 +55,35 @@ function paneCount(): number {
   return layout ? collectAllPanes(layout.root).length : 0;
 }
 
-function mount(core: CoreRegistries, props: Partial<WorkspaceActionsProps> = {}) {
+type MountProps = Partial<WorkspaceActionsProps> & { mounted?: boolean };
+
+function mount(core: CoreRegistries, props: MountProps = {}) {
   const model = createTestWorkspaceScreenModel(WORKSPACE);
-  function Tree(treeProps: Partial<WorkspaceActionsProps>) {
+  let controller: WorkspaceSwitchController | null = null;
+  function Probe() {
+    controller = useWorkspaceSwitchControllerForTest();
+    return null;
+  }
+  function Tree({ mounted = true, ...actionProps }: MountProps) {
     return (
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
           <CoreRegistriesProvider registries={core}>
             <WorkspaceProvider workspace={WORKSPACE}>
               <WorkspaceScreenModelProvider model={model}>
-                <WorkspaceActions
-                  enabled
-                  focusedPane={readFocusedPane()}
-                  isGitCheckout
-                  showWorkspaceSetup={false}
-                  openSetupTab={openSetupTab}
-                  {...treeProps}
-                />
+                <WorkspaceSwitchProvider overrides={SWITCH_OVERRIDES} bindNavigation={false}>
+                  <Probe />
+                  {mounted ? (
+                    <WorkspaceActions
+                      enabled
+                      focusedPane={readFocusedPane()}
+                      isGitCheckout
+                      showWorkspaceSetup={false}
+                      openSetupTab={openSetupTab}
+                      {...actionProps}
+                    />
+                  ) : null}
+                </WorkspaceSwitchProvider>
               </WorkspaceScreenModelProvider>
             </WorkspaceProvider>
           </CoreRegistriesProvider>
@@ -85,7 +97,11 @@ function mount(core: CoreRegistries, props: Partial<WorkspaceActionsProps> = {})
   act(() => root?.render(<Tree {...props} />));
   return {
     model,
-    rerender: (next: Partial<WorkspaceActionsProps>) => act(() => root?.render(<Tree {...next} />)),
+    rerender: (next: MountProps) => act(() => root?.render(<Tree {...next} />)),
+    switching(): WorkspaceSwitchController {
+      if (!controller) throw new Error("no switch controller");
+      return controller;
+    },
   };
 }
 
@@ -167,51 +183,19 @@ describe("WorkspaceActions", () => {
 
   it("binds after the reveal when mounted behind a switch cover", () => {
     const core = createCoreRegistries();
-    let controller: WorkspaceSwitchController | null = null;
-    function Probe() {
-      controller = useWorkspaceSwitchControllerForTest();
-      return null;
-    }
-    const model = createTestWorkspaceScreenModel(WORKSPACE);
-    const render = (mounted: boolean) =>
-      act(() =>
-        root?.render(
-          <QueryClientProvider client={queryClient}>
-            <ToastProvider>
-              <CoreRegistriesProvider registries={core}>
-                <WorkspaceProvider workspace={WORKSPACE}>
-                  <WorkspaceScreenModelProvider model={model}>
-                    <WorkspaceSwitchProvider overrides={SWITCH_OVERRIDES} bindNavigation={false}>
-                      <Probe />
-                      {mounted ? (
-                        <WorkspaceActions
-                          enabled
-                          focusedPane={readFocusedPane()}
-                          isGitCheckout
-                          showWorkspaceSetup={false}
-                          openSetupTab={openSetupTab}
-                        />
-                      ) : null}
-                    </WorkspaceSwitchProvider>
-                  </WorkspaceScreenModelProvider>
-                </WorkspaceProvider>
-              </CoreRegistriesProvider>
-            </ToastProvider>
-          </QueryClientProvider>,
-        ),
-      );
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    render(false);
-    act(() => {
-      controller?.begin(WORKSPACE, noop);
-    });
+    const view = mount(core, { mounted: false });
+    act(() => view.switching().begin(WORKSPACE, noop));
 
-    render(true);
+    view.rerender({});
     expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(false);
 
-    act(() => controller?.cancel());
+    act(() => {
+      const opening = view
+        .switching()
+        .getOpeningDestination(WORKSPACE.serverId, WORKSPACE.workspaceId);
+      opening?.laidOut();
+      opening?.present({ kind: "fallthrough", view: "chat" });
+    });
     expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { prefetchProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useRunAfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import {
   getHostRuntimeStore,
   useHostRuntimeClient,
@@ -38,7 +39,7 @@ export function useScriptStatusDemand(
 export function usePrefetchWorkspaceProviders(
   { serverId, workspaceId }: WorkspaceRef,
   isFocused: boolean,
-  beforeRead?: () => Promise<void>,
+  holdForSwitch: boolean,
 ): void {
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -46,18 +47,23 @@ export function usePrefetchWorkspaceProviders(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providersSnapshot === true,
   );
   const directory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
 
   useEffect(() => {
     if (!isFocused || !isConnected || !client || !directory || !supportsProvidersSnapshot) {
       return;
     }
-    let cancelled = false;
-    void Promise.resolve(beforeRead?.()).then(() => {
-      if (!cancelled) prefetchProvidersSnapshot(serverId, client, { cwd: directory });
-      return undefined;
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, isConnected, isFocused, serverId, supportsProvidersSnapshot, directory, beforeRead]);
+    const prefetch = () => prefetchProvidersSnapshot(serverId, client, { cwd: directory });
+    if (holdForSwitch) return runAfterSwitch(prefetch);
+    prefetch();
+  }, [
+    client,
+    isConnected,
+    isFocused,
+    serverId,
+    supportsProvidersSnapshot,
+    directory,
+    holdForSwitch,
+    runAfterSwitch,
+  ]);
 }

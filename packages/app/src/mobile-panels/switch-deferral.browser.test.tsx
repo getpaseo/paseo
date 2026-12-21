@@ -1,9 +1,9 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, type ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import React, { act, useMemo, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
   AfterWorkspaceSwitch,
@@ -11,66 +11,178 @@ import {
   WorkspaceSwitchProvider,
 } from "@/mobile-panels/switch-cover";
 import type { WorkspaceSwitchController } from "@/mobile-panels/workspace-switch";
-import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
-import { useWaitBeforeChatReads } from "@/screens/workspace/use-wait-before-chat-reads";
-import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
-import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
+import { ToastProvider } from "@/contexts/toast-context";
+import { queryClient } from "@/data/query-client";
+import { defaultHostAppearance } from "@/hosts/appearance";
+import { ensurePanelsRegistered } from "@/panels/register-panels";
+import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
+import { WorkspaceSync } from "@/screens/workspace/sync";
+import { useWorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { useSessionStore } from "@/stores/session-store";
+import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useSubagentsForParent } from "@/subagents/select";
+import { seedRuntimeWorkspaces } from "@/test/seed-session";
+import type { HostProfile } from "@/types/host-connection";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 
 const SERVER_ID = "srv-deferral";
-const WORKSPACE_ID = "ws-1";
+const WORKSPACE = workspaceRef(SERVER_ID, "ws-1");
 const DIRECTORY = "/repo";
-const NO_SCRIPTS: never[] = [];
-const NO_PENDING = new Set<string>();
+const NONE: string[] = [];
+const PATH_OPENER = { cancel: () => {} };
 
-function pane(kind: "agent" | "terminal"): WorkspacePaneState {
-  return { activeTab: { descriptor: { target: { kind } } } } as unknown as WorkspacePaneState;
-}
+type HostReads = Pick<
+  DaemonClient,
+  "getCheckoutStatus" | "listTerminals" | "getProvidersSnapshot" | "listProviderSubagents"
+>;
 
-/** A host that only records what it was asked. */
-function createRecordingHost() {
+/** A connected host that records which of the reads under test it was asked. */
+function connectRecordingHost() {
   const asked: string[] = [];
-  const client = {
+  const reads: HostReads = {
+    async getCheckoutStatus(cwd) {
+      asked.push("checkout");
+      return {
+        cwd,
+        isGit: false,
+        isPaseoOwnedWorktree: false,
+        repoRoot: null,
+        currentBranch: null,
+        isDirty: null,
+        baseRef: null,
+        aheadBehind: null,
+        aheadOfOrigin: null,
+        behindOfOrigin: null,
+        hasRemote: false,
+        remoteUrl: null,
+        error: null,
+        requestId: "checkout",
+      };
+    },
     async listTerminals() {
       asked.push("terminals");
-      return { terminals: [] };
+      return { terminals: [], requestId: "terminals" };
     },
-    async getCheckoutStatus(cwd: string) {
-      asked.push("checkout");
-      return { cwd, isGit: false, error: null };
+    async getProvidersSnapshot() {
+      asked.push("providers");
+      return { entries: [], generatedAt: "2026-12-21T00:00:00.000Z", requestId: "providers" };
     },
-    async listProviderSubagents() {
+    async listProviderSubagents(parentAgentId) {
       asked.push("subagents");
-      return { subagents: [] };
+      return { parentAgentId, subagents: [], error: null, requestId: "subagents" };
     },
+  };
+  const client = {
+    ...reads,
+    isConnected: true,
+    getLastServerInfoMessage: () => null,
+    on: () => () => {},
+    subscribeRawMessages: () => () => {},
+    observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
+    subscribeTerminals: () => () => {},
   } as unknown as DaemonClient;
-  return { client, asked };
+
+  const runtime = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    controllers: Map<string, HostRuntimeController>;
+  };
+  const now = "2026-12-21T00:00:00.000Z";
+  runtime.setHostsAndSync([
+    {
+      serverId: SERVER_ID,
+      label: "Host",
+      appearance: defaultHostAppearance(),
+      lifecycle: {},
+      connections: [],
+      preferredConnectionId: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ]);
+  const controller = runtime.controllers.get(SERVER_ID) as unknown as {
+    updateSnapshot: (patch: Record<string, unknown>) => void;
+  };
+  controller.updateSnapshot({ connectionStatus: "online", client });
+
+  const session = useSessionStore.getState();
+  session.initializeSession(SERVER_ID, client);
+  session.updateSessionServerInfo(SERVER_ID, {
+    serverId: SERVER_ID,
+    hostname: null,
+    version: null,
+    features: { providersSnapshot: true, providerSubagents: true },
+  });
+  seedRuntimeWorkspaces(
+    SERVER_ID,
+    new Map([
+      [
+        WORKSPACE.workspaceId,
+        {
+          id: WORKSPACE.workspaceId,
+          name: "Workspace",
+          projectId: "project",
+          projectDisplayName: "repo",
+          projectRootPath: DIRECTORY,
+          workspaceDirectory: DIRECTORY,
+          projectKind: "git",
+          workspaceKind: "local_checkout",
+          status: "done",
+          statusEnteredAt: null,
+          createdAt: null,
+          lastUserMessageAt: null,
+          archivingAt: null,
+          diffStat: null,
+          scripts: [],
+        },
+      ],
+    ]),
+  );
+  return { asked };
 }
 
-function HostReads({ client, tab }: { client: DaemonClient; tab: "agent" | "terminal" }) {
-  const waitBeforeChatReads = useWaitBeforeChatReads(pane(tab));
-  useWorkspaceTerminals({
-    client,
-    isConnected: true,
-    isRouteFocused: true,
-    normalizedServerId: SERVER_ID,
-    normalizedWorkspaceId: WORKSPACE_ID,
-    workspaceDirectory: DIRECTORY,
-    workspaceScripts: NO_SCRIPTS,
-    pendingScriptTerminalIds: NO_PENDING,
-    beforeRead: waitBeforeChatReads,
+function openTab(kind: "agent" | "terminal") {
+  useWorkspaceLayoutStore.getState().openTab({
+    workspaceKey: WORKSPACE.key,
+    target: kind === "agent" ? { kind, agentId: "agent-1" } : { kind, terminalId: "terminal-1" },
+    intent: "new",
+    placement: FOCUSED_PANE_PLACEMENT,
   });
-  useWorkspaceCheckoutStatus({
-    client,
-    isConnected: true,
-    isRouteFocused: true,
-    normalizedServerId: SERVER_ID,
-    normalizedWorkspaceId: WORKSPACE_ID,
-    workspaceDirectory: DIRECTORY,
-    beforeRefresh: waitBeforeChatReads,
-  });
-  return null;
+}
+
+/** The workspace screen's own state and sync, which decide what a switch holds. */
+function Screen() {
+  const state = useWorkspaceScreenState(true);
+  return (
+    <WorkspaceSync
+      isFocused
+      isPaneFocused
+      isContentMounted={false}
+      visibleAgentIds={NONE}
+      layoutTabs={state.layoutTabs}
+      focusedPane={state.focusedPane}
+      terminals={state.terminals}
+      isTerminalCreateActive={false}
+      agentVisibility={state.agentVisibility}
+      agentsHydrated={false}
+      branchName={null}
+      markdownPathOpener={PATH_OPENER}
+    />
+  );
+}
+
+function Workspace() {
+  const model = useMemo(() => createTestWorkspaceScreenModel(WORKSPACE), []);
+  return (
+    <ToastProvider>
+      <WorkspaceProvider workspace={WORKSPACE}>
+        <WorkspaceScreenModelProvider model={model}>
+          <Screen />
+        </WorkspaceScreenModelProvider>
+      </WorkspaceProvider>
+    </ToastProvider>
+  );
 }
 
 function Subagents() {
@@ -83,15 +195,27 @@ const SWITCH_OVERRIDES = { prepare: () => noop, navigate: noop };
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
+beforeEach(() => {
+  ensurePanelsRegistered();
+  useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
+});
+
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
   root = null;
   container = null;
+  act(() => {
+    const runtime = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+    };
+    runtime.setHostsAndSync([]);
+  });
   useSessionStore.getState().clearSession(SERVER_ID);
+  queryClient.clear();
 });
 
-function mount(queryClient = new QueryClient()) {
+function mount() {
   let controller: WorkspaceSwitchController | null = null;
   function Probe() {
     controller = useWorkspaceSwitchControllerForTest();
@@ -114,7 +238,7 @@ function mount(queryClient = new QueryClient()) {
       );
     });
   const destination = () => {
-    const opening = controller?.getOpeningDestination(SERVER_ID, WORKSPACE_ID);
+    const opening = controller?.getOpeningDestination(SERVER_ID, WORKSPACE.workspaceId);
     if (!opening) throw new Error("no switch is in flight");
     return opening;
   };
@@ -123,7 +247,7 @@ function mount(queryClient = new QueryClient()) {
     async startSwitch() {
       if (!controller) await render(null);
       act(() => {
-        controller?.begin({ serverId: SERVER_ID, workspaceId: WORKSPACE_ID }, noop);
+        controller?.begin(WORKSPACE, noop);
       });
     },
     reveal: () =>
@@ -178,30 +302,33 @@ describe("AfterWorkspaceSwitch", () => {
 });
 
 describe("host reads during a switch", () => {
-  it("holds a chat's terminal list until the reveal", async () => {
-    const host = createRecordingHost();
+  const all = ["checkout", "providers", "terminals"];
+
+  it("holds a chat's terminal and provider reads until the reveal", async () => {
+    const host = connectRecordingHost();
+    openTab("agent");
     const view = mount();
     await view.startSwitch();
-    await view.render(<HostReads client={host.client} tab="agent" />);
+    await view.render(<Workspace />);
 
     // The header's title waits on the first checkout status, so it is not held.
     expect(host.asked).toEqual(["checkout"]);
 
     await view.reveal();
-    await vi.waitFor(() => expect(host.asked).toEqual(["checkout", "terminals"]));
+    await vi.waitFor(() => expect(host.asked.sort()).toEqual(all));
   });
 
   it("holds the refresh of a checkout status the app already has", async () => {
-    const queryClient = new QueryClient();
-    const host = createRecordingHost();
-    const view = mount(queryClient);
-    await view.render(<HostReads client={host.client} tab="agent" />);
-    await vi.waitFor(() => expect(host.asked.sort()).toEqual(["checkout", "terminals"]));
+    const host = connectRecordingHost();
+    openTab("agent");
+    const view = mount();
+    await view.render(<Workspace />);
+    await vi.waitFor(() => expect(host.asked.sort()).toEqual(all));
     await view.render(null);
     host.asked.length = 0;
 
     await view.startSwitch();
-    await view.render(<HostReads client={host.client} tab="agent" />);
+    await view.render(<Workspace />);
     expect(host.asked).toEqual([]);
 
     await view.cancelSwitch();
@@ -209,23 +336,17 @@ describe("host reads during a switch", () => {
   });
 
   it("reads at once for a tab that draws from the answer", async () => {
-    const host = createRecordingHost();
+    const host = connectRecordingHost();
+    openTab("terminal");
     const view = mount();
     await view.startSwitch();
-    await view.render(<HostReads client={host.client} tab="terminal" />);
+    await view.render(<Workspace />);
 
-    expect(host.asked.sort()).toEqual(["checkout", "terminals"]);
+    await vi.waitFor(() => expect(host.asked.sort()).toEqual(all));
   });
 
   it("holds the subagent list until the reveal", async () => {
-    const host = createRecordingHost();
-    useSessionStore.getState().initializeSession(SERVER_ID, host.client);
-    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
-      serverId: SERVER_ID,
-      hostname: null,
-      version: null,
-      features: { providerSubagents: true },
-    });
+    const host = connectRecordingHost();
     const view = mount();
     await view.startSwitch();
     await view.render(<Subagents />);

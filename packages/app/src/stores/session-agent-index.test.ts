@@ -1,4 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import {
   PARENT_AGENT_ID_LABEL,
   PARENT_SERVER_ID_LABEL,
@@ -75,24 +76,46 @@ function remove(agentId: string): void {
   });
 }
 
+/** Every parent address these tests give an agent, so former parents are checked too. */
+const PARENT_ADDRESSES = [HOST, OTHER_HOST].flatMap((serverId) =>
+  ["parent", "other", "child", "kept", "moved", "dropped", "new", "agent"].map((agentId) => ({
+    serverId,
+    agentId,
+  })),
+);
+
 /** The index must say exactly what a scan of `agents` says, with no empty or stale buckets. */
 function expectIndexMatchesAgents(serverId = HOST): void {
   const { agents, agentIndex } = session(serverId);
   const byWorkspace = new Map<string, Set<Agent>>();
-  const byParent = new Map<string, Set<Agent>>();
   for (const agent of agents.values()) {
     const workspaceId = agent.workspaceId?.trim() ?? "";
     byWorkspace.set(workspaceId, (byWorkspace.get(workspaceId) ?? new Set()).add(agent));
-    const parent = getParentAddressFromLabels(agent.labels, serverId);
-    if (parent) {
-      const key = `${parent.serverId}\0${parent.agentId}`;
-      byParent.set(key, (byParent.get(key) ?? new Set()).add(agent));
+  }
+  const workspaces = [...agentIndex.byWorkspaceId].map(
+    ([key, bucket]) => [key, new Set(bucket.values())] as const,
+  );
+  expect(new Map(workspaces)).toEqual(byWorkspace);
+  for (const address of PARENT_ADDRESSES) {
+    const bucket = selectSubagentBucket(agentIndex, address);
+    const scanned = scanChildren(agents, serverId, address);
+    expect(bucket && new Set(bucket.values())).toEqual(scanned.size > 0 ? scanned : undefined);
+  }
+}
+
+function scanChildren(
+  agents: ReadonlyMap<string, Agent>,
+  serverId: string,
+  parent: AgentAddress,
+): Set<Agent> {
+  const children = new Set<Agent>();
+  for (const agent of agents.values()) {
+    const address = getParentAddressFromLabels(agent.labels, serverId);
+    if (address?.serverId === parent.serverId && address.agentId === parent.agentId) {
+      children.add(agent);
     }
   }
-  const contents = (buckets: ReadonlyMap<string, ReadonlyMap<string, Agent>>) =>
-    new Map([...buckets].map(([key, bucket]) => [key, new Set(bucket.values())]));
-  expect(contents(agentIndex.byWorkspaceId)).toEqual(byWorkspace);
-  expect(contents(agentIndex.subagentsByParent)).toEqual(byParent);
+  return children;
 }
 
 const workspaceAgentIds = (workspaceId: string) => [

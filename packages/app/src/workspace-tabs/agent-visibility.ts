@@ -4,12 +4,49 @@ import type { WorkspaceTabSnapshot } from "@/stores/workspace-layout-actions";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 
-export interface ForeignAgentIds {
-  /** Another workspace on this host owns the agent. */
-  has(agentId: string): boolean;
-  /** Compared to tell whether any answer of `has` may have changed. */
-  readonly ownership: object | null;
-  readonly fromDetails: ReadonlySet<string>;
+/** The agents another workspace on this host owns. */
+export class ForeignAgentIds {
+  static readonly none = new ForeignAgentIds(new Map(), null, null, new Set());
+
+  private constructor(
+    private readonly agents: ReadonlyMap<string, Agent>,
+    private readonly workspaceId: string | null,
+    /** Replaced whenever an answer drawn from `agents` may have changed. */
+    private readonly ownership: object | null,
+    private readonly fromDetails: ReadonlySet<string>,
+  ) {}
+
+  static forWorkspace(session: AgentVisibilitySession, workspaceId: string): ForeignAgentIds {
+    const { agents, agentDetails, agentIndex } = session;
+    const fromDetails = new Set<string>();
+    for (const agent of agentDetails.values()) {
+      if (!agents.has(agent.id) && isOwnedElsewhere(agent, workspaceId)) {
+        fromDetails.add(agent.id);
+      }
+    }
+    return new ForeignAgentIds(agents, workspaceId, agentIndex.ownership, fromDetails);
+  }
+
+  /** Answered on demand: listing them would walk every agent on the host. */
+  has(agentId: string): boolean {
+    const agent = this.agents.get(agentId);
+    if (!agent) return this.fromDetails.has(agentId);
+    return this.workspaceId !== null && isOwnedElsewhere(agent, this.workspaceId);
+  }
+
+  /** Whether `other` gives the same answers. */
+  equals(other: ForeignAgentIds): boolean {
+    return (
+      this.workspaceId === other.workspaceId &&
+      this.ownership === other.ownership &&
+      setsEqual(this.fromDetails, other.fromDetails)
+    );
+  }
+}
+
+function isOwnedElsewhere(agent: Agent, workspaceId: string): boolean {
+  const ownerId = normalizeWorkspaceOpaqueId(agent.workspaceId);
+  return ownerId !== null && ownerId !== workspaceId;
 }
 
 export interface WorkspaceAgentVisibility {
@@ -28,7 +65,7 @@ function emptyVisibility(): WorkspaceAgentVisibility {
   return {
     activeAgentIds: new Set(),
     autoOpenAgentIds: new Set(),
-    foreignAgentIds: { has: () => false, ownership: null, fromDetails: new Set() },
+    foreignAgentIds: ForeignAgentIds.none,
   };
 }
 
@@ -63,30 +100,7 @@ export function deriveWorkspaceAgentVisibility(input: {
   return {
     activeAgentIds,
     autoOpenAgentIds,
-    foreignAgentIds: foreignAgents(session, workspaceId),
-  };
-}
-
-function foreignAgents(session: AgentVisibilitySession, workspaceId: string): ForeignAgentIds {
-  const { agents, agentDetails, agentIndex } = session;
-  const isForeign = (agent: Agent) => {
-    const ownerId = normalizeWorkspaceOpaqueId(agent.workspaceId);
-    return ownerId !== null && ownerId !== workspaceId;
-  };
-  const fromDetails = new Set<string>();
-  for (const agent of agentDetails.values()) {
-    if (!agents.has(agent.id) && isForeign(agent)) {
-      fromDetails.add(agent.id);
-    }
-  }
-  return {
-    // Answered on demand: listing them would walk every agent on the host.
-    has: (agentId) => {
-      const agent = agents.get(agentId);
-      return agent ? isForeign(agent) : fromDetails.has(agentId);
-    },
-    ownership: agentIndex.ownership,
-    fromDetails,
+    foreignAgentIds: ForeignAgentIds.forWorkspace(session, workspaceId),
   };
 }
 
@@ -184,8 +198,7 @@ export function workspaceAgentVisibilityEqual(
     a === b ||
     (setsEqual(a.activeAgentIds, b.activeAgentIds) &&
       setsEqual(a.autoOpenAgentIds, b.autoOpenAgentIds) &&
-      a.foreignAgentIds.ownership === b.foreignAgentIds.ownership &&
-      setsEqual(a.foreignAgentIds.fromDetails, b.foreignAgentIds.fromDetails))
+      a.foreignAgentIds.equals(b.foreignAgentIds))
   );
 }
 

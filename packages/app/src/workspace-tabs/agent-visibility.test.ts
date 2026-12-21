@@ -7,7 +7,7 @@ import {
   buildWorkspaceTabSnapshot,
   createWorkspaceAgentVisibilitySelector,
   deriveWorkspaceAgentVisibility,
-  type ForeignAgentIds,
+  ForeignAgentIds,
   shouldPruneWorkspaceAgentTab,
   workspaceAgentVisibilityEqual,
 } from "@/workspace-tabs/agent-visibility";
@@ -93,11 +93,17 @@ function foreignAmong(foreign: ForeignAgentIds, agentIds: Iterable<string>): Set
   return new Set([...agentIds].filter((agentId) => foreign.has(agentId)));
 }
 
-const OWNERSHIP = {};
+const AGENT_INDEX = createSessionAgentIndex();
 
+/** Foreign ids of "ws-1" on a host where another workspace owns each of `agentIds`. */
 function foreignIds(...agentIds: string[]): ForeignAgentIds {
-  const fromDetails = new Set(agentIds);
-  return { has: (agentId) => fromDetails.has(agentId), ownership: OWNERSHIP, fromDetails };
+  const agentDetails = new Map(
+    agentIds.map((id) => [id, makeAgent({ id, cwd: "/other", workspaceId: "ws-2" })]),
+  );
+  return ForeignAgentIds.forWorkspace(
+    { agents: new Map(), agentDetails, agentIndex: AGENT_INDEX },
+    "ws-1",
+  );
 }
 
 describe("workspace agent visibility", () => {
