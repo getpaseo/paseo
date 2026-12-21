@@ -64,7 +64,8 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (
           specifier !== "zod" &&
           specifier !== "@getpaseo/protocol/agent-types" &&
-          specifier !== "@getpaseo/protocol/daemon-permissions"
+          specifier !== "@getpaseo/protocol/daemon-permissions" &&
+          specifier !== "@getpaseo/protocol/session-scope"
         )
           violations.push(label);
       } else if (runtime === "server") {

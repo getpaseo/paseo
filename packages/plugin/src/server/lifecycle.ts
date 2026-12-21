@@ -8,10 +8,17 @@ import type {
 import type { PaseoApi } from "@getpaseo/client";
 import type { WorkspaceCreateRequest } from "@getpaseo/protocol/messages";
 import type {
+  PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
   PluginAccessAuthMethod,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccessPolicyDecision,
   PluginAccessRequirement,
   PluginAccessSessionCloseReason,
   PluginAccount,
+  PluginAgentMessageBeforeRequest,
+  PluginAgentPermissionDecision,
   PluginCallOrigin,
 } from "./access.js";
 
@@ -142,6 +149,31 @@ export interface PluginHookChecks {
     payload: { workspace: PluginHookWorkspace };
     result: { warnings: PluginArchiveWarning[] };
   };
+  /** Runs after authentication and before a session becomes active. */
+  "access.admit.before": {
+    payload: { request: PluginAccessAdmitRequest };
+    result: PluginAccessAdmitDecision;
+  };
+  /** Blocking gate before changing access control policy or local daemon password. */
+  "access.policy.before": {
+    payload: { request: PluginAccessPolicyChangeRequest };
+    result: PluginAccessPolicyDecision;
+  };
+  /** Blocking gate before creating or redeeming an access invitation. */
+  "access.invitation.before": {
+    payload: { request: PluginAccessInvitationRequest };
+    result: PluginAccessPolicyDecision;
+  };
+  /** Blocking gate before a pending agent permission request is shown to users. */
+  "agent.permission.before": {
+    payload: { agent: PluginHookAgent; request: AgentPermissionRequest };
+    result: PluginAgentPermissionDecision;
+  };
+  /** Coarse turn-level blocking gate before dispatching or queueing a prompt to an agent. */
+  "agent.message.before": {
+    payload: { request: PluginAgentMessageBeforeRequest };
+    result: PluginAccessPolicyDecision;
+  };
 }
 
 export interface PluginHookAgent {
@@ -213,7 +245,6 @@ export interface PluginHookEvents {
      */
     outcome: PluginTurnOutcome;
   };
-  "agent.permission.before": { agent: PluginHookAgent; request: AgentPermissionRequest };
   "agent.permission.after": {
     agent: PluginHookAgent;
     requestId: string;
@@ -382,11 +413,15 @@ export const pluginHookRegistry = {
   "agent.archive.after": { waits: false },
   "agent.turn.before": { waits: false },
   "agent.turn.after": { waits: false },
-  "agent.permission.before": { waits: false },
+  "agent.permission.before": { waits: true },
   "agent.permission.after": { waits: false },
+  "agent.message.before": { waits: true },
   "terminal.create.before": { waits: true },
   "command.run.before": { waits: true },
+  "access.admit.before": { waits: true },
   "access.admit.after": { waits: false },
+  "access.policy.before": { waits: true },
+  "access.invitation.before": { waits: true },
   "access.session.close.after": { waits: false },
   "access.account.change.after": { waits: false },
   "access.invitation.change.after": { waits: false },
@@ -411,8 +446,11 @@ const legacyRequests = {
   "agent.create": "agent.create.before",
   "agent.session_open": "agent.open.before",
 } as const;
+type PluginLegacyHookEventMap = PluginHookEvents & {
+  "agent.permission.before": PluginHookChecks["agent.permission.before"]["payload"];
+};
 export type PluginLifecycleEvents = {
-  [Name in keyof typeof legacyEvents]: PluginHookEvents[(typeof legacyEvents)[Name]];
+  [Name in keyof typeof legacyEvents]: PluginLegacyHookEventMap[(typeof legacyEvents)[Name]];
 };
 export type PluginBeforeRequests = {
   [Name in keyof typeof legacyRequests]: PluginHookRequests[(typeof legacyRequests)[Name]];

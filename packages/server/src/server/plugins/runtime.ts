@@ -7,6 +7,7 @@ import type {
   PluginLifecycleEmitContext,
   PluginWireBeforeRequests,
 } from "./lifecycle/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import type { AccessAuthMethod, AccessTransport, ProvenDeviceIdentity } from "../access/index.js";
 import { SessionAttachments, type SessionOpenPlugin } from "./session-attachments.js";
 import {
@@ -29,7 +30,28 @@ import {
   type ProviderStatus,
   type ProviderStatusRequest,
 } from "@getpaseo/plugin/server/provider";
+import {
+  applyAdmissionStateToRequest,
+  combineAdmissionDecisions,
+  combinePermissionDecisions,
+  combinePolicyGateDecisions,
+  decisionHookParsers,
+  toAdmissionState,
+  type CombinedAdmissionDenied,
+  type CombinedAdmissionResult,
+  type CombinedPermissionDecisionResult,
+  type CombinedPolicyGateResult,
+  type PluginDecisionHookName,
+  parseAccessAuthenticatorResult,
+} from "./access-policy.js";
 import type {
+  PluginAccessAdmitRequest,
+  PluginAccessAuthResult,
+  PluginAccessConnection,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAgentMessageBeforeRequest,
+  PluginHookChecks,
   PluginHookEvents,
   PluginHookAgent,
   PluginHookWorkspace,
@@ -118,6 +140,7 @@ export interface PluginScopedSessionIdentity {
   authMethod: AccessAuthMethod;
   permissions: readonly DaemonPermission[];
   permissionCeiling?: readonly DaemonPermission[];
+  scope?: import("@getpaseo/protocol/session-scope").SessionScope;
   parentSessionId?: string;
   transport?: AccessTransport;
 }
@@ -150,6 +173,16 @@ const worktreeRestoreResultSchema = z
   .strip()
   .nullable();
 
+function callerFields(caller: PluginLifecycleEmitContext | undefined): {
+  account?: PluginAccount;
+  origin?: PluginCallOrigin;
+} {
+  return {
+    ...(caller?.account ? { account: caller.account } : {}),
+    ...(caller?.origin ? { origin: caller.origin } : {}),
+  };
+}
+
 export interface PluginWorktreeManagerRuntime {
   hasWorktreeManager(options?: {
     operation?: "create" | "remove" | "restore";
@@ -157,15 +190,23 @@ export interface PluginWorktreeManagerRuntime {
   }): boolean;
   createWorktree(
     request: PluginWorktreeCreateInput,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; caller?: DaemonCaller },
   ): Promise<{ pluginId: string; path: string } | null>;
   removeWorktree(
     request: PluginWorktreeRemoveRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: DaemonCaller;
+    },
   ): Promise<{ pluginId: string } | null>;
   restoreWorktree(
     request: PluginWorktreeRestoreRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: DaemonCaller;
+    },
   ): Promise<{ pluginId: string; path: string } | null>;
 }
 const MAX_LOG_ENTRIES = 500;
@@ -220,6 +261,7 @@ interface LoadedPlugin {
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
+  accessAuthenticators: string[];
   providers: readonly PluginProviderMetadata[];
   usageSources: readonly PluginUsageSourceMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
@@ -289,6 +331,7 @@ interface PluginRuntimeDependencies {
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
+  isPluginRequired?: (pluginId: string) => boolean;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
 }
@@ -1050,9 +1093,193 @@ export class PluginRuntime {
     };
   }
 
-  hasHook(name: keyof PluginHookEvents): boolean {
+  hasHook(name: string): boolean {
     for (const loaded of this.plugins.values()) if (loaded.hooks.includes(name)) return true;
     return false;
+  }
+
+  /**
+   * Invokes registered access authenticators in deterministic `(pluginId, authenticatorId)` order.
+   * Returns the first non-`abstain` result. Required plugin errors fail closed; optional plugins
+   * log and abstain.
+   */
+  async authenticateAccess(connection: PluginAccessConnection): Promise<PluginAccessAuthResult> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.accessAuthenticators.length > 0)
+      .sort((left, right) => left.id.localeCompare(right.id));
+    for (const loaded of plugins) {
+      const ids = [...loaded.accessAuthenticators].sort();
+      for (const authenticatorId of ids) {
+        try {
+          const output = await this.request(loaded, {
+            type: "access.authenticate",
+            requestId: randomUUID(),
+            authenticatorId,
+            connection,
+          });
+          const result = parseAccessAuthenticatorResult(output);
+          if (result.type !== "abstain") {
+            return result;
+          }
+        } catch (error) {
+          const detail = describeError(error);
+          this.appendLog(
+            loaded.id,
+            "stderr",
+            `Access authenticator ${authenticatorId} failed: ${detail}`,
+          );
+          if (this.dependencies.isPluginRequired?.(loaded.id)) {
+            return {
+              type: "rejected",
+              reason: "plugin_auth_required",
+              message: "Required access authenticator failed",
+            };
+          }
+        }
+      }
+    }
+    return { type: "abstain" };
+  }
+
+  private async requestPluginDecisions<Name extends PluginDecisionHookName>(
+    loaded: LoadedPlugin,
+    name: Name,
+    input: PluginHookChecks[Name]["payload"],
+    context: PluginLifecycleEmitContext | undefined,
+  ): Promise<Array<Exclude<PluginHookChecks[Name]["result"], void>>> {
+    const parse = decisionHookParsers[name] as (raw: unknown) => PluginHookChecks[Name]["result"];
+    const output = await this.request(loaded, {
+      type: "hook",
+      requestId: randomUUID(),
+      name,
+      input,
+      ...callerFields(context),
+    });
+    if (!Array.isArray(output)) {
+      throw new Error(`Expected array of decisions from lifecycle hook ${name}`);
+    }
+    const parsedList: Array<Exclude<PluginHookChecks[Name]["result"], void>> = [];
+    for (const item of output) {
+      const parsed = parse(item);
+      if (parsed !== undefined) {
+        parsedList.push(parsed as Exclude<PluginHookChecks[Name]["result"], void>);
+      }
+    }
+    return parsedList;
+  }
+
+  private async collectDecisionHook<Name extends PluginDecisionHookName>(
+    name: Name,
+    input: PluginHookChecks[Name]["payload"],
+    context: PluginLifecycleEmitContext | undefined,
+    onRequiredError: () => Exclude<PluginHookChecks[Name]["result"], void>,
+  ): Promise<Array<Exclude<PluginHookChecks[Name]["result"], void>>> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes(name))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const decisions: Array<Exclude<PluginHookChecks[Name]["result"], void>> = [];
+    for (const loaded of plugins) {
+      try {
+        decisions.push(...(await this.requestPluginDecisions(loaded, name, input, context)));
+      } catch (error) {
+        const detail = describeError(error);
+        this.appendLog(loaded.id, "stderr", `Lifecycle hook ${name} failed: ${detail}`);
+        if (this.dependencies.isPluginRequired?.(loaded.id)) {
+          decisions.push(onRequiredError());
+        }
+      }
+    }
+    return decisions;
+  }
+
+  async checkAccessAdmitBefore(
+    request: PluginAccessAdmitRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedAdmissionResult | CombinedAdmissionDenied> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes("access.admit.before"))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    let state = toAdmissionState(request);
+    for (const loaded of plugins) {
+      const currentRequest = applyAdmissionStateToRequest(request, state);
+      try {
+        const pluginDecisions = await this.requestPluginDecisions(
+          loaded,
+          "access.admit.before",
+          { request: currentRequest },
+          context,
+        );
+        const combined = combineAdmissionDecisions(state, pluginDecisions);
+        if (combined.kind === "deny") return combined;
+        state = combined;
+      } catch (error) {
+        const detail = describeError(error);
+        this.appendLog(loaded.id, "stderr", `Lifecycle hook access.admit.before failed: ${detail}`);
+        if (this.dependencies.isPluginRequired?.(loaded.id)) {
+          return {
+            kind: "deny",
+            reason: "plugin_auth_required",
+            message: "Required access admission hook failed",
+          };
+        }
+      }
+    }
+    if (state.expiresAt !== undefined && state.expiresAt <= Date.now()) {
+      return { kind: "deny", reason: "plugin_auth_required", message: "Session expired" };
+    }
+    return state;
+  }
+
+  async checkAccessPolicyBefore(
+    request: PluginAccessPolicyChangeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
+      "access.policy.before",
+      { request },
+      context,
+      () => ({ type: "deny", message: "Required access policy hook failed" }),
+    );
+    return combinePolicyGateDecisions(decisions, "Access policy change blocked by policy");
+  }
+
+  async checkAccessInvitationBefore(
+    request: PluginAccessInvitationRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
+      "access.invitation.before",
+      { request },
+      context,
+      () => ({ type: "deny", message: "Required invitation policy hook failed" }),
+    );
+    return combinePolicyGateDecisions(decisions, "Invitation operation blocked by policy");
+  }
+
+  async evaluatePermissionBefore(
+    payload: PluginHookPayload<"agent.permission.before">,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPermissionDecisionResult> {
+    const decisions = await this.collectDecisionHook(
+      "agent.permission.before",
+      payload,
+      context,
+      () => ({ type: "deny", message: "Required permission policy hook failed" }),
+    );
+    return combinePermissionDecisions(decisions);
+  }
+
+  async checkAgentMessageBefore(
+    request: PluginAgentMessageBeforeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult> {
+    const decisions = await this.collectDecisionHook(
+      "agent.message.before",
+      { request },
+      context,
+      () => ({ type: "deny", message: "Required message policy hook failed" }),
+    );
+    return combinePolicyGateDecisions(decisions, "Message blocked by policy");
   }
 
   emit<Name extends keyof PluginHookEvents>(
@@ -1069,8 +1296,7 @@ export class PluginRuntime {
         requestId: randomUUID(),
         name,
         input: wireEvent(name, event),
-        ...(context?.account ? { account: context.account } : {}),
-        ...(context?.origin ? { origin: context.origin } : {}),
+        ...callerFields(context),
       })
         .then(() => undefined)
         .catch((error) => {
@@ -1092,6 +1318,7 @@ export class PluginRuntime {
   async wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
+    context?: PluginLifecycleEmitContext,
   ): Promise<void> {
     const plugins = [...this.plugins.values()].sort((left, right) =>
       left.id.localeCompare(right.id),
@@ -1099,7 +1326,13 @@ export class PluginRuntime {
     for (const loaded of plugins) {
       if (!loaded.hooks.includes(name)) continue;
       try {
-        await this.request(loaded, { type: "hook", requestId: randomUUID(), name, input: payload });
+        await this.request(loaded, {
+          type: "hook",
+          requestId: randomUUID(),
+          name,
+          input: payload,
+          ...callerFields(context),
+        });
       } catch (error) {
         throw new Error(`Plugin ${loaded.id} ${name} failed: ${describeError(error)}`, {
           cause: error,
@@ -1111,6 +1344,7 @@ export class PluginRuntime {
   async before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     input: PluginWireBeforeRequests[Name],
+    context?: PluginLifecycleEmitContext,
   ): Promise<PluginWireBeforeRequests[Name]> {
     let request = validateBeforeRequest(name, input);
     const plugins = [...this.plugins.values()].sort((left, right) => {
@@ -1126,6 +1360,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name,
           input: request,
+          ...callerFields(context),
         });
         request = await validateBeforeResult(name, request, output);
         if (name === "worktree.create.before") {
@@ -1152,13 +1387,15 @@ export class PluginRuntime {
    */
   async checkWorkspaceArchive(
     workspace: PluginHookWorkspace,
-    options: { signal: AbortSignal },
+    options: { signal: AbortSignal; caller?: PluginLifecycleEmitContext },
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.hooks.includes("workspace.archive.before"))
       .sort((left, right) => left.id.localeCompare(right.id));
     const results = await Promise.all(
-      plugins.map((loaded) => this.checkPluginWorkspaceArchive(loaded, workspace, options.signal)),
+      plugins.map((loaded) =>
+        this.checkPluginWorkspaceArchive(loaded, workspace, options.signal, options.caller),
+      ),
     );
     return results.flat();
   }
@@ -1167,6 +1404,7 @@ export class PluginRuntime {
     loaded: LoadedPlugin,
     workspace: PluginHookWorkspace,
     signal: AbortSignal,
+    caller?: PluginLifecycleEmitContext,
   ): Promise<WorkspaceArchiveWarning[]> {
     const plugin = { id: loaded.id, name: loaded.name };
     try {
@@ -1177,6 +1415,7 @@ export class PluginRuntime {
           requestId: randomUUID(),
           name: "workspace.archive.before",
           input: { workspace },
+          ...callerFields(caller),
         },
         { signal },
       );
@@ -1223,7 +1462,7 @@ export class PluginRuntime {
 
   async createWorktree(
     request: PluginWorktreeCreateInput,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; caller?: DaemonCaller },
   ): Promise<{ pluginId: string; path: string } | null> {
     const plugins = [...this.plugins.values()]
       .filter((plugin) => plugin.worktreeManager !== null)
@@ -1238,7 +1477,12 @@ export class PluginRuntime {
       try {
         const raw = await this.request(
           loaded,
-          { type: "worktree.create", requestId: randomUUID(), request },
+          {
+            type: "worktree.create",
+            requestId: randomUUID(),
+            request,
+            ...callerFields(options?.caller),
+          },
           { signal: options?.signal, timeoutMs: remainingMs },
         );
         const parsed = worktreeCreateResultSchema.parse(raw ?? null);
@@ -1256,7 +1500,11 @@ export class PluginRuntime {
 
   async removeWorktree(
     request: PluginWorktreeRemoveRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: DaemonCaller;
+    },
   ): Promise<{ pluginId: string } | null> {
     if (!options?.preferredPluginId) return null;
     const loaded = this.plugins.get(options.preferredPluginId);
@@ -1264,7 +1512,12 @@ export class PluginRuntime {
     try {
       const raw = await this.request(
         loaded,
-        { type: "worktree.remove", requestId: randomUUID(), request },
+        {
+          type: "worktree.remove",
+          requestId: randomUUID(),
+          request,
+          ...callerFields(options.caller),
+        },
         { signal: options.signal },
       );
       const parsed = worktreeRemoveResultSchema.parse(raw ?? null);
@@ -1281,7 +1534,11 @@ export class PluginRuntime {
 
   async restoreWorktree(
     request: PluginWorktreeRestoreRequest,
-    options?: { preferredPluginId?: string; signal?: AbortSignal },
+    options?: {
+      preferredPluginId?: string;
+      signal?: AbortSignal;
+      caller?: DaemonCaller;
+    },
   ): Promise<{ pluginId: string; path: string } | null> {
     if (!options?.preferredPluginId) return null;
     const loaded = this.plugins.get(options.preferredPluginId);
@@ -1289,7 +1546,12 @@ export class PluginRuntime {
     try {
       const raw = await this.request(
         loaded,
-        { type: "worktree.restore", requestId: randomUUID(), request },
+        {
+          type: "worktree.restore",
+          requestId: randomUUID(),
+          request,
+          ...callerFields(options.caller),
+        },
         { signal: options.signal },
       );
       const parsed = worktreeRestoreResultSchema.parse(raw ?? null);
@@ -1333,12 +1595,13 @@ export class PluginRuntime {
       .map((loaded) => ({
         id: loaded.id,
         instanceId: loaded.instanceId,
-        open: async (input) => {
+        open: async (input, caller) => {
           const output = await this.request(loaded, {
             type: "hook",
             requestId: randomUUID(),
             name: "agent.open.before",
             input,
+            ...callerFields(caller),
           });
           return validateBeforeResult("agent.open.before", input, output);
         },
@@ -1391,9 +1654,7 @@ export class PluginRuntime {
     const requestId = message.requestId;
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
-      const cancel = () => {
-        clearTimeout(timeout);
-        loaded.pending.delete(requestId);
+      const sendCancel = () => {
         if (message.type === "tool.call")
           void send(child, { type: "tool.cancel", requestId }).catch(() => {});
         if (message.type === "hook")
@@ -1404,6 +1665,13 @@ export class PluginRuntime {
           void send(child, { type: "provider.installation.cancel", requestId }).catch(() => {});
         if (message.type === "tunnel.status")
           void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
+        if (message.type === "access.authenticate")
+          void send(child, { type: "access.authenticate.cancel", requestId }).catch(() => {});
+      };
+      const cancel = () => {
+        clearTimeout(timeout);
+        loaded.pending.delete(requestId);
+        sendCancel();
         signal?.removeEventListener("abort", cancel);
         reject(signal?.reason ?? new Error("Plugin request canceled"));
       };
@@ -1414,25 +1682,12 @@ export class PluginRuntime {
           : setTimeout(() => {
               loaded.pending.delete(requestId);
               signal?.removeEventListener("abort", cancel);
-              if (message.type === "tool.call")
-                void send(child, { type: "tool.cancel", requestId }).catch(() => {});
-              if (message.type === "hook") {
-                void send(child, { type: "hook.cancel", requestId }).catch(() => {});
-              }
-              if (isWorktreeManagerRequest(message)) {
-                void send(child, { type: "worktree.cancel", requestId }).catch(() => {});
-              }
+              sendCancel();
               // The handler may still start after the daemon gave up on it.
               if (message.type === "subscribe") {
                 const { subscriptionId } = message;
                 void send(child, { type: "unsubscribe", subscriptionId }).catch(() => {});
               }
-              if (isInstallationRequest(message))
-                void send(child, { type: "provider.installation.cancel", requestId }).catch(
-                  () => {},
-                );
-              if (message.type === "tunnel.status")
-                void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
               const operation =
                 message.type === "invoke" || message.type === "subscribe"
                   ? message.method
@@ -1497,6 +1752,7 @@ export class PluginRuntime {
         subscriptions: new Map(),
         hooks: [],
         worktreeManager: null,
+        accessAuthenticators: [],
         providers: [],
         usageSources: [],
         tunnelProviders: [],
@@ -1651,6 +1907,7 @@ export class PluginRuntime {
       subscriptions: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,
+      accessAuthenticators: ready.accessAuthenticators ?? [],
       providers: ready.providers ?? [],
       usageSources: ready.usageSources ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
@@ -1794,6 +2051,10 @@ export class PluginRuntime {
     }
     if (message.type === "worktree_manager.changed") {
       loaded.worktreeManager = message.worktreeManager;
+      return;
+    }
+    if (message.type === "access_authenticators.changed") {
+      loaded.accessAuthenticators = message.ids;
       return;
     }
     if (this.handleTunnelMessage(loaded, message)) return;
