@@ -894,38 +894,63 @@ function remoteObservation(client: DaemonClient): HostObservation {
           snapshot: AgentSnapshotPayload | null,
         ) => (legacy ? legacy.adaptEvent(event, snapshot) : event);
 
-        // 2. Subscribe and forward frames immediately so report attribution keeps exact timing.
+        // 2. Subscribe and forward frames in ingress order so report attribution keeps exact timing.
         let lastAgentSnapshot: AgentSnapshotPayload | null = null;
         let upsertVersion = 0;
         const pendingPermissionFetches = new Set<string>();
+        let pendingDispatches = 0;
+        let dispatchChain: Promise<void> = Promise.resolve();
+        const dispatchOrdered = (task: () => void | Promise<void>) => {
+          if (pendingDispatches === 0) {
+            const pending = task();
+            if (!pending) return;
+            pendingDispatches += 1;
+            dispatchChain = pending.finally(() => {
+              pendingDispatches -= 1;
+            });
+            return;
+          }
+          pendingDispatches += 1;
+          dispatchChain = dispatchChain
+            .then(() => {
+              if (signal.aborted || disconnectError) return undefined;
+              return task();
+            })
+            .finally(() => {
+              pendingDispatches -= 1;
+            });
+        };
+
         const fetchAndForward = (event: AgentStreamEvent) => {
-          const beforeSnapshot = lastAgentSnapshot;
           const permissionRequestId =
             event.type === "permission_requested" ? event.request.id : undefined;
           if (permissionRequestId) pendingPermissionFetches.add(permissionRequestId);
-          void client
-            .fetchAgent(agentId)
-            .then((response) => {
-              if (signal.aborted || disconnectError) return undefined;
-              const rawSnapshot = response?.agent ?? null;
-              const snapshot = adaptSnapshot(rawSnapshot);
-              if (lastAgentSnapshot === beforeSnapshot) {
-                lastAgentSnapshot = snapshot;
-              }
-              if (permissionRequestId) {
-                const stillPendingInStream = pendingPermissionFetches.delete(permissionRequestId);
-                const stillPendingInSnapshot =
-                  snapshot?.pendingPermissions.some((req) => req.id === permissionRequestId) ??
-                  false;
-                if (!stillPendingInStream || !stillPendingInSnapshot) return undefined;
-              }
-              handler(snapshot, adaptEvent(event, snapshot));
-              return undefined;
-            })
-            .catch((error) => {
+          // Start fetch immediately on ingress, but serialize delivery on dispatchChain to preserve order.
+          const fetchResult = client.fetchAgent(agentId).then(
+            (response) => ({ ok: true as const, response }),
+            (error: unknown) => ({ ok: false as const, error }),
+          );
+          dispatchOrdered(async () => {
+            const outcome = await fetchResult;
+            if (signal.aborted || disconnectError) {
               if (permissionRequestId) pendingPermissionFetches.delete(permissionRequestId);
-              if (!signal.aborted && !disconnectError) onError(error);
-            });
+              return;
+            }
+            if (!outcome.ok) {
+              if (permissionRequestId) pendingPermissionFetches.delete(permissionRequestId);
+              onError(outcome.error);
+              return;
+            }
+            const snapshot = adaptSnapshot(outcome.response?.agent ?? null);
+            lastAgentSnapshot = snapshot;
+            if (permissionRequestId) {
+              const stillPendingInStream = pendingPermissionFetches.delete(permissionRequestId);
+              const stillPendingInSnapshot =
+                snapshot?.pendingPermissions.some((req) => req.id === permissionRequestId) ?? false;
+              if (!stillPendingInStream || !stillPendingInSnapshot) return;
+            }
+            handler(snapshot, adaptEvent(event, snapshot));
+          });
         };
 
         observation = client.observeTimeline([agentId], { signal });
@@ -937,20 +962,25 @@ function remoteObservation(client: DaemonClient): HostObservation {
         unsubscribeAgentUpdates = client.on("agent_update", (message) => {
           if (message.payload.kind === "remove") {
             if (message.payload.agentId === agentId) {
-              upsertVersion += 1;
-              lastAgentSnapshot = null;
-              handler(null, undefined);
+              dispatchOrdered(() => {
+                upsertVersion += 1;
+                lastAgentSnapshot = null;
+                handler(null, undefined);
+              });
             }
             return;
           }
           if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
-            const prev = lastAgentSnapshot;
-            const snapshot = adaptSnapshot(message.payload.agent);
-            upsertVersion += 1;
-            lastAgentSnapshot = snapshot;
-            if (snapshot && shouldForwardRemoteUpsert(prev, snapshot)) {
-              handler(snapshot, undefined);
-            }
+            const rawAgent = message.payload.agent;
+            dispatchOrdered(() => {
+              const prev = lastAgentSnapshot;
+              const snapshot = adaptSnapshot(rawAgent);
+              upsertVersion += 1;
+              lastAgentSnapshot = snapshot;
+              if (snapshot && shouldForwardRemoteUpsert(prev, snapshot)) {
+                handler(snapshot, undefined);
+              }
+            });
           }
         });
 
@@ -959,21 +989,17 @@ function remoteObservation(client: DaemonClient): HostObservation {
           update: (message) => {
             if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
             const event = message.payload.event;
-            if (isReportAffectingToolCallStreamEvent(event)) {
-              handler(null, adaptEvent(event, null));
-              return;
-            }
-            if (event.type === "turn_started") {
-              handler(null, adaptEvent(event, null));
+            if (isReportAffectingToolCallStreamEvent(event) || event.type === "turn_started") {
+              dispatchOrdered(() => handler(null, adaptEvent(event, null)));
               return;
             }
             if (event.type === "permission_resolved") {
               pendingPermissionFetches.delete(event.requestId);
-              handler(null, event);
+              dispatchOrdered(() => handler(null, event));
               return;
             }
             if (event.type === "permission_requested") {
-              if (lastAgentSnapshot) {
+              if (pendingDispatches === 0 && lastAgentSnapshot) {
                 handler(lastAgentSnapshot, event);
               } else {
                 fetchAndForward(event);
@@ -982,12 +1008,18 @@ function remoteObservation(client: DaemonClient): HostObservation {
             }
             if (isTerminalTurnStreamEvent(event)) {
               const eventTurnId = getAgentStreamEventTurnId(event);
+              if (hasNextTurnPending(event)) {
+                dispatchOrdered(() =>
+                  handler(lastAgentSnapshot, adaptEvent(event, lastAgentSnapshot)),
+                );
+                return;
+              }
               if (
-                hasNextTurnPending(event) ||
-                (!legacy &&
-                  lastAgentSnapshot !== null &&
-                  eventTurnId !== undefined &&
-                  lastAgentSnapshot.lastSettledTurnId === eventTurnId)
+                pendingDispatches === 0 &&
+                !legacy &&
+                lastAgentSnapshot !== null &&
+                eventTurnId !== undefined &&
+                lastAgentSnapshot.lastSettledTurnId === eventTurnId
               ) {
                 handler(lastAgentSnapshot, adaptEvent(event, lastAgentSnapshot));
                 return;

@@ -1022,10 +1022,13 @@ describe("AgentSubscriptions durable lifecycle", () => {
     initiallyActive?: boolean;
     initialSettledTurnId?: string | null;
     isInitialActive?: () => boolean;
+    initialLocalRootWork?: boolean;
     holdObserve?: boolean;
     readTurnReply?: (turnId: string | null) => Promise<string | null>;
   }) {
     const sessionReady = Promise.withResolvers<void>();
+    let nextCalls = 0;
+    const nextWaiters: Array<{ target: number; resolve: () => void }> = [];
     const targetServerId =
       options?.targetServerId !== undefined ? options.targetServerId : "srv_remote";
     const targetId = targetServerId ? "remote-child" : "child";
@@ -1047,9 +1050,24 @@ describe("AgentSubscriptions durable lifecycle", () => {
           isInitialActive: options?.isInitialActive,
         });
         sessionReady.resolve();
-        return session;
+        return {
+          ...session,
+          next() {
+            nextCalls += 1;
+            for (let i = nextWaiters.length - 1; i >= 0; i--) {
+              if (nextCalls >= nextWaiters[i]!.target) {
+                nextWaiters[i]!.resolve();
+                nextWaiters.splice(i, 1);
+              }
+            }
+            return session.next();
+          },
+        };
       },
     });
+    if (options?.initialLocalRootWork && targetServerId === null) {
+      h.setRootWork(targetId, true);
+    }
     if (options?.storedLastNotifiedTurnId !== undefined) {
       await h.store.upsert({
         subscriberAgentId: "parent",
@@ -1080,6 +1098,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     return {
       h,
       subs,
+      waitForNextPull: (count: number) =>
+        nextCalls >= count
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              nextWaiters.push({ target: count, resolve });
+            }),
       emit: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) =>
         host.emitSnapshot(snapshot, event),
       resolveObserve: async (current: AgentSnapshotPayload | null) => {
@@ -1399,19 +1423,19 @@ describe("AgentSubscriptions durable lifecycle", () => {
     },
   );
 
-  test("queued prompt during quiet window keeps target active and does not trigger a spurious notice for already-notified lastSettledTurnId", async () => {
+  test("queued prompt during quiet window defers an unsent settlement until the queued turn finishes", async () => {
     let queuedPromptPending = true;
     const fixture = await openReadyWatchFixture({
       targetServerId: null,
       initialSnapshot: makeSnapshot("child", { status: "idle", lastSettledTurnId: "turn-1" }),
       initiallyActive: true,
-      initialSettledTurnId: "turn-1",
+      initialLocalRootWork: true,
       isInitialActive: () => queuedPromptPending,
-      readTurnReply: async (turnId) => (turnId === "turn-2" ? "New Turn 2" : "Old Turn 1"),
+      readTurnReply: async (turnId) => (turnId === "turn-2" ? "New Turn 2" : "Unsent Turn 1"),
     });
 
-    // Queued prompt holds local root work during the quiet window while status is still idle.
-    fixture.h.setRootWork("child", true);
+    // Wait for initial activity frame to be processed while queued root work is still pending.
+    await fixture.waitForNextPull(2);
     fixture.h.localInfos.set("child", {
       title: "child",
       status: "idle",
@@ -1419,12 +1443,21 @@ describe("AgentSubscriptions durable lifecycle", () => {
       archived: false,
       lastSettledTurnId: "turn-1",
     });
-    expect(fixture.subs.awaitedCount("parent")).toBe(1);
 
-    // Even if an idle snapshot carrying turn-1 arrives before the queued turn starts, it must not notify.
+    // Emit an UNSENT idle settlement for turn-1 while the queued prompt still holds local root work.
     fixture.emit(makeSnapshot("child", { status: "idle", lastSettledTurnId: "turn-1" }), undefined);
 
-    // Queued prompt runs Turn 2 and settles.
+    // Wait until the watch has finished processing turn-1 and polled for the next event.
+    await fixture.waitForNextPull(3);
+    expect(fixture.h.delivered).toHaveLength(0);
+    expect(fixture.subs.awaitedCount("parent")).toBe(1);
+
+    // Now the queued prompt runs Turn 2 and clears local root work -> only Turn 2 delivers.
+    fixture.emit(makeSnapshot("child", { status: "running", lastSettledTurnId: "turn-1" }), {
+      type: "turn_started",
+      provider: "codex",
+      turnId: "turn-2",
+    });
     queuedPromptPending = false;
     fixture.h.setRootWork("child", false);
     fixture.h.localInfos.set("child", {

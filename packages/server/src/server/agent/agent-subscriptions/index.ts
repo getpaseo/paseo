@@ -1077,8 +1077,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
       if (event.final) watch.latestSnapshot = event.final;
-      const turnId = event.turnId ?? event.final?.lastSettledTurnId ?? watch.latestTurnId;
-      if (turnId !== null) watch.latestTurnId = turnId;
+      const turnId = event.turnId;
       if (event.status === "error" || event.reason === "was canceled") {
         await handleErrorOutcomeEvent(event, turnId);
         return;

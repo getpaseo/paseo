@@ -1975,6 +1975,80 @@ test("remote observation drops a permission_requested whose permission_resolved 
   ]);
 });
 
+test("remote observation preserves ingress order when a live turn_started arrives while a terminal fetchAgent is pending", async () => {
+  const h = remoteObservationHarness({ holdFetchAgent: true });
+  const lifetime = new AbortController();
+  const forwarded: Array<{
+    eventType?: string;
+    turnId?: string;
+    snapshotSettledTurnId?: string | null;
+  }> = [];
+  const turn2Started = Promise.withResolvers<void>();
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const observing = host.observe(
+        "ag_remote_1",
+        (snapshot, event) => {
+          const turnId = event && "turnId" in event ? event.turnId : undefined;
+          forwarded.push({
+            eventType: event?.type,
+            turnId,
+            snapshotSettledTurnId: snapshot?.lastSettledTurnId,
+          });
+          if (event?.type === "turn_started" && turnId === "t2") turn2Started.resolve();
+        },
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+
+      const probeFetch = await h.nextFetchAgent();
+      probeFetch.resolve({
+        ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+        status: "running",
+        lastSettledTurnId: null,
+      });
+      await h.timelineRequested;
+      const currentFetch = await h.nextFetchAgent();
+      currentFetch.resolve({
+        ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+        status: "running",
+        lastSettledTurnId: null,
+      });
+      const { release } = await observing;
+
+      // Turn 1 completes without a matching cached snapshot -> starts async fetchAgent.
+      h.pushStream({ type: "turn_completed", provider: "claude", turnId: "t1" });
+      const terminalFetch = await h.nextFetchAgent();
+
+      // While Turn 1's fetch is held open, Turn 2 starts -> MUST NOT overtake Turn 1!
+      h.pushStream(
+        { type: "turn_started", provider: "claude", turnId: "t2" },
+        "2026-05-01T00:00:01.000Z",
+      );
+      expect(forwarded).toEqual([]);
+
+      // Resolving Turn 1's fetch delivers Turn 1 first, followed immediately by Turn 2 start.
+      terminalFetch.resolve({
+        ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+        status: "idle",
+        lastSettledTurnId: "t1",
+      });
+      await turn2Started.promise;
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(forwarded).toEqual([
+    { eventType: "turn_completed", turnId: "t1", snapshotSettledTurnId: "t1" },
+    { eventType: "turn_started", turnId: "t2", snapshotSettledTurnId: undefined },
+  ]);
+});
+
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
   const h = remoteObservationHarness({ holdTimelineSubscription: true });
   const lifetime = new AbortController();

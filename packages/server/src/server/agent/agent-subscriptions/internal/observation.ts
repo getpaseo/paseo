@@ -109,13 +109,7 @@ export function createSubscriptionObservation(input: {
           }
           const current = agentManager.getAgent(agentId);
           if (!current) return;
-          const enrichedEvent =
-            isTerminalTurnStreamEvent(streamEvent) &&
-            !streamEvent.turnId &&
-            current.lastSettledTurnId
-              ? { ...streamEvent, turnId: current.lastSettledTurnId }
-              : streamEvent;
-          handler(snapshotWithWaiting(current), enrichedEvent);
+          handler(snapshotWithWaiting(current), streamEvent);
         };
         const unsubscribe = agentManager.subscribe(
           (event) => {
