@@ -1,4 +1,3 @@
-import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { afterEach, expect, test, vi } from "vitest";
 import { buildStoredAgentPayload } from "../../agent-projections.js";
@@ -10,8 +9,8 @@ import {
   type ToolHosts,
 } from "../../host-operations/index.js";
 import type { AgentSubscription } from "../store.js";
-import { createObservationBuffer, PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
-import { createLegacyRemoteCompat, openSubscriptionObservation } from "./observation-stream.js";
+import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
+import { openSubscriptionObservation } from "./observation-stream.js";
 import { createReportTracker } from "./report-tracker.js";
 
 function makePayload(
@@ -43,39 +42,45 @@ class Host implements HostObservation {
   initialSnapshot: AgentSnapshotPayload | null = makePayload("running", {
     lastSettledTurnId: null,
   });
-  snapshotGate?: ReturnType<typeof Promise.withResolvers<AgentSnapshotPayload | null>>;
-  legacyWaitCalls = 0;
-  legacyBaseline = Promise.withResolvers<WaitForFinishResult>();
-  replyByTurn = new Map<string | undefined, string | null>([
+  observeGate?: ReturnType<typeof Promise.withResolvers<AgentSnapshotPayload | null>>;
+  replyByTurn = new Map<string | null, string | null>([
     ["turn-7", "Turn 7 reply"],
-    [undefined, "Last response"],
+    [null, "Last response"],
   ]);
 
-  async readSnapshot(): Promise<AgentSnapshotPayload | null> {
-    if (this.snapshotGate) return this.snapshotGate.promise;
-    return this.initialSnapshot;
-  }
-
-  async readTurnReply(_id: string, turnId: string | undefined): Promise<string | null> {
-    return this.replyByTurn.get(turnId) ?? this.replyByTurn.get(undefined) ?? null;
-  }
-
-  async legacyWaitForFinish(): Promise<WaitForFinishResult> {
-    this.legacyWaitCalls += 1;
-    return this.legacyBaseline.promise;
+  async readTurnReply(_id: string, turnId: string | null): Promise<string | null> {
+    return this.replyByTurn.get(turnId) ?? this.replyByTurn.get(null) ?? null;
   }
 
   async observe(
     _id: string,
     handler: Parameters<HostObservation["observe"]>[1],
-    _signal: AbortSignal,
+    signal: AbortSignal,
     onError: (error: unknown) => void,
   ) {
     this.handler = handler;
     this.failure = onError;
-    return async () => {
+    const release = async () => {
       this.released = true;
     };
+    if (this.observeGate) {
+      let onAbort!: () => void;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        const current = await Promise.race([this.observeGate.promise, aborted]);
+        return { current, release };
+      } catch (error) {
+        await release();
+        throw error;
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
+    return { current: this.initialSnapshot, release };
   }
 
   emit(
@@ -137,13 +142,12 @@ async function scenario(
   return { host, observation, controller };
 }
 
-test("modern remote watch uses non-blocking readSnapshot without calling legacyWaitForFinish", async () => {
-  const { host, observation } = await scenario({
+test("modern remote watch delivers current snapshot from observe and reads turn reply on demand", async () => {
+  const { observation } = await scenario({
     initialSnapshot: makePayload("idle", { lastSettledTurnId: "turn-7" }),
     consumeInitial: false,
   });
   try {
-    expect(host.legacyWaitCalls).toBe(0);
     expect(await observation.next()).toMatchObject({
       kind: "outcome",
       status: "idle",
@@ -216,9 +220,9 @@ test("second checkpoint and terminal outcome remain buffered while the first cal
   }
 });
 
-test("abort releases continuous observation cleanly even while readSnapshot is pending", async () => {
+test("abort releases continuous observation cleanly while host.observe is pending", async () => {
   const host = new Host();
-  host.snapshotGate = Promise.withResolvers<AgentSnapshotPayload | null>();
+  host.observeGate = Promise.withResolvers<AgentSnapshotPayload | null>();
   const controller = new AbortController();
   const opening = openSubscriptionObservation({
     resolver: { use: async (_server, action) => action(host) },
@@ -231,109 +235,47 @@ test("abort releases continuous observation cleanly even while readSnapshot is p
   expect(host.released).toBe(true);
 });
 
-test("older remote daemon omitting lastSettledTurnId falls back via COMPAT without resurrecting resolved permissions or replaying live turns", async () => {
-  const legacyInitial = makePayload("running");
-  delete legacyInitial.lastSettledTurnId;
-
-  const { host, observation } = await scenario({
-    initialSnapshot: legacyInitial,
-    consumeInitial: false,
+test("permission resolved during host.observe startup is filtered out of current and never delivered", async () => {
+  const host = new Host();
+  host.observeGate = Promise.withResolvers<AgentSnapshotPayload | null>();
+  const controller = new AbortController();
+  const opening = openSubscriptionObservation({
+    resolver: { use: async (_server, action) => action(host) },
+    record: makeRecord(),
+    signal: controller.signal,
   });
+  await vi.waitFor(() => expect(host.handler).toBeDefined());
+
+  const resolvedPerm = permission("resolved-during-startup");
+  const stillPendingPerm = permission("still-pending");
+  if (
+    resolvedPerm.type !== "permission_requested" ||
+    stillPendingPerm.type !== "permission_requested"
+  ) {
+    throw new Error("Expected permission events");
+  }
+
+  host.handler!(null, {
+    type: "permission_resolved",
+    provider: "codex",
+    requestId: "resolved-during-startup",
+  });
+  host.observeGate.resolve(
+    makePayload("running", {
+      lastSettledTurnId: null,
+      pendingPermissions: [resolvedPerm.request, stillPendingPerm.request],
+    }),
+  );
+
+  const observation = await opening;
   try {
-    expect(host.legacyWaitCalls).toBe(1);
-    const requestEvent = permission("resolved");
-    host.emit("running", requestEvent, { lastSettledTurnId: undefined });
-    await observation.next();
-    host.emit(
-      "idle",
-      { type: "permission_resolved", provider: "codex", requestId: "resolved" },
-      { lastSettledTurnId: undefined },
-    );
-
-    const legacyPermFinal = makePayload("running");
-    delete legacyPermFinal.lastSettledTurnId;
-    const stillPendingEvent = permission("still-pending");
-    if (
-      requestEvent.type !== "permission_requested" ||
-      stillPendingEvent.type !== "permission_requested"
-    ) {
-      throw new Error("Expected permission");
+    const initial = await observation.next();
+    expect(initial.kind).toBe("permission");
+    if (initial.kind === "permission") {
+      expect(initial.snapshot.pendingPermissions.map((req) => req.id)).toEqual(["still-pending"]);
     }
-    // Include both the already-resolved request and a still-pending request so awaiting the
-    // filtered permission event deterministically proves legacyBaseline was processed.
-    legacyPermFinal.pendingPermissions = [requestEvent.request, stillPendingEvent.request];
-    host.legacyBaseline.resolve({
-      status: "permission",
-      final: legacyPermFinal,
-      lastMessage: null,
-      error: null,
-    });
-    const filteredPerm = await observation.next();
-    expect(filteredPerm.kind).toBe("permission");
-    if (filteredPerm.kind === "permission") {
-      expect(filteredPerm.snapshot.pendingPermissions.map((request) => request.id)).toEqual([
-        "still-pending",
-      ]);
-    }
-
-    host.emit(
-      "idle",
-      { type: "turn_completed", provider: "codex" },
-      { updatedAt: "2026-01-01T00:05:00.000Z", lastSettledTurnId: undefined },
-    );
-    expect(await observation.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      notificationKey: "remote:2026-01-01T00:05:00.000Z",
-    });
   } finally {
     await observation.close();
-  }
-});
-
-test("older remote daemon COMPAT ignores late initial wait after a live turn already settled", async () => {
-  const legacyInitial = makePayload("running");
-  delete legacyInitial.lastSettledTurnId;
-  const host = new Host();
-  const controller = new AbortController();
-  const buffer = createObservationBuffer(controller.signal);
-  const legacy = createLegacyRemoteCompat({
-    host,
-    agentId: "child",
-    initialSnapshot: legacyInitial,
-    buffer,
-    lifetime: controller.signal,
-  });
-  try {
-    const turn1 = makePayload("idle", { updatedAt: "2026-01-01T00:05:00.000Z" });
-    delete turn1.lastSettledTurnId;
-    legacy.forward(turn1, { type: "turn_completed", provider: "codex" });
-    expect(await buffer.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      notificationKey: "remote:2026-01-01T00:05:00.000Z",
-    });
-
-    // Apply the late initial wait synchronously so reconciliation is deterministically complete
-    // before the next live turn arrives.
-    legacy.applyInitialResult({
-      status: "idle",
-      final: turn1,
-      lastMessage: "Last response",
-      error: null,
-    });
-
-    const turn2 = makePayload("idle", { updatedAt: "2026-01-01T00:06:00.000Z" });
-    delete turn2.lastSettledTurnId;
-    legacy.forward(turn2, { type: "turn_completed", provider: "codex" });
-    expect(await buffer.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      notificationKey: "remote:2026-01-01T00:06:00.000Z",
-    });
-  } finally {
-    controller.abort();
-    buffer.dispose();
   }
 });
 
@@ -369,52 +311,17 @@ test("ordered idle upsert followed by turn_canceled upgrades the queued outcome 
       kind: "outcome",
       status: "idle",
       reason: "was canceled",
-      notificationKey: "t-cancel",
       turnId: "t-cancel",
     });
-    expect(observation.isCanceled?.("t-cancel")).toBe(true);
+    expect(observation.isCanceled("t-cancel")).toBe(true);
   } finally {
     await observation.close();
   }
 });
 
-test("older remote daemon COMPAT preserves stream turnId for report attribution alongside remote:<updatedAt> dedup key", async () => {
+test("live frames delivered during host.observe precede current so current never precedes newer frames", async () => {
   const host = new Host();
-  const legacyInitial = makePayload("running");
-  delete legacyInitial.lastSettledTurnId;
-  host.initialSnapshot = legacyInitial;
-  const tracker = createReportTracker({ remote: true });
-  const controller = new AbortController();
-  const observation = await openSubscriptionObservation({
-    resolver: { use: async (_server, action) => action(host) },
-    record: makeRecord(),
-    signal: controller.signal,
-    reportTracker: tracker,
-  });
-  try {
-    host.handler!(null, { type: "turn_started", provider: "codex", turnId: "stream-turn-1" });
-    tracker.markReported();
-    // Idle upsert arrives without lastSettledTurnId (legacy daemon) before turn_completed.
-    host.emit("idle", undefined, {
-      updatedAt: "2026-01-01T00:07:00.000Z",
-      lastSettledTurnId: undefined,
-    });
-    expect((await observation.next()).kind).toBe("activity");
-    expect(await observation.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      notificationKey: "remote:2026-01-01T00:07:00.000Z",
-      turnId: "stream-turn-1",
-      reportedToCaller: true,
-    });
-  } finally {
-    await observation.close();
-  }
-});
-
-test("live activity arriving while readSnapshot is in flight records once and flushes after the initial frame", async () => {
-  const host = new Host();
-  host.snapshotGate = Promise.withResolvers<AgentSnapshotPayload | null>();
+  host.observeGate = Promise.withResolvers<AgentSnapshotPayload | null>();
   const tracker = createReportTracker({ remote: true });
   const controller = new AbortController();
   const opening = openSubscriptionObservation({
@@ -425,7 +332,7 @@ test("live activity arriving while readSnapshot is in flight records once and fl
   });
   await vi.waitFor(() => expect(host.handler).toBeDefined());
 
-  // Deliver turn_started, direct report, and turn_completed while readSnapshot is still pending.
+  // Deliver turn_started, direct report, and turn_completed while host.observe() is still resolving.
   host.handler!(null, { type: "turn_started", provider: "codex", turnId: "t-inflight" });
   tracker.markReported();
   host.emit(
@@ -434,16 +341,22 @@ test("live activity arriving while readSnapshot is in flight records once and fl
     { lastSettledTurnId: "t-inflight" },
   );
 
-  host.snapshotGate.resolve(makePayload("running", { lastSettledTurnId: "t-prev" }));
+  // current is never older than frames already delivered (matches t-inflight).
+  host.observeGate.resolve(makePayload("idle", { lastSettledTurnId: "t-inflight" }));
   const observation = await opening;
   try {
-    expect((await observation.next()).kind).toBe("activity"); // initial running snapshot
-    expect((await observation.next()).kind).toBe("activity"); // live turn_started
+    expect((await observation.next()).kind).toBe("activity");
     expect(await observation.next()).toMatchObject({
       kind: "outcome",
       status: "idle",
       turnId: "t-inflight",
       reportedToCaller: true,
+    });
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "t-inflight",
+      fromInitial: true,
     });
   } finally {
     await observation.close();

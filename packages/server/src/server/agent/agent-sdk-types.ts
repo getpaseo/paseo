@@ -593,9 +593,7 @@ export function isTerminalTurnStreamEvent(
   );
 }
 
-export function isNextTurnPendingStreamEvent(
-  event: AgentStreamEvent | undefined,
-): event is Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" }> {
+export function hasNextTurnPending(event: AgentStreamEvent | undefined): boolean {
   return (
     (event?.type === "turn_completed" || event?.type === "turn_canceled") &&
     event.nextTurnPending === true

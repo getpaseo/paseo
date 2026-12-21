@@ -1,6 +1,8 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
+import { createReportTracker } from "../agent-subscriptions/internal/report-tracker.js";
+import { openSubscriptionObservation } from "../agent-subscriptions/internal/observation-stream.js";
 import {
   createHostObservationResolver,
   createHostResolver,
@@ -1477,6 +1479,12 @@ function remoteObservationHarness(
     holdTimelineSubscription?: boolean;
     holdFetchAgent?: boolean;
     agent?: Record<string, unknown>;
+    waitForFinishResponse?: {
+      status: "idle" | "error" | "permission" | "timeout";
+      final: Record<string, unknown> | null;
+      error: string | null;
+      lastMessage: string | null;
+    };
     timelinePages?: Record<
       string,
       {
@@ -1641,10 +1649,12 @@ function remoteObservationHarness(
                 type: "wait_for_finish_response",
                 payload: {
                   requestId: msg.requestId,
-                  status: "idle",
-                  final: currentAgent,
-                  error: null,
-                  lastMessage: "Initial idle",
+                  ...(options.waitForFinishResponse ?? {
+                    status: "idle",
+                    final: currentAgent,
+                    error: null,
+                    lastMessage: "Initial idle",
+                  }),
                 },
               });
             } else if (msg.type === "subscription.release.request") {
@@ -1667,7 +1677,6 @@ function remoteObservationHarness(
     resolver: createHostObservationResolver({
       serverId: "origin",
       local: {
-        readSnapshot: unexpectedLocal,
         readTurnReply: unexpectedLocal,
         observe: unexpectedLocal,
       },
@@ -1691,6 +1700,13 @@ function remoteObservationHarness(
       hostStatus = next;
     },
     pushFrame: (message: object) => pushFrame(message),
+    pushUpsert: (agent: Record<string, unknown>) =>
+      pushFrame({ type: "agent_update", payload: { kind: "upsert", agent } }),
+    pushStream: (event: Record<string, unknown>, timestamp = "2026-05-01T00:00:00.000Z") =>
+      pushFrame({
+        type: "agent_stream",
+        payload: { subscriptionId: "sub_timeline_1", agentId: "ag_remote_1", timestamp, event },
+      }),
     dropRoute: () => dropRoute(),
   };
 }
@@ -1710,7 +1726,7 @@ test.each([
     const error = await h.resolver.use(
       "srv_remote",
       async (host) => {
-        const release = await host.observe(
+        const { current, release } = await host.observe(
           "ag_remote_1",
           () => {},
           lifetime.signal,
@@ -1719,7 +1735,7 @@ test.each([
             firstError.resolve(observed);
           },
         );
-        expect((await host.readSnapshot("ag_remote_1", lifetime.signal))?.status).toBe("idle");
+        expect(current?.status).toBe("idle");
         h.setHostStatus(status);
         h.dropRoute();
         const result = await firstError.promise;
@@ -1750,7 +1766,7 @@ test("remote observation forwards agent_update upserts when lastSettledTurnId ch
   await h.resolver.use(
     "srv_remote",
     async (host) => {
-      const release = await host.observe(
+      const { release } = await host.observe(
         "ag_remote_1",
         (snapshot) => {
           if (snapshot) {
@@ -1767,41 +1783,23 @@ test("remote observation forwards agent_update upserts when lastSettledTurnId ch
       );
 
       // Two distinct turns sharing the exact same updatedAt timestamp must both forward.
-      h.pushFrame({
-        type: "agent_update",
-        payload: {
-          kind: "upsert",
-          agent: {
-            ...baseAgent,
-            status: "idle",
-            updatedAt: sharedUpdatedAt,
-            lastSettledTurnId: "t1",
-          },
-        },
+      h.pushUpsert({
+        ...baseAgent,
+        status: "idle",
+        updatedAt: sharedUpdatedAt,
+        lastSettledTurnId: "t1",
       });
-      h.pushFrame({
-        type: "agent_update",
-        payload: {
-          kind: "upsert",
-          agent: {
-            ...baseAgent,
-            status: "idle",
-            updatedAt: sharedUpdatedAt,
-            lastSettledTurnId: "t1",
-          },
-        },
+      h.pushUpsert({
+        ...baseAgent,
+        status: "idle",
+        updatedAt: sharedUpdatedAt,
+        lastSettledTurnId: "t1",
       });
-      h.pushFrame({
-        type: "agent_update",
-        payload: {
-          kind: "upsert",
-          agent: {
-            ...baseAgent,
-            status: "idle",
-            updatedAt: sharedUpdatedAt,
-            lastSettledTurnId: "t2",
-          },
-        },
+      h.pushUpsert({
+        ...baseAgent,
+        status: "idle",
+        updatedAt: sharedUpdatedAt,
+        lastSettledTurnId: "t2",
       });
 
       await release();
@@ -1872,7 +1870,7 @@ test("remote observation drops a permission_requested whose permission_resolved 
   await h.resolver.use(
     "srv_remote",
     async (host) => {
-      const release = await host.observe(
+      const observing = host.observe(
         "ag_remote_1",
         (_snapshot, event) => {
           let requestId: string | undefined;
@@ -1887,43 +1885,34 @@ test("remote observation drops a permission_requested whose permission_resolved 
         },
       );
 
-      // No cached snapshot yet: permission_requested triggers an async fetchAgent.
-      h.pushFrame({
-        type: "agent_stream",
-        payload: {
-          subscriptionId: "sub_timeline_1",
-          agentId: "ag_remote_1",
-          timestamp: "2026-05-01T00:00:00.000Z",
-          event: {
-            type: "permission_requested",
-            provider: "claude",
-            request: {
-              id: "perm-race-1",
-              provider: "claude",
-              name: "Bash",
-              kind: "tool",
-              input: {},
-            },
-          },
-        },
+      // Resolve initial mode-detection fetchAgent, then wait for timeline subscription + current fetch.
+      await h.waitForFetchAgent();
+      h.resolveNextFetchAgent({
+        ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+        status: "running",
+        lastSettledTurnId: null,
+      });
+      await h.timelineRequested;
+      await h.waitForFetchAgent();
+
+      // No cached snapshot yet (current fetch is still in flight): permission_requested triggers an async fetchAgent.
+      h.pushStream({
+        type: "permission_requested",
+        provider: "claude",
+        request: { id: "perm-race-1", provider: "claude", name: "Bash", kind: "tool", input: {} },
       });
       await h.waitForFetchAgent();
 
       // User resolves the permission before fetchAgent returns.
-      h.pushFrame({
-        type: "agent_stream",
-        payload: {
-          subscriptionId: "sub_timeline_1",
-          agentId: "ag_remote_1",
-          timestamp: "2026-05-01T00:00:01.000Z",
-          event: {
-            type: "permission_resolved",
-            provider: "claude",
-            requestId: "perm-race-1",
-            resolution: { behavior: "allow" },
-          },
+      h.pushStream(
+        {
+          type: "permission_resolved",
+          provider: "claude",
+          requestId: "perm-race-1",
+          resolution: { behavior: "allow" },
         },
-      });
+        "2026-05-01T00:00:01.000Z",
+      );
 
       // Queue a second live permission_requested as a deterministic FIFO checkpoint.
       const nextRequest = {
@@ -1933,22 +1922,20 @@ test("remote observation drops a permission_requested whose permission_resolved 
         kind: "tool",
         input: {},
       };
-      h.pushFrame({
-        type: "agent_stream",
-        payload: {
-          subscriptionId: "sub_timeline_1",
-          agentId: "ag_remote_1",
-          timestamp: "2026-05-01T00:00:02.000Z",
-          event: {
-            type: "permission_requested",
-            provider: "claude",
-            request: nextRequest,
-          },
-        },
-      });
+      h.pushStream(
+        { type: "permission_requested", provider: "claude", request: nextRequest },
+        "2026-05-01T00:00:02.000Z",
+      );
+      await h.waitForFetchAgent();
 
-      // Resolve the stale first fetch first (must be dropped), then resolve the second fetch
-      // and await its observable delivery to prove both continuations finished before asserting.
+      // Resolve step-3 current fetch (still running, no permissions), then resolve the stale first
+      // permission fetch (must be dropped), then resolve the second permission fetch.
+      h.resolveNextFetchAgent({
+        ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+        status: "running",
+        lastSettledTurnId: null,
+      });
+      const { release } = await observing;
       h.resolveNextFetchAgent({
         ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
         lastSettledTurnId: null,
@@ -1962,7 +1949,6 @@ test("remote observation drops a permission_requested whose permission_resolved 
           },
         ],
       });
-      await h.waitForFetchAgent();
       h.resolveNextFetchAgent({
         ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
         lastSettledTurnId: null,
@@ -2015,7 +2001,7 @@ test("remote observation does not report an error when aborted cleanly", async (
   await h.resolver.use(
     "srv_remote",
     async (host) => {
-      const release = await host.observe(
+      const { release } = await host.observe(
         "ag_remote_1",
         () => {},
         lifetime.signal,
@@ -2031,4 +2017,185 @@ test("remote observation does not report an error when aborted cleanly", async (
 
   expect(h.directoryReads()).toBe(readsBeforeAbort);
   expect(errors).toEqual([]);
+});
+
+test("legacy remote host idle rename bumps updatedAt while quiet without emitting a false finish", async () => {
+  const legacyBase = makeCompatAgentRecord({
+    id: "ag_remote_1",
+    title: "Old Title",
+    status: "idle",
+  });
+  legacyBase.updatedAt = "2026-05-01T00:01:00.000Z";
+  delete (legacyBase as { lastSettledTurnId?: unknown }).lastSettledTurnId;
+
+  const h = remoteObservationHarness({ agent: legacyBase });
+  const lifetime = new AbortController();
+  const forwarded: Array<{ status?: string; lastSettledTurnId?: string | null }> = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const { current, release } = await host.observe(
+        "ag_remote_1",
+        (snapshot) => {
+          if (snapshot) {
+            forwarded.push({
+              status: snapshot.status,
+              lastSettledTurnId: snapshot.lastSettledTurnId,
+            });
+          }
+        },
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+      expect(current?.lastSettledTurnId).toBe("remote:2026-05-01T00:01:00.000Z");
+
+      // Renaming an idle legacy agent bumps updatedAt while remaining quiet -> must NOT emit.
+      h.pushUpsert({
+        ...legacyBase,
+        title: "Renamed While Idle",
+        updatedAt: "2026-05-01T00:02:00.000Z",
+      });
+
+      // A genuine new active -> idle turn resets the quiet stamp and forwards once with the new stamp.
+      h.pushUpsert({ ...legacyBase, status: "running", updatedAt: "2026-05-01T00:03:00.000Z" });
+      h.pushUpsert({ ...legacyBase, status: "idle", updatedAt: "2026-05-01T00:04:00.000Z" });
+
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(forwarded).toEqual([
+    { status: "running", lastSettledTurnId: null },
+    { status: "idle", lastSettledTurnId: "remote:2026-05-01T00:04:00.000Z" },
+  ]);
+});
+
+test("legacy remote host quiet current reports running when bounded waitForFinish times out", async () => {
+  const legacyIdle = makeCompatAgentRecord({
+    id: "ag_remote_1",
+    title: "Legacy Queued",
+    status: "idle",
+  });
+  legacyIdle.updatedAt = "2026-05-01T00:01:00.000Z";
+  delete (legacyIdle as { lastSettledTurnId?: unknown }).lastSettledTurnId;
+
+  const h = remoteObservationHarness({
+    agent: legacyIdle,
+    waitForFinishResponse: {
+      status: "timeout",
+      final: null,
+      error: null,
+      lastMessage: null,
+    },
+  });
+  const lifetime = new AbortController();
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const { current, release } = await host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+      expect(current?.status).toBe("running");
+      expect(current?.lastSettledTurnId).toBeNull();
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(h.sentMessages().map((m) => m.type)).toContain("wait_for_finish_request");
+});
+
+test("legacy remote host direct report suppresses finish notice and readTurnReply stays scoped to the real stream turn", async () => {
+  const legacyRunning = {
+    ...makeCompatAgentRecord({
+      id: "ag_remote_1",
+      title: "Legacy Worker",
+    }),
+    status: "running" as const,
+    updatedAt: "2026-05-01T00:00:00.000Z",
+  };
+  delete (legacyRunning as { lastSettledTurnId?: unknown }).lastSettledTurnId;
+
+  const h = remoteObservationHarness({
+    agent: legacyRunning,
+    timelinePages: {
+      tail: {
+        hasOlder: false,
+        startCursor: { epoch: "ep-1", seq: 1 },
+        entries: [
+          { seq: 1, turnId: "prov-turn-1", item: { type: "assistant_message", text: "Turn 1" } },
+          {
+            seq: 2,
+            turnId: "prov-turn-2",
+            item: { type: "assistant_message", text: "Turn 2 reply" },
+          },
+        ],
+      },
+    },
+  });
+  const tracker = createReportTracker({ remote: true });
+  const lifetime = new AbortController();
+  const session = await openSubscriptionObservation({
+    resolver: h.resolver,
+    record: {
+      id: "sub-legacy",
+      subscriberAgentId: "parent",
+      targetAgentId: "ag_remote_1",
+      targetServerId: "srv_remote",
+      boundToParent: true,
+      lastNotifiedTurnId: null,
+      createdAt: "2026-05-01T00:00:00.000Z",
+      updatedAt: "2026-05-01T00:00:00.000Z",
+    },
+    signal: lifetime.signal,
+    reportTracker: tracker,
+  });
+
+  try {
+    expect((await session.next()).kind).toBe("activity");
+
+    // Turn 1: child directly reports to parent, then settles on the legacy daemon.
+    h.pushStream(
+      { type: "turn_started", provider: "claude", turnId: "prov-turn-1" },
+      "2026-05-01T00:00:01.000Z",
+    );
+    tracker.markReported();
+    h.pushUpsert({ ...legacyRunning, status: "idle", updatedAt: "2026-05-01T00:01:00.000Z" });
+    expect((await session.next()).kind).toBe("activity");
+    expect(await session.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "remote:2026-05-01T00:01:00.000Z",
+      reportedToCaller: true,
+    });
+
+    // Turn 2: finishes without reporting -> reportedToCaller is false and readTurnReply uses prov-turn-2.
+    h.pushStream(
+      { type: "turn_started", provider: "claude", turnId: "prov-turn-2" },
+      "2026-05-01T00:02:00.000Z",
+    );
+    h.pushUpsert({ ...legacyRunning, status: "idle", updatedAt: "2026-05-01T00:02:30.000Z" });
+    expect((await session.next()).kind).toBe("activity");
+    expect(await session.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "remote:2026-05-01T00:02:30.000Z",
+      reportedToCaller: false,
+    });
+    expect(await session.readTurnReply("remote:2026-05-01T00:02:30.000Z", lifetime.signal)).toBe(
+      "Turn 2 reply",
+    );
+  } finally {
+    await session.close();
+  }
 });

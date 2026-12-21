@@ -1,10 +1,16 @@
 import {
   getAgentStreamEventTurnId,
-  isNextTurnPendingStreamEvent,
+  hasNextTurnPending,
   isTerminalTurnStreamEvent,
   type AgentStreamEvent,
 } from "../agent-sdk-types.js";
 import { selectLastAssistantMessage } from "../assistant-message.js";
+import {
+  createLegacyRemoteAdapter,
+  isLegacyRemoteToken,
+  resolveRemoteSubscribeBaseline,
+  type LegacyRemoteAdapter,
+} from "./internal/legacy-remote-compat.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -22,7 +28,6 @@ import {
   DaemonConnectionError,
   type FetchAgentsEntry,
   type FetchWorkspacesEntry,
-  type WaitForFinishResult,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
@@ -97,30 +102,31 @@ export class HostObservationError extends Error {
     this.name = "HostObservationError";
   }
 }
+export { isLegacyRemoteToken, resolveRemoteSubscribeBaseline };
+
 export interface HostObservation {
-  /** Non-blocking snapshot of the target's current state, or `null` if the target does not exist. */
-  readSnapshot(agentId: string, signal: AbortSignal): Promise<AgentSnapshotPayload | null>;
+  /**
+   * Subscribes to live frames and returns the current snapshot plus a release handle.
+   * Frames reach `handler` in order; `current` is never older than a frame already delivered.
+   */
+  observe(
+    agentId: string,
+    handler: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void,
+    signal: AbortSignal,
+    onError: (error: unknown) => void,
+  ): Promise<{
+    current: AgentSnapshotPayload | null;
+    release(): Promise<void>;
+  }>;
   /**
    * Reads the last assistant message for a specific settled turn strictly as enrichment.
    * Never decides whether a turn settled.
    */
   readTurnReply(
     agentId: string,
-    turnId: string | undefined,
+    turnId: string | null,
     signal: AbortSignal,
   ): Promise<string | null>;
-  observe(
-    agentId: string,
-    handler: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void,
-    signal: AbortSignal,
-    onError: (error: unknown) => void,
-  ): Promise<() => Promise<void>>;
-  /**
-   * COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
-   * floor projects `lastSettledTurnId` on snapshots.
-   * Blocking wait used only when an older remote daemon omits `lastSettledTurnId` (`undefined`).
-   */
-  legacyWaitForFinish?(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
 }
 export interface ToolHosts {
   directory(): Promise<HostDirectory>;
@@ -765,7 +771,7 @@ function passedScopedTurn(
 async function readRemoteTurnReply(
   client: DaemonClient,
   agentId: string,
-  turnId: string | undefined,
+  turnId: string | null,
   signal: AbortSignal,
 ): Promise<string | null> {
   signal.throwIfAborted();
@@ -775,7 +781,7 @@ async function readRemoteTurnReply(
       limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
     });
     const collected = [...page.entries];
-    const scopedTurnId = resolveScopedTurnId(page.entries, turnId);
+    const scopedTurnId = resolveScopedTurnId(page.entries, turnId ?? undefined);
     let seenRequestedTurn =
       scopedTurnId !== undefined && page.entries.some((entry) => entry.turnId === scopedTurnId);
 
@@ -813,16 +819,30 @@ async function readRemoteTurnReply(
   }
 }
 
-function remoteObservation(client: DaemonClient): HostObservation {
+function createAbortPromise(signal: AbortSignal): { promise: Promise<never>; cleanup: () => void } {
+  let onAbort!: () => void;
+  const promise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void promise.catch(() => undefined);
   return {
-    async readSnapshot(agentId, signal) {
-      signal.throwIfAborted();
-      return (await client.fetchAgent(agentId))?.agent ?? null;
-    },
+    promise,
+    cleanup: () => signal.removeEventListener("abort", onAbort),
+  };
+}
+
+function remoteObservation(client: DaemonClient): HostObservation {
+  let legacyAdapter: LegacyRemoteAdapter | null = null;
+
+  return {
     readTurnReply(agentId, turnId, signal) {
-      return readRemoteTurnReply(client, agentId, turnId, signal);
+      const resolvedTurnId = legacyAdapter ? legacyAdapter.resolveReplyTurnId(turnId) : turnId;
+      return readRemoteTurnReply(client, agentId, resolvedTurnId, signal);
     },
     async observe(agentId, handler, signal, onError) {
+      signal.throwIfAborted();
       let ready = false;
       let disconnectError: DaemonConnectionError | null = null;
       let rejectBootstrap!: (error: DaemonConnectionError) => void;
@@ -830,6 +850,10 @@ function remoteObservation(client: DaemonClient): HostObservation {
         rejectBootstrap = reject;
       });
       void disconnected.catch(() => undefined);
+      const aborted = createAbortPromise(signal);
+      const raceBootstrap = <T>(operation: Promise<T>): Promise<T> =>
+        Promise.race([operation, disconnected, aborted.promise]);
+
       // Routed clients disable reconnect, so OwnedSubscriptions.disconnected() clears
       // remote IDs without calling observer.error() or rejecting pending ready promises.
       const unsubscribeConnectionStatus = client.subscribeConnectionStatus((state) => {
@@ -843,135 +867,195 @@ function remoteObservation(client: DaemonClient): HostObservation {
         rejectBootstrap(disconnectError);
         if (ready) onError(disconnectError);
       });
-      const observation = client.observeTimeline([agentId], { signal });
-      const agentsObservation = client.observeAgents({
-        ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
-        signal,
-      });
-      let lastAgentSnapshot: AgentSnapshotPayload | null = null;
-      const pendingPermissionFetches = new Set<string>();
-      const fetchAndForward = (event: AgentStreamEvent) => {
-        const beforeSnapshot = lastAgentSnapshot;
-        const permissionRequestId =
-          event.type === "permission_requested" ? event.request.id : undefined;
-        if (permissionRequestId) pendingPermissionFetches.add(permissionRequestId);
-        void client
-          .fetchAgent(agentId)
-          .then((response) => {
-            if (signal.aborted || disconnectError) return undefined;
-            const snapshot = response?.agent ?? null;
-            if (lastAgentSnapshot === beforeSnapshot) {
-              lastAgentSnapshot = snapshot;
-            }
-            if (permissionRequestId) {
-              const stillPendingInStream = pendingPermissionFetches.delete(permissionRequestId);
-              const stillPendingInSnapshot =
-                snapshot?.pendingPermissions.some((req) => req.id === permissionRequestId) ?? false;
-              if (!stillPendingInStream || !stillPendingInSnapshot) return undefined;
-            }
-            handler(snapshot, event);
-            return undefined;
-          })
-          .catch((error) => {
-            if (permissionRequestId) pendingPermissionFetches.delete(permissionRequestId);
-            if (!signal.aborted && !disconnectError) onError(error);
-          });
+
+      let observation: ReturnType<DaemonClient["observeTimeline"]> | undefined;
+      let agentsObservation: ReturnType<DaemonClient["observeAgents"]> | undefined;
+      let unsubscribe: (() => void) | undefined;
+      let unsubscribeAgentUpdates: (() => void) | undefined;
+
+      const release = async () => {
+        aborted.cleanup();
+        unsubscribeConnectionStatus();
+        unsubscribe?.();
+        unsubscribeAgentUpdates?.();
+        await Promise.allSettled([
+          ...(observation ? [observation.release()] : []),
+          ...(agentsObservation ? [agentsObservation.release()] : []),
+        ]);
       };
-      const unsubscribeAgentUpdates = client.on("agent_update", (message) => {
-        if (message.payload.kind === "remove") {
-          if (message.payload.agentId === agentId) {
-            lastAgentSnapshot = null;
-            handler(null, undefined);
-          }
-          return;
-        }
-        if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
-          const snapshot = message.payload.agent;
-          const prev = lastAgentSnapshot;
-          lastAgentSnapshot = snapshot;
-          if (shouldForwardRemoteUpsert(prev, snapshot)) {
-            handler(snapshot, undefined);
-          }
-        }
-      });
-      const unsubscribe = observation.subscribe({
-        snapshot: () => {},
-        update: (message) => {
-          if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
-          const event = message.payload.event;
-          if (
-            event.type === "timeline" &&
-            event.item.type === "tool_call" &&
-            !event.item.agentMessage
-          ) {
-            handler(null, event);
-            return;
-          }
-          if (event.type === "turn_started") {
-            handler(null, event);
-            return;
-          }
-          if (event.type === "permission_resolved") {
-            pendingPermissionFetches.delete(event.requestId);
-            handler(null, event);
-            return;
-          }
-          if (event.type === "permission_requested") {
-            if (lastAgentSnapshot) {
-              handler(lastAgentSnapshot, event);
-            } else {
-              fetchAndForward(event);
+
+      try {
+        // 1. Detect modern vs legacy destination before subscribing so mode is known up front.
+        const initialProbe = (await raceBootstrap(client.fetchAgent(agentId)))?.agent ?? null;
+        if (disconnectError) throw disconnectError;
+        signal.throwIfAborted();
+        const legacy =
+          initialProbe !== null && initialProbe.lastSettledTurnId === undefined
+            ? createLegacyRemoteAdapter()
+            : null;
+        legacyAdapter = legacy;
+
+        const adaptSnapshot = (snapshot: AgentSnapshotPayload | null) =>
+          legacy ? legacy.adaptSnapshot(snapshot, isRemoteSnapshotActive) : snapshot;
+        const adaptEvent = (
+          event: AgentStreamEvent | undefined,
+          snapshot: AgentSnapshotPayload | null,
+        ) => (legacy ? legacy.adaptEvent(event, snapshot) : event);
+
+        // 2. Subscribe and forward frames immediately so report attribution keeps exact timing.
+        let lastAgentSnapshot: AgentSnapshotPayload | null = null;
+        let upsertVersion = 0;
+        const pendingPermissionFetches = new Set<string>();
+        const fetchAndForward = (event: AgentStreamEvent) => {
+          const beforeSnapshot = lastAgentSnapshot;
+          const permissionRequestId =
+            event.type === "permission_requested" ? event.request.id : undefined;
+          if (permissionRequestId) pendingPermissionFetches.add(permissionRequestId);
+          void client
+            .fetchAgent(agentId)
+            .then((response) => {
+              if (signal.aborted || disconnectError) return undefined;
+              const rawSnapshot = response?.agent ?? null;
+              const snapshot = adaptSnapshot(rawSnapshot);
+              if (lastAgentSnapshot === beforeSnapshot) {
+                lastAgentSnapshot = snapshot;
+              }
+              if (permissionRequestId) {
+                const stillPendingInStream = pendingPermissionFetches.delete(permissionRequestId);
+                const stillPendingInSnapshot =
+                  snapshot?.pendingPermissions.some((req) => req.id === permissionRequestId) ??
+                  false;
+                if (!stillPendingInStream || !stillPendingInSnapshot) return undefined;
+              }
+              handler(snapshot, adaptEvent(event, snapshot));
+              return undefined;
+            })
+            .catch((error) => {
+              if (permissionRequestId) pendingPermissionFetches.delete(permissionRequestId);
+              if (!signal.aborted && !disconnectError) onError(error);
+            });
+        };
+
+        observation = client.observeTimeline([agentId], { signal });
+        agentsObservation = client.observeAgents({
+          ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
+          signal,
+        });
+
+        unsubscribeAgentUpdates = client.on("agent_update", (message) => {
+          if (message.payload.kind === "remove") {
+            if (message.payload.agentId === agentId) {
+              upsertVersion += 1;
+              lastAgentSnapshot = null;
+              handler(null, undefined);
             }
             return;
           }
-          if (isTerminalTurnStreamEvent(event)) {
-            const eventTurnId = getAgentStreamEventTurnId(event);
+          if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
+            const prev = lastAgentSnapshot;
+            const snapshot = adaptSnapshot(message.payload.agent);
+            upsertVersion += 1;
+            lastAgentSnapshot = snapshot;
+            if (snapshot && shouldForwardRemoteUpsert(prev, snapshot)) {
+              handler(snapshot, undefined);
+            }
+          }
+        });
+
+        unsubscribe = observation.subscribe({
+          snapshot: () => {},
+          update: (message) => {
+            if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
+            const event = message.payload.event;
             if (
-              isNextTurnPendingStreamEvent(event) ||
-              (lastAgentSnapshot !== null &&
-                eventTurnId !== undefined &&
-                lastAgentSnapshot.lastSettledTurnId === eventTurnId)
+              event.type === "timeline" &&
+              event.item.type === "tool_call" &&
+              !event.item.agentMessage
             ) {
-              handler(lastAgentSnapshot, event);
+              handler(null, adaptEvent(event, null));
               return;
             }
-            fetchAndForward(event);
-          }
-        },
-        error: onError,
-      });
-      const release = async () => {
-        unsubscribeConnectionStatus();
-        unsubscribe();
-        unsubscribeAgentUpdates();
-        await Promise.allSettled([observation.release(), agentsObservation.release()]);
-      };
-      try {
-        await Promise.race([
+            if (event.type === "turn_started") {
+              handler(null, adaptEvent(event, null));
+              return;
+            }
+            if (event.type === "permission_resolved") {
+              pendingPermissionFetches.delete(event.requestId);
+              handler(null, event);
+              return;
+            }
+            if (event.type === "permission_requested") {
+              if (lastAgentSnapshot) {
+                handler(lastAgentSnapshot, event);
+              } else {
+                fetchAndForward(event);
+              }
+              return;
+            }
+            if (isTerminalTurnStreamEvent(event)) {
+              const eventTurnId = getAgentStreamEventTurnId(event);
+              if (
+                hasNextTurnPending(event) ||
+                (!legacy &&
+                  lastAgentSnapshot !== null &&
+                  eventTurnId !== undefined &&
+                  lastAgentSnapshot.lastSettledTurnId === eventTurnId)
+              ) {
+                handler(lastAgentSnapshot, adaptEvent(event, lastAgentSnapshot));
+                return;
+              }
+              fetchAndForward(event);
+            }
+          },
+          error: onError,
+        });
+
+        await raceBootstrap(
           Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]),
-          disconnected,
-        ]);
+        );
         if (disconnectError) throw disconnectError;
+        signal.throwIfAborted();
+
+        // 3. Read current: use cached upsert if one already arrived; otherwise fetch once.
+        let current: AgentSnapshotPayload | null;
+        if (upsertVersion > 0) {
+          current = lastAgentSnapshot;
+        } else {
+          const versionBeforeFetch = upsertVersion;
+          const fetched = (await raceBootstrap(client.fetchAgent(agentId)))?.agent ?? null;
+          if (disconnectError) throw disconnectError;
+          signal.throwIfAborted();
+          if (upsertVersion !== versionBeforeFetch) {
+            current = lastAgentSnapshot;
+          } else {
+            current = adaptSnapshot(fetched);
+            lastAgentSnapshot = current;
+          }
+        }
+
+        // On legacy v0.22 hosts, confirm a quiet current snapshot so queued prompts do not look idle.
+        if (legacy && current && !current.archivedAt && !isRemoteSnapshotActive(current)) {
+          const versionBeforeConfirm = upsertVersion;
+          const confirmed = await raceBootstrap(
+            legacy.confirmQuietCurrent(client, agentId, current, isRemoteSnapshotActive, signal),
+          );
+          if (disconnectError) throw disconnectError;
+          signal.throwIfAborted();
+          if (upsertVersion !== versionBeforeConfirm) {
+            current = lastAgentSnapshot;
+          } else {
+            current = confirmed;
+            lastAgentSnapshot = current;
+          }
+        }
+
+        aborted.cleanup();
         ready = true;
-        return release;
+        return { current, release };
       } catch (error) {
         await release();
         throw error;
       }
-    },
-    // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
-    // floor projects `lastSettledTurnId` on snapshots.
-    legacyWaitForFinish: (agentId, signal) => {
-      const close = () => void client.close();
-      signal.addEventListener("abort", close, { once: true });
-      return client
-        .waitForFinish(agentId, 0)
-        .then((outcome) => {
-          if (!outcome.final && outcome.error && outcome.error !== `Agent not found: ${agentId}`)
-            throw new Error(outcome.error);
-          return outcome;
-        })
-        .finally(() => signal.removeEventListener("abort", close));
     },
   };
 }
@@ -1006,8 +1090,6 @@ export function createHostObservationResolver(input: {
           (client) => {
             const remote = remoteObservation(client);
             return action({
-              readSnapshot: (agentId, lifetime) =>
-                remote.readSnapshot(agentId, lifetime).catch(fail),
               readTurnReply: (agentId, turnId, lifetime) =>
                 remote.readTurnReply(agentId, turnId, lifetime).catch(fail),
               observe(agentId, handler, lifetime, onError) {
@@ -1020,12 +1102,6 @@ export function createHostObservationResolver(input: {
                 }
                 return remote.observe(agentId, handler, lifetime, report).catch(fail);
               },
-              ...(remote.legacyWaitForFinish
-                ? {
-                    legacyWaitForFinish: (agentId, lifetime) =>
-                      remote.legacyWaitForFinish!(agentId, lifetime).catch(fail),
-                  }
-                : {}),
             });
           },
           signal,

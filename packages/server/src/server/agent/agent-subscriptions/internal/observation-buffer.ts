@@ -1,34 +1,27 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { resolveOutcomeIdentity } from "./settlement-identity.js";
 
 export type SubscriptionObservationEvent =
   | {
       kind: "activity";
       snapshot: AgentSnapshotPayload | null;
-      turnId?: string;
+      turnId: string | null;
     }
   | {
       kind: "state_change";
       snapshot: AgentSnapshotPayload | null;
-      lastMessage: string | null;
       reportedToCaller?: boolean;
     }
   | {
       kind: "permission";
       snapshot: AgentSnapshotPayload;
-      lastMessage: string | null;
     }
   | {
       kind: "outcome";
       status: "idle" | "error";
       final: AgentSnapshotPayload | null;
-      lastMessage: string | null;
       error: string | null;
       reason?: "was canceled";
-      /** Deduplication/persistence key for this settlement (`null` when no turn has settled). */
-      notificationKey?: string | null;
-      /** Real provider turn ID for report-tracker attribution and turn-scoped reply lookup. */
-      turnId?: string | null;
+      turnId: string | null;
       reportedToCaller?: boolean;
       fromInitial?: true;
     };
@@ -44,16 +37,6 @@ function addBounded(set: Set<string>, key: string): void {
     const oldest = set.values().next().value;
     if (oldest !== undefined) set.delete(oldest);
   }
-}
-
-function outcomeKey(
-  event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
-): string | null {
-  return resolveOutcomeIdentity({
-    notificationKey: event.notificationKey,
-    turnId: event.turnId,
-    snapshot: event.final,
-  }).notificationKey;
 }
 
 /**
@@ -74,7 +57,7 @@ export function createObservationBuffer(
     string,
     Extract<SubscriptionObservationEvent, { kind: "permission" }>
   >();
-  const canceledKeys = new Set<string>();
+  const canceledTurnIds = new Set<string>();
   const queue: SubscriptionObservationEvent[] = [];
   let failure: unknown;
   let wake: (() => void) | undefined;
@@ -88,16 +71,16 @@ export function createObservationBuffer(
   function tryUpgradeQueuedIdleOutcome(
     event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
   ): boolean {
-    if (event.reason !== "was canceled" && event.status !== "error") return false;
-    const key = outcomeKey(event);
-    if (!key) return false;
+    if ((event.reason !== "was canceled" && event.status !== "error") || !event.turnId) {
+      return false;
+    }
     for (let i = queue.length - 1; i >= 0; i--) {
       const existing = queue[i]!;
       if (
         existing.kind === "outcome" &&
         existing.status === "idle" &&
         existing.reason === undefined &&
-        outcomeKey(existing) === key
+        existing.turnId === event.turnId
       ) {
         queue[i] = event;
         return true;
@@ -121,9 +104,8 @@ export function createObservationBuffer(
     }
 
     if (event.kind === "outcome") {
-      if (event.reason === "was canceled") {
-        const key = outcomeKey(event);
-        if (key) addBounded(canceledKeys, key);
+      if (event.reason === "was canceled" && event.turnId) {
+        addBounded(canceledTurnIds, event.turnId);
       }
       if (tryUpgradeQueuedIdleOutcome(event)) {
         wake?.();
@@ -157,8 +139,8 @@ export function createObservationBuffer(
       return resolvedPermissions.has(requestId);
     },
 
-    isCanceled(key: string): boolean {
-      return canceledKeys.has(key);
+    isCanceled(turnId: string): boolean {
+      return canceledTurnIds.has(turnId);
     },
 
     fail(error: unknown) {

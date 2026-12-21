@@ -26,43 +26,45 @@ export function createSubscriptionObservation(input: {
   holdPermissionNotices?: () => boolean;
 }): SubscriptionObservation {
   const { agentManager, agentStorage } = input;
+
+  async function readCurrentLocal(agentId: string): Promise<AgentSnapshotPayload | null> {
+    const live = agentManager.getAgent(agentId);
+    const stored = await agentStorage.get(agentId);
+    if (!live && !stored) return null;
+    const waitingOn = agentManager.getAgentWaitingOn(agentId);
+    const localWaitingOn = agentManager.getAgentLocalWaitingOn(agentId);
+    if (live) {
+      return {
+        ...toAgentPayload(live, { title: stored?.title }),
+        waitingOn,
+        localWaitingOn,
+      };
+    }
+    return {
+      ...buildStoredAgentPayload(
+        stored!,
+        [stored!.provider],
+        (provider, own) => agentManager.effectiveOptionsFor(provider, own),
+        agentManager.getAgentBackgroundWorkSummary(agentId),
+        waitingOn,
+      ),
+      localWaitingOn,
+    };
+  }
+
   const resolver = createHostObservationResolver({
     serverId: input.serverId,
     hosts: input.hosts,
     local: {
-      async readSnapshot(agentId, signal) {
-        await input.waitForResume(agentId, signal);
-        signal.throwIfAborted();
-        const live = agentManager.getAgent(agentId);
-        const stored = await agentStorage.get(agentId);
-        if (!live && !stored) return null;
-        const waitingOn = agentManager.getAgentWaitingOn(agentId);
-        const localWaitingOn = agentManager.getAgentLocalWaitingOn(agentId);
-        if (live) {
-          return {
-            ...toAgentPayload(live, { title: stored?.title }),
-            waitingOn,
-            localWaitingOn,
-          };
-        }
-        return {
-          ...buildStoredAgentPayload(
-            stored!,
-            [stored!.provider],
-            (provider, own) => agentManager.effectiveOptionsFor(provider, own),
-            agentManager.getAgentBackgroundWorkSummary(agentId),
-            waitingOn,
-          ),
-          localWaitingOn,
-        };
-      },
       async readTurnReply(agentId, turnId, signal) {
         signal.throwIfAborted();
-        return agentManager.getLastAssistantMessage(agentId, turnId);
+        return agentManager.getLastAssistantMessage(agentId, turnId ?? undefined);
       },
       async observe(agentId, handler, signal) {
         await input.waitForResume(agentId, signal);
+        signal.throwIfAborted();
         const stored = await agentStorage.get(agentId);
+        signal.throwIfAborted();
         const snapshotWithWaiting = (
           current: NonNullable<ReturnType<AgentManager["getAgent"]>>,
         ): AgentSnapshotPayload => ({
@@ -100,7 +102,6 @@ export function createSubscriptionObservation(input: {
               : streamEvent;
           handler(snapshotWithWaiting(current), enrichedEvent);
         };
-        signal.throwIfAborted();
         const unsubscribe = agentManager.subscribe(
           (event) => {
             if (event.type === "agent_state") {
@@ -139,10 +140,18 @@ export function createSubscriptionObservation(input: {
         );
         const stop = () => unsubscribe();
         signal.addEventListener("abort", stop, { once: true });
-        return async () => {
+        const release = async () => {
           signal.removeEventListener("abort", stop);
           unsubscribe();
         };
+        try {
+          const current = await readCurrentLocal(agentId);
+          signal.throwIfAborted();
+          return { current, release };
+        } catch (error) {
+          await release();
+          throw error;
+        }
       },
     },
   });

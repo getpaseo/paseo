@@ -9,7 +9,11 @@ import type {
   AgentPromptSource,
   RecipientClosureReason,
 } from "../agent-messages/index.js";
-import { HostObservationError, isRemoteSnapshotActive } from "../host-operations/index.js";
+import {
+  HostObservationError,
+  isLegacyRemoteToken,
+  isRemoteSnapshotActive,
+} from "../host-operations/index.js";
 import {
   formatSubscriptionNotificationBody,
   subscriptionNotificationEvents,
@@ -17,12 +21,6 @@ import {
 } from "./internal/notification.js";
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
 import { createReportTracker, type ReportTracker } from "./internal/report-tracker.js";
-import {
-  isLegacyRemoteToken,
-  resolveInitialIdleBaseline,
-  resolveOutcomeIdentity,
-  type SettlementIdentity,
-} from "./internal/settlement-identity.js";
 import { migrateLegacyFinishSubscriptions } from "./internal/sqlite-store.js";
 import type { AgentSubscription, AgentSubscriptionStore } from "./store.js";
 
@@ -39,15 +37,11 @@ export {
 export { createMemoryAgentSubscriptionStore } from "./internal/memory-store.js";
 export { createSubscriptionObservation } from "./internal/observation.js";
 export { PERMISSION_NOTICE_GRACE_MS } from "./internal/observation-buffer.js";
-export {
-  INITIAL_IDLE_BASELINE,
-  resolveInitialIdleBaseline,
-} from "./internal/settlement-identity.js";
 
 export interface SubscriptionObservationSession {
   next(): Promise<SubscriptionObservationEvent>;
-  readTurnReply(turnId: string | undefined, signal: AbortSignal): Promise<string | null>;
-  isCanceled(notificationKey: string): boolean;
+  readTurnReply(turnId: string | null, signal: AbortSignal): Promise<string | null>;
+  isCanceled(turnId: string): boolean;
   isPermissionResolved(requestId: string): boolean;
   close(): Promise<void>;
 }
@@ -196,10 +190,9 @@ interface Watch {
   remoteActive: boolean;
   /** Latest known remote snapshot (remote targets only). */
   remoteSnapshot: AgentSnapshotPayload | null;
-  /** Latest observed snapshot/message/identity while waiting for `waitingOn === 0`. */
+  /** Latest observed snapshot and turn ID while waiting for `waitingOn === 0`. */
   latestSnapshot: AgentSnapshotPayload | null;
-  latestMessage: string | null;
-  latestSettlement: SettlementIdentity;
+  latestTurnId: string | null;
   /** Count of in-flight notification deliveries for this watch. */
   activeDeliveries: number;
   /** True while a local target's settlement event is in flight to this watch for handoff to subscriber. */
@@ -210,6 +203,7 @@ interface Watch {
   task?: Promise<void>;
 }
 
+const INITIAL_IDLE_BASELINE = "settled:initial";
 const DEFAULT_RETRY_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 const READ_TURN_REPLY_MAX_ATTEMPTS = 3;
@@ -602,8 +596,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       remoteActive: record.targetServerId !== null && options.initiallyActive,
       remoteSnapshot: null,
       latestSnapshot: null,
-      latestMessage: null,
-      latestSettlement: { notificationKey: null, replyTurnId: null },
+      latestTurnId: null,
       activeDeliveries: 0,
       pendingHandoff: false,
       recheckPending: false,
@@ -712,7 +705,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
     }
 
-    async function readTurnReplyWithRetry(turnId: string | undefined): Promise<string | null> {
+    async function readTurnReplyWithRetry(turnId: string | null): Promise<string | null> {
       const reader = observation?.readTurnReply;
       if (!reader) return null;
       const baseDelay = deps.readReplyRetryDelayMs ?? DEFAULT_READ_REPLY_RETRY_DELAY_MS;
@@ -743,9 +736,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         watch.record.targetServerId !== null &&
         isLegacyRemoteToken(watch.record.lastNotifiedTurnId) &&
         snapshot !== null &&
-        snapshot.lastSettledTurnId !== undefined
+        snapshot.lastSettledTurnId !== undefined &&
+        !isLegacyRemoteToken(snapshot.lastSettledTurnId)
       ) {
-        await persistLastNotified(watch, resolveInitialIdleBaseline(snapshot));
+        await persistLastNotified(watch, snapshot.lastSettledTurnId ?? INITIAL_IDLE_BASELINE);
       }
     }
 
@@ -756,15 +750,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
 
     async function shouldSuppressSettledIdle(input: {
-      identity: SettlementIdentity;
+      turnId: string;
       reportedToCaller?: boolean;
     }): Promise<boolean> {
-      const { notificationKey, replyTurnId } = input.identity;
-      if (!notificationKey) {
-        refreshAwaitedCounts([watch.record.subscriberAgentId]);
-        return true;
-      }
-      if (notificationKey === watch.record.lastNotifiedTurnId) {
+      if (input.turnId === watch.record.lastNotifiedTurnId) {
         markSettledWithoutNotify();
         return true;
       }
@@ -772,13 +761,13 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         watch.record.targetServerId === null &&
         deps.wasTurnTriggeredOnlyByNotificationFrom(
           watch.record.targetAgentId,
-          replyTurnId ?? undefined,
+          input.turnId,
           watch.record.subscriberAgentId,
         );
       const alreadyReported =
-        input.reportedToCaller ?? watch.reportTracker.isReported(replyTurnId ?? undefined);
+        input.reportedToCaller ?? watch.reportTracker.isReported(input.turnId);
       if (isNotificationLoop || alreadyReported) {
-        await persistLastNotified(watch, notificationKey);
+        await persistLastNotified(watch, input.turnId);
         markSettledWithoutNotify();
         return true;
       }
@@ -798,8 +787,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
 
     function deferSettlementUntilQuiet(input: {
       snapshot: AgentSnapshotPayload | null;
-      lastMessage: string | null;
-      identity: SettlementIdentity;
+      turnId: string | null;
     }): void {
       watch.wasActive = true;
       if (watch.record.targetServerId !== null && input.snapshot) {
@@ -807,11 +795,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         watch.remoteSnapshot = input.snapshot;
       }
       watch.latestSnapshot = input.snapshot;
-      watch.latestMessage = input.lastMessage;
-      watch.latestSettlement = {
-        notificationKey: input.identity.notificationKey ?? watch.latestSettlement.notificationKey,
-        replyTurnId: input.identity.replyTurnId ?? watch.latestSettlement.replyTurnId,
-      };
+      if (input.turnId !== null) watch.latestTurnId = input.turnId;
       refreshAwaitedCounts([watch.record.subscriberAgentId]);
     }
 
@@ -842,8 +826,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       signal.throwIfAborted();
       await persistLastNotified(watch, input.deliveryKey);
       watch.awaitingInitialRun = false;
-      watch.latestSettlement = { notificationKey: null, replyTurnId: null };
-      watch.latestMessage = null;
+      watch.latestTurnId = null;
       watch.wasActive = !isTargetSettledForWatch(watch, input.snapshot);
       if (watch.record.targetServerId !== null) {
         const current = input.snapshot !== undefined ? input.snapshot : watch.remoteSnapshot;
@@ -855,21 +838,16 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     async function handleSettledIdle(input: {
       localInfo?: LocalTargetInfo | null;
       snapshot: AgentSnapshotPayload | null;
-      lastMessage: string | null;
-      identity: SettlementIdentity;
+      turnId: string | null;
       reportedToCaller?: boolean;
       fromInitial?: true;
     }): Promise<void> {
-      const { identity } = input;
-      if (watch.awaitingInitialRun && input.fromInitial && !identity.notificationKey) {
+      const { turnId } = input;
+      if (watch.awaitingInitialRun && input.fromInitial && !turnId) {
         return;
       }
       if (!isTargetSettledForWatch(watch, input.snapshot)) {
-        deferSettlementUntilQuiet({
-          snapshot: input.snapshot,
-          lastMessage: input.lastMessage,
-          identity,
-        });
+        deferSettlementUntilQuiet({ snapshot: input.snapshot, turnId });
         return;
       }
 
@@ -878,9 +856,14 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (input.snapshot) watch.remoteSnapshot = input.snapshot;
       }
 
+      if (!turnId) {
+        refreshAwaitedCounts([watch.record.subscriberAgentId]);
+        return;
+      }
+
       if (
         await shouldSuppressSettledIdle({
-          identity,
+          turnId,
           reportedToCaller: input.reportedToCaller,
         })
       ) {
@@ -891,16 +874,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      const lastMessage =
-        input.lastMessage ??
-        watch.latestMessage ??
-        (await readTurnReplyWithRetry(identity.replyTurnId ?? undefined));
-      const deliveryKey = identity.notificationKey!;
-      const reason: "finished" | "was canceled" = observation?.isCanceled(deliveryKey)
+      const lastMessage = await readTurnReplyWithRetry(turnId);
+      const reason: "finished" | "was canceled" = observation?.isCanceled(turnId)
         ? "was canceled"
         : "finished";
       await deliverOutcomeAndCommit({
-        deliveryKey,
+        deliveryKey: turnId,
         reason,
         title,
         lastMessage,
@@ -936,7 +915,6 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
 
     async function settleLocalStateIfReady(input: {
       snapshot: AgentSnapshotPayload | null;
-      lastMessage: string | null;
       reportedToCaller?: boolean;
     }): Promise<void> {
       const info =
@@ -946,8 +924,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       if (info?.status === "error") {
         return;
       }
-      const expectedTurnId =
-        watch.latestSettlement.replyTurnId ?? input.snapshot?.lastSettledTurnId ?? null;
+      const expectedTurnId = watch.latestTurnId ?? input.snapshot?.lastSettledTurnId ?? null;
       if (
         expectedTurnId !== null &&
         info?.lastSettledTurnId &&
@@ -955,24 +932,19 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       ) {
         return;
       }
-      const identity = resolveOutcomeIdentity({
-        notificationKey: info?.lastSettledTurnId ?? watch.latestSettlement.notificationKey,
-        turnId: info?.lastSettledTurnId ?? watch.latestSettlement.replyTurnId,
-        snapshot: input.snapshot,
-      });
+      const turnId =
+        info?.lastSettledTurnId ?? watch.latestTurnId ?? input.snapshot?.lastSettledTurnId ?? null;
       await handleSettledIdle({
         localInfo: info,
         snapshot: input.snapshot,
-        lastMessage: input.lastMessage,
-        identity,
+        turnId,
         reportedToCaller: input.reportedToCaller,
       });
     }
 
     function handleActivityEvent(): void {
       watch.awaitingInitialRun = false;
-      watch.latestSettlement = { notificationKey: null, replyTurnId: null };
-      watch.latestMessage = null;
+      watch.latestTurnId = null;
       if (
         watch.record.targetServerId !== null ||
         deps.hasLocalRootWork(watch.record.targetAgentId, new Set([watch.record.subscriberAgentId]))
@@ -990,7 +962,6 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     ): Promise<void> {
       const { snapshot } = event;
       if (snapshot) watch.latestSnapshot = snapshot;
-      if (event.lastMessage !== null) watch.latestMessage = event.lastMessage;
       if (watch.record.targetServerId !== null && snapshot) {
         if (isRemoteSnapshotActive(snapshot)) {
           watch.wasActive = true;
@@ -1021,7 +992,6 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
       await settleLocalStateIfReady({
         snapshot,
-        lastMessage: event.lastMessage,
         reportedToCaller: event.reportedToCaller,
       });
     }
@@ -1041,7 +1011,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (signal.aborted) return;
         if (deliveredPermissions.has(request.id)) continue;
         if (observation?.isPermissionResolved(request.id)) continue;
-        const lastMessage = event.lastMessage ?? (await readTurnReplyWithRetry(undefined));
+        const lastMessage = await readTurnReplyWithRetry(null);
         if (signal.aborted || observation?.isPermissionResolved(request.id)) continue;
         await deliverNotification({
           watch,
@@ -1062,30 +1032,27 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     function resolveErrorToken(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
       errorDetail: string | null,
-      notificationKey: string | null,
+      turnId: string | null,
     ): string {
-      if (notificationKey) return notificationKey;
+      if (turnId) return turnId;
       if (event.final?.updatedAt) return `err:${event.final.updatedAt}:${errorDetail ?? ""}`;
       return `err:${errorDetail ?? ""}`;
     }
 
     async function handleErrorOutcomeEvent(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
-      identity: SettlementIdentity,
+      turnId: string | null,
     ): Promise<void> {
       const archivingLocalCancel =
         watch.record.targetServerId === null &&
         event.reason === "was canceled" &&
         archivingTargets.has(watch.record.targetAgentId);
-      if (
-        archivingLocalCancel ||
-        (watch.awaitingInitialRun && event.fromInitial && !identity.notificationKey)
-      ) {
+      if (archivingLocalCancel || (watch.awaitingInitialRun && event.fromInitial && !turnId)) {
         return;
       }
       const errorDetail = event.error ?? event.final?.lastError ?? null;
-      const token = resolveErrorToken(event, errorDetail, identity.notificationKey);
-      if (!watch.wasActive && !identity.notificationKey && !event.fromInitial) {
+      const token = resolveErrorToken(event, errorDetail, turnId);
+      if (!watch.wasActive && !turnId && !event.fromInitial) {
         refreshAwaitedCounts([watch.record.subscriberAgentId]);
         return;
       }
@@ -1095,8 +1062,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
       const reason: "errored" | "was canceled" =
         event.reason === "was canceled" ? "was canceled" : "errored";
-      const lastMessage =
-        event.lastMessage ?? (await readTurnReplyWithRetry(identity.replyTurnId ?? undefined));
+      const lastMessage = await readTurnReplyWithRetry(turnId);
       await deliverOutcomeAndCommit({
         deliveryKey: token,
         reason,
@@ -1111,24 +1077,15 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
       if (event.final) watch.latestSnapshot = event.final;
-      if (event.lastMessage !== null) watch.latestMessage = event.lastMessage;
-      const identity = resolveOutcomeIdentity({
-        notificationKey: event.notificationKey,
-        turnId: event.turnId,
-        snapshot: event.final,
-      });
-      watch.latestSettlement = {
-        notificationKey: identity.notificationKey ?? watch.latestSettlement.notificationKey,
-        replyTurnId: identity.replyTurnId ?? watch.latestSettlement.replyTurnId,
-      };
+      const turnId = event.turnId ?? event.final?.lastSettledTurnId ?? watch.latestTurnId;
+      if (turnId !== null) watch.latestTurnId = turnId;
       if (event.status === "error" || event.reason === "was canceled") {
-        await handleErrorOutcomeEvent(event, identity);
+        await handleErrorOutcomeEvent(event, turnId);
         return;
       }
       await handleSettledIdle({
         snapshot: event.final,
-        lastMessage: event.lastMessage,
-        identity,
+        turnId,
         reportedToCaller: event.reportedToCaller,
         fromInitial: event.fromInitial,
       });
@@ -1147,10 +1104,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
       if (event === "recheck") {
         if (watch.wasActive && isTargetSettledForWatch(watch)) {
-          await settleLocalStateIfReady({
-            snapshot: watch.latestSnapshot,
-            lastMessage: watch.latestMessage,
-          });
+          await settleLocalStateIfReady({ snapshot: watch.latestSnapshot });
         } else {
           refreshAwaitedCounts([watch.record.subscriberAgentId]);
         }
