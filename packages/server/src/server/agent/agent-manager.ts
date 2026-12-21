@@ -2442,23 +2442,48 @@ export class AgentManager {
 
   /**
    * Fetches and persists slash commands for a live interactive session.
-   * Returns `unavailable` when the agent is absent or shutting down so callers can fall back to storage.
-   * Pre-turn calls do not mark the session populated after a turn (ACP providers may return `[]` before
-   * `available_commands_update`).
+   * Returns `unavailable` when the agent is absent, shutting down, or history-only (unless
+   * `upgradeHistory` is true, in which case the manager promotes the session before querying).
    */
-  async queryLiveAgentCommands(agentId: string): Promise<LiveAgentCommandsResult> {
-    const agent = this.agents.get(agentId);
-    if (!agent || !this.canQuerySessionCommands(agent)) {
+  async queryLiveAgentCommands(
+    agentId: string,
+    options?: { upgradeHistory?: boolean },
+  ): Promise<LiveAgentCommandsResult> {
+    let agent = this.agents.get(agentId);
+    if (!agent) {
       return { kind: "unavailable" };
     }
-    return this.fetchAndPersistSessionCommands(agent, { fromTurn: false });
+    if (this.historySessions.has(agent.session)) {
+      if (!options?.upgradeHistory) {
+        return { kind: "unavailable" };
+      }
+      await this.ensureInteractiveSession(agentId);
+      agent = this.agents.get(agentId);
+      if (!agent) {
+        return { kind: "unavailable" };
+      }
+    }
+    if (!this.canQuerySessionCommands(agent)) {
+      return { kind: "unavailable" };
+    }
+    return this.fetchAndPersistSessionCommands(agent);
   }
 
   private populateSessionCommandsOnce(agent: ActiveManagedAgent): void {
-    if (this.commandsPopulatedAfterTurn.has(agent.session)) return;
+    const session = agent.session;
+    if (this.commandsPopulatedAfterTurn.has(session)) return;
     if (!this.canQuerySessionCommands(agent)) return;
-    const task = this.fetchAndPersistSessionCommands(agent, { fromTurn: true }).then(
-      () => undefined,
+    const task = this.fetchAndPersistSessionCommands(agent).then(
+      (result) => {
+        if (
+          result.kind !== "unavailable" &&
+          this.canQuerySessionCommands(agent) &&
+          agent.session === session
+        ) {
+          this.commandsPopulatedAfterTurn.add(session);
+        }
+        return undefined;
+      },
       (error) => {
         this.logger.debug(
           { err: error, agentId: agent.id, provider: agent.provider },
@@ -2471,23 +2496,10 @@ export class AgentManager {
 
   private fetchAndPersistSessionCommands(
     agent: ActiveManagedAgent,
-    options: { fromTurn: boolean },
   ): Promise<LiveAgentCommandsResult> {
     const session = agent.session;
     const existing = this.commandsFetchInFlight.get(session);
     if (existing) {
-      if (options.fromTurn) {
-        return existing.then((result) => {
-          if (
-            result.kind !== "unavailable" &&
-            this.canQuerySessionCommands(agent) &&
-            agent.session === session
-          ) {
-            this.commandsPopulatedAfterTurn.add(session);
-          }
-          return result;
-        });
-      }
       return existing;
     }
 
@@ -2497,9 +2509,6 @@ export class AgentManager {
       }
       if (!session.listCommands) {
         agent.commands = null;
-        if (options.fromTurn) {
-          this.commandsPopulatedAfterTurn.add(session);
-        }
         await this.persistSnapshot(agent);
         return { kind: "unsupported" };
       }
@@ -2509,9 +2518,6 @@ export class AgentManager {
         return { kind: "unavailable" };
       }
       agent.commands = commands;
-      if (options.fromTurn) {
-        this.commandsPopulatedAfterTurn.add(session);
-      }
       await this.persistSnapshot(agent);
       return { kind: "commands", commands };
     })().finally(() => {

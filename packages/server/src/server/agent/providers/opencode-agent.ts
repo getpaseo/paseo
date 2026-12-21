@@ -1746,7 +1746,9 @@ export class OpenCodeAgentClient implements AgentClient {
     });
 
     try {
-      return await listOpenCodeCommandsFromSdk(client, openCodeConfig.cwd);
+      return await listOpenCodeCommandsFromSdk(client, openCodeConfig.cwd, {
+        fallbackToBuiltins: true,
+      });
     } finally {
       await acquisition.release();
     }
@@ -2135,17 +2137,24 @@ function stringifyStructuredAssistantMessage(value: unknown): string | null {
 async function listOpenCodeCommandsFromSdk(
   client: Pick<OpencodeClient, "command">,
   directory: string,
+  options?: { fallbackToBuiltins?: boolean },
 ): Promise<AgentSlashCommand[]> {
-  const result = await client.command.list({ directory });
-  if (result.error) {
-    throw new Error(`Failed to list OpenCode commands: ${toDiagnosticErrorMessage(result.error)}`);
-  }
-  if (!result.data) {
-    throw new Error("Failed to list OpenCode commands: empty response");
-  }
   const commandsByName = new Map(
     OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.map((command) => [command.name, command]),
   );
+  const result = await client.command.list({ directory });
+  if (result.error) {
+    if (options?.fallbackToBuiltins) {
+      return Array.from(commandsByName.values());
+    }
+    throw new Error(`Failed to list OpenCode commands: ${toDiagnosticErrorMessage(result.error)}`);
+  }
+  if (!result.data) {
+    if (options?.fallbackToBuiltins) {
+      return Array.from(commandsByName.values());
+    }
+    throw new Error("Failed to list OpenCode commands: empty response");
+  }
 
   for (const cmd of result.data) {
     commandsByName.set(cmd.name, {
@@ -5309,9 +5318,13 @@ class OpenCodeAgentSession implements AgentSession {
     } catch (error) {
       this.logger.warn(
         { err: error, commandName: parsed.commandName },
-        "Failed to resolve slash command; falling back to plain prompt input",
+        "Failed to resolve slash command; falling back to built-in check",
       );
-      return null;
+      return OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.some(
+        (command) => command.name === parsed.commandName,
+      )
+        ? parsed
+        : null;
     }
   }
 

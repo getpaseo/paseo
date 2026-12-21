@@ -68,11 +68,7 @@ export function asAgentManager(stub: {
       if (!agent) throw new Error(`Agent not found: ${agentId}`);
       return agent;
     },
-    queryLiveAgentCommands: async (agentId: string) => {
-      const agent = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
-      if (!agent?.session?.listCommands) return { kind: "unsupported" as const };
-      return { kind: "commands" as const, commands: await agent.session.listCommands() };
-    },
+    queryLiveAgentCommands: async () => ({ kind: "unavailable" as const }),
     ...stub,
   });
 }

@@ -108,6 +108,11 @@ interface Deferred<T> {
 interface FakeAgentSessionOptions {
   providerName: string;
   config: AgentSessionConfig;
+  capabilities?: AgentCapabilityFlags;
+  availableModes?: AgentMode[];
+  commands?: AgentSlashCommand[] | "unsupported";
+  onListCommands?: (context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>;
+  resumePurpose?: string;
   supportsMcpServers?: boolean;
   sessionId?: string;
   memoryMarker?: string | null;
@@ -123,6 +128,10 @@ interface FakeAgentSessionOptions {
 }
 
 export interface TestAgentClientOptions {
+  capabilities?: Partial<AgentCapabilityFlags>;
+  availableModes?: AgentMode[];
+  commands?: AgentSlashCommand[] | "unsupported";
+  onListCommands?: (context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
   closeSession?: () => Promise<void>;
@@ -421,13 +430,26 @@ class FakeAgentSession implements AgentSession {
     | ((requestId: string, response: AgentPermissionResponse) => Promise<void>)
     | undefined;
   private readonly onPermissionResolvedDelivered: ((requestId: string) => void) | undefined;
+  private readonly availableModes: AgentMode[] | undefined;
+  private readonly commands: AgentSlashCommand[] | "unsupported" | undefined;
+  private readonly onListCommands:
+    | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>)
+    | undefined;
+  private readonly resumePurpose: string | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
 
   constructor(options: FakeAgentSessionOptions) {
-    this.capabilities = {
+    this.capabilities = options.capabilities ?? {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
     };
+    this.availableModes = options.availableModes;
+    this.commands = options.commands;
+    this.onListCommands = options.onListCommands;
+    this.resumePurpose = options.resumePurpose;
+    if (options.commands === "unsupported") {
+      this.listCommands = undefined;
+    }
     this.providerName = options.providerName;
     this.config = options.config;
     this.id = options.sessionId ?? randomUUID();
@@ -500,7 +522,7 @@ class FakeAgentSession implements AgentSession {
     if (!parsed) {
       return null;
     }
-    const commands = await this.listCommands();
+    const commands = this.listCommands ? await this.listCommands() : [];
     return commands.some((command) => command.name === parsed.commandName) ? parsed : null;
   }
 
@@ -985,7 +1007,7 @@ class FakeAgentSession implements AgentSession {
   }
 
   async getAvailableModes(): Promise<AgentMode[]> {
-    return TEST_MODES;
+    return this.availableModes ?? TEST_MODES;
   }
 
   async getCurrentMode(): Promise<string | null> {
@@ -1035,7 +1057,13 @@ class FakeAgentSession implements AgentSession {
     await this.closeSession?.();
   }
 
-  async listCommands(): Promise<AgentSlashCommand[]> {
+  listCommands?: () => Promise<AgentSlashCommand[]> = async () => {
+    if (this.onListCommands) {
+      return this.onListCommands({ resumePurpose: this.resumePurpose });
+    }
+    if (Array.isArray(this.commands)) {
+      return this.commands;
+    }
     if (this.providerName === "codex") {
       const codexHome = process.env.CODEX_HOME ?? path.join(process.env.HOME ?? "/tmp", ".codex");
 
@@ -1091,7 +1119,7 @@ class FakeAgentSession implements AgentSession {
       { name: "help", description: "Help", argumentHint: "" },
       { name: "context", description: "Context", argumentHint: "" },
     ];
-  }
+  };
 
   private async runSlashCommand(
     commandName: string,
@@ -1353,6 +1381,7 @@ class FakeAgentClient implements AgentClient {
     this.capabilities = {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
+      ...options.capabilities,
     };
     this.supportsLaunchWrap = options.supportsLaunchWrap;
   }
@@ -1366,6 +1395,10 @@ class FakeAgentClient implements AgentClient {
     return new FakeAgentSession({
       providerName: this.provider,
       config: { ...config },
+      capabilities: this.capabilities,
+      availableModes: this.options.availableModes,
+      commands: this.options.commands,
+      onListCommands: this.options.onListCommands,
       supportsMcpServers: this.options.supportsMcpServers,
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
@@ -1383,6 +1416,7 @@ class FakeAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
+    resumeOptions?: { purpose?: string },
   ): Promise<AgentSession> {
     await this.options.beforeResumeSession?.(handle);
     const cfg: AgentSessionConfig = {
@@ -1398,6 +1432,11 @@ class FakeAgentClient implements AgentClient {
     return new FakeAgentSession({
       providerName: this.provider,
       config: cfg,
+      capabilities: this.capabilities,
+      availableModes: this.options.availableModes,
+      commands: this.options.commands,
+      onListCommands: this.options.onListCommands,
+      resumePurpose: resumeOptions?.purpose,
       supportsMcpServers: this.options.supportsMcpServers,
       sessionId: handle.sessionId,
       memoryMarker: typeof marker === "string" ? marker : null,

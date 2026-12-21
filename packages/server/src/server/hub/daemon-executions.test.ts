@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SessionOutboundMessage } from "../messages.js";
-import type { AgentClient, AgentSession } from "../agent/agent-sdk-types.js";
+import type { AgentClient } from "../agent/agent-sdk-types.js";
 import { validateProviderOptions } from "../agent/provider-options.js";
 import { CodexProviderOptionsSchema } from "../agent/providers/codex/options.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -486,31 +486,13 @@ test("DaemonExecutions updates owned execution snapshots on stored_agent_updated
   const root = await createTempDir("daemon-executions-stored-update-");
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
-  const codexBase = createTestAgentClients().codex!;
-  const sessionCapabilities = {
-    ...codexBase.capabilities,
-    supportsRewindConversation: true,
-    supportsRewindBoth: true,
-  };
-  const sessionModes = [{ id: "plan", label: "Plan" }];
-  const wrapSession = (session: AgentSession): AgentSession => {
-    Object.defineProperty(session, "capabilities", {
-      value: sessionCapabilities,
-      configurable: true,
-    });
-    session.getAvailableModes = async () => sessionModes;
-    return session;
-  };
-  const codexClient: AgentClient = {
-    provider: codexBase.provider,
-    capabilities: sessionCapabilities,
-    createSession: async (config, context) =>
-      wrapSession(await codexBase.createSession(config, context)),
-    resumeSession: async (handle, overrides, context, options) =>
-      wrapSession(await codexBase.resumeSession(handle, overrides, context, options)),
-    fetchCatalog: (options) => codexBase.fetchCatalog(options),
-    isAvailable: () => codexBase.isAvailable(),
-  };
+  const codexClient = createTestAgentClients({
+    capabilities: {
+      supportsRewindConversation: true,
+      supportsRewindBoth: true,
+    },
+    availableModes: [{ id: "plan", label: "Plan" }],
+  }).codex!;
   const agentManager = new AgentManager({
     clients: { codex: codexClient },
     registry: storage,

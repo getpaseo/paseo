@@ -21847,8 +21847,10 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       return true;
     }
 
-    async createSession(): Promise<AgentSession> {
-      const spec = this.buildSession();
+    private createTrackedSession(spec: {
+      capabilities?: AgentCapabilityFlags;
+      options?: TruthSessionOptions;
+    }): AgentSession {
       const session = new SessionTruthTestSession(
         this.provider,
         spec.capabilities ?? this.capabilities,
@@ -21858,15 +21860,12 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       return session;
     }
 
+    async createSession(): Promise<AgentSession> {
+      return this.createTrackedSession(this.buildSession());
+    }
+
     async resumeSession(): Promise<AgentSession> {
-      const spec = (this.buildResumeSession ?? this.buildSession)();
-      const session = new SessionTruthTestSession(
-        this.provider,
-        spec.capabilities ?? this.capabilities,
-        spec.options,
-      );
-      this.sessions.push(session);
-      return session;
+      return this.createTrackedSession((this.buildResumeSession ?? this.buildSession)());
     }
   }
 
@@ -22356,11 +22355,15 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     expect(candidate).toBeDefined();
 
     // Emit turn_completed while idle cleanup holds collectingRuntimes barrier.
-    await candidate!.closeIfEligible(() => {
+    let revalidated = false;
+    const closed = await candidate!.closeIfEligible(() => {
+      revalidated = true;
       activeSession.emit({ type: "turn_started", provider: "claude", turnId: "t-idle" });
       activeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t-idle" });
       return true;
     });
+    expect(revalidated).toBe(true);
+    expect(closed).toBe(true);
 
     expect(listCommandsCalls.count).toBe(0);
     expect((await storage.get(created.id))?.lastCommands).toBeUndefined();

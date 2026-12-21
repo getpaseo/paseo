@@ -7079,7 +7079,7 @@ test("does not publish internal agents' background work to subscribed clients", 
   expect(messages.some((message) => message.type === "agent.background_work.update")).toBe(false);
 });
 
-test("deduplicates repeated command names in list_commands_response for live agents and drafts", async () => {
+test("deduplicates repeated command names in list_commands_response for drafts", async () => {
   const duplicateCommands = [
     {
       name: "goal",
@@ -7163,6 +7163,8 @@ test("resumes an unloaded unarchived stored agent to list commands instead of us
       getAgent: () => loadedAgent,
       getRegisteredProviderIds: () => ["opencode"],
       reconcilePendingProviderSwitch: async () => undefined,
+      queryLiveAgentCommands: async () =>
+        loadedAgent ? { kind: "commands" as const, commands } : { kind: "unavailable" as const },
       resumeAgentFromPersistence,
       listDraftCommands,
     },
@@ -7187,131 +7189,6 @@ test("resumes an unloaded unarchived stored agent to list commands instead of us
   expect(listDraftCommands).not.toHaveBeenCalled();
 });
 
-test("serves asleep list_commands_request from persisted lastCommands without waking", async () => {
-  const persistedCommands = [
-    { name: "plan", description: "Plan carefully", argumentHint: "", kind: "command" as const },
-    { name: "plan", description: "Duplicate", argumentHint: "", kind: "command" as const },
-  ];
-  const record = createStoredAgentRecord({
-    id: "asleep-commands-agent",
-    cwd: "/tmp/repo",
-    provider: "opencode",
-    persistence: { provider: "opencode", sessionId: "session-asleep" },
-    lastCommands: persistedCommands,
-  });
-  const resumeAgentFromPersistence = vi.fn();
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["opencode"],
-      resumeAgentFromPersistence,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "asleep-commands-agent",
-    requestId: "req-asleep",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: {
-      agentId: "asleep-commands-agent",
-      requestId: "req-asleep",
-      error: null,
-      commands: [persistedCommands[0]],
-    },
-  });
-  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
-});
-
-test("serves asleep unsupported provider (lastCommands: null) with empty list and zero wake", async () => {
-  const record = createStoredAgentRecord({
-    id: "unsupported-asleep-agent",
-    cwd: "/tmp/repo",
-    provider: "codex",
-    persistence: { provider: "codex", sessionId: "session-unsupported" },
-    lastCommands: null,
-  });
-  const resumeAgentFromPersistence = vi.fn();
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["codex"],
-      resumeAgentFromPersistence,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "unsupported-asleep-agent",
-    requestId: "req-unsupported",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: {
-      agentId: "unsupported-asleep-agent",
-      requestId: "req-unsupported",
-      error: null,
-      commands: [],
-    },
-  });
-  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
-});
-
-test("treats resident history-only session as asleep for list_commands_request", async () => {
-  const persistedCommands = [
-    { name: "review", description: "Review", argumentHint: "", kind: "command" as const },
-  ];
-  const record = createStoredAgentRecord({
-    id: "history-only-agent",
-    cwd: "/tmp/repo",
-    provider: "claude",
-    persistence: { provider: "claude", sessionId: "session-history" },
-    lastCommands: persistedCommands,
-  });
-  const sessionListCommands = vi.fn(async () => []);
-  const resumeAgentFromPersistence = vi.fn();
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      getAgent: () =>
-        ({
-          id: "history-only-agent",
-          session: { listCommands: sessionListCommands },
-        }) as never,
-      isHistorySession: () => true,
-      getRegisteredProviderIds: () => ["claude"],
-      resumeAgentFromPersistence,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "history-only-agent",
-    requestId: "req-history",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: {
-      agentId: "history-only-agent",
-      requestId: "req-history",
-      error: null,
-      commands: persistedCommands,
-    },
-  });
-  expect(sessionListCommands).not.toHaveBeenCalled();
-  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
-});
-
 async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () => Promise<void> }) {
   const [
     { randomUUID },
@@ -7319,7 +7196,7 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     { AgentManager },
     { AgentStorage },
     { AgentTimeline },
-    { createTestAgentClients },
+    { createTestAgentClient },
     { seedCommittedProviderSwitch },
   ] = await Promise.all([
     import("node:crypto"),
@@ -7334,7 +7211,6 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
   const logger = createTestLogger();
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const timeline = new AgentTimeline();
-  const baseClients = createTestAgentClients();
   const claudeCommands = [
     { name: "plan", description: "Plan", argumentHint: "", kind: "command" as const },
   ];
@@ -7347,69 +7223,39 @@ async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () =
     },
   ];
 
-  function wrapCommandsClient(
-    base: NonNullable<(typeof baseClients)[keyof typeof baseClients]>,
-    commands: typeof claudeCommands | undefined,
+  function createCommandsClient(
+    provider: "claude" | "codex" | "opencode",
+    commands: typeof claudeCommands | "unsupported",
   ) {
     let resumes = 0;
     let listCalls = 0;
-    const configureSession = (
-      session: Awaited<ReturnType<typeof base.createSession>>,
-      purpose?: string,
-    ) => {
-      if (options?.onBeforeClose) {
-        const origClose = session.close.bind(session);
-        session.close = async () => {
-          await options.onBeforeClose!();
-          await origClose();
-        };
-      }
-      if (purpose === "history") {
-        session.listCommands = async () => {
-          throw new Error("listCommands must never run on a history-only session");
-        };
-        return session;
-      }
-      if (!commands) {
-        session.listCommands = undefined;
-        return session;
-      }
-      session.listCommands = async () => {
-        listCalls += 1;
-        return commands;
-      };
-      return session;
-    };
+    const client = createTestAgentClient(provider, {
+      commands: commands === "unsupported" ? "unsupported" : undefined,
+      beforeResumeSession: async () => {
+        resumes += 1;
+      },
+      closeSession: options?.onBeforeClose,
+      onListCommands:
+        commands === "unsupported"
+          ? undefined
+          : async ({ resumePurpose }) => {
+              if (resumePurpose === "history") {
+                throw new Error("listCommands must never run on a history-only session");
+              }
+              listCalls += 1;
+              return commands;
+            },
+    });
     return {
-      client: {
-        provider: base.provider,
-        capabilities: base.capabilities,
-        isAvailable: () => base.isAvailable(),
-        createSession: async (
-          config: Parameters<typeof base.createSession>[0],
-          context: Parameters<typeof base.createSession>[1],
-        ) => configureSession(await base.createSession(config, context)),
-        resumeSession: async (
-          handle: Parameters<typeof base.resumeSession>[0],
-          overrides: Parameters<typeof base.resumeSession>[1],
-          context: Parameters<typeof base.resumeSession>[2],
-          resumeOptions: Parameters<typeof base.resumeSession>[3],
-        ) => {
-          resumes += 1;
-          return configureSession(
-            await base.resumeSession(handle, overrides, context, resumeOptions),
-            resumeOptions?.purpose,
-          );
-        },
-      } satisfies typeof base,
+      client,
       getResumes: () => resumes,
       getListCalls: () => listCalls,
     };
   }
 
-  const claude = wrapCommandsClient(baseClients.claude!, claudeCommands);
-  const codex = wrapCommandsClient(baseClients.codex!, codexCommands);
-  const opencode = wrapCommandsClient(baseClients.opencode!, undefined);
+  const claude = createCommandsClient("claude", claudeCommands);
+  const codex = createCommandsClient("codex", codexCommands);
+  const opencode = createCommandsClient("opencode", "unsupported");
   const manager = new AgentManager({
     clients: { claude: claude.client, codex: codex.client, opencode: opencode.client },
     registry: storage,
@@ -7611,19 +7457,59 @@ test("legacy resident history-only session upgrades to interactive before listin
   }
 });
 
+test("serves resident history-only session from persisted lastCommands without waking or calling listCommands", async () => {
+  const h = await createRealSessionCommandsHarness();
+  try {
+    const historyId = h.randomUUID();
+    const historyCwd = join(h.workdir, "missing-history-dir");
+    const persistedCommands = [
+      ...h.claudeCommands,
+      { name: "plan", description: "Duplicate", argumentHint: "", kind: "command" as const },
+    ];
+    await h.storage.upsert(
+      createStoredAgentRecord({
+        id: historyId,
+        cwd: historyCwd,
+        provider: "claude",
+        lastStatus: "closed",
+        persistence: { provider: "claude", sessionId: "session-history-cached" },
+        lastCommands: persistedCommands,
+      }),
+    );
+    await h.manager.resumeAgentFromPersistence(
+      { provider: "claude", sessionId: "session-history-cached" },
+      { cwd: historyCwd },
+      historyId,
+      undefined,
+      { purpose: "history" },
+    );
+    expect(h.manager.isHistorySession(h.manager.getAgent(historyId)!)).toBe(true);
+    const listCallsBefore = h.claude.getListCalls();
+    const resumesBefore = h.claude.getResumes();
+    await h.session.handleMessage({
+      type: "list_commands_request",
+      agentId: historyId,
+      requestId: "req-history-cached",
+    });
+    expect(h.claude.getListCalls()).toBe(listCallsBefore);
+    expect(h.claude.getResumes()).toBe(resumesBefore);
+    expect(
+      h.messages.find(
+        (m) => m.type === "list_commands_response" && m.payload.requestId === "req-history-cached",
+      ),
+    ).toMatchObject({ payload: { commands: h.claudeCommands, error: null } });
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("list_commands_request during an in-flight close falls back to persisted commands instead of throwing", async () => {
-  let resolveClose!: () => void;
-  let signalCloseEntered!: () => void;
-  const closeEntered = new Promise<void>((resolve) => {
-    signalCloseEntered = resolve;
-  });
-  const closeGate = new Promise<void>((resolve) => {
-    resolveClose = resolve;
-  });
+  const closeEntered = deferred<void>();
+  const closeGate = deferred<void>();
   const h = await createRealSessionCommandsHarness({
     onBeforeClose: async () => {
-      signalCloseEntered();
-      await closeGate;
+      closeEntered.resolve();
+      await closeGate.promise;
     },
   });
   try {
@@ -7636,14 +7522,14 @@ test("list_commands_request during an in-flight close falls back to persisted co
     });
     const listCallsBeforeClose = h.claude.getListCalls();
     const closePromise = h.manager.closeAgent(created.id);
-    await closeEntered;
+    await closeEntered.promise;
 
     const listPromise = h.session.handleMessage({
       type: "list_commands_request",
       agentId: created.id,
       requestId: "req-during-close",
     });
-    resolveClose();
+    closeGate.resolve();
     await Promise.all([closePromise, listPromise]);
 
     expect(h.claude.getListCalls()).toBe(listCallsBeforeClose);
@@ -7654,7 +7540,7 @@ test("list_commands_request during an in-flight close falls back to persisted co
       ),
     ).toMatchObject({ payload: { commands: h.claudeCommands, error: null } });
   } finally {
-    resolveClose();
+    closeGate.resolve();
     await h.cleanup();
   }
 });

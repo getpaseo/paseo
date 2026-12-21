@@ -113,8 +113,7 @@ export type AgentCommandsResult =
   | { kind: "not_found" };
 
 export type AgentCommandsManager = AgentLoaderManager &
-  Pick<AgentManager, "isHistorySession" | "ensureInteractiveSession" | "queryLiveAgentCommands"> &
-  Partial<Pick<AgentManager, "waitForAgentClose">>;
+  Pick<AgentManager, "queryLiveAgentCommands" | "waitForAgentClose">;
 
 export interface LoadAgentCommandsDeps extends EnsureAgentLoadedDeps {
   agentManager: AgentCommandsManager;
@@ -136,9 +135,7 @@ export async function loadAgentCommands(
   agentId: string,
   deps: LoadAgentCommandsDeps,
 ): Promise<AgentCommandsResult> {
-  await deps.agentManager.waitForAgentClose?.(agentId);
-  const existing = deps.agentManager.getAgent(agentId);
-  const isAwakeInteractive = Boolean(existing && !deps.agentManager.isHistorySession(existing));
+  await deps.agentManager.waitForAgentClose(agentId);
   // Check the record even when loaded: a timeline read loads an archived agent for history,
   // and listing its commands would start the provider process.
   const initialStored = await deps.agentStorage.get(agentId);
@@ -146,17 +143,15 @@ export async function loadAgentCommands(
     return { kind: "not_found" };
   }
 
-  if (isAwakeInteractive) {
-    const live = await deps.agentManager.queryLiveAgentCommands(agentId);
-    if (live.kind !== "unavailable") {
-      return live;
-    }
-    // A concurrent close, cleanup, or reload started between getAgent() and queryLiveAgentCommands().
-    await deps.agentManager.waitForAgentClose?.(agentId);
+  const live = await deps.agentManager.queryLiveAgentCommands(agentId);
+  if (live.kind !== "unavailable") {
+    return live;
   }
 
+  // A concurrent close, cleanup, or reload may have started between the initial wait and query.
+  await deps.agentManager.waitForAgentClose(agentId);
   let stored = initialStored;
-  if (existing || initialStored) {
+  if (deps.agentManager.getAgent(agentId) || initialStored) {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
     stored = await deps.agentStorage.get(agentId);
     if (stored?.archivedAt) {
@@ -169,12 +164,11 @@ export async function loadAgentCommands(
   }
 
   if (deps.agentManager.getAgent(agentId) || stored) {
-    let agent = await ensureAgentLoaded(agentId, deps);
-    if (deps.agentManager.isHistorySession(agent)) {
-      agent = await deps.agentManager.ensureInteractiveSession(agentId);
-    }
-    const live = await deps.agentManager.queryLiveAgentCommands(agent.id);
-    return live.kind === "unavailable" ? { kind: "not_found" } : live;
+    await ensureAgentLoaded(agentId, deps);
+    const upgraded = await deps.agentManager.queryLiveAgentCommands(agentId, {
+      upgradeHistory: true,
+    });
+    return upgraded.kind === "unavailable" ? { kind: "not_found" } : upgraded;
   }
 
   return { kind: "not_found" };
