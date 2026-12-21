@@ -216,6 +216,12 @@ interface Dependencies {
   ) => Promise<void>;
   /** Includes admitted starts and provider turns, including compaction. */
   isRunning?: (recipientId: string) => boolean;
+  /**
+   * The recipient's last turn ended in the error lifecycle. That is not healthy idle:
+   * automatic delivery waits until a later turn succeeds (recovery) instead of spending
+   * another provider start on the failure. Absent: never errored.
+   */
+  isErrored?: (recipientId: string) => boolean;
   /** The recipient's provider can take a message into a running turn. */
   canSteer?: (recipientId: string) => boolean;
   hasPendingPermission?: (recipientId: string) => boolean;
@@ -571,6 +577,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   const isRunning = (recipientId: string): boolean =>
     Boolean(dependencies.isRunning?.(recipientId));
+  const isErrored = (recipientId: string): boolean =>
+    Boolean(dependencies.isErrored?.(recipientId));
   const canSteer = (recipientId: string): boolean =>
     dependencies.canSteer ? dependencies.canSteer(recipientId) : true;
   const isHeld = (recipientId: string): boolean => inboxes.get(recipientId)?.phase === "held";
@@ -1118,7 +1126,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
     // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && !isRunning(recipientId))
+    if (waiting() && !isRunning(recipientId) && !isErrored(recipientId))
       await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
@@ -1168,6 +1176,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.cancelTimer();
     clearCap(inbox);
     inbox.phase = "waiting";
+    // An errored provider reports no in-flight run, exactly like a healthy idle one.
+    // Do not spend a dispatch on it: the queue stays waiting, and the state change
+    // that clears the error (a later turn starting or settling) re-enters here.
+    if (isErrored(recipientId)) return;
     const running = isRunning(recipientId);
     if (running) inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
     const hasSteerableUrgent = inbox.messages.some(
