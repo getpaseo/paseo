@@ -3884,6 +3884,7 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       const release = Promise.withResolvers<void>();
       const read = harness.api.session.get;
       harness.api.session.get = async (...args) => {
+        harness.api.session.get = read;
         const snapshot = await read(...args);
         started.resolve();
         await release.promise;
@@ -3892,6 +3893,7 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       const refresh = session.getRuntimeInfo();
       await started.promise;
       await session.setMode!("build");
+      expect((await session.getRuntimeInfo()).modeId).toBe("build");
       release.resolve();
       await refresh;
     });
