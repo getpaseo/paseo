@@ -1754,10 +1754,14 @@ async function assemblePaseoDaemon({
     await emitWorkspaceUpdatesExternal([result.workspace.workspaceId]);
     return result;
   };
-  const archiveScheduleWorkspaceExternal = async (workspaceId: string) => {
+  const archiveScheduleWorkspaceExternal = async (
+    workspaceId: string,
+    options?: { preserveBacking?: boolean },
+  ) => {
     const result = await createDaemonWorkspaceArchive().archive({
       scope: { kind: "workspace", workspaceId },
       requestId: "schedule-run-finish",
+      ...(options?.preserveBacking ? { preserveBacking: true } : {}),
     });
     if (result.status === "blocked") {
       logger.warn(

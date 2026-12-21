@@ -180,6 +180,15 @@ function shouldArchiveScheduleRunWorkspace(input: {
   return input.agentId === null || (input.archiveOnFinish ?? true);
 }
 
+function scheduleRunArchiveOptions(
+  config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
+): ArchiveScheduleWorkspaceOptions | undefined {
+  // Local runs borrow an existing checkout, so archiving the run workspace must
+  // preserve it. Worktree runs created their checkout for the run and keep the
+  // normal disposal cleanup.
+  return (config.isolation ?? "local") === "local" ? { preserveBacking: true } : undefined;
+}
+
 function shouldCompleteSchedule(schedule: StoredSchedule, now: Date): boolean {
   if (schedule.expiresAt && new Date(schedule.expiresAt).getTime() <= now.getTime()) {
     return true;
@@ -293,6 +302,13 @@ import type { Logger } from "pino";
 function defaultScheduleCaller(scheduleId: string): DaemonCaller {
   return { account: SCHEDULE_PLUGIN_ACCOUNT, origin: { scheduleId } };
 }
+export interface ArchiveScheduleWorkspaceOptions {
+  // Close the run workspace but keep its backing directory. Local runs borrow an
+  // existing checkout, so archiving must not dispose it; worktree runs created
+  // their checkout for the run and keep the normal disposal cleanup.
+  preserveBacking?: boolean;
+}
+
 export interface ScheduleServiceOptions {
   paseoHome: string;
   logger: Logger;
@@ -305,7 +321,10 @@ export interface ScheduleServiceOptions {
   createPaseoWorktreeWorkspace: (
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
-  archiveWorkspace: (workspaceId: string) => Promise<void>;
+  archiveWorkspace: (
+    workspaceId: string,
+    options?: ArchiveScheduleWorkspaceOptions,
+  ) => Promise<void>;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
 }
@@ -330,7 +349,10 @@ export class ScheduleService {
   private readonly createPaseoWorktreeWorkspace: (
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
-  private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
+  private readonly archiveWorkspace: (
+    workspaceId: string,
+    options?: ArchiveScheduleWorkspaceOptions,
+  ) => Promise<void>;
   private readonly now: () => Date;
   private readonly runner: (
     schedule: StoredSchedule,
@@ -752,6 +774,7 @@ export class ScheduleService {
       workspaceId: string;
       agentId: string | null;
       runId: string;
+      archiveOptions: ArchiveScheduleWorkspaceOptions | undefined;
     }> = [];
     await this.store.update(scheduleId, (current) => {
       let updated = { ...current };
@@ -773,6 +796,7 @@ export class ScheduleService {
             workspaceId: runningRun.workspaceId,
             agentId: runningRun.agentId,
             runId: runningRun.id,
+            archiveOptions: scheduleRunArchiveOptions(updated.target.config),
           });
         }
         runs[runningIndex] = {
@@ -810,7 +834,10 @@ export class ScheduleService {
       return;
     }
     try {
-      await this.archiveWorkspace(interruptedWorkspace.workspaceId);
+      await this.archiveWorkspace(
+        interruptedWorkspace.workspaceId,
+        interruptedWorkspace.archiveOptions,
+      );
     } catch (error) {
       this.logger.warn(
         {
@@ -1176,7 +1203,7 @@ export class ScheduleService {
         shouldArchiveScheduleRunWorkspace({ agentId, archiveOnFinish: config.archiveOnFinish })
       ) {
         try {
-          await this.archiveWorkspace(workspace.workspaceId);
+          await this.archiveWorkspace(workspace.workspaceId, scheduleRunArchiveOptions(config));
         } catch (error) {
           this.logger.warn(
             {
