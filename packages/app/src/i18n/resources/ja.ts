@@ -2645,6 +2645,10 @@ export const ja: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "エージェントと直接通話",
+    connecting: "接続中…",
+    live: "音声通話中",
+    hangUp: "通話を終了",
     actions: {
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",

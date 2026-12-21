@@ -39,6 +39,8 @@ import {
   type AgentRunResult,
   type AgentRuntimeInfo,
   type AgentSession,
+  type HarnessVoiceCall,
+  type HarnessVoiceInput,
   type AgentSessionConfig,
   type AgentSlashCommand,
   type AgentStreamEvent,
@@ -135,6 +137,7 @@ import {
 import { mapOmpAvailableCommandsUpdate, mapOmpRuntimeSlashCommands } from "./commands.js";
 import { readOmpHistoryTodoState, streamOmpHistoryWithTodos } from "./history.js";
 import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "./todo-mapper.js";
+import { HarnessVoice } from "../harness-voice.js";
 import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";
 import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
@@ -472,6 +475,7 @@ function readNativeMessageId(
 function withOmpCapabilities(): AgentCapabilityFlags {
   return {
     ...OMP_CORE_CAPABILITIES,
+    supportsHarnessVoiceWebRTC: true,
     supportsMcpServers: true,
     supportsNativePaseoTools: true,
   };
@@ -692,6 +696,7 @@ class OmpHistorySession implements AgentSession {
 }
 
 export class OmpAgentSession implements AgentSession {
+  private readonly voice = new HarnessVoice();
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
@@ -1209,6 +1214,7 @@ export class OmpAgentSession implements AgentSession {
         // correlate with prompts sent to the new one.
         this.pendingPromptResults.clear();
         this.backgroundJobKillRequestIds.clear();
+        this.voice.end();
         this.runtimeSession = next;
         this.hostTools = restarted.hostTools;
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
@@ -1413,7 +1419,21 @@ export class OmpAgentSession implements AgentSession {
     return { kind: "at_target" };
   }
 
+  startHarnessVoice(input: HarnessVoiceInput): HarnessVoiceCall {
+    return this.voice.start(input, async (call) => {
+      const runtime = this.runtimeSession;
+      if (this.closed || this.runtimeDead) throw new Error("OMP session is closed");
+      if (!runtime.liveConnect || !runtime.liveStop)
+        throw new Error("OMP requires live_connect support");
+      const stop = runtime.liveStop.bind(runtime);
+      call.bind(stop);
+      const sdp = await runtime.liveConnect(input.transport.sdp);
+      call.accept({ type: "webrtc", sdp });
+    });
+  }
+
   async canStopRuntime(): Promise<boolean> {
+    if (this.voice.active) return false;
     if (
       this.closed ||
       this.activeTurnId ||
@@ -1433,6 +1453,7 @@ export class OmpAgentSession implements AgentSession {
     }
     this.closed = true;
     this.unsubscribeRuntime?.();
+    this.voice.end();
     this.usagePoller.close();
     this.cancelNoTurnPromptCompletion();
     this.clearProviderSilenceWatchdog();
@@ -2159,6 +2180,36 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private handleRuntimeEvent(event: OmpRuntimeEvent): void {
+    switch (event.type) {
+      case "live_transcript":
+        this.voice.emit({
+          type: "transcript",
+          role: event.role,
+          messageId: `${event.role}-${event.turn}`,
+          text: event.text,
+          status: event.final ? "final" : "interim",
+        });
+        return;
+      case "live_phase": {
+        const phases = {
+          connecting: "connecting",
+          listening: "listening",
+          working: "thinking",
+          speaking: "agent_speaking",
+          muted: "paused",
+        } as const;
+        // OMP follows the error phase with a live_end containing the reason.
+        if (event.phase !== "error") this.voice.emit({ type: "state", state: phases[event.phase] });
+        return;
+      }
+      case "live_end":
+        this.voice.end(event.error);
+        return;
+    }
+    this.handleAgentRuntimeEvent(event);
+  }
+
+  private handleAgentRuntimeEvent(event: OmpRuntimeEvent): void {
     // The idle deadline measures provider silence. Any event, including a
     // non-terminal agent_end or a subagent update, proves OMP is still alive.
     this.lastProviderActivityAt = Date.now();
@@ -2220,6 +2271,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private handleProcessExit(error: string, stopped = false): void {
+    this.voice.end(error);
     this.runtimeDead = true;
     void this.hostTools?.close();
     this.usagePoller.stopTurn();

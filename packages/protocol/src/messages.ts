@@ -625,6 +625,7 @@ export const CompactProviderSnapshotSchema = z.object({
 const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
   .object({
     supportsStreaming: z.boolean(),
+    supportsHarnessVoiceWebRTC: z.boolean().optional(),
     supportsSessionPersistence: z.boolean(),
     supportsSessionListing: z.boolean().optional(),
     supportsDynamicModes: z.boolean(),
@@ -1473,6 +1474,73 @@ export const WorkspaceArchiveInspectRequestSchema = z.object({
   type: z.literal("workspace.archive.inspect.request"),
   workspaceIds: z.array(z.string()),
   requestId: z.string(),
+});
+
+// Media is negotiated separately from call ownership, captions and termination.
+const HarnessVoiceTransportSchema = z.object({
+  type: z.literal("webrtc"),
+  sdp: z
+    .string()
+    .min(1)
+    .max(128 * 1024),
+});
+export type HarnessVoiceTransport = z.infer<typeof HarnessVoiceTransportSchema>;
+
+const HarnessVoiceCallShape = {
+  agentId: z.guid(),
+  callId: z.string().min(1).max(128),
+};
+
+const StartHarnessVoiceRequestSchema = z.object({
+  type: z.literal("voice.harness.start.request"),
+  requestId: z.string(),
+  ...HarnessVoiceCallShape,
+  transport: HarnessVoiceTransportSchema,
+});
+const StopHarnessVoiceRequestSchema = z.object({
+  type: z.literal("voice.harness.stop.request"),
+  requestId: z.string(),
+  ...HarnessVoiceCallShape,
+});
+const StartHarnessVoiceResponseSchema = z.object({
+  type: z.literal("voice.harness.start.response"),
+  payload: z.object({
+    requestId: z.string(),
+    transport: HarnessVoiceTransportSchema,
+  }),
+});
+const StopHarnessVoiceResponseSchema = z.object({
+  type: z.literal("voice.harness.stop.response"),
+  payload: z.object({ requestId: z.string() }),
+});
+const HarnessVoiceEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("transcript"),
+    role: z.enum(["user", "assistant"]),
+    // Replace the snapshot for this message within the call. Providers can
+    // correct interim text and shorten a completed response after barge-in.
+    messageId: z.string().min(1),
+    text: z.string(),
+    status: z.enum(["interim", "final", "truncated"]),
+    playedMs: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    type: z.literal("state"),
+    state: z.enum([
+      "connecting",
+      "listening",
+      "user_speaking",
+      "thinking",
+      "agent_speaking",
+      "paused",
+    ]),
+  }),
+  z.object({ type: z.literal("closed"), error: z.string().nullable() }),
+]);
+export type HarnessVoiceEvent = z.infer<typeof HarnessVoiceEventSchema>;
+const HarnessVoiceEventMessageSchema = z.object({
+  type: z.literal("voice.harness.event"),
+  payload: z.object({ ...HarnessVoiceCallShape, event: HarnessVoiceEventSchema }),
 });
 
 export const SetVoiceModeMessageSchema = z.object({
@@ -4325,6 +4393,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceArchiveListRequestSchema,
   WorkspaceArchiveUndoRequestSchema,
   WorkspaceArchiveInspectRequestSchema,
+  StartHarnessVoiceRequestSchema,
+  StopHarnessVoiceRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
@@ -4843,6 +4913,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         // Older hosts reject the `status.usage_report_changed` subscription, so subscribe only here.
         usageReportUpdates: z.boolean().optional(),
+        harnessVoice: z.boolean().optional(),
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: z.boolean().optional(),
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
@@ -8991,6 +9062,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceMarkUnreadResponseSchema,
   SendAgentMessageResponseMessageSchema,
   AgentProviderSwitchResponseMessageSchema,
+  StartHarnessVoiceResponseSchema,
+  StopHarnessVoiceResponseSchema,
+  HarnessVoiceEventMessageSchema,
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,

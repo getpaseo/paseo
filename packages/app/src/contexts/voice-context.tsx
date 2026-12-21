@@ -18,10 +18,11 @@ import {
   type VoiceRuntimeSnapshot,
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
+import { createVoicePeer } from "@/voice/voice-peer";
 import { loadThinkingCue } from "@/voice/thinking-cue";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
-  startVoice: (serverId: string, agentId: string) => Promise<void>;
+  startVoice: VoiceRuntime["startVoice"];
   stopVoice: () => Promise<void>;
   isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
   toggleMute: () => void;
@@ -30,6 +31,7 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   phase: "disabled",
   isVoiceMode: false,
+  isHarnessVoice: false,
   isVoiceSwitching: false,
   isMuted: false,
   activeServerId: null,
@@ -37,6 +39,7 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
 };
 
 const EMPTY_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
+  caption: "",
   volume: 0,
   isSpeaking: false,
   segmentDuration: 0,
@@ -136,6 +139,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
 
     runtime = createVoiceRuntime({
       engine,
+      createVoicePeer,
       getServerInfo: (serverId) =>
         useSessionStore.getState().getSession(serverId)?.serverInfo ?? null,
       activateKeepAwake: async (tag) => {

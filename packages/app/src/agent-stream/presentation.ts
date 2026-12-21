@@ -108,10 +108,13 @@ export function createStreamPresentation() {
     const cached = userMessageCache.get(item);
     if (cached) return cached;
 
-    // Recognize the complete voice envelope, including older messages without the
-    // instruction suffix. Leave quoted examples and unrelated XML untouched.
+    // Codex includes recent call context alongside the delegated request. Show
+    // the request once. Only unwrap complete envelopes from either voice path.
     const spokenInput =
       /^\s*<spoken-input>([\s\S]*?)<\/spoken-input>(?:\s*<instruction>This message was spoken by the user\.[\s\S]*?<\/instruction>)?\s*$/.exec(
+        item.text,
+      ) ??
+      /^\s*<realtime_delegation>\s*<input>([\s\S]*?)<\/input>\s*<transcript_delta>[\s\S]*?<\/transcript_delta>\s*<\/realtime_delegation>\s*$/.exec(
         item.text,
       );
     const projected = spokenInput ? { ...item, text: spokenInput[1].trim() } : item;

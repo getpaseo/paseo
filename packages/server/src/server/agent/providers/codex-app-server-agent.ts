@@ -38,6 +38,8 @@ import {
   type AgentRuntimeInfo,
   type AgentClientInstallation,
   type AgentSession,
+  type HarnessVoiceInput,
+  type HarnessVoiceCall,
   type AgentSessionConfig,
   type SteerActiveTurnOptions,
   type SteerResult,
@@ -72,6 +74,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { CodexVoice } from "./codex/voice.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
@@ -302,6 +305,7 @@ function formatOutOfBandStatusMessage(text: string): string {
 }
 
 const CODEX_APP_SERVER_CAPABILITIES: AgentCapabilityFlags = {
+  supportsHarnessVoiceWebRTC: true,
   supportsStreaming: true,
   supportsSessionPersistence: true,
   supportsSessionListing: true,
@@ -4006,6 +4010,7 @@ interface ConsumedRootCompaction {
 }
 
 export class CodexAppServerAgentSession implements AgentSession {
+  private readonly voice = new CodexVoice();
   readonly provider = CODEX_PROVIDER;
   readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
   readonly persistenceUpdatedOnResume = true;
@@ -4446,6 +4451,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private retireDisconnectedClientState(): void {
+    this.voice.end("Codex disconnected");
     this.client = null;
     this.connectionState = "disconnected";
     this.background.stop();
@@ -4455,6 +4461,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleUnexpectedTermination(error: Error): void {
+    this.voice.end(error.message);
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
@@ -6292,7 +6299,22 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.background.stopItem(id);
   }
 
+  startHarnessVoice(input: HarnessVoiceInput): HarnessVoiceCall {
+    return this.voice.start(input, async () => {
+      await this.pendingForegroundStart?.promise;
+      await this.pendingNotifications;
+      await this.connect();
+      if (this.currentThreadId) await this.ensureThreadLoaded();
+      else await this.ensureThread();
+      if (!this.currentThreadId || !this.client || this.closed) {
+        throw new Error("Codex voice requires an active thread");
+      }
+      return { threadId: this.currentThreadId, client: this.client };
+    });
+  }
+
   async canStopRuntime(): Promise<boolean> {
+    if (this.voice.active) return false;
     // A history session released its app-server once it read the thread, so nothing runs.
     if (this.connectionState === "history-ready") return true;
     if (
@@ -6493,6 +6515,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async disposeClient(): Promise<void> {
+    this.voice.end();
     this.background.stop();
     this.runningShellTurnIds.clear();
     const client = this.client;
@@ -6726,9 +6749,22 @@ export class CodexAppServerAgentSession implements AgentSession {
     return model;
   }
 
+  private openingThread?: Promise<void>;
+
   private async ensureThread(): Promise<void> {
+    if (!this.client || this.currentThreadId) return;
+    // A voice call and the first typed prompt may arrive from different clients.
+    if (this.openingThread) return this.openingThread;
+    this.openingThread = this.startNewThread();
+    try {
+      await this.openingThread;
+    } finally {
+      this.openingThread = undefined;
+    }
+  }
+
+  private async startNewThread(): Promise<void> {
     if (!this.client) return;
-    if (this.currentThreadId) return;
 
     const model = await this.applyDefaultModelAndThinking();
 
@@ -6896,6 +6932,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async processNotification(method: string, params: unknown): Promise<void> {
+    if (method.startsWith("thread/realtime/")) {
+      this.voice.notification(method, toObjectRecord(params));
+      return;
+    }
     if (method === CODEX_MCP_STARTUP_STATUS_METHOD) {
       this.logMcpStartupStatus(params);
       return;

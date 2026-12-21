@@ -22,6 +22,7 @@ import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/host
 import { parseHelloRejectedAction } from "@getpaseo/protocol/hello-rejected-action";
 import type {
   DaemonPermission,
+  HarnessVoiceTransport,
   HelloRejectedAction,
   McpServerAccess,
   McpServerConfigureAuthPatch,
@@ -5707,6 +5708,37 @@ export class DaemonClientCore {
   // ============================================================================
   // Audio / Voice
   // ============================================================================
+
+  private requireHarnessVoice(): void {
+    if (!this.lastServerInfoMessage?.features?.harnessVoice) {
+      throw new Error("Update the Paseo host to use harness voice");
+    }
+  }
+
+  async startHarnessVoice(input: {
+    agentId: string;
+    callId: string;
+    transport: HarnessVoiceTransport;
+    signal?: AbortSignal;
+  }) {
+    this.requireHarnessVoice();
+    const { signal, ...params } = input;
+    const response =
+      await this.sendNamespacedCorrelatedSessionRequest<"voice.harness.start.response">({
+        message: { ...params, type: "voice.harness.start.request" },
+        signal,
+        timeout: 45_000,
+      });
+    return response.transport;
+  }
+
+  async stopHarnessVoice(input: { agentId: string; callId: string }): Promise<void> {
+    this.requireHarnessVoice();
+    await this.sendNamespacedCorrelatedSessionRequest<"voice.harness.stop.response">({
+      message: { ...input, type: "voice.harness.stop.request" },
+      timeout: 6_000,
+    });
+  }
 
   async setVoiceMode(enabled: boolean, agentId?: string): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();

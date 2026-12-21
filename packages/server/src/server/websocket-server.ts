@@ -988,6 +988,7 @@ export class VoiceAssistantWebSocketServer {
   private dictation!: {
     finalTimeoutMs?: number;
   } | null;
+  private readonly harnessVoiceAgents = new Set<string>();
   private readonly voiceSpeakHandlers = new Map<string, VoiceSpeakHandler>();
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
@@ -2522,8 +2523,14 @@ export class VoiceAssistantWebSocketServer {
         turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
       },
       voiceBridge: {
+        reserveHarnessVoice: (agentId) => {
+          if (this.voiceSpeakHandlers.has(agentId) || this.harnessVoiceAgents.has(agentId))
+            throw new Error("Voice mode is already active for this agent");
+          this.harnessVoiceAgents.add(agentId);
+          return () => this.harnessVoiceAgents.delete(agentId);
+        },
         registerVoiceSpeakHandler: (agentId, handler) => {
-          if (this.voiceSpeakHandlers.has(agentId))
+          if (this.voiceSpeakHandlers.has(agentId) || this.harnessVoiceAgents.has(agentId))
             throw new Error("Voice mode is already active for this agent");
           this.voiceSpeakHandlers.set(agentId, handler);
         },
@@ -3776,6 +3783,7 @@ export class VoiceAssistantWebSocketServer {
         ...(this.mcpServer ? { mcpServerOAuth: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,
+        harnessVoice: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: true,
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.

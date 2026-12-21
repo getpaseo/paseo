@@ -1,13 +1,13 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import Mic from "lucide-react-native/icons/mic";
 import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import { useVoiceTelemetry } from "@/contexts/voice-context";
+import { useVoice, useVoiceTelemetry } from "@/contexts/voice-context";
 import { VolumeMeter } from "./volume-meter";
 
 interface RealtimeVoiceOverlayProps {
@@ -28,7 +28,8 @@ export function RealtimeVoiceOverlay({
 }: RealtimeVoiceOverlayProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const { volume, isSpeaking } = useVoiceTelemetry();
+  const { isHarnessVoice, phase } = useVoice();
+  const { volume, isSpeaking, caption } = useVoiceTelemetry();
   const muteButtonStyle = useMemo(
     () => [
       styles.actionButton,
@@ -45,12 +46,19 @@ export function RealtimeVoiceOverlay({
   return (
     <View style={styles.container}>
       <View style={styles.meterContainer}>
-        <VolumeMeter
-          volume={volume}
-          isMuted={isMuted}
-          isSpeaking={isSpeaking}
-          orientation="horizontal"
-        />
+        {isHarnessVoice ? (
+          <Text style={styles.caption} numberOfLines={2} ellipsizeMode="head">
+            {caption ||
+              (phase === "starting" ? t("realtimeVoice.connecting") : t("realtimeVoice.live"))}
+          </Text>
+        ) : (
+          <VolumeMeter
+            volume={volume}
+            isMuted={isMuted}
+            isSpeaking={isSpeaking}
+            orientation="horizontal"
+          />
+        )}
       </View>
 
       <View style={styles.actionsContainer}>
@@ -74,7 +82,9 @@ export function RealtimeVoiceOverlay({
           onPress={onStop}
           disabled={isSwitching}
           accessibilityRole="button"
-          accessibilityLabel={t("realtimeVoice.actions.stop")}
+          accessibilityLabel={
+            isHarnessVoice ? t("realtimeVoice.hangUp") : t("realtimeVoice.actions.stop")
+          }
           style={stopButtonStyle}
         >
           {isSwitching ? (
@@ -106,6 +116,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
+  },
+  caption: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    paddingRight: theme.spacing[2],
   },
   meterContainer: {
     flex: 1,

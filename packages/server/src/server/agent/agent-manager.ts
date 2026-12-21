@@ -73,6 +73,8 @@ import {
   type AgentSteerOptions,
   type AgentRunResult,
   type AgentSession,
+  type HarnessVoiceInput,
+  type HarnessVoiceCall,
   type AgentSessionConfig,
   type SteerResult,
   type AgentStreamEvent,
@@ -5822,6 +5824,20 @@ export class AgentManager {
       }
       throw error;
     }
+  }
+
+  async startHarnessVoice(
+    agentId: string,
+    input: HarnessVoiceInput,
+    signal: AbortSignal,
+  ): Promise<HarnessVoiceCall> {
+    return this.runLifecycleMutation(agentId, async () => {
+      signal.throwIfAborted();
+      const { session } = await this.ensureInteractiveSessionUnlocked(agentId);
+      signal.throwIfAborted();
+      if (!session.startHarnessVoice) throw new Error("This agent does not support live voice");
+      return session.startHarnessVoice(input);
+    });
   }
 
   private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {

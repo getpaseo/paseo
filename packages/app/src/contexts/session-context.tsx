@@ -219,6 +219,8 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   useEffect(() => {
     const unregister = voiceRuntime?.registerSession({
       serverId,
+      harnessClient: client ?? undefined,
+      reportVoiceError: toast.error,
       setVoiceMode: async (enabled, agentId) => {
         if (!client) {
           throw new Error(t("common.errors.daemonUnavailable"));
@@ -248,7 +250,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       },
     });
     return () => unregister?.();
-  }, [client, serverId, setIsPlayingAudio, t, voiceRuntime]);
+  }, [client, serverId, setIsPlayingAudio, t, toast.error, voiceRuntime]);
 
   useEffect(() => {
     voiceRuntime?.updateSessionConnection(serverId, isConnected);

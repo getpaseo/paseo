@@ -19,7 +19,12 @@ import {
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
-import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  ProviderInstallationInspection,
+  HarnessVoiceEvent,
+  HarnessVoiceTransport,
+} from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -210,6 +215,7 @@ export interface AgentCreateConfigUnattendedInput {
 export interface AgentCapabilityFlags {
   [capability: string]: boolean | undefined;
   supportsStreaming: boolean;
+  supportsHarnessVoiceWebRTC?: boolean;
   supportsSessionPersistence: boolean;
   supportsSessionListing?: boolean;
   supportsDynamicModes: boolean;
@@ -914,7 +920,19 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+export interface HarnessVoiceInput {
+  transport: HarnessVoiceTransport;
+  emit(event: HarnessVoiceEvent): void;
+}
+
+/** A call is owned before negotiation completes, so a disconnect can cancel it. */
+export interface HarnessVoiceCall {
+  answer: Promise<HarnessVoiceTransport>;
+  stop(): Promise<void>;
+}
+
 export interface AgentSession {
+  startHarnessVoice?(input: HarnessVoiceInput): HarnessVoiceCall;
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;

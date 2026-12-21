@@ -575,6 +575,18 @@ const OmpSubagentEventSchema = z
   .passthrough();
 
 export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("live_phase"),
+    phase: z.enum(["connecting", "listening", "working", "speaking", "muted", "error"]),
+  }),
+  z.object({ type: z.literal("live_end"), error: z.string().optional() }),
+  z.object({
+    type: z.literal("live_transcript"),
+    turn: z.number().int(),
+    role: z.enum(["user", "assistant"]),
+    text: z.string(),
+    final: z.boolean(),
+  }),
   ...OmpAgentSessionEventSchema.options,
   OmpExtensionUiRequestSchema,
   z.object({ type: z.literal("command_output"), text: z.string().optional() }).passthrough(),
@@ -623,6 +635,8 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
 
 const OmpCommandBase = { id: z.string().optional() };
 export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
+  z.object({ ...OmpCommandBase, type: z.literal("live_connect"), sdpOffer: z.string().min(1) }),
+  z.object({ ...OmpCommandBase, type: z.literal("live_stop") }),
   z.object({
     ...OmpCommandBase,
     type: z.literal("prompt"),

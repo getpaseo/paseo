@@ -220,6 +220,43 @@ function makeTestResolver(
   });
 }
 
+test.each([
+  { workspaceId: "selected", allowed: true },
+  { workspaceId: "other", allowed: false },
+])(
+  "scopes harness voice controls and captions to the agent in $workspaceId",
+  async ({ workspaceId, allowed }) => {
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["workspace.write"], { workspaceIds: ["selected"] }),
+      { getAgent: async () => ({ workspaceId }), getAgentSync: () => ({ workspaceId }) },
+    );
+    const call = { agentId: "a", callId: "c" };
+    const start = await checkInboundScope(
+      {
+        type: "voice.harness.start.request",
+        requestId: "start",
+        ...call,
+        transport: { type: "webrtc", sdp: "offer" },
+      },
+      resolver,
+    );
+    const stop = await checkInboundScope(
+      { type: "voice.harness.stop.request", requestId: "stop", ...call },
+      resolver,
+    );
+    const caption = {
+      type: "voice.harness.event",
+      payload: {
+        ...call,
+        event: { type: "transcript", role: "user", messageId: "m", status: "final", text: "Hi" },
+      },
+    } as const;
+    expect(start.allowed).toBe(allowed);
+    expect(stop.allowed).toBe(allowed);
+    expect(filterOutboundScope(caption, resolver)).toEqual(allowed ? caption : null);
+  },
+);
+
 describe("filterOutboundScope worktree lists", () => {
   test("drops linked worktrees outside allowed pathPrefixes", async () => {
     const root = await makeTempRoot("paseo-wt-scope-");

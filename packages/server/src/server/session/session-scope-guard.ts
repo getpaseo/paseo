@@ -670,6 +670,8 @@ export const INBOUND_SCOPE_CHECKERS: {
   unsubscribe_terminals_request: loc,
   update_agent_request: loc,
   validate_branch_request: loc,
+  "voice.harness.start.request": loc,
+  "voice.harness.stop.request": loc,
   voice_audio_chunk: "unrestricted",
   wait_for_finish_request: loc,
   "workspace.clear_attention.request": (msg, ctx) =>
@@ -1203,6 +1205,9 @@ const OUTBOUND_FILTERS: {
   "usage.list_reports.response": "unrestricted",
   "usage.list_reports.update": "unrestricted",
   validate_branch_response: "unrestricted",
+  "voice.harness.start.response": "unrestricted",
+  "voice.harness.stop.response": "unrestricted",
+  "voice.harness.event": filterByAgentId,
   voice_input_state: "unrestricted",
   wait_for_finish_response: "unrestricted",
   "workspace.archive.inspect.response": "unrestricted",

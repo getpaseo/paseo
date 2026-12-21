@@ -2698,6 +2698,10 @@ export const fr: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "Appeler directement l’agent",
+    connecting: "Connexion…",
+    live: "Voix en direct",
+    hangUp: "Raccrocher",
     actions: {
       mute: "Couper la voix en temps réel",
       unmute: "Réactiver la voix en temps réel",
