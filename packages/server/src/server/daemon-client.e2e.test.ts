@@ -641,6 +641,77 @@ test("agent.config.apply sets an option that has no control and the next snapsho
   }
 });
 
+test("asleep config RPCs save and clear settings without resuming the provider session", async () => {
+  const clients = createTestAgentClients();
+  const codex = clients.codex as AgentClient;
+  let resumeCalls = 0;
+  const countingCodex: AgentClient = Object.create(codex, {
+    resumeSession: {
+      value: async (...args: Parameters<AgentClient["resumeSession"]>) => {
+        resumeCalls += 1;
+        return codex.resumeSession(...args);
+      },
+    },
+  });
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...clients, codex: countingCodex },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "codex",
+      cwd: tmpCwd(),
+      title: "Asleep config agent",
+      modeId: "auto",
+      model: "gpt-5.4-mini",
+    });
+    await daemon.daemon.agentManager.closeAgent(agent.id);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+    resumeCalls = 0;
+
+    await client.setAgentMode(agent.id, "full-access");
+    await client.setAgentModel(agent.id, "gpt-5.4");
+    await client.setAgentThinkingOption(agent.id, "high");
+    await client.setAgentFeature(agent.id, "sandbox_mode", "read-only");
+    expect(resumeCalls).toBe(0);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+    const afterSet = await client.fetchAgent(agent.id);
+    expect(afterSet?.agent.currentModeId).toBe("full-access");
+    expect(afterSet?.agent.model).toBe("gpt-5.4");
+    expect(afterSet?.agent.runtimeInfo?.model).toBe("gpt-5.4");
+    expect(afterSet?.agent.runtimeInfo?.modeId).toBe("full-access");
+    expect(afterSet?.agent.runtimeInfo?.thinkingOptionId).toBe("high");
+    expect(afterSet?.agent.options).toMatchObject({ sandbox_mode: "read-only" });
+
+    // Bundle clear + update leaves zero wakes and removes explicitly cleared keys.
+    await client.applyAgentConfig(agent.id, {
+      modelId: null,
+      thinkingOptionId: null,
+      options: { sandbox_mode: null, web_search: true },
+    });
+    expect(resumeCalls).toBe(0);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+    const afterClear = await client.fetchAgent(agent.id);
+    expect(afterClear?.agent.model).toBeNull();
+    expect(afterClear?.agent.runtimeInfo?.model).toBeNull();
+    expect(afterClear?.agent.thinkingOptionId).toBeNull();
+    expect(afterClear?.agent.runtimeInfo?.thinkingOptionId).toBeNull();
+    expect(afterClear?.agent.options?.sandbox_mode).toBeUndefined();
+    expect(afterClear?.agent.options?.web_search).toBe(true);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+});
+
 test("listing commands after importing archived history does not call the provider", async () => {
   const clients = createTestAgentClients();
   const codex = clients.codex as AgentClient;

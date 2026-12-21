@@ -601,7 +601,7 @@ export async function sendPreparedPromptToAgent(
   }
   if (params.sessionMode) {
     try {
-      await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+      await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });
     } catch (error) {
       // The provider refused the mode. If the session does not list it, no retry can succeed.
       params.agentManager.assertModeAvailable(params.agentId, params.sessionMode);

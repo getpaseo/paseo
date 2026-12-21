@@ -265,10 +265,7 @@ function buildAgentManagerSpies() {
       lastMessage: null,
     }),
     assertSettingsMutationAllowedDuringSwitch: vi.fn(),
-    setAgentMode: vi.fn().mockResolvedValue(undefined),
-    setAgentModel: vi.fn().mockResolvedValue(undefined),
-    setAgentThinkingOption: vi.fn().mockResolvedValue(undefined),
-    setAgentOptions: vi.fn().mockResolvedValue(undefined),
+    applyAgentConfig: vi.fn().mockResolvedValue(null),
     setLabels: vi.fn().mockResolvedValue(undefined),
     setTitle: vi.fn().mockResolvedValue(undefined),
     updateAgentMetadata: vi.fn().mockResolvedValue(undefined),
@@ -6763,10 +6760,13 @@ describe("update_agent MCP tool", () => {
 
     const response = await tool.handler(input);
 
-    expect(spies.agentManager.setAgentMode).toHaveBeenCalledWith("agent-1", "full-access");
-    expect(spies.agentManager.setAgentModel).toHaveBeenCalledWith("agent-1", "gpt-5.4");
-    expect(spies.agentManager.setAgentThinkingOption).toHaveBeenCalledWith("agent-1", "high");
-    expect(spies.agentManager.setAgentOptions).toHaveBeenCalledWith("agent-1", { fast_mode: true });
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledTimes(1);
+    expect(spies.agentManager.applyAgentConfig).toHaveBeenCalledWith("agent-1", {
+      modelId: "gpt-5.4",
+      modeId: "full-access",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+    });
     expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
       title: "Updated agent",
       labels: { role: "worker" },
@@ -6788,17 +6788,14 @@ describe("update_agent MCP tool", () => {
 
     expect(response.structuredContent).toEqual({ success: true });
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentModel).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentThinkingOption).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
+    expect(spies.agentManager.applyAgentConfig).not.toHaveBeenCalled();
   });
 
-  it("rejects settings during a provider switch before resuming or applying them", async () => {
+  it("rejects settings during a provider switch without loading the agent", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.assertSettingsMutationAllowedDuringSwitch.mockImplementation(() => {
-      throw new Error("Cannot update settings while agent agent-1 is switching providers");
-    });
+    spies.agentManager.applyAgentConfig.mockRejectedValue(
+      new Error("Cannot update settings while agent agent-1 is switching providers"),
+    );
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -6820,13 +6817,12 @@ describe("update_agent MCP tool", () => {
     ).rejects.toThrow("switching providers");
 
     expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
-    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
   });
 
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
-    spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));
+    spies.agentManager.applyAgentConfig.mockRejectedValue(new Error("unsupported feature"));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,

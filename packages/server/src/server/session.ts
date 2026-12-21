@@ -125,7 +125,6 @@ import {
 } from "./persistence-hooks.js";
 import {
   ensureAgentLoaded,
-  ensureUnarchivedAgentLoaded,
   loadAgentCommands,
   loadAgentHistory,
   type AgentHistorySource,
@@ -209,7 +208,6 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
-  setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import {
@@ -1562,27 +1560,8 @@ export class Session {
           }),
       },
       operations: {
-        ensureLoaded: async (agentId, mutationOptions) => {
-          agentManager.assertSettingsMutationAllowedDuringSwitch(agentId, mutationOptions);
-          await ensureUnarchivedAgentLoaded(agentId, {
-            agentManager,
-            agentStorage,
-            logger: this.sessionLogger,
-          });
-        },
-        setMode: async (agentId, modeId, mutationOptions) =>
-          (
-            await setAgentModeCommand(
-              { agentManager },
-              { agentId, modeId, expectedProvider: mutationOptions?.expectedProvider },
-            )
-          ).notice,
-        setModel: (agentId, modelId, mutationOptions) =>
-          agentManager.setAgentModel(agentId, modelId, mutationOptions),
-        setOptions: (agentId, patch, mutationOptions) =>
-          agentManager.setAgentOptions(agentId, patch, mutationOptions),
-        setThinking: (agentId, thinkingOptionId, mutationOptions) =>
-          agentManager.setAgentThinkingOption(agentId, thinkingOptionId, mutationOptions),
+        applyConfig: (agentId, patch, mutationOptions) =>
+          agentManager.applyAgentConfig(agentId, patch, mutationOptions),
       },
       logger: this.sessionLogger,
     });

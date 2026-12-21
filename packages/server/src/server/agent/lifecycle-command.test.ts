@@ -3,6 +3,7 @@ import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/pro
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
+import type { AgentConfigPatch } from "./agent-manager.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
@@ -118,8 +119,10 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     this.notifiedAgentIds.push(agentId);
   }
 
-  async setAgentMode(agentId: string, modeId: string) {
-    this.modeUpdates.push({ agentId, modeId });
+  async applyAgentConfig(agentId: string, patch: AgentConfigPatch) {
+    if (patch.modeId !== undefined && patch.modeId !== null) {
+      this.modeUpdates.push({ agentId, modeId: patch.modeId });
+    }
     return null;
   }
 

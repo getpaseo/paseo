@@ -628,9 +628,13 @@ test.each(["mode", "thinking", "rewind"])(
         expect(runtime.latestSession().branchRequests).toEqual(["user-1"]);
       }
       if (setting === "thinking") {
+        // Editing config on a history-only session evicts it and saves desired config without waking.
         await manager.setAgentThinkingOption(agentId, "high");
-        expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
-        expect(runtime.latestSession().setThinkingLevelRequests).toContain("high");
+        expect(
+          runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
+        ).toHaveLength(0);
+        expect(manager.getAgent(agentId)).toBeNull();
+        expect((await storage.get(agentId))?.config?.thinkingOptionId).toBe("high");
       }
       await sendPreparedPromptToAgent({
         agentManager: manager,
@@ -640,18 +644,24 @@ test.each(["mode", "thinking", "rewind"])(
         prompt: "continue",
         sessionMode: "full",
       });
-      expect(
-        runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
-      ).toHaveLength(1);
+      const resumedLaunches = runtime.recordedLaunches.filter(
+        (launch) => launch.session === sessionFile,
+      );
+      expect(resumedLaunches).toHaveLength(1);
+      if (setting === "thinking") {
+        expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
+        expect(resumedLaunches[0]?.thinkingOptionId).toBe("high");
+      }
       expect(manager.getAgent(agentId)?.currentModeId).toBe("full");
+      const resumedSession = runtime
+        .allSessions()
+        .find((session) => session.state.sessionFile === sessionFile)!;
       // The run reads its timeline before the provider starts the turn.
       await vi.waitFor(() =>
-        expect(runtime.latestSession().prompts).toEqual([
-          expect.objectContaining({ message: "continue" }),
-        ]),
+        expect(resumedSession.prompts).toEqual([expect.objectContaining({ message: "continue" })]),
       );
-      runtime.latestSession().beginTurn();
-      runtime.latestSession().finishTurn();
+      resumedSession.beginTurn();
+      resumedSession.finishTurn();
       await manager.waitForAgentEvent(agentId);
       await manager.archiveAgent(agentId);
       await manager.closeAgent(agentId);

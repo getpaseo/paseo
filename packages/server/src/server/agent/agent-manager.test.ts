@@ -64,6 +64,7 @@ import {
 } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
+  AgentNotFoundError,
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
   loadAgentHistory,
@@ -22304,5 +22305,462 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     } finally {
       await manager.closeAgent(created.id).catch(() => undefined);
     }
+  });
+});
+
+describe("AgentManager.applyAgentConfig", () => {
+  function createConfigFixture(options?: {
+    provider?: AgentProvider;
+    applyOptions?: (patch: Record<string, unknown>) => Promise<Record<string, unknown> | void>;
+    onResume?: (
+      handle: AgentPersistenceHandle,
+      config: AgentSessionConfig,
+      resumeOptions?: AgentResumeSessionOptions,
+    ) => void;
+    controls?: AgentOptionControl[];
+    capabilities?: AgentCapabilityFlags;
+    modes?: AgentMode[];
+    commands?: AgentSlashCommand[];
+    omitApplyOptions?: boolean;
+  }) {
+    const provider = options?.provider ?? "claude";
+    const workdir = mkdtempSync(join(tmpdir(), "agent-apply-config-"));
+    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const resumeCalls: Array<{
+      handle: AgentPersistenceHandle;
+      config: AgentSessionConfig;
+      resumeOptions?: AgentResumeSessionOptions;
+    }> = [];
+    const createdSessions: AgentSession[] = [];
+    const caps: AgentCapabilityFlags = options?.capabilities ?? {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+      supportsRewindConversation: true,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+    };
+    const modes: AgentMode[] = options?.modes ?? [
+      { id: "default", label: "Default" },
+      { id: "plan", label: "Plan" },
+    ];
+    const commands: AgentSlashCommand[] = options?.commands ?? [
+      { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
+    ];
+
+    class ConfigTestSession extends TestAgentSession {
+      modelCalls: Array<string | null> = [];
+      modeCalls: string[] = [];
+      thinkingCalls: Array<string | null> = [];
+      optionCalls: Array<Record<string, unknown>> = [];
+      callLog: string[] = [];
+      modeNotice: AgentProviderNotice | null = null;
+      thinkingNotice: AgentProviderNotice | null = null;
+      failOnStep: { step: "model" | "mode" | "thinking" | "options"; error: Error } | null = null;
+      closeCalls = 0;
+
+      constructor(
+        config: AgentSessionConfig,
+        private readonly sessionId: string,
+      ) {
+        super(config);
+        this.capabilities = caps;
+        this.controls = options?.controls;
+        if (options?.omitApplyOptions) {
+          Object.defineProperty(this, "applyOptions", { value: undefined });
+        }
+      }
+
+      override describePersistence(): AgentPersistenceHandle {
+        return { provider, sessionId: this.sessionId };
+      }
+
+      override async getAvailableModes(): Promise<AgentMode[]> {
+        return modes;
+      }
+
+      override async listCommands(): Promise<AgentSlashCommand[]> {
+        return commands;
+      }
+
+      override async setModel(modelId: string | null): Promise<{ model: string | null } | void> {
+        this.callLog.push("model");
+        this.modelCalls.push(modelId);
+        if (this.failOnStep?.step === "model") throw this.failOnStep.error;
+        this.config = { ...this.config, model: modelId ?? undefined };
+        return { model: modelId };
+      }
+
+      override async setMode(modeId: string): Promise<AgentProviderNotice | null> {
+        this.callLog.push("mode");
+        this.modeCalls.push(modeId);
+        if (this.failOnStep?.step === "mode") throw this.failOnStep.error;
+        this.currentMode = modeId;
+        return this.modeNotice;
+      }
+
+      override async setThinkingOption(
+        thinkingOptionId: string | null,
+      ): Promise<AgentProviderNotice | null> {
+        this.callLog.push("thinking");
+        this.thinkingCalls.push(thinkingOptionId);
+        if (this.failOnStep?.step === "thinking") throw this.failOnStep.error;
+        this.config = { ...this.config, thinkingOptionId: thinkingOptionId ?? undefined };
+        return this.thinkingNotice;
+      }
+
+      override async applyOptions(patch: Record<string, unknown>) {
+        this.callLog.push("options");
+        this.optionCalls.push(patch);
+        if (this.failOnStep?.step === "options") throw this.failOnStep.error;
+        if (options?.applyOptions) {
+          return await options.applyOptions(patch);
+        }
+        return undefined;
+      }
+
+      override async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
+        return {
+          provider,
+          sessionId: this.describePersistence()?.sessionId ?? null,
+          model: this.config.model ?? null,
+          thinkingOptionId: this.config.thinkingOptionId ?? null,
+          modeId: this.currentMode,
+          extra: {
+            runtimeModel: this.config.model ? `${this.config.model}-resolved` : undefined,
+            keepMe: "yes",
+          },
+        };
+      }
+
+      override async close(): Promise<void> {
+        this.closeCalls += 1;
+        await super.close();
+      }
+    }
+
+    class ConfigTestClient extends TestAgentClient {
+      override readonly provider: AgentProvider = provider;
+      override readonly capabilities: AgentCapabilityFlags = caps;
+
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new ConfigTestSession(config, `${provider}-session-1`);
+        createdSessions.push(session);
+        return session;
+      }
+
+      override async resumeSession(
+        handle: AgentPersistenceHandle,
+        config: AgentSessionConfig,
+        _context?: AgentSessionLaunchContext,
+        resumeOptions?: AgentResumeSessionOptions,
+      ): Promise<AgentSession> {
+        resumeCalls.push({ handle, config, resumeOptions });
+        options?.onResume?.(handle, config, resumeOptions);
+        const session = new ConfigTestSession(config, handle.sessionId);
+        createdSessions.push(session);
+        return session;
+      }
+    }
+    const client: AgentClient = new ConfigTestClient();
+
+    const database = openTestTimelineDatabase();
+    onTestFinished(() => database.close());
+    const timeline = createStoredAgentTimeline(database);
+    const manager = new AgentManager({
+      clients: { [provider]: client },
+      registry: storage,
+      timeline,
+      logger,
+    });
+    const events: AgentManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event), { replayState: false });
+
+    return {
+      provider,
+      workdir,
+      storage,
+      timeline,
+      manager,
+      client,
+      resumeCalls,
+      createdSessions: createdSessions as ConfigTestSession[],
+      events,
+    };
+  }
+
+  test("asleep set and explicit null clear update config, lastModeId, runtimeInfo, clear runtimeModel/controls, emit stored_agent_updated, preserve last* truth, and wake zero sessions", async () => {
+    const controls: AgentOptionControl[] = [
+      {
+        kind: "toggle",
+        key: "fast_mode",
+        label: "Fast mode",
+        defaultValue: false,
+      },
+    ];
+    const fixture = createConfigFixture({ controls });
+    const created = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.workdir,
+        model: "claude-opus-4-5",
+        modeId: "default",
+        thinkingOptionId: "high",
+        providerOptions: { alpha: 1, beta: 2 },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.queryLiveAgentCommands(created.id);
+    await fixture.manager.closeAgent(created.id);
+    expect(fixture.manager.getAgent(created.id)).toBeNull();
+    fixture.events.length = 0;
+
+    // 1. Update model, mode, thinking, and options while asleep (preserving sibling beta).
+    const notice = await fixture.manager.applyAgentConfig(created.id, {
+      modelId: "claude-sonnet-4-5",
+      modeId: "plan",
+      thinkingOptionId: "low",
+      options: { alpha: null, gamma: "on", untouched: undefined },
+    });
+    expect(notice).toBeNull();
+    expect(fixture.resumeCalls).toHaveLength(0);
+    expect(fixture.manager.getAgent(created.id)).toBeNull();
+
+    const afterSet = await fixture.storage.get(created.id);
+    expect(afterSet).toMatchObject({
+      config: {
+        model: "claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "low",
+        providerOptions: { beta: 2, gamma: "on" },
+      },
+      lastModeId: "plan",
+      runtimeInfo: {
+        model: "claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "low",
+        extra: { keepMe: "yes" },
+      },
+    });
+    expect(afterSet?.controls).toBeUndefined();
+    expect(afterSet?.lastCapabilities?.supportsRewindConversation).toBe(true);
+    expect(afterSet?.lastAvailableModes?.map((m) => m.id)).toEqual(["default", "plan"]);
+    expect(afterSet?.lastCommands?.map((c) => c.name)).toEqual(["compact"]);
+
+    const storedEvents = fixture.events.filter(
+      (e): e is Extract<AgentManagerEvent, { type: "stored_agent_updated" }> =>
+        e.type === "stored_agent_updated" && e.record.id === created.id,
+    );
+    expect(storedEvents.length).toBeGreaterThanOrEqual(1);
+    const projectedAfterSet = projectTestStoredAgent(storedEvents.at(-1)!.record);
+    expect(projectedAfterSet).toMatchObject({
+      model: "claude-sonnet-4-5",
+      currentModeId: "plan",
+      thinkingOptionId: "low",
+      runtimeInfo: {
+        model: "claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "low",
+      },
+      capabilities: { supportsRewindConversation: true },
+    });
+    expect(projectedAfterSet.availableModes.map((m) => m.id)).toEqual(["default", "plan"]);
+
+    // 2. Explicitly clear model, mode, thinking, and remaining options while asleep.
+    await fixture.manager.applyAgentConfig(created.id, {
+      modelId: null,
+      modeId: null,
+      thinkingOptionId: null,
+      options: { beta: null, gamma: null },
+    });
+    expect(fixture.resumeCalls).toHaveLength(0);
+    const afterClear = await fixture.storage.get(created.id);
+    expect(afterClear).toMatchObject({
+      config: null,
+      lastModeId: null,
+      runtimeInfo: { model: null, modeId: null, thinkingOptionId: null },
+    });
+
+    // 3. Full round-trip wake verifies authoritative cleared fields reach resumeSession.
+    await fixture.manager.loadAgentFromRecord(created.id);
+    expect(fixture.resumeCalls).toHaveLength(1);
+    const wakeCall = fixture.resumeCalls[0]!;
+    expect(wakeCall.resumeOptions?.authoritativeConfig).toBe(true);
+    expect(wakeCall.config).toMatchObject({
+      model: undefined,
+      modeId: undefined,
+      thinkingOptionId: undefined,
+      providerOptions: undefined,
+    });
+  });
+
+  test("asleep edit evicts resident history-only session without stale overwrite", async () => {
+    const fixture = createConfigFixture({
+      controls: [{ kind: "toggle", key: "keep_ctrl", label: "Keep", defaultValue: true }],
+    });
+    const agentCwd = join(fixture.workdir, "missing-later");
+    mkdirSync(agentCwd, { recursive: true });
+    const created = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: agentCwd,
+        model: "claude-opus-4-5",
+        modeId: "default",
+        thinkingOptionId: "high",
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+    // Remove cwd so loadAgentFromRecord(..., "history") opens a true history-only session.
+    rmSync(agentCwd, { recursive: true, force: true });
+
+    await fixture.manager.loadAgentFromRecord(created.id, "history");
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
+    const historySession = fixture.createdSessions.at(-1)!;
+    // Mutate history session controls to prove eviction does not overwrite stored record.
+    historySession.controls = [
+      { kind: "toggle", key: "stale_history_ctrl", label: "Stale", defaultValue: false },
+    ];
+    expect(fixture.manager.getAgent(created.id)).not.toBeNull();
+    const resumesBefore = fixture.resumeCalls.length;
+
+    await fixture.manager.applyAgentConfig(created.id, { thinkingOptionId: "low" });
+
+    expect(historySession.closeCalls).toBe(1);
+    expect(fixture.resumeCalls).toHaveLength(resumesBefore);
+    expect(fixture.manager.getAgent(created.id)).toBeNull();
+
+    const stored = await fixture.storage.get(created.id);
+    expect(stored?.config?.thinkingOptionId).toBe("low");
+    expect(stored?.runtimeInfo?.thinkingOptionId).toBe("low");
+    expect(stored?.controls?.map((c) => c.key)).toEqual(["keep_ctrl"]);
+  });
+
+  test("boot-only options (no session.applyOptions) save while asleep and apply on wake", async () => {
+    const fixture = createConfigFixture({ omitApplyOptions: true });
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    await fixture.manager.applyAgentConfig(created.id, {
+      options: { boot_only: "enabled" },
+    });
+    expect(fixture.resumeCalls).toHaveLength(0);
+    expect((await fixture.storage.get(created.id))?.config?.providerOptions).toEqual({
+      boot_only: "enabled",
+    });
+
+    await fixture.manager.loadAgentFromRecord(created.id);
+    expect(fixture.resumeCalls).toHaveLength(1);
+    expect(fixture.resumeCalls[0]!.config.providerOptions).toEqual({ boot_only: "enabled" });
+  });
+
+  test("awake interactive apply runs model -> mode -> thinking -> options, keeps first notice, stops on failure, and persists settled state", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, model: "m1", modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const liveSession = fixture.createdSessions[0]!;
+    liveSession.modeNotice = { type: "info", message: "mode notice" };
+    liveSession.thinkingNotice = { type: "warning", message: "thinking notice" };
+
+    const notice = await fixture.manager.applyAgentConfig(created.id, {
+      modelId: "m2",
+      modeId: "plan",
+      thinkingOptionId: "medium",
+      options: { web_search: true },
+    });
+    expect(liveSession.callLog).toEqual(["model", "mode", "thinking", "options"]);
+    expect(notice).toEqual({ type: "info", message: "mode notice" });
+    expect(await fixture.storage.get(created.id)).toMatchObject({
+      lastModeId: "plan",
+      config: {
+        model: "m2",
+        modeId: "plan",
+        thinkingOptionId: "medium",
+        providerOptions: { web_search: true },
+      },
+    });
+
+    // Mid-bundle rejection keeps earlier steps applied and persisted.
+    liveSession.callLog = [];
+    liveSession.failOnStep = { step: "mode", error: new Error("mode denied") };
+    await expect(
+      fixture.manager.applyAgentConfig(created.id, {
+        modelId: "m3",
+        modeId: "default",
+        thinkingOptionId: "low",
+      }),
+    ).rejects.toThrow("mode denied");
+    expect(liveSession.callLog).toEqual(["model", "mode"]);
+    expect(fixture.manager.getAgent(created.id)?.config.model).toBe("m3");
+    expect((await fixture.storage.get(created.id))?.config?.model).toBe("m3");
+    expect((await fixture.storage.get(created.id))?.config?.modeId).toBe("plan");
+  });
+
+  test("guards reject missing agents, archived agents (unloaded and history-only), expectedProvider mismatch, and reconcile committed provider switch", async () => {
+    const fixture = createConfigFixture({ provider: "codex" });
+    const missingId = randomUUID();
+    await expect(fixture.manager.applyAgentConfig(missingId, { modeId: "plan" })).rejects.toThrow(
+      AgentNotFoundError,
+    );
+
+    const created = await fixture.manager.createAgent(
+      { provider: "codex", cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    // expectedProvider mismatch on asleep agent.
+    await expect(
+      fixture.manager.applyAgentConfig(
+        created.id,
+        { modeId: "plan" },
+        { expectedProvider: "claude" },
+      ),
+    ).rejects.toThrow(/expected|now using 'codex'/);
+
+    // Pending committed provider switch is reconciled before applying config.
+    const existingRecord = (await fixture.storage.get(created.id))!;
+    await seedCommittedProviderSwitch({
+      timeline: fixture.timeline,
+      agentId: created.id,
+      messageId: "switch-msg-1",
+      fromProvider: "codex",
+      fromSessionId: existingRecord.persistence!.sessionId,
+      toProvider: "codex",
+      toSessionId: "switched-session-1",
+      toModeId: "default",
+    });
+    await fixture.manager.applyAgentConfig(created.id, { modelId: "gpt-5.4-mini" });
+    const reconciled = await fixture.storage.get(created.id);
+    expect(reconciled?.persistence?.sessionId).toBe("switched-session-1");
+    expect(reconciled?.config?.model).toBe("gpt-5.4-mini");
+
+    // Archived agent (unloaded) rejects without mutating.
+    await fixture.manager.archiveAgent(created.id);
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "plan" })).rejects.toThrow(
+      /archived/i,
+    );
+
+    // Archived agent with resident history-only session rejects without evicting or mutating.
+    await fixture.manager.loadAgentFromRecord(created.id, "history");
+    const archivedHistorySession = fixture.createdSessions.at(-1)!;
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "plan" })).rejects.toThrow(
+      /archived/i,
+    );
+    expect(archivedHistorySession.closeCalls).toBe(0);
   });
 });
