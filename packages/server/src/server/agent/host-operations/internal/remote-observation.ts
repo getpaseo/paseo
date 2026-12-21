@@ -213,9 +213,13 @@ export function remoteObservation(client: DaemonClient): HostObservation {
         for (const frame of newerFrames) deliver(frame);
         return {
           current: current && observeRemoteAgent(current),
-          readTurnReply: (turnId) => {
-            const hostTurnId = legacy && turnId ? (legacy.turnId(turnId) ?? null) : turnId;
-            return readTurnReply(client, agentId, hostTurnId);
+          async readTurnReply(turnId) {
+            if (!legacy || !turnId) return readTurnReply(client, agentId, turnId);
+            const hostTurnId = legacy.turnId(turnId);
+            if (hostTurnId) return readTurnReply(client, agentId, hostTurnId);
+            const reply = await readTurnReply(client, agentId, null);
+            // The start of a later turn arrives before any history that includes its reply.
+            return legacy.isStillSettledOn(turnId) ? reply : null;
           },
           release,
         };

@@ -14,7 +14,6 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
   let link: { reply(message: object): void; drop(): void } | null = null;
   let hostStatus: HostStatus | "removed" = "online";
   let directoryReads = 0;
-  let openings = 0;
   let promptQueued = false;
   let directoryFails = false;
   /** `prepare` builds the response, and returns the function that sends it. */
@@ -111,12 +110,7 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
             const prepare = () => {
               const response = respond(message);
               const payload = { requestId: message.requestId, ...response.payload };
-              return () => {
-                reply({ type: response.type, payload });
-                // An observation makes this request last. Everything sent after it is live.
-                const last = options.legacy ? "wait_for_finish_request" : "fetch_agent_request";
-                if (message.type === last) openings += 1;
-              };
+              return () => reply({ type: response.type, payload });
             };
             const hold = held.get(message.type) ?? ((answer) => answer()());
             hold(prepare);
@@ -144,8 +138,6 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
       },
     }),
     snapshot: () => agent,
-    /** How many observations have been sent everything they open with. */
-    openings: () => openings,
     /** Answers these requests at `release`, or with `stale`, as they stood when they arrived. */
     hold(types: string[], { stale = false } = {}) {
       const answers: Array<() => void> = [];

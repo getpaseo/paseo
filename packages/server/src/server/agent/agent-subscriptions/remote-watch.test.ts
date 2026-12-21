@@ -17,7 +17,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
 
-/** Watches the remote agent, and returns once the host has sent the state the watch opens with. */
+/** Watches the remote agent, and returns once the watch is open. */
 async function watchRemote(
   remote: RemoteHost,
   options: {
@@ -30,6 +30,7 @@ async function watchRemote(
   const { agentId, serverId, resolver } = remote;
   const store = createMemoryAgentSubscriptionStore();
   const notices: string[] = [];
+  let opened = 0;
   let announce: Parameters<SubscriptionMessages["onEnqueued"]>[0] = () => {};
   const messages: SubscriptionMessages = {
     async enqueue(message) {
@@ -53,8 +54,12 @@ async function watchRemote(
     maxRetryDelayMs: 5,
     messages: () => messages,
     callerIsActive: async () => true,
-    open: (record, signal, reportTracker) =>
-      openSubscriptionObservation({ resolver, record, signal, reportTracker }),
+    async open(record, signal, reportTracker) {
+      const input = { resolver, record, signal, reportTracker };
+      const session = await openSubscriptionObservation(input);
+      opened += 1;
+      return session;
+    },
     hasLocalRootWork: () => false,
     wasTurnTriggeredOnlyByNotificationFrom: () => false,
     getLocalTargetInfo: async () => null,
@@ -73,7 +78,7 @@ async function watchRemote(
       idleTarget: initiallyActive ? undefined : remote.snapshot(),
     });
   }
-  const waitForOpen = (times: number) => vi.waitFor(() => expect(remote.openings()).toBe(times));
+  const waitForOpen = (times: number) => vi.waitFor(() => expect(opened).toBe(times));
   await (options.until ?? waitForOpen(1));
   return {
     notices,
@@ -174,6 +179,24 @@ test.each([
   },
 );
 
+test("a catch-up notice from an older host does not quote a turn that finished after it", async () => {
+  const remote = createRemoteHost({ legacy: true });
+  const watch = await watchRemote(remote);
+  remote.disconnect();
+  remote.start("t1");
+  remote.finish("t1");
+  const reads = remote.hold(replyReads.slice(0, 1));
+  remote.reconnect();
+  await reads.requested;
+  remote.start("t2");
+  remote.finish("t2");
+  reads.release();
+
+  await vi.waitFor(() => expect(watch.notices).toHaveLength(2));
+  expect(watch.notices[0]).not.toContain("Reply");
+  expect(watch.notices[1]).toContain("Reply t2");
+});
+
 test.each([{ legacy: false }, { legacy: true }])(
   "a dropped link announces the turn that finished offline, then live turns again (legacy: $legacy)",
   async ({ legacy }) => {
@@ -230,6 +253,28 @@ test.each([{ stale: false }, { stale: true }])(
     remote.start("c");
     remote.finish("c");
     await expectReplies(watch, ["b", "c"]);
+  },
+);
+
+test.each([{ legacy: false }, { legacy: true }])(
+  "a report made while the watch opens counts for the turn that is newer than the fetch (legacy: $legacy)",
+  async ({ legacy }) => {
+    const remote = createRemoteHost({ legacy });
+    remote.finish("a");
+    const saved = remoteSettledToken(remote.snapshot())!;
+    const lastRequest = legacy ? "wait_for_finish_request" : "fetch_agent_request";
+    const opening = remote.hold([lastRequest], { stale: true });
+    const watch = await watchRemote(remote, { saved, until: opening.requested });
+    remote.start("b");
+    watch.report();
+    remote.finish("b");
+    opening.release();
+    const settled = remoteSettledToken(remote.snapshot());
+    await vi.waitFor(async () => expect(await watch.savedToken()).toBe(settled));
+
+    remote.start("c");
+    remote.finish("c");
+    await expectReplies(watch, ["c"]);
   },
 );
 

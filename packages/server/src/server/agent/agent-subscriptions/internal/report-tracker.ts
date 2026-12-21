@@ -6,7 +6,8 @@ import type { ToolCallTimelineItem } from "../../agent-sdk-types.js";
 
 export type SubscriptionActivityEvent =
   | { type: "turn_started"; turnId?: string }
-  | { type: "turn_ended"; turnId?: string }
+  /** With `hasNewerTurn`, a report received so far belongs to the newer turn. */
+  | { type: "turn_ended"; turnId?: string; hasNewerTurn?: boolean }
   | {
       type: "tool_call";
       turnId?: string;
@@ -82,6 +83,12 @@ export function createReportTracker(options: { remote: boolean }): ReportTracker
     onActivity(event) {
       if (event.type === "turn_started" && !event.turnId && latest.ended) {
         latest = createTurnReport();
+        return;
+      }
+      if (event.type === "turn_ended" && event.turnId && event.hasNewerTurn) {
+        const ended = namedTurns.get(event.turnId) ?? { ...createTurnReport(), id: event.turnId };
+        ended.ended = true;
+        namedTurns.set(event.turnId, ended);
         return;
       }
       const turn = turnFor(event.turnId);

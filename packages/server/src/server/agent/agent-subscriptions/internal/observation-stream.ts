@@ -139,17 +139,28 @@ export async function openSubscriptionObservation(input: {
     .use(
       record.targetServerId ?? undefined,
       async (host) => {
+        // Frames that arrive while the agent is read are newer than what the read returns.
+        let newerFrames: AgentFrame[] | null = [];
         const observed = await host.observe(
           record.targetAgentId,
-          (frame) => observeFrame(buffer, reportTracker, frame),
+          (frame) => {
+            if (newerFrames) newerFrames.push(frame);
+            else observeFrame(buffer, reportTracker, frame);
+          },
           lifetime,
           (error) => buffer.fail(error),
         );
         const initial = initialEvent(observed.current);
         if (initial.kind === "outcome" && initial.turnId) {
-          reportTracker?.onActivity({ type: "turn_ended", turnId: initial.turnId });
+          const hasNewerTurn = newerFrames.some(
+            ({ kind }) => kind === "turn_started" || kind === "turn_ended",
+          );
+          reportTracker?.onActivity({ type: "turn_ended", turnId: initial.turnId, hasNewerTurn });
         }
-        buffer.pushInitial(initial);
+        buffer.push(initial);
+        const replayed = newerFrames;
+        newerFrames = null;
+        for (const frame of replayed) observeFrame(buffer, reportTracker, frame);
         resolveOpened(observed);
 
         try {

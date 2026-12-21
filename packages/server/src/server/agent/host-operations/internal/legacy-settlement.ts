@@ -87,5 +87,7 @@ export function createLegacySettlement(isActive: (snapshot: AgentSnapshotPayload
 
     /** The host's own turn ID, unknown for a turn that ended while disconnected. */
     turnId: (settledToken: string) => turnIds.get(settledToken),
+    /** False once the agent has worked since it settled there. */
+    isStillSettledOn: (settledToken: string) => token === settledToken,
   };
 }

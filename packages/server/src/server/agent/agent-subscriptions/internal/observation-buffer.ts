@@ -41,8 +41,6 @@ export function createObservationBuffer(
     string,
     Extract<SubscriptionObservationEvent, { kind: "permission" }>
   >();
-  const resolvedBeforeInitial = new Set<string>();
-  let initialPending = true;
   const queue: SubscriptionObservationEvent[] = [];
   let failure: unknown;
   let wake: (() => void) | undefined;
@@ -76,32 +74,11 @@ export function createObservationBuffer(
   }
 
   return {
-    /** The state observation began from. It goes ahead of frames that arrived while it was read. */
-    pushInitial(event: SubscriptionObservationEvent) {
-      initialPending = false;
-      if (event.kind === "permission") {
-        const pendingPermissions = event.snapshot.pendingPermissions.filter(
-          (request) => !resolvedBeforeInitial.has(request.id),
-        );
-        if (pendingPermissions.length > 0) {
-          enqueueEvent({
-            kind: "permission",
-            snapshot: { ...event.snapshot, pendingPermissions },
-          });
-        }
-      } else {
-        queue.unshift(event);
-        wake?.();
-      }
-      resolvedBeforeInitial.clear();
-    },
-
     push(event: SubscriptionObservationEvent) {
       enqueueEvent(event);
     },
 
     resolved(requestId: string) {
-      if (initialPending) resolvedBeforeInitial.add(requestId);
       deliveredPermissions.delete(requestId);
       permissions.delete(requestId);
       holdUntil.delete(requestId);
