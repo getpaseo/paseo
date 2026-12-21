@@ -1166,6 +1166,12 @@ export const AgentSnapshotPayloadSchema = z.object({
   localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
+  /**
+   * Opaque identifier for the most recent settlement (a completed turn ID, or a synthetic ID
+   * generated when a turn has no ID or on an error outside a turn). `null` means no recorded
+   * identifier; absent from daemons that predate this field.
+   */
+  lastSettledTurnId: z.string().nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),

@@ -63,6 +63,7 @@ import {
 } from "./workspace-registry.js";
 import { deriveProjectKey } from "./project-key.js";
 import type { SessionOptions } from "./session.js";
+import { SessionOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "./messages.js";
 import {
   asSessionInternals as asSessionInternalsHelper,
@@ -1742,6 +1743,7 @@ function createStoredAgentRecord(
     features: overrides.features,
     persistence: overrides.persistence ?? null,
     lastError: overrides.lastError,
+    lastSettledTurnId: overrides.lastSettledTurnId,
     requiresAttention: overrides.requiresAttention,
     attentionReason: overrides.attentionReason,
     attentionTimestamp: overrides.attentionTimestamp,
@@ -6704,8 +6706,58 @@ test("passes the automation grant to the dormant background work stop operation"
   await session.cleanup();
 });
 
-test("projects dormant heartbeat counts in directory snapshots and live updates", async () => {
+function createStoredAgentSessionFixture(options: {
+  records: StoredAgentRecord[];
+  workspaceId: string;
+  projectId: string;
+  displayName?: string;
+  projectName?: string;
+  agentManager?: SessionForTestOptions["agentManager"];
+}) {
+  const { records, workspaceId, projectId } = options;
+  const first = records[0];
   const messages: SessionOutboundMessage[] = [];
+  const storedById = new Map(records.map((record) => [record.id, record]));
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId,
+    cwd: first.cwd,
+    kind: "directory",
+    displayName: options.displayName ?? "Workspace",
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+  });
+  const project = createPersistedProjectRecord({
+    projectId: workspace.projectId,
+    rootPath: workspace.cwd,
+    kind: "non_git",
+    displayName: options.projectName ?? "Project",
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+  });
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue([
+    ...new Set(records.map((record) => record.provider)),
+  ]);
+  const session = createSessionForTest({
+    messages,
+    providerSnapshotManager: providers.manager,
+    permissions: ["workspace.read"],
+    agentManager: {
+      getAgent: () => undefined,
+      ...options.agentManager,
+    },
+    agentStorage: {
+      get: async (agentId: string) => storedById.get(agentId) ?? null,
+      listAll: async () => [...storedById.values()],
+    },
+    workspaceRegistry: { get: async () => workspace },
+    projectRegistry: { get: async () => project },
+  });
+  return { messages, session };
+}
+
+test("projects dormant heartbeat counts in directory snapshots and live updates", async () => {
   let listener: ((event: AgentManagerEvent) => void) | undefined;
   let count = 1;
   const record = createStoredAgentRecord({
@@ -6713,40 +6765,17 @@ test("projects dormant heartbeat counts in directory snapshots and live updates"
     workspaceId: "workspace-a",
     cwd: "/tmp/repo",
   });
-  const workspace = createPersistedWorkspaceRecord({
+  const { messages, session } = createStoredAgentSessionFixture({
+    records: [record],
     workspaceId: "workspace-a",
     projectId: "project-a",
-    cwd: record.cwd,
-    kind: "directory",
-    displayName: "Workspace",
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  });
-  const project = createPersistedProjectRecord({
-    projectId: workspace.projectId,
-    rootPath: workspace.cwd,
-    kind: "non_git",
-    displayName: "Project",
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  });
-  const providers = createProviderSnapshotManagerStub();
-  providers.listRegisteredProviderIds.mockReturnValue([record.provider]);
-  const session = createSessionForTest({
-    messages,
-    providerSnapshotManager: providers.manager,
-    permissions: ["workspace.read"],
     agentManager: {
-      getAgent: () => undefined,
       getAgentBackgroundWorkSummary: () => (count ? { count } : undefined),
       subscribe: (callback: (event: AgentManagerEvent) => void) => {
         listener = callback;
         return () => {};
       },
     },
-    agentStorage: { get: async () => record, listAll: async () => [record] },
-    workspaceRegistry: { get: vi.fn(async () => workspace) },
-    projectRegistry: { get: async () => project },
   });
 
   await session.handleMessage({
@@ -8839,6 +8868,75 @@ describe("session agent_update and agent_stream ordering", () => {
           error: "Unknown agent 'internal-live'",
         },
       });
+    } finally {
+      await session.cleanup();
+    }
+  });
+});
+
+describe("session snapshot lastSettledTurnId round-trip", () => {
+  test("carries lastSettledTurnId across fetch_agent and wait_for_finish_response.final for stored agents", async () => {
+    const storedSettled = createStoredAgentRecord({
+      id: "agent-stored-settled",
+      cwd: "/tmp/settle-repo",
+      workspaceId: "ws-settle",
+      provider: "codex",
+      title: "Stored Settled",
+      lastSettledTurnId: "turn-stored-7",
+    });
+    const storedUnsettled = createStoredAgentRecord({
+      id: "agent-stored-unsettled",
+      cwd: "/tmp/settle-repo",
+      workspaceId: "ws-settle",
+      provider: "codex",
+      title: "Stored Unsettled",
+    });
+    const { messages, session } = createStoredAgentSessionFixture({
+      records: [storedSettled, storedUnsettled],
+      workspaceId: "ws-settle",
+      projectId: "proj-settle",
+      displayName: "Settle Workspace",
+      projectName: "settle-repo",
+      agentManager: {
+        getLastAssistantMessage: async () => "done",
+        waitForProviderSwitchUnlessAborted: async () => {},
+      },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+
+      const cases: Array<{ label: string; agentId: string; expected: string | null }> = [
+        { label: "stored-settled", agentId: storedSettled.id, expected: "turn-stored-7" },
+        { label: "stored-unsettled", agentId: storedUnsettled.id, expected: null },
+      ];
+      for (const { label, agentId, expected } of cases) {
+        messages.length = 0;
+        await session.handleMessage({
+          type: "fetch_agent_request",
+          requestId: `fetch-${label}`,
+          agentId,
+        });
+        await session.handleMessage({
+          type: "wait_for_finish_request",
+          requestId: `wait-${label}`,
+          agentId,
+        });
+        const fetched = SessionOutboundMessageSchema.parse(
+          findByType(messages, "fetch_agent_response"),
+        );
+        const waited = SessionOutboundMessageSchema.parse(
+          findByType(messages, "wait_for_finish_response"),
+        );
+        expect(
+          fetched.type === "fetch_agent_response" ? fetched.payload.agent?.lastSettledTurnId : null,
+        ).toBe(expected);
+        expect(
+          waited.type === "wait_for_finish_response"
+            ? waited.payload.final?.lastSettledTurnId
+            : null,
+        ).toBe(expected);
+      }
     } finally {
       await session.cleanup();
     }
