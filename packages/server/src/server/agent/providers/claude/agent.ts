@@ -3268,9 +3268,15 @@ class ClaudeAgentSession implements AgentSession {
     const previousUltracode = this.resolveUltracodeSetting();
     const previousQuery = this.query;
     const previousModel = this.config.model;
+    const previousLastOptionsModel = this.lastOptionsModel;
     const previousThinkingOptionId = this.config.thinkingOptionId;
+    const previousQueryRestartNeeded = this.queryRestartNeeded;
+    const reconciledThinking = this.resolveReconciledThinkingOption(normalizedModelId);
     this.config.model = normalizedModelId ?? undefined;
-    this.reconcileThinkingOptionForModel(normalizedModelId);
+    if (reconciledThinking !== undefined) {
+      this.config.thinkingOptionId = reconciledThinking ?? undefined;
+      this.queryRestartNeeded = true;
+    }
     let activeQuery: Query;
     try {
       activeQuery = await this.ensureQuery();
@@ -3279,8 +3285,18 @@ class ClaudeAgentSession implements AgentSession {
       }
     } catch (error) {
       this.config.model = previousModel;
+      this.lastOptionsModel = previousLastOptionsModel;
       this.config.thinkingOptionId = previousThinkingOptionId;
+      this.queryRestartNeeded = previousQueryRestartNeeded;
+      this.cachedRuntimeInfo = null;
       throw normalizeClaudeSdkError(error);
+    }
+    if (reconciledThinking !== undefined) {
+      this.pushEvent({
+        type: "thinking_option_changed",
+        provider: "claude",
+        thinkingOptionId: reconciledThinking,
+      });
     }
     const ultracode = this.resolveUltracodeSetting();
     if (previousUltracode !== ultracode && this.config.providerOptions.ultracode !== undefined) {
@@ -3312,24 +3328,12 @@ class ClaudeAgentSession implements AgentSession {
     return { model: this.lastOptionsModel ?? this.config.model ?? null };
   }
 
-  private reconcileThinkingOptionForModel(modelId: string | null): void {
-    const thinkingOptionId = this.config.thinkingOptionId;
-    if (thinkingOptionId !== CLAUDE_DISABLED_THINKING_OPTION_ID) {
-      return;
+  private resolveReconciledThinkingOption(modelId: string | null): string | null | undefined {
+    if (this.config.thinkingOptionId !== CLAUDE_DISABLED_THINKING_OPTION_ID) {
+      return undefined;
     }
-
     const resolution = resolveClaudeDisabledThinkingForModel(modelId);
-    if (resolution.supported) {
-      return;
-    }
-
-    this.config.thinkingOptionId = resolution.fallbackThinkingOptionId;
-    this.queryRestartNeeded = true;
-    this.pushEvent({
-      type: "thinking_option_changed",
-      provider: "claude",
-      thinkingOptionId: this.config.thinkingOptionId ?? null,
-    });
+    return resolution.supported ? undefined : (resolution.fallbackThinkingOptionId ?? null);
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void | AgentProviderNotice> {

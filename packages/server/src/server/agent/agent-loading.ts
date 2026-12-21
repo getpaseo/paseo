@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 
-import type { AgentProvider, AgentSlashCommand } from "./agent-sdk-types.js";
+import type { AgentSlashCommand } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
@@ -22,7 +22,6 @@ export type AgentLoaderManager = Pick<
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
   agentStorage: AgentStorage;
-  validProviders?: Iterable<AgentProvider>;
   purpose?: "history" | "interactive";
   caller?: DaemonCaller;
   logger: Logger;
@@ -157,17 +156,10 @@ export async function ensureAgentLoaded(
 ): Promise<ManagedAgent> {
   return deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
-    const loadOptions =
-      deps.caller || deps.validProviders
-        ? {
-            ...(deps.caller ? { caller: deps.caller } : {}),
-            ...(deps.validProviders ? { validProviders: deps.validProviders } : {}),
-          }
-        : undefined;
     const snapshot = await deps.agentManager.loadAgentFromRecord(
       agentId,
       deps.purpose,
-      loadOptions,
+      deps.caller ? { caller: deps.caller } : undefined,
     );
     deps.logger.info({ agentId }, "Agent loaded from stored record");
 

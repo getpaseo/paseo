@@ -730,6 +730,7 @@ describe("ClaudeAgentSession features", () => {
       applyFlagSettings: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined),
       getContextUsage: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
       [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
         return {
           next: async () => {
@@ -1247,6 +1248,112 @@ describe("ClaudeAgentSession features", () => {
       }
     } finally {
       await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("setModel waits for in-flight launch flags, ignores rejected launches, updates active foreground turns, and keeps thinking unchanged on failure", async () => {
+    const order: string[] = [];
+    const { queryFactory, queryMock } = createQueryMock();
+    let releaseFlags!: () => void;
+    let enteredFlags!: () => void;
+    const flagsEntered = new Promise<void>((resolve) => {
+      enteredFlags = resolve;
+    });
+    const flagsGate = new Promise<void>((resolve) => {
+      releaseFlags = resolve;
+    });
+    queryMock.applyFlagSettings.mockImplementation(async () => {
+      enteredFlags();
+      await flagsGate;
+      order.push("flags:done");
+    });
+    queryMock.setModel.mockImplementation(async (model?: string) => {
+      order.push(`setModel:${model ?? "null"}`);
+    });
+
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const orderedSession = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+      providerOptions: { fast_mode: true },
+    });
+    try {
+      const pendingCommands = orderedSession.listCommands!();
+      await flagsEntered;
+      const pendingSetModel = orderedSession.setModel!("claude-sonnet-4-6");
+      releaseFlags();
+      await Promise.all([pendingCommands, pendingSetModel]);
+      expect(order).toEqual(["flags:done", "setModel:claude-sonnet-4-6", "flags:done"]);
+    } finally {
+      await orderedSession.close();
+    }
+
+    // Rejected flag setup must never receive a setModel call.
+    const rejectedMock = createQueryMock();
+    rejectedMock.queryMock.applyFlagSettings.mockRejectedValue(new Error("flag launch failed"));
+    const rejectedClient = new ClaudeAgentClient({
+      logger,
+      queryFactory: rejectedMock.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const rejectedSession = await rejectedClient.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+      thinkingOptionId: "off",
+      providerOptions: { fast_mode: true },
+    });
+    const rejectedEvents: AgentStreamEvent[] = [];
+    rejectedSession.subscribe((event) => rejectedEvents.push(event));
+    try {
+      await expect(rejectedSession.setModel!("claude-fable-5-2")).rejects.toThrow(
+        "flag launch failed",
+      );
+      expect(rejectedMock.queryMock.setModel).not.toHaveBeenCalled();
+      expect(rejectedEvents.filter((event) => event.type === "thinking_option_changed")).toEqual(
+        [],
+      );
+      expect((await rejectedSession.getRuntimeInfo()).model).toBe("claude-opus-4-6");
+      rejectedMock.queryMock.applyFlagSettings.mockResolvedValue(undefined);
+      await rejectedSession.listCommands!();
+      expect(rejectedMock.launches.at(-1)?.options.model).toBe("claude-opus-4-6");
+      expect(rejectedMock.launches.at(-1)?.options.thinking).toEqual({ type: "disabled" });
+    } finally {
+      await rejectedSession.close();
+    }
+
+    // Active foreground turn with a pending restart must still receive setModel.
+    const streaming = createStreamingQueryMock();
+    const fgClient = new ClaudeAgentClient({
+      logger,
+      queryFactory: streaming.queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const fgSession = await fgClient.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      model: "claude-opus-4-6",
+    });
+    try {
+      const runningTurn = fgSession.run("hold turn");
+      streaming.push(createInitMessage("claude-fg-1") as SDKMessage);
+      await vi.waitFor(() => expect(streaming.launches).toHaveLength(1));
+
+      await fgSession.setThinkingOption!("high");
+      await fgSession.setModel!("claude-sonnet-4-6");
+      expect(streaming.queryMock.setModel).toHaveBeenCalledWith("claude-sonnet-4-6");
+
+      streaming.push(
+        createSuccessResult({ session_id: "claude-fg-1", result: "ok" }) as SDKMessage,
+      );
+      await runningTurn;
+    } finally {
+      await fgSession.close();
     }
   });
 
@@ -6009,130 +6116,5 @@ describe("Claude import descriptor scheduling", () => {
     );
     reads.get("later")!.resolve("later descriptor");
     await expect(later).resolves.toEqual(["later descriptor"]);
-  });
-});
-
-function createDeferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
-function createStubClaudeQuery(overrides: {
-  next?: () => Promise<IteratorResult<Record<string, unknown> | undefined>>;
-  setModel?: ReturnType<typeof vi.fn>;
-  applyFlagSettings?: () => Promise<void>;
-}) {
-  return {
-    next: overrides.next ?? (async () => ({ done: true as const, value: undefined })),
-    interrupt: async () => undefined,
-    return: async () => undefined,
-    close: () => undefined,
-    setPermissionMode: async () => undefined,
-    setModel: overrides.setModel ?? vi.fn(async () => undefined),
-    applyFlagSettings: overrides.applyFlagSettings ?? (async () => undefined),
-    getContextUsage: async () => undefined,
-    supportedModels: async () => [],
-    supportedCommands: async () => [],
-    rewindFiles: async () => ({ canRewind: true }),
-    [Symbol.asyncIterator]() {
-      return this;
-    },
-  };
-}
-
-describe("ClaudeAgentSession setModel query readiness", () => {
-  test("waits for an in-flight launch to finish before calling setModel on the reused query", async () => {
-    const logger = createTestLogger();
-    const setModel = vi.fn(async () => undefined);
-    const enteredFlags = createDeferred();
-    const flagsGate = createDeferred();
-    const stubQuery = createStubClaudeQuery({
-      setModel,
-      applyFlagSettings: async () => {
-        enteredFlags.resolve();
-        await flagsGate.promise;
-      },
-    });
-    const queryFactory = vi.fn(() => stubQuery) as unknown as ClaudeQueryFactory;
-
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      model: "claude-opus-4-6",
-      providerOptions: { fast_mode: true },
-    });
-    try {
-      const pendingCommands = session.listCommands!();
-      await enteredFlags.promise;
-
-      const pendingSetModel = session.setModel!("claude-sonnet-4-6");
-      await Promise.resolve();
-      expect(setModel).not.toHaveBeenCalled();
-
-      flagsGate.resolve();
-      await Promise.all([pendingCommands, pendingSetModel]);
-      expect(setModel).toHaveBeenCalledWith("claude-sonnet-4-6");
-    } finally {
-      await session.close();
-    }
-  });
-
-  test("updates the running foreground query when a restart is already pending", async () => {
-    const logger = createTestLogger();
-    const setModel = vi.fn(async () => undefined);
-    const turnStarted = createDeferred();
-    const turnGate = createDeferred();
-    let step = 0;
-    const stubQuery = createStubClaudeQuery({
-      setModel,
-      next: async () => {
-        step += 1;
-        if (step === 1) {
-          return { done: false, value: createInitMessage("claude-fg-1") };
-        }
-        if (step === 2) {
-          turnStarted.resolve();
-          await turnGate.promise;
-          return {
-            done: false,
-            value: createSuccessResult({ session_id: "claude-fg-1", result: "ok" }),
-          };
-        }
-        return { done: true, value: undefined };
-      },
-    });
-    const queryFactory = vi.fn(() => stubQuery) as unknown as ClaudeQueryFactory;
-
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      model: "claude-opus-4-6",
-    });
-    try {
-      const runningTurn = session.run("hold turn");
-      await turnStarted.promise;
-
-      await session.setThinkingOption!("high");
-      await session.setModel!("claude-sonnet-4-6");
-      expect(setModel).toHaveBeenCalledWith("claude-sonnet-4-6");
-
-      turnGate.resolve();
-      await runningTurn;
-    } finally {
-      await session.close();
-    }
   });
 });

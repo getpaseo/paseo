@@ -8,6 +8,7 @@ import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
 import { AgentStorage } from "./agent-storage.js";
+import { AgentTimeline } from "./timeline/index.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -267,14 +268,18 @@ test("reads stored history without starting or requiring the provider, and impor
   };
   const agentId = "00000000-0000-4000-8000-000000000601";
   const managers: AgentManager[] = [];
-  function startDaemon(): AgentManager {
-    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  function startDaemon(
+    clients: Partial<Record<AgentProvider, AgentClient>> = { codex: client },
+    timeline = new AgentTimeline(),
+  ) {
+    const manager = new AgentManager({ clients, registry: storage, timeline, logger });
     managers.push(manager);
     return manager;
   }
 
   try {
-    const manager = startDaemon();
+    const sharedTimeline = new AgentTimeline();
+    const manager = startDaemon({ codex: client }, sharedTimeline);
     const agent = await manager.createAgent({ provider: "codex", cwd: root }, agentId, {
       workspaceId: "workspace-a",
     });
@@ -294,27 +299,27 @@ test("reads stored history without starting or requiring the provider, and impor
     expect(await manager.getTimeline(agentId)).toEqual(transcript);
     expect(manager.getAgent(agentId)).toBeNull();
     // Stored history needs no provider, so it still reads once the provider is removed.
+    const withoutProvider = startDaemon({}, sharedTimeline);
     await expect(
       loadAgentHistory(agentId, {
-        agentManager: manager,
+        agentManager: withoutProvider,
         agentStorage: storage,
         logger,
-        validProviders: [],
       }),
     ).resolves.toMatchObject({ kind: "stored", record: { id: agentId } });
     expect(resumes).toBe(0);
 
     // A restarted daemon has no history in memory; the provider's own history is imported,
     // which needs the provider.
-    const restarted = startDaemon();
+    const restartedWithoutProvider = startDaemon({});
     await expect(
       loadAgentHistory(agentId, {
-        agentManager: restarted,
+        agentManager: restartedWithoutProvider,
         agentStorage: storage,
         logger,
-        validProviders: [],
       }),
     ).rejects.toThrow("references unavailable provider 'codex'");
+    const restarted = startDaemon();
     const loaded = await loadAgentHistory(agentId, {
       agentManager: restarted,
       agentStorage: storage,

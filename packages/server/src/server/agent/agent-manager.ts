@@ -2770,12 +2770,9 @@ export class AgentManager {
     );
   }
 
-  private requireSessionConfig(
-    record: StoredAgentRecord,
-    validProviders?: Iterable<AgentProvider>,
-  ): AgentSessionConfig {
+  private requireSessionConfig(record: StoredAgentRecord): AgentSessionConfig {
     const config = buildSessionConfig(record, {
-      validProviders: validProviders ?? this.getRegisteredProviderIds(),
+      validProviders: this.getRegisteredProviderIds(),
     });
     if (!config) {
       throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
@@ -2788,10 +2785,9 @@ export class AgentManager {
     options?: {
       caller?: DaemonCaller;
       publishWhenReady?: boolean;
-      validProviders?: Iterable<AgentProvider>;
     },
   ): Promise<ManagedAgent> {
-    const config = this.requireSessionConfig(record, options?.validProviders);
+    const config = this.requireSessionConfig(record);
     return this.createAgentInternal(
       config,
       record.id,
@@ -2931,10 +2927,9 @@ export class AgentManager {
     options?: {
       purpose?: AgentResumePurpose;
       caller?: DaemonCaller;
-      validProviders?: Iterable<AgentProvider>;
     },
   ): Promise<ManagedAgent> {
-    const config = this.requireSessionConfig(record, options?.validProviders);
+    const config = this.requireSessionConfig(record);
     return this.resumeAgentFromPersistenceInternal(
       handle,
       config,
@@ -2958,7 +2953,7 @@ export class AgentManager {
   loadAgentFromRecord(
     agentId: string,
     purpose?: AgentResumePurpose,
-    options?: { caller?: DaemonCaller; validProviders?: Iterable<AgentProvider> },
+    options?: { caller?: DaemonCaller },
   ): Promise<ManagedAgent> {
     const parsed = AgentIdSchema.safeParse(agentId);
     if (!parsed.success) {
@@ -2972,7 +2967,6 @@ export class AgentManager {
         return this.loadStoredRecordUnlocked(record, {
           purpose,
           caller: options?.caller,
-          validProviders: options?.validProviders,
           publishWhenReady: purpose === "history",
         });
       }),
@@ -2984,22 +2978,18 @@ export class AgentManager {
     options?: {
       purpose?: AgentResumePurpose;
       caller?: DaemonCaller;
-      validProviders?: Iterable<AgentProvider>;
       publishWhenReady?: boolean;
     },
   ): Promise<ManagedAgent> {
-    const validProviders = options?.validProviders ?? this.getRegisteredProviderIds();
-    const handle = toAgentPersistenceHandle(validProviders, record.persistence);
+    const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
     if (handle) {
       return this.resumeStoredRecordUnlocked(record, handle, {
         purpose: options?.purpose,
         caller: options?.caller,
-        validProviders,
       });
     }
     return this.createFromRecordUnlocked(record, {
       caller: options?.caller,
-      validProviders,
       publishWhenReady: options?.publishWhenReady,
     });
   }
