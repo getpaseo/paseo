@@ -1373,3 +1373,72 @@ describe("integration auth grantSchema", () => {
     expect(runner.requests).toHaveLength(0);
   });
 });
+
+describe("memory store resumeStepAttempt", () => {
+  async function createParkedAttempt() {
+    const store = createMemoryWorkflowStore();
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    const accepted = await store.acceptRun({
+      workflowId: "wf",
+      initialState: "work",
+      subjectData: {},
+      inputs: {},
+      now,
+    });
+    if (accepted.action !== "started") {
+      throw new Error(`expected a started run, got ${accepted.action}`);
+    }
+    const runId = accepted.run.id;
+    const attempt = await store.beginStepAttempt({
+      runId,
+      stepId: "work",
+      incrementLoop: true,
+      now,
+    });
+    await store.suspendStepAttempt(attempt.id, {
+      kind: "pending",
+      reason: "offline",
+      wakeAt: now,
+    });
+    await store.transitionRun({ runId, status: "waiting", now });
+    return { store, runId, attempt, now };
+  }
+
+  it("moves a waiting attempt back to running and drops its wait", async () => {
+    const { store, runId, attempt, now } = await createParkedAttempt();
+
+    const resumed = await store.resumeStepAttempt(attempt.id);
+
+    expect(resumed).toEqual(attempt);
+    expect(await store.listSuspendedWaits()).toEqual([]);
+    expect(await store.findExpiredWaits(now)).toEqual([]);
+    const run = await store.loadRun(runId);
+    expect(run?.attempts).toEqual([attempt]);
+    expect(run?.loopCounts).toEqual({ work: 1 });
+  });
+
+  it("lets only one of two concurrent callers claim the attempt", async () => {
+    const { store, attempt } = await createParkedAttempt();
+
+    const claims = await Promise.all([
+      store.resumeStepAttempt(attempt.id),
+      store.resumeStepAttempt(attempt.id),
+    ]);
+
+    expect(claims.filter((claim) => claim !== undefined)).toHaveLength(1);
+  });
+
+  it("refuses an attempt that is not waiting", async () => {
+    const { store, runId, attempt, now } = await createParkedAttempt();
+    await store.completeStepAttempt({
+      runId,
+      attemptId: attempt.id,
+      status: "cancelled",
+      now,
+    });
+
+    expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
+    expect(await store.resumeStepAttempt("att_missing")).toBeUndefined();
+    expect((await store.loadRun(runId))?.attempts[0]?.status).toBe("cancelled");
+  });
+});
