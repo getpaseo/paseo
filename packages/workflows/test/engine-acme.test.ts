@@ -1354,6 +1354,106 @@ describe("agent step auth and temporarily unavailable targets", () => {
   });
 });
 
+describe("agent steps whose lease revocation fails", () => {
+  /** `acme` always revokes; `beta` rejects revocation until `beta.revocable` is set. */
+  function createFlakyRevokeHarness(options: { readonly acmeMintFails?: boolean } = {}) {
+    const calls: string[] = [];
+    const beta = { revocable: false };
+    let mintSeq = 0;
+    const lease = (id: string, fails: () => boolean, mintFails = false): WorkflowIntegration => ({
+      id,
+      auth: {
+        async mint() {
+          if (mintFails) {
+            throw new Error("mint refused");
+          }
+          const leaseId = `${id}_${++mintSeq}`;
+          calls.push(`mint ${leaseId}`);
+          return { leaseId, env: {} };
+        },
+        async revoke(leaseId) {
+          calls.push(`revoke ${leaseId}`);
+          if (fails()) {
+            throw new Error("revoke unavailable");
+          }
+        },
+      },
+    });
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "flaky-revoke",
+        on: { "manual.run": {} },
+        initial: "work",
+        steps: {
+          work: step.agent({
+            auth: { beta: {}, acme: {} },
+            prompt: "work",
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+    const clock = createFakeClock();
+    const runner = createFakeAgentRunner(() => ({ status: "pending", reason: "daemon_offline" }));
+    const engine = createWorkflowEngine({
+      store: createMemoryWorkflowStore(),
+      runner,
+      gates: createFakeGateSink(),
+      integrations: [
+        lease("beta", () => !beta.revocable),
+        lease("acme", () => false, options.acmeMintFails),
+      ],
+      clock,
+      workflows: [workflow],
+    });
+    const start = () => engine.start({ workflowId: "flaky-revoke" });
+    return { calls, beta, clock, runner, engine, start };
+  }
+
+  it("keeps the unrevoked lease and mints nothing until it is revoked", async () => {
+    const { calls, beta, clock, runner, engine, start } = createFlakyRevokeHarness();
+
+    const parked = await start();
+
+    expect(parked.status).toBe("waiting");
+    expect(parked.attempts[0]?.activeLeases).toEqual([
+      { integrationId: "beta", leaseId: "beta_1" },
+    ]);
+
+    calls.length = 0;
+    const stillParked = await engine.advance(parked.id);
+
+    expect(calls).toEqual(["revoke beta_1"]);
+    expect(stillParked?.status).toBe("waiting");
+    expect(stillParked?.attempts[0]?.wait).toEqual({
+      kind: "pending",
+      reason: "lease_revocation_failed",
+      wakeAt: new Date(clock.now().getTime() + 60_000),
+    });
+    expect(stillParked?.attempts[0]?.activeLeases).toHaveLength(1);
+    expect(runner.requests).toHaveLength(1);
+
+    beta.revocable = true;
+    calls.length = 0;
+    runner.setHandler(() => ({ status: "running" }));
+    clock.advance(60_000);
+    const running = (await engine.tick()).wokenRuns[0];
+
+    expect(calls).toEqual(["revoke beta_1", "mint beta_3", "mint acme_4"]);
+    expect(running?.status).toBe("running");
+    expect(running?.attempts[0]?.activeLeases.map((l) => l.leaseId)).toEqual(["beta_3", "acme_4"]);
+  });
+
+  it("keeps the unrevoked lease when a later mint fails the step", async () => {
+    const { start } = createFlakyRevokeHarness({ acmeMintFails: true });
+
+    const run = await start();
+
+    expect(run.status).toBe("failed");
+    expect(run.attempts[0]?.activeLeases).toEqual([{ integrationId: "beta", leaseId: "beta_1" }]);
+  });
+});
+
 describe("integration auth grantSchema", () => {
   it("fails the step before minting any lease when one grant does not match", async () => {
     const acme = createAcmeIntegration();

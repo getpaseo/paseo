@@ -154,6 +154,10 @@ export interface IntegrationAuthSlot {
    */
   readonly grantSchema?: z.ZodType;
   mint(scope: AuthGrantIR, ctx: IntegrationContext): Promise<IntegrationAuthLease>;
+  /**
+   * Throw if the lease may still be live: its id then stays on the attempt, and a retried agent
+   * step revokes it again before minting. Make this idempotent, because it can be repeated.
+   */
   revoke(leaseId: string, ctx: IntegrationContext): Promise<void>;
 }
 
@@ -255,7 +259,7 @@ export type StepWaitSpec =
       readonly wakeAt: Date;
     }
   | {
-      /** An agent step that has not started. It holds no leases. */
+      /** An agent step that has not started. Leases still on its attempt failed to revoke. */
       readonly kind: "pending";
       readonly reason: string;
       /** When `tick()` retries. Absent means only `advance()` or `resume()` retries. */

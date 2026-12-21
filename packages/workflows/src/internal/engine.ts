@@ -46,8 +46,8 @@ import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition } from "./machine.js";
 
-/** Retry delay for a target `canStart` rejects. Hosts can `advance()` sooner. */
-const UNAVAILABLE_TARGET_RETRY_MS = 60_000;
+/** Retry delay when the engine itself parks an agent step. Hosts can `advance()` sooner. */
+const PARKED_RETRY_MS = 60_000;
 
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
@@ -196,11 +196,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     now: () => clock.now(),
   });
 
+  /** Returns the leases that failed to revoke. They stay recorded on the attempt. */
   const revokeLeases = async (
-    attemptId: string | undefined,
+    attemptId: string,
     leases: readonly ActiveAuthLease[],
-  ): Promise<void> => {
-    const errors: unknown[] = [];
+  ): Promise<readonly ActiveAuthLease[]> => {
+    // With nothing to revoke, leave the record alone: it may hold leases that failed earlier.
+    if (leases.length === 0) {
+      return [];
+    }
+    const unrevoked: ActiveAuthLease[] = [];
     for (const lease of leases) {
       const integration = registry.get(lease.integrationId);
       if (integration?.auth === undefined) {
@@ -208,16 +213,15 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
       try {
         await integration.auth.revoke(lease.leaseId, makeIntegrationContext(lease.integrationId));
-      } catch (error) {
-        errors.push(error);
+      } catch {
+        unrevoked.push(lease);
       }
     }
-    if (attemptId !== undefined) {
-      await store.setAttemptLeases(attemptId, []);
+    await store.setAttemptLeases(attemptId, unrevoked);
+    if (unrevoked.length > 0) {
+      log.warn("auth lease revocation encountered errors", { count: unrevoked.length });
     }
-    if (errors.length > 0) {
-      log.warn("auth lease revocation encountered errors", { count: errors.length });
-    }
+    return unrevoked;
   };
 
   const mintStepAuth = async (
@@ -435,8 +439,15 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     let mintedLeases: ActiveAuthLease[] = [];
     try {
+      // A retried attempt can still hold leases. Never mint on top of a live credential.
+      const unrevoked = await revokeLeases(attempt.id, attempt.activeLeases);
+      if (unrevoked.length > 0) {
+        await parkAgentStep(run.id, attempt.id, "lease_revocation_failed", PARKED_RETRY_MS);
+        return { done: false };
+      }
+
       if (runner.canStart !== undefined && !(await runner.canStart(step.target))) {
-        await parkAgentStep(run.id, attempt.id, "target_unavailable", UNAVAILABLE_TARGET_RETRY_MS);
+        await parkAgentStep(run.id, attempt.id, "target_unavailable", PARKED_RETRY_MS);
         return { done: false };
       }
 
