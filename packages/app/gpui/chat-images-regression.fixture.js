@@ -19,15 +19,16 @@ import {
   KeybindingRegistryProvider,
   KeyboardRoot,
 } from "../src/keyboard";
+import { useKeyboardShortcuts } from "../src/keyboard/use-shortcuts";
 import { WindowLayoutProvider } from "../src/window-layout";
 import { UnistylesProvider } from "./adapters/unistyles";
-import { RED_PNG_DATA_URI } from "./markdown-image-fixtures";
+import { RED_WITH_BLUE_STRIPE_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 // Pin dark theme so any hardcoded light placeholder fill (#F1F5F9) stands out against surface0.
 UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
 
-const CHAT_IMAGE_MARKDOWN = `![Wide screenshot](${RED_PNG_DATA_URI})`;
+const CHAT_IMAGE_MARKDOWN = `![Wide screenshot](${RED_WITH_BLUE_STRIPE_PNG_DATA_URI})`;
 
 const MARKDOWN_STYLE = {
   image: { marginTop: 0, marginBottom: 0, height: 240, resizeMode: "contain", borderRadius: 8 },
@@ -63,7 +64,19 @@ class SceneErrorBoundary extends React.Component {
   }
 }
 
+const NOOP = () => {};
+const NEVER_CLAIM = () => false;
+
 function ChatImagesRegression() {
+  useKeyboardShortcuts({
+    enabled: true,
+    isMobile: false,
+    badgeModifierKey: null,
+    claimKeyDown: NEVER_CLAIM,
+    keyUp: NOOP,
+    blur: NOOP,
+    handled: NOOP,
+  });
   const [lightboxSource, setLightboxSource] = useState(null);
   const [pressedUrl, setPressedUrl] = useState("none");
 

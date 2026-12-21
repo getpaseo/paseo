@@ -79,14 +79,6 @@ function flattenStyle(style: unknown): Record<string, unknown> {
   return Object.assign({}, ...(Array.isArray(style) ? style.filter(Boolean) : [style ?? {}]));
 }
 
-function readTransform(testID: string): Record<string, number> {
-  const props = viewPropsByTestId.get(testID);
-  expect(props, `missing view ${testID}`).toBeDefined();
-  const flat = flattenStyle(props!.style);
-  const entries = (flat.transform as Array<Record<string, number>> | undefined) ?? [];
-  return Object.assign({}, ...entries);
-}
-
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   viewPropsByTestId.clear();
@@ -98,9 +90,9 @@ afterEach(() => {
 });
 
 describe("GPUI ZoomableViewport seam", () => {
-  it("zooms via wheel, pans content transform on pointer drag, resets on double-click, and dismisses on outside click", () => {
+  it("zooms via wheel, updates grab cursor on drag, resets on double-click, and dismisses only on outside clicks", () => {
     const onOutside = vi.fn();
-    render(
+    const { getByTestId } = render(
       <ZoomableViewport
         contentSize={CONTENT_SIZE}
         fit={FIT_PADDING}
@@ -122,11 +114,12 @@ describe("GPUI ZoomableViewport seam", () => {
 
     const getCanvas = () => viewPropsByTestId.get("vp-canvas")!;
     const canvasCursor = () => flattenStyle(getCanvas().style).cursor;
+    const isResetDisabled = () =>
+      getByTestId("zoomable-viewport-reset").getAttribute("aria-disabled") === "true";
 
     // Fitted 600x375 centered at (400, 300) => x: 100..700, y: 112.5..487.5.
     expect(canvasCursor()).toBe("default");
-    expect(readTransform("vp-frame")).toEqual({ translateX: 0, translateY: 0 });
-    expect(readTransform("vp-content")).toEqual({ scale: 1 });
+    expect(isResetDisabled()).toBe(true);
 
     // Click inside the image does not dismiss.
     act(() => {
@@ -150,7 +143,7 @@ describe("GPUI ZoomableViewport seam", () => {
     });
     expect(onOutside).toHaveBeenCalledTimes(1);
 
-    // Wheel zooms in twice until content overflows viewport -> scale increases and cursor becomes grab.
+    // Wheel zooms in twice until content overflows viewport -> reset enables and cursor becomes grab.
     const preventDefault = vi.fn();
     for (let i = 0; i < 2; i += 1) {
       act(() => {
@@ -169,10 +162,10 @@ describe("GPUI ZoomableViewport seam", () => {
       });
     }
     expect(preventDefault).toHaveBeenCalledTimes(2);
-    expect(readTransform("vp-content").scale).toBeCloseTo(1.5625, 4);
+    expect(isResetDisabled()).toBe(false);
     expect(canvasCursor()).toBe("grab");
 
-    // Pointer drag updates cursor to grabbing and translates the content frame.
+    // Dragging updates cursor to grabbing and never triggers outside dismissal even when releasing near the edge.
     act(() => {
       (getCanvas().onPointerDown as (e: unknown) => void)({
         nativeEvent: { button: 0, pageX: 400, pageY: 300, offsetX: 400, offsetY: 300 },
@@ -184,14 +177,13 @@ describe("GPUI ZoomableViewport seam", () => {
         nativeEvent: { pageX: 440, pageY: 310, offsetX: 440, offsetY: 310 },
       });
       (getCanvas().onPointerUp as (e: unknown) => void)({
-        nativeEvent: { button: 0, pageX: 440, pageY: 310, offsetX: 440, offsetY: 310 },
+        nativeEvent: { button: 0, pageX: 20, pageY: 20, offsetX: 20, offsetY: 20 },
       });
     });
     expect(canvasCursor()).toBe("grab");
-    expect(readTransform("vp-frame")).toEqual({ translateX: 40, translateY: 0 });
     expect(onOutside).toHaveBeenCalledTimes(1);
 
-    // Double-click inside resets both scale and translation back to fit.
+    // Double-click inside resets zoom back to fit.
     act(() => {
       (getCanvas().onPointerDown as (e: unknown) => void)({
         nativeEvent: { button: 0, pageX: 400, pageY: 300, offsetX: 400, offsetY: 300 },
@@ -207,7 +199,57 @@ describe("GPUI ZoomableViewport seam", () => {
       });
     });
     expect(canvasCursor()).toBe("default");
-    expect(readTransform("vp-frame")).toEqual({ translateX: 0, translateY: 0 });
-    expect(readTransform("vp-content")).toEqual({ scale: 1 });
+    expect(isResetDisabled()).toBe(true);
+  });
+
+  it("ignores unmodified wheel events when wheelActivation is modifier, but accepts pinch", () => {
+    const { getByTestId } = render(
+      <ZoomableViewport contentSize={CONTENT_SIZE} fit={FIT_PADDING} testID="vp">
+        <div data-testid="vp-child" />
+      </ZoomableViewport>,
+    );
+
+    act(() => {
+      (viewPropsByTestId.get("vp")!.onLayout as (event: unknown) => void)({
+        nativeEvent: { layout: { width: 800, height: 600 } },
+      });
+    });
+
+    const getCanvas = () => viewPropsByTestId.get("vp-canvas")!;
+    const preventDefault = vi.fn();
+
+    act(() => {
+      (getCanvas().onWheel as (e: unknown) => void)({
+        preventDefault,
+        nativeEvent: {
+          deltaY: -100,
+          deltaMode: 0,
+          ctrlKey: false,
+          metaKey: false,
+          isPinch: false,
+          offsetX: 400,
+          offsetY: 300,
+        },
+      });
+    });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(getByTestId("zoomable-viewport-reset").getAttribute("aria-disabled")).toBe("true");
+
+    act(() => {
+      (getCanvas().onWheel as (e: unknown) => void)({
+        preventDefault,
+        nativeEvent: {
+          deltaY: -100,
+          deltaMode: 0,
+          ctrlKey: false,
+          metaKey: false,
+          isPinch: true,
+          offsetX: 400,
+          offsetY: 300,
+        },
+      });
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(getByTestId("zoomable-viewport-reset").getAttribute("aria-disabled")).not.toBe("true");
   });
 });

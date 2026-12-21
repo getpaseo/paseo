@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import sharp from "sharp";
-import { connectGpuiDriver, type ElementCapture, type GpuiDriver } from "./driver-client";
-import { RED_PNG_DATA_URI } from "./markdown-image-fixtures";
+import {
+  connectGpuiDriver,
+  scanPixels,
+  type ElementCapture,
+  type GpuiDriver,
+} from "./driver-client";
+import { RED_WITH_BLUE_STRIPE_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 // Runs the daemon-free chat-images + lightbox scene in the compiled GPUI binary.
 // Bundle chat-images-regression.fixture.js, start the driver-enabled binary with
@@ -26,32 +30,6 @@ beforeAll(async () => {
 
 afterAll(() => driver?.close());
 
-type PixelPredicate = (r: number, g: number, b: number) => boolean;
-
-function scanPixels(img: ElementCapture, pred: PixelPredicate) {
-  let count = 0;
-  let minX = img.width;
-  let minY = img.height;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < img.height; y++) {
-    for (let x = 0; x < img.width; x++) {
-      const i = (y * img.width + x) * img.channels;
-      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!)) continue;
-      count++;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
-    }
-  }
-  const bounds =
-    count === 0
-      ? null
-      : { width: maxX - minX + 1, height: maxY - minY + 1, minX, minY, maxX, maxY };
-  return { count, bounds };
-}
-
 async function queryById(testID: string) {
   await expect
     .poll(
@@ -67,40 +45,38 @@ async function queryById(testID: string) {
   return matches.find((item) => item.testID === testID)!;
 }
 
-async function captureWindow(): Promise<ElementCapture> {
-  const { png } = await driver.request<{ png: string }>("screenshot", {});
-  const bytes = Buffer.from(png, "base64");
-  const { data, info } = await sharp(bytes)
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  return { bytes, data, width: info.width, height: info.height, channels: info.channels };
-}
-
-const isRed = (r: number, g: number, b: number) => r > 190 && g < 80 && b < 80;
+const isRed = (r: number, g: number, b: number) => r > 180 && g < 80 && b < 80;
+const isBlueLandmark = (r: number, g: number, b: number) => b > 190 && r < 80 && g < 140;
+const isImageInk = (r: number, g: number, b: number) => isRed(r, g, b) || isBlueLandmark(r, g, b);
 // Hardcoded light-mode #F1F5F9 fill that previously painted behind GPUI markdown images.
 const isLightPlaceholder = (r: number, g: number, b: number) =>
   Math.abs(r - 0xf1) <= 10 && Math.abs(g - 0xf5) <= 10 && Math.abs(b - 0xf9) <= 10;
 
+function landmarkCenterX(capture: ElementCapture): number | null {
+  const { bounds } = scanPixels(capture, isBlueLandmark);
+  return bounds ? (bounds.minX + bounds.maxX) / 2 : null;
+}
+
 test.skipIf(!endpoint || !chatImagesScene)(
-  "chat markdown image spans full width on dark surface and opens AttachmentLightbox without expo-image error",
+  "chat markdown image spans full width on dark surface and opens, zooms, pans, resets, and dismisses AttachmentLightbox",
   async () => {
     mkdirSync(screenshotDirectory, { recursive: true });
 
     const markdownNode = await driver.nodeWithId("chat-markdown-image", true);
     expect(markdownNode.frame?.[2] ?? 0).toBeGreaterThanOrEqual(580);
 
-    // Wait for the 80x20 (4:1) red image to paint across the full 600px column, not capped at 360px.
+    // Wait for the 80x20 (4:1) image to paint across the full 600px column, not capped at 360px.
     let columnCapture: ElementCapture | null = null;
     await expect
       .poll(
         async () => {
           columnCapture = await driver.captureElement(markdownNode.tag);
-          const red = scanPixels(columnCapture, isRed);
-          if (!red.bounds) return null;
+          const ink = scanPixels(columnCapture, isImageInk);
+          if (!ink.bounds) return null;
           return {
-            fillsColumnWidth: red.bounds.width > columnCapture.width * 0.9,
-            aspectRatio: Math.round(red.bounds.width / red.bounds.height),
+            fillsColumnWidth: ink.bounds.width > columnCapture.width * 0.9,
+            aspectRatio: Math.round(ink.bounds.width / ink.bounds.height),
+            hasLandmark: scanPixels(columnCapture, isBlueLandmark).count > 500,
             lightPlaceholderPixels: scanPixels(columnCapture, isLightPlaceholder).count,
           };
         },
@@ -109,6 +85,7 @@ test.skipIf(!endpoint || !chatImagesScene)(
       .toEqual({
         fillsColumnWidth: true,
         aspectRatio: 4,
+        hasLandmark: true,
         lightPlaceholderPixels: 0,
       });
 
@@ -118,54 +95,96 @@ test.skipIf(!endpoint || !chatImagesScene)(
     await driver.click(markdownNode.tag);
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("open");
     expect((await driver.nodeWithId("scene-error")).text).toBe("none");
-    expect((await driver.nodeWithId("pressed-image-url")).text).toBe(RED_PNG_DATA_URI);
+    expect((await driver.nodeWithId("pressed-image-url")).text).toBe(
+      RED_WITH_BLUE_STRIPE_PNG_DATA_URI,
+    );
 
     // Modal contents live in the modal layer; query searches all layers including modals.
     const lightboxImage = await queryById("attachment-lightbox-image");
+    const zoomInButton = await queryById("zoomable-viewport-zoom-in");
     const closeButton = await queryById("attachment-lightbox-close");
     expect(lightboxImage.component).toBe("Image");
     expect(Math.round(lightboxImage.frame.width / lightboxImage.frame.height)).toBe(4);
     expect(closeButton.label).toBe("Close image");
 
     let lightboxWindow: ElementCapture | null = null;
-    let initialRedHeight = 0;
+    let initialHeight = 0;
+    let initialCenterX = 0;
     await expect
       .poll(
         async () => {
-          lightboxWindow = await captureWindow();
-          const red = scanPixels(lightboxWindow, isRed);
-          initialRedHeight = red.bounds?.height ?? 0;
+          lightboxWindow = await driver.captureWindow();
+          const ink = scanPixels(lightboxWindow, isImageInk);
+          const centerX = landmarkCenterX(lightboxWindow);
+          initialHeight = ink.bounds?.height ?? 0;
+          initialCenterX = centerX ?? 0;
           return {
-            hasRedPixels: red.count > 10_000,
-            aspectRatio: red.bounds ? Math.round(red.bounds.width / red.bounds.height) : 0,
+            hasImagePixels: ink.count > 10_000,
+            hasLandmark: centerX !== null,
+            aspectRatio: ink.bounds ? Math.round(ink.bounds.width / ink.bounds.height) : 0,
           };
         },
         { timeout: 10_000 },
       )
-      .toEqual({ hasRedPixels: true, aspectRatio: 4 });
+      .toEqual({ hasImagePixels: true, hasLandmark: true, aspectRatio: 4 });
 
     writeFileSync(path.join(screenshotDirectory, "02-lightbox-open.png"), lightboxWindow!.bytes);
 
-    // Zoom in via the toolbar Zoom in button (first button on the left of the toolbar)
-    // and verify the painted image grows vertically.
-    const toolbar = await queryById("zoomable-viewport-toolbar");
-    const zoomInPoint = {
-      x: toolbar.frame.x + toolbar.frame.height / 2,
-      y: toolbar.frame.y + toolbar.frame.height / 2,
-    };
-    await driver.request("mouseDown", { ...zoomInPoint, button: "left" });
-    await driver.request("mouseUp", { ...zoomInPoint, button: "left" });
+    // Zoom in twice via the dedicated toolbar button testID so the image overflows horizontally.
+    await driver.click(zoomInButton.tag);
+    await driver.click(zoomInButton.tag);
     let zoomedWindow: ElementCapture | null = null;
     await expect
       .poll(
         async () => {
-          zoomedWindow = await captureWindow();
-          return scanPixels(zoomedWindow, isRed).bounds?.height ?? 0;
+          zoomedWindow = await driver.captureWindow();
+          return scanPixels(zoomedWindow, isImageInk).bounds?.height ?? 0;
         },
         { timeout: 5_000 },
       )
-      .toBeGreaterThan(initialRedHeight * 1.15);
+      .toBeGreaterThan(initialHeight * 1.4);
     writeFileSync(path.join(screenshotDirectory, "03-lightbox-zoomed.png"), zoomedWindow!.bytes);
+
+    // Drag right across the canvas and verify the blue landmark visibly translates right on screen.
+    const canvas = await queryById("attachment-lightbox-canvas");
+    const dragStart = {
+      x: canvas.frame.x + canvas.frame.width / 2,
+      y: canvas.frame.y + canvas.frame.height / 2,
+    };
+    const dragEnd = { x: dragStart.x + 80, y: dragStart.y };
+    await driver.request("mouseDown", { ...dragStart, button: "left" });
+    await driver.request("mouseMove", dragEnd);
+    await driver.request("mouseUp", { ...dragEnd, button: "left" });
+
+    let pannedWindow: ElementCapture | null = null;
+    await expect
+      .poll(
+        async () => {
+          pannedWindow = await driver.captureWindow();
+          return landmarkCenterX(pannedWindow) ?? 0;
+        },
+        { timeout: 5_000 },
+      )
+      .toBeGreaterThan(initialCenterX + 40);
+    writeFileSync(path.join(screenshotDirectory, "04-lightbox-panned.png"), pannedWindow!.bytes);
+
+    // Double-click inside the image to reset both zoom and pan back to the fitted view.
+    await driver.request("mouseDown", { ...dragStart, button: "left" });
+    await driver.request("mouseUp", { ...dragStart, button: "left" });
+    await driver.request("mouseDown", { ...dragStart, button: "left" });
+    await driver.request("mouseUp", { ...dragStart, button: "left" });
+
+    await expect
+      .poll(
+        async () => {
+          const resetWindow = await driver.captureWindow();
+          const height = scanPixels(resetWindow, isImageInk).bounds?.height ?? 0;
+          const centerX = landmarkCenterX(resetWindow) ?? 0;
+          return Math.abs(height - initialHeight) <= 6 && Math.abs(centerX - initialCenterX) <= 6;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(true);
 
     // 1. Dismiss via toolbar close button.
     await driver.click(closeButton.tag);
@@ -182,10 +201,10 @@ test.skipIf(!endpoint || !chatImagesScene)(
     await driver.click(markdownNode.tag);
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("open");
     await queryById("attachment-lightbox-image");
-    const canvas = await queryById("attachment-lightbox-canvas");
+    const reopenCanvas = await queryById("attachment-lightbox-canvas");
     const outsidePoint = {
-      x: canvas.frame.x + 12,
-      y: canvas.frame.y + 12,
+      x: reopenCanvas.frame.x + 12,
+      y: reopenCanvas.frame.y + 12,
     };
     await driver.request("mouseDown", { ...outsidePoint, button: "left" });
     await driver.request("mouseUp", { ...outsidePoint, button: "left" });

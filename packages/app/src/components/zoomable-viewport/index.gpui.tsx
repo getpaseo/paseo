@@ -8,15 +8,10 @@ import {
   type ViewStyle,
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { isPointInsideTransformedContent, panContent, type ViewportTransform } from "./geometry";
+import type { ViewportTransform } from "./geometry";
 import { ViewportToolbar } from "./toolbar";
 import type { ZoomableViewportProps } from "./types";
-import {
-  DEFAULT_MAX_SCALE,
-  DEFAULT_MIN_SCALE,
-  useDesktopViewport,
-  wheelZoomFactor,
-} from "./use-desktop-viewport";
+import { DEFAULT_MAX_SCALE, DEFAULT_MIN_SCALE, useDesktopViewport } from "./use-desktop-viewport";
 
 const DRAG_THRESHOLD_PX = 3;
 const DOUBLE_CLICK_MS = 300;
@@ -63,17 +58,16 @@ export function ZoomableViewport({
   wheelActivation = "modifier",
 }: ZoomableViewportProps) {
   const {
-    viewport,
     setViewport,
     fittedContent,
-    limits,
     transform,
-    transformRef,
-    commitTransform,
+    snapshotTransform,
     reset,
-    zoomAt,
+    zoomByWheel,
     zoomIn,
     zoomOut,
+    panFrom,
+    isPointInsideContent,
     canPan,
     canPanAtCurrentTransform,
   } = useDesktopViewport({ contentSize, fit, maxScale, minScale });
@@ -97,12 +91,9 @@ export function ZoomableViewport({
       if (wheelActivation === "modifier" && !hasModifier) return;
       event.preventDefault();
       const pixelDeltaY = native.deltaMode === 1 ? native.deltaY * LINE_WHEEL_PX : native.deltaY;
-      zoomAt(transformRef.current.scale * wheelZoomFactor(pixelDeltaY), {
-        x: native.offsetX,
-        y: native.offsetY,
-      });
+      zoomByWheel(pixelDeltaY, { x: native.offsetX, y: native.offsetY });
     },
-    [transformRef, wheelActivation, zoomAt],
+    [wheelActivation, zoomByWheel],
   );
 
   const handlePointerDown = useCallback(
@@ -112,20 +103,20 @@ export function ZoomableViewport({
       dragRef.current = {
         startPageX: native.pageX,
         startPageY: native.pageY,
-        startTransform: transformRef.current,
+        startTransform: snapshotTransform(),
         moved: false,
       };
       if (canPanAtCurrentTransform()) {
         setIsDragging(true);
       }
     },
-    [canPanAtCurrentTransform, transformRef],
+    [canPanAtCurrentTransform, snapshotTransform],
   );
 
   const handlePointerMove = useCallback(
     (event: PointerEvent) => {
       const drag = dragRef.current;
-      if (!drag || !fittedContent || !viewport) return;
+      if (!drag) return;
       const native = event.nativeEvent;
       const dx = native.pageX - drag.startPageX;
       const dy = native.pageY - drag.startPageY;
@@ -133,17 +124,9 @@ export function ZoomableViewport({
         drag.moved = true;
       }
       if (!drag.moved) return;
-      commitTransform(
-        panContent({
-          transform: drag.startTransform,
-          delta: { x: dx, y: dy },
-          fittedContent,
-          viewport,
-          limits,
-        }),
-      );
+      panFrom(drag.startTransform, { x: dx, y: dy });
     },
-    [commitTransform, fittedContent, limits, viewport],
+    [panFrom],
   );
 
   const handlePointerUp = useCallback(
@@ -151,17 +134,11 @@ export function ZoomableViewport({
       const drag = dragRef.current;
       dragRef.current = null;
       setIsDragging(false);
-      if (!drag || drag.moved || !fittedContent || !viewport) return;
+      if (!drag || drag.moved) return;
 
       const native = event.nativeEvent;
       const point = { x: native.offsetX, y: native.offsetY };
-      const isInside = isPointInsideTransformedContent({
-        point,
-        transform: transformRef.current,
-        fittedContent,
-        viewport,
-      });
-      if (!isInside) {
+      if (!isPointInsideContent(point)) {
         lastClickRef.current = null;
         onPressOutsideContent?.();
         return;
@@ -180,7 +157,7 @@ export function ZoomableViewport({
         lastClickRef.current = { time: now, x: point.x, y: point.y };
       }
     },
-    [fittedContent, onPressOutsideContent, reset, transformRef, viewport],
+    [isPointInsideContent, onPressOutsideContent, reset],
   );
 
   const handlePointerCancel = useCallback(() => {
@@ -234,10 +211,8 @@ export function ZoomableViewport({
         {...wheelProps}
       >
         {fittedContent ? (
-          <View style={frameStyle} testID={testID ? `${testID}-frame` : undefined}>
-            <View style={contentStyle} testID={testID ? `${testID}-content` : undefined}>
-              {children}
-            </View>
+          <View style={frameStyle}>
+            <View style={contentStyle}>{children}</View>
           </View>
         ) : null}
       </View>

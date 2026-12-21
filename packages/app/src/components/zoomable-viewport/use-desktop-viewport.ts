@@ -3,6 +3,8 @@ import {
   FIT_TRANSFORM,
   canPanContent,
   fitContentSize,
+  isPointInsideTransformedContent,
+  panContent,
   zoomContentAtPoint,
   type ViewportFitOptions,
   type ViewportPoint,
@@ -50,6 +52,8 @@ export function useDesktopViewport({
 
   useEffect(() => reset(), [contentSize.height, contentSize.width, reset, viewport]);
 
+  const snapshotTransform = useCallback((): ViewportTransform => transformRef.current, []);
+
   const zoomAt = useCallback(
     (scale: number, focalPoint: ViewportPoint) => {
       if (!fittedContent || !viewport) return;
@@ -65,6 +69,66 @@ export function useDesktopViewport({
       );
     },
     [commitTransform, fittedContent, limits, viewport],
+  );
+
+  const zoomByWheel = useCallback(
+    (pixelDeltaY: number, focalPoint: ViewportPoint) => {
+      zoomAt(transformRef.current.scale * wheelZoomFactor(pixelDeltaY), focalPoint);
+    },
+    [zoomAt],
+  );
+
+  const panFrom = useCallback(
+    (startTransform: ViewportTransform, delta: ViewportPoint) => {
+      if (!fittedContent || !viewport) return;
+      commitTransform(
+        panContent({
+          transform: startTransform,
+          delta,
+          fittedContent,
+          viewport,
+          limits,
+        }),
+      );
+    },
+    [commitTransform, fittedContent, limits, viewport],
+  );
+
+  const pinchStep = useCallback(
+    (delta: ViewportPoint, scaleFactor: number, focalPoint: ViewportPoint) => {
+      if (!fittedContent || !viewport) return;
+      const panned = panContent({
+        transform: transformRef.current,
+        delta,
+        fittedContent,
+        viewport,
+        limits,
+      });
+      commitTransform(
+        zoomContentAtPoint({
+          transform: panned,
+          scale: panned.scale * scaleFactor,
+          focalPoint,
+          fittedContent,
+          viewport,
+          limits,
+        }),
+      );
+    },
+    [commitTransform, fittedContent, limits, viewport],
+  );
+
+  const isPointInsideContent = useCallback(
+    (point: ViewportPoint): boolean => {
+      if (!fittedContent || !viewport) return true;
+      return isPointInsideTransformedContent({
+        point,
+        transform: transformRef.current,
+        fittedContent,
+        viewport,
+      });
+    },
+    [fittedContent, viewport],
   );
 
   const zoomFromCenter = useCallback(
@@ -95,17 +159,17 @@ export function useDesktopViewport({
     canPanContent(transform.scale, fittedContent, viewport);
 
   return {
-    viewport,
     setViewport,
     fittedContent,
-    limits,
     transform,
-    transformRef,
-    commitTransform,
+    snapshotTransform,
     reset,
-    zoomAt,
+    zoomByWheel,
     zoomIn,
     zoomOut,
+    panFrom,
+    pinchStep,
+    isPointInsideContent,
     canPan,
     canPanAtCurrentTransform,
   };
