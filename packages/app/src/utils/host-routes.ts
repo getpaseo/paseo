@@ -45,12 +45,16 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function decodeSegment(value: string): string {
+export function decodeHostRouteSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function decodeSegment(value: string): string {
+  return decodeHostRouteSegment(value);
 }
 
 function toBase64UrlNoPad(input: string): string {
@@ -534,6 +538,10 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
     return value;
   }
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;
+}
+
+export function isSettingsPathname(pathname: string | null | undefined): boolean {
+  return pathname === "/settings" || Boolean(pathname?.startsWith("/settings/"));
 }
 
 export function buildSettingsRoute() {

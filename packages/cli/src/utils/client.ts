@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import {
+  createFileDeviceKeyStore,
   createLeanHostClient,
   parseHostTarget,
   type DaemonClientCore,
@@ -56,8 +57,7 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
     message = message.replaceAll(options.target.host, describeDaemonTarget(options.target));
   let code = "DAEMON_UNREACHABLE";
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
-  else if (message === "Password required") code = "AUTH_REQUIRED";
-  else if (message === "Incorrect password") code = "AUTH_FAILED";
+  else if (Object.hasOwn(HELLO_REJECTION_CODES, message)) code = HELLO_REJECTION_CODES[message]!;
   return {
     code,
     message: message.startsWith("Cannot connect to daemon at ")
@@ -67,9 +67,26 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   };
 }
 
+// The client words each hello rejection; these are the ones a CLI user can act on.
+const HELLO_REJECTION_CODES: Readonly<Record<string, string>> = {
+  "Password required": "AUTH_REQUIRED",
+  "Incorrect password": "AUTH_FAILED",
+  "Authentication required": "PAIRING_REQUIRED",
+  "Device credential rejected": "PAIRING_REQUIRED",
+  "Invalid invite": "INVITE_REJECTED",
+  "Invite expired": "INVITE_REJECTED",
+  "Account revoked": "ACCOUNT_REVOKED",
+};
+
 function describeConnectionRemedy(code: string, target: DaemonTarget, message: string): string {
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
+  if (code === "PAIRING_REQUIRED")
+    return "This daemon only admits paired devices. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
+  if (code === "INVITE_REJECTED")
+    return "The invite was already used, has expired, or was revoked. Ask the owner for a new one.";
+  if (code === "ACCOUNT_REVOKED")
+    return "This account was revoked by the daemon's owner. Ask for a new invite.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   if (target.kind === "instance")
@@ -97,10 +114,24 @@ function tlsUrlForBareHost(host: string): string | null {
 }
 
 export function resolveDaemonPassword(host: string): string | undefined {
-  const fromUri = parseHostTarget(host).password;
-  if (fromUri) return fromUri;
+  return resolveDaemonPasswordFromTarget(parseHostTarget(host));
+}
+
+function resolveDaemonPasswordFromTarget(
+  target: ReturnType<typeof parseHostTarget>,
+): string | undefined {
+  if (target.password) return target.password;
   const fromEnv = process.env.PASEO_PASSWORD;
   return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+}
+
+export function shouldAttachCliDeviceKeyStore(input: {
+  hasOwnerEndpoint: boolean;
+  password?: string;
+  invite?: string;
+}): boolean {
+  if (input.hasOwnerEndpoint) return false;
+  return Boolean(input.invite) || !input.password;
 }
 
 // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
@@ -189,7 +220,9 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
       ? await waitForDaemonReady(home, { timeoutMs: timeout, instance: options.instance })
       : { listen: options.target.host, ownerEndpoint: undefined };
   const host = target.ownerEndpoint ?? target.listen;
-  const password = target.ownerEndpoint ? undefined : resolveDaemonPassword(host);
+  const parsedTarget = target.ownerEndpoint ? null : parseHostTarget(host);
+  const password = parsedTarget ? resolveDaemonPasswordFromTarget(parsedTarget) : undefined;
+  const invite = parsedTarget?.kind === "socket" ? parsedTarget.invite : undefined;
   let legacyLocalCredential: string | undefined;
   if (!target.ownerEndpoint && !password) {
     legacyLocalCredential =
@@ -202,9 +235,21 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
-    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    capabilities: {
+      [CLIENT_CAPS.projectlessWorkspaces]: true,
+      [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+    },
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
+    // Owner IPC admits without a key; password-only CLI commands stay stateless instead of
+    // silently enrolling a lasting device key, while invite and key-auth flows use the key store.
+    ...(shouldAttachCliDeviceKeyStore({
+      hasOwnerEndpoint: Boolean(target.ownerEndpoint),
+      password,
+      invite,
+    })
+      ? { deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }) }
+      : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },
   });
@@ -254,46 +299,20 @@ const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
  * Returns the full agent ID if found, null otherwise.
  */
 export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | null {
-  if (!idOrName || agents.length === 0) {
-    return null;
-  }
+  const matches = matchAgents(idOrName, agents);
+  return matches.length === 1 ? matches[0]!.id : null;
+}
 
+export function matchAgents<T extends AgentLike>(idOrName: string, agents: T[]): T[] {
+  if (!idOrName) return [];
   const query = idOrName.toLowerCase();
+  const exact = agents.filter((agent) => agent.id.toLowerCase() === query);
+  if (exact.length || FULL_AGENT_UUID_PATTERN.test(query)) return exact;
 
-  // A complete agent UUID is an exact identity, never a name search fallback.
-  if (FULL_AGENT_UUID_PATTERN.test(idOrName)) {
-    return agents.find((a) => a.id.toLowerCase() === query)?.id ?? null;
-  }
+  const prefixes = agents.filter((agent) => agent.id.toLowerCase().startsWith(query));
+  if (prefixes.length) return prefixes;
 
-  // Try exact ID match first
-  const exactMatch = agents.find((a) => a.id === idOrName);
-  if (exactMatch) {
-    return exactMatch.id;
-  }
-
-  // Try ID prefix match
-  const prefixMatches = agents.filter((a) => a.id.toLowerCase().startsWith(query));
-  if (prefixMatches.length === 1 && prefixMatches[0]) {
-    return prefixMatches[0].id;
-  }
-
-  // Try title/name match (case-insensitive)
-  const titleMatches = agents.filter((a) => a.title?.toLowerCase() === query);
-  if (titleMatches.length === 1 && titleMatches[0]) {
-    return titleMatches[0].id;
-  }
-
-  // Try partial title match
-  const partialTitleMatches = agents.filter((a) => a.title?.toLowerCase().includes(query));
-  if (partialTitleMatches.length === 1 && partialTitleMatches[0]) {
-    return partialTitleMatches[0].id;
-  }
-
-  // If we have multiple prefix matches and no unique title match, return first prefix match
-  const firstPrefixMatch = prefixMatches[0];
-  if (firstPrefixMatch) {
-    return firstPrefixMatch.id;
-  }
-
-  return null;
+  const titles = agents.filter((agent) => agent.title?.toLowerCase() === query);
+  if (titles.length) return titles;
+  return agents.filter((agent) => agent.title?.toLowerCase().includes(query));
 }

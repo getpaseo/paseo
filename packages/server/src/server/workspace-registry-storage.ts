@@ -46,7 +46,13 @@ export class WorkspaceRegistryStorageError extends Error {
 
 type StoredFile<TRecord> = { found: false } | { found: true; records: TRecord[] };
 
-async function readRecordsFile<TRecord>(
+/**
+ * The one strict single-file reader both registries share. A missing file is
+ * `found: false` (callers decide empty vs legacy fallback); any other read,
+ * parse, or schema failure throws instead of loading empty, because the next
+ * write would replace what is on disk.
+ */
+export async function readRegistryRecordsFile<TRecord>(
   filePath: string,
   schema: z.ZodType<TRecord, unknown>,
 ): Promise<StoredFile<TRecord>> {
@@ -91,13 +97,13 @@ export async function loadWorkspaceRecords<TRecord>(input: {
   writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
   logger: Logger;
 }): Promise<TRecord[]> {
-  const current = await readRecordsFile(input.filePath, input.schema);
+  const current = await readRegistryRecordsFile(input.filePath, input.schema);
   if (current.found) return current.records;
 
   // COMPAT(workspaceRegistryV2): added in v0.22.0, remove after 2027-06-10 once no host
   // upgrades from a daemon older than v0.22.0.
   const legacy = input.legacyFilePath
-    ? await readRecordsFile(input.legacyFilePath, input.schema)
+    ? await readRegistryRecordsFile(input.legacyFilePath, input.schema)
     : ({ found: false } as const);
   if (!legacy.found) return [];
   try {

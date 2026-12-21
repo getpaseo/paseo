@@ -8,6 +8,7 @@ import {
   AgentStreamEventPayloadSchema,
   AgentTimelineItemPayloadSchema,
   ServerInfoStatusPayloadSchema,
+  SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   WSHelloMessageSchema,
   WorkspaceSetupSnapshotSchema,
@@ -521,7 +522,7 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
   });
 
-  test("agent snapshots preserve explicit supportsActiveTurnSteering values", () => {
+  test("agent snapshots still accept legacy supportsActiveTurnSteering via catchall", () => {
     const base = {
       id: "agent-1",
       provider: "claude",
@@ -870,37 +871,39 @@ test("speech config reads remain compatible with clients before features and fut
   ).toEqual({ provider: "future", region: "eu" });
 });
 
+const baseAgentSnapshot = {
+  id: "agent-1",
+  provider: "codex",
+  cwd: "/tmp/project",
+  model: null,
+  thinkingOptionId: null,
+  effectiveThinkingOptionId: null,
+  createdAt: "2026-11-22T00:00:00.000Z",
+  updatedAt: "2026-11-22T00:00:00.000Z",
+  lastUserMessageAt: null,
+  status: "idle" as const,
+  capabilities: {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+  },
+  currentModeId: null,
+  availableModes: [],
+  pendingPermissions: [],
+  persistence: null,
+  title: null,
+  labels: {},
+};
+
 describe("provider metrics", () => {
   const metrics = [
     { label: "Model", value: "gpt-5.5" },
     { label: "Cache", value: "82%", tone: "ok" },
   ];
-  const snapshot = {
-    id: "agent-1",
-    provider: "codex",
-    cwd: "/tmp/project",
-    model: null,
-    thinkingOptionId: null,
-    effectiveThinkingOptionId: null,
-    createdAt: "2026-11-22T00:00:00.000Z",
-    updatedAt: "2026-11-22T00:00:00.000Z",
-    lastUserMessageAt: null,
-    status: "idle",
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: null,
-    labels: {},
-  };
+  const snapshot = baseAgentSnapshot;
   const turnCompleted = { type: "turn_completed", provider: "codex", turnId: "turn-1" };
   const entry = {
     provider: "codex",
@@ -1032,5 +1035,116 @@ describe("daemon tools config wire compatibility", () => {
       mcp: { injectIntoAgents: false },
       browserTools: { enabled: true },
     });
+  });
+
+  test("set_daemon_config_request rejects invalid provider IDs while allowing partial extends patches and unknown forward-compat provider fields", () => {
+    const parsePatch = (providers: Record<string, unknown>) =>
+      SessionInboundMessageSchema.safeParse({
+        type: "set_daemon_config_request",
+        requestId: "req-1",
+        config: { providers },
+      });
+
+    expect(parsePatch({ Invalid_Provider: { enabled: false } }).success).toBe(false);
+    // The saved entry may already carry the label, so completeness is checked on the merged entry.
+    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(true);
+    expect(parsePatch({ claude: { enabled: false, bogusField: true } }).success).toBe(true);
+  });
+});
+
+describe("provider snapshot extends wire compatibility", () => {
+  test("new apps read extends when sent and accept older daemons omitting extends", () => {
+    const legacyEntry = {
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    };
+    const newerEntry = {
+      ...legacyEntry,
+      extends: "claude",
+    };
+
+    const legacyParsed = SessionOutboundMessageSchema.parse({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-legacy",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [legacyEntry],
+      },
+    });
+    expect(legacyParsed).toMatchObject({
+      type: "get_providers_snapshot_response",
+      payload: { entries: [{ provider: "claude-work" }] },
+    });
+    expect(legacyParsed).not.toMatchObject({
+      payload: { entries: [{ extends: expect.anything() }] },
+    });
+
+    const newerParsed = SessionOutboundMessageSchema.parse({
+      type: "providers_snapshot_update",
+      payload: {
+        cwd: "/repo",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [newerEntry],
+      },
+    });
+    expect(newerParsed).toMatchObject({
+      type: "providers_snapshot_update",
+      payload: { entries: [{ extends: "claude" }] },
+    });
+  });
+
+  test("older clients without extends ignore extends on incoming provider snapshots", () => {
+    const LegacyProviderSnapshotEntrySchema = z.object({
+      provider: z.string(),
+      status: z.enum(["ready", "loading", "unavailable", "error"]),
+      enabled: z.boolean().optional().default(true),
+      source: z.enum(["builtin", "custom"]).optional(),
+      label: z.string().optional(),
+      iconSvg: z.string().optional(),
+    });
+    const parsed = LegacyProviderSnapshotEntrySchema.parse({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      extends: "claude",
+      label: "Claude (Work)",
+    });
+
+    expect(parsed).toEqual({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    });
+  });
+});
+
+describe("agent snapshot lastSettledTurnId compatibility", () => {
+  test("accepts lastSettledTurnId as a string, null, or omitted", () => {
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: "turn-42",
+      }).lastSettledTurnId,
+    ).toBe("turn-42");
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: null,
+      }).lastSettledTurnId,
+    ).toBeNull();
+    expect(AgentSnapshotPayloadSchema.parse(baseAgentSnapshot).lastSettledTurnId).toBeUndefined();
+  });
+
+  test("older clients without lastSettledTurnId ignore it on incoming snapshots", () => {
+    const legacySnapshot = AgentSnapshotPayloadSchema.omit({ lastSettledTurnId: true });
+    expect(
+      legacySnapshot.parse({ ...baseAgentSnapshot, lastSettledTurnId: "turn-42" }),
+    ).not.toHaveProperty("lastSettledTurnId");
   });
 });

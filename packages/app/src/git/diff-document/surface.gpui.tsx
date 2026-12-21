@@ -1,27 +1,38 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type PointerEvent,
   type TextStyle,
   type ViewStyle,
 } from "react-native";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { lineNumberGutterWidth } from "@/components/code-insets";
-import { buildUnifiedDiffLines } from "@/utils/diff-layout";
+import { buildUnifiedDiffLines, type UnifiedDiffDisplayLine } from "@/utils/diff-layout";
 import { compactHighlightTokens, formatDiffContentText } from "@/utils/diff-rendering";
 import { DocumentFileHeader } from "./document-file-header";
-import { horizontalOffsetForPath, retainHorizontalOffsetsForPaths } from "./horizontal-offsets";
+import { retainHorizontalOffsetsForPaths, horizontalOffsetForPath } from "./horizontal-offsets";
+import { FILE_HEADER_HEIGHT } from "./model";
+import type { FileRowWindow } from "./row-window";
+import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
+import type { MeasurableRow, RowSize } from "./row-window-model";
+import { useRowWindow } from "./use-row-window";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
-// views and text. The canvas-only features of the mobile surface (inline review threads,
-// drag selection, scroll-to-file) are not part of it. It always lays lines out unified: the
-// split layout is offered only where `isWeb` holds, so callers never pass it on GPUI.
+// views and text, mounting only the lines near the viewport. The canvas-only features of the
+// mobile surface (inline review threads, drag selection, scroll-to-file) are not part of it. It
+// always lays lines out unified: the split layout is offered only where `isWeb` holds, so callers
+// never pass it on GPUI.
+//
+// Lines are not `selectable`: GPUI opens its own Copy menu over selectable text, which would take
+// the right click from the source menu.
 
 type LineType = "add" | "remove" | "context" | "header";
 
@@ -31,24 +42,28 @@ interface CodeStyle {
   lineHeight: number;
 }
 
-interface LineCell {
-  type: LineType;
-  content: string;
-  lineNumber: number | null;
-  tokens?: ParsedDiffFile["hunks"][number]["lines"][number]["tokens"];
+/** What one file's body shows. A collapsed file has neither a notice nor lines. */
+interface FileBodySource {
+  file: ParsedDiffFile;
+  isCollapsed: boolean;
+  /** Set when a message stands in for the source, which then has no lines. */
+  notice: "binary" | "too_large" | null;
+  lines: UnifiedDiffDisplayLine[];
+  maxLineNumber: number;
+  /** The longest code line and hunk header, which set the width of an unwrapped file. */
+  widest: UnifiedDiffDisplayLine[];
 }
 
 const MONOSPACE = "monospace";
 const CODE_PADDING = 8;
+const STATUS_PADDING = 12;
+// Advance of one monospace column relative to the font size, used to guess where a line wraps.
+const COLUMN_ASPECT = 0.6;
+const TAB_COLUMNS = 8;
 
 export function DiffSurface(props: DiffSurfaceProps) {
-  const { displayPreferences, palette, scrollStateRef } = props;
-  const scrollRef = useRef<ScrollView>(null);
-  const pendingScrollRestoreRef = useRef<number | null>(
-    scrollStateRef && scrollStateRef.current.verticalOffset > 0
-      ? scrollStateRef.current.verticalOffset
-      : null,
-  );
+  const { files, collapsedFilePaths, displayPreferences, palette, scrollStateRef } = props;
+  const wrapLines = displayPreferences.wrapLines;
   const code = useMemo<CodeStyle>(
     () => ({
       fontFamily: displayPreferences.monoFontFamily.trim() || MONOSPACE,
@@ -61,84 +76,255 @@ export function DiffSurface(props: DiffSurfaceProps) {
     () => ({ paddingBottom: props.contentInsetBottom ?? 0 }),
     [props.contentInsetBottom],
   );
+  const sources = useMemo(() => files.map(fileBodySource), [files]);
+  const bodies = useMemo(
+    () =>
+      sources.map((source) =>
+        collapsedFilePaths.has(source.file.path) ? collapsed(source) : source,
+      ),
+    [sources, collapsedFilePaths],
+  );
+  const rowsAtWidth = useCallback(
+    (viewportWidth: number) =>
+      bodies.map((body) => ({
+        path: body.file.path,
+        rows: measurableRows(body, code, viewportWidth),
+      })),
+    [bodies, code],
+  );
+  const { rowWindow, scrollRef, onScroll, onLayout, onContentSizeChange, onRowLayout } =
+    useRowWindow({
+      filesAtWidth: rowsAtWidth,
+      wraps: wrapLines,
+      headerHeight: FILE_HEADER_HEIGHT,
+      bodyBorderHeight: StyleSheet.hairlineWidth,
+      typography: code,
+      scrollStateRef,
+    });
+  const sourceMenu = useSourceMenu(bodies);
+
+  const horizontalOffsetsRef = useRef({ ...scrollStateRef?.current.horizontalOffsets });
   useLayoutEffect(() => {
-    if (!scrollStateRef) return;
-    scrollStateRef.current.horizontalOffsets = retainHorizontalOffsetsForPaths(
-      scrollStateRef.current.horizontalOffsets,
-      props.files.map((file) => file.path),
+    horizontalOffsetsRef.current = retainHorizontalOffsetsForPaths(
+      horizontalOffsetsRef.current,
+      files.map((file) => file.path),
     );
-  }, [props.files, scrollStateRef]);
-  const handleScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (scrollStateRef) {
+      scrollStateRef.current.horizontalOffsets = horizontalOffsetsRef.current;
+    }
+  }, [files, scrollStateRef]);
+  const handleHorizontalScroll = useCallback(
+    (path: string, offset: number) => {
+      horizontalOffsetsRef.current = { ...horizontalOffsetsRef.current, [path]: offset };
       if (scrollStateRef) {
-        scrollStateRef.current.verticalOffset = event.nativeEvent.contentOffset.y;
+        scrollStateRef.current.horizontalOffsets = horizontalOffsetsRef.current;
       }
     },
     [scrollStateRef],
   );
-  const handleHorizontalScroll = useCallback(
-    (path: string, offset: number) => {
-      if (!scrollStateRef) return;
-      scrollStateRef.current.horizontalOffsets = {
-        ...scrollStateRef.current.horizontalOffsets,
-        [path]: offset,
-      };
-    },
-    [scrollStateRef],
-  );
-  const handleContentSizeChange = useCallback((_width: number, height: number) => {
-    const pendingRestore = pendingScrollRestoreRef.current;
-    if (pendingRestore !== null && height > 0) {
-      pendingScrollRestoreRef.current = null;
-      scrollRef.current?.scrollTo({ y: pendingRestore, animated: false });
-    }
-  }, []);
+
   return (
-    <ScrollView
-      ref={scrollRef}
-      testID="git-diff-scroll"
-      style={[styles.fill, { backgroundColor: palette.surface }]}
-      contentContainerStyle={contentStyle}
-      onScroll={handleScroll}
-      onContentSizeChange={handleContentSizeChange}
-      scrollEventThrottle={16}
+    <DiffSourceContextMenu
+      canCopy={sourceMenu.canCopy}
+      canCopyLine={sourceMenu.canCopyLine}
+      onCopy={sourceMenu.copy}
+      onCopyLine={sourceMenu.copyLine}
+      onSelectAll={sourceMenu.selectAll}
+      onClose={sourceMenu.forgetPressedLine}
     >
-      {props.files.map((file, fileIndex) => (
-        <FileSection
-          key={file.path}
-          file={file}
-          fileIndex={fileIndex}
-          surface={props}
-          code={code}
-          initialHorizontalOffset={horizontalOffsetForPath(
-            scrollStateRef?.current.horizontalOffsets ?? {},
-            file.path,
-          )}
-          onHorizontalScroll={handleHorizontalScroll}
-        />
-      ))}
-    </ScrollView>
+      <View style={styles.fill} onPointerDownCapture={sourceMenu.onPressDocument}>
+        <ScrollView
+          ref={scrollRef}
+          testID="git-diff-scroll"
+          style={[styles.fill, { backgroundColor: palette.surface }]}
+          contentContainerStyle={contentStyle}
+          onScroll={onScroll}
+          onLayout={onLayout}
+          onContentSizeChange={onContentSizeChange}
+          scrollEventThrottle={16}
+        >
+          <Spacer height={rowWindow.leading} />
+          {rowWindow.files.map((fileWindow) => {
+            const body = bodies[fileWindow.fileIndex];
+            if (!body) return null;
+            return (
+              <FileSection
+                key={body.file.path}
+                body={body}
+                {...fileWindow}
+                surface={props}
+                code={code}
+                allSelected={sourceMenu.allSelected}
+                initialHorizontalOffset={horizontalOffsetForPath(
+                  horizontalOffsetsRef.current,
+                  body.file.path,
+                )}
+                onHorizontalScroll={handleHorizontalScroll}
+                onPressLine={sourceMenu.onPressLine}
+                onRowLayout={wrapLines ? onRowLayout : undefined}
+              />
+            );
+          })}
+          <Spacer height={rowWindow.trailing} />
+        </ScrollView>
+      </View>
+    </DiffSourceContextMenu>
   );
 }
 
-interface FileSectionProps {
-  file: ParsedDiffFile;
-  fileIndex: number;
+/**
+ * What the source menu acts on: the line it was opened on, or every line after Select All. GPUI
+ * reports no text selection to JavaScript, so those are the two things it can copy.
+ */
+function useSourceMenu(bodies: FileBodySource[]) {
+  const writeSourceText = useCopySourceText();
+  const [pressedLine, setPressedLine] = useState<string | null>(null);
+  // Select All holds for the source it was chosen on, and lapses when the files or what is
+  // collapsed change.
+  const [selectedSource, setSelectedSource] = useState<FileBodySource[] | null>(null);
+  // Forgotten rather than only ignored, so a replaced diff is not kept in memory.
+  if (selectedSource !== null && selectedSource !== bodies) setSelectedSource(null);
+  const allSelected = selectedSource === bodies;
+  const hasSource = bodies.some((body) => body.lines.length > 0);
+  const onPressDocument = useCallback((event: PointerEvent) => {
+    // Runs before the pressed line reports itself, so a press beside the lines leaves none.
+    setPressedLine(null);
+    if (event.nativeEvent.button === 0) setSelectedSource(null);
+  }, []);
+  const copy = useCallback(() => {
+    if (allSelected) {
+      const lines = bodies.flatMap((body) => body.lines.map((entry) => entry.line.content));
+      writeSourceText(lines.join("\n"));
+      return;
+    }
+    if (pressedLine !== null) writeSourceText(pressedLine);
+  }, [allSelected, bodies, pressedLine, writeSourceText]);
+  const copyLine = useCallback(() => {
+    if (pressedLine !== null) writeSourceText(pressedLine);
+  }, [pressedLine, writeSourceText]);
+  const selectAll = useCallback(() => setSelectedSource(bodies), [bodies]);
+  // A menu opened without a press, as by Ctrl+click on macOS, must not act on an earlier line.
+  const forgetPressedLine = useCallback(() => setPressedLine(null), []);
+  return {
+    allSelected,
+    canCopy: (allSelected && hasSource) || pressedLine !== null,
+    canCopyLine: pressedLine !== null,
+    copy,
+    copyLine,
+    selectAll,
+    forgetPressedLine,
+    onPressDocument,
+    onPressLine: setPressedLine,
+  };
+}
+
+function fileBodySource(file: ParsedDiffFile): FileBodySource {
+  const notice = file.status === "binary" || file.status === "too_large" ? file.status : null;
+  const lines = notice ? [] : buildUnifiedDiffLines(file);
+  return {
+    file,
+    isCollapsed: false,
+    notice,
+    lines,
+    maxLineNumber: maxLineNumber(file),
+    widest: widestLines(lines),
+  };
+}
+
+function collapsed(source: FileBodySource): FileBodySource {
+  return { ...source, isCollapsed: true, notice: null, lines: [] };
+}
+
+function measurableRows(
+  body: FileBodySource,
+  code: CodeStyle,
+  viewportWidth: number,
+): MeasurableRow[] {
+  if (body.notice) {
+    return [{ key: body.file, estimatedHeight: statusHeight(code) }];
+  }
+  const columnWidth = code.fontSize * COLUMN_ASPECT;
+  const wrapColumns =
+    viewportWidth > 0
+      ? Math.max(
+          1,
+          Math.floor(
+            (viewportWidth -
+              lineNumberGutterWidth(body.maxLineNumber, code.fontSize) -
+              CODE_PADDING) /
+              columnWidth,
+          ),
+        )
+      : 0;
+  return body.lines.map((entry) => ({
+    key: entry.line,
+    estimatedHeight:
+      wrapColumns > 0
+        ? code.lineHeight * Math.max(1, Math.ceil(columns(entry.line.content) / wrapColumns))
+        : code.lineHeight,
+  }));
+}
+
+function statusHeight(code: CodeStyle): number {
+  return code.lineHeight + STATUS_PADDING * 2;
+}
+
+function columns(content: string): number {
+  let count = 0;
+  for (const character of content) count += character === "\t" ? TAB_COLUMNS : 1;
+  return count;
+}
+
+function widestLines(lines: UnifiedDiffDisplayLine[]): UnifiedDiffDisplayLine[] {
+  const code = widestLine(lines.filter((entry) => entry.line.type !== "header"));
+  const header = widestLine(lines.filter((entry) => entry.line.type === "header"));
+  return [code, header].filter((entry) => entry !== undefined);
+}
+
+function widestLine(lines: UnifiedDiffDisplayLine[]): UnifiedDiffDisplayLine | undefined {
+  let widest: UnifiedDiffDisplayLine | undefined;
+  let widestColumns = -1;
+  for (const entry of lines) {
+    const count = columns(entry.line.content);
+    if (count > widestColumns) {
+      widest = entry;
+      widestColumns = count;
+    }
+  }
+  return widest;
+}
+
+function maxLineNumber(file: ParsedDiffFile): number {
+  return file.hunks.reduce(
+    (max, hunk) => Math.max(max, hunk.oldStart + hunk.oldCount, hunk.newStart + hunk.newCount),
+    0,
+  );
+}
+
+function Spacer({ height }: { height: number }) {
+  const style = useMemo<ViewStyle>(() => ({ height }), [height]);
+  return height > 0 ? <View style={style} /> : null;
+}
+
+interface RowCallbacks {
+  onPressLine: (content: string) => void;
+  /** Set when rows wrap, where only the mounted row knows its height. */
+  onRowLayout: ((line: object, size: RowSize) => void) | undefined;
+}
+
+// The window arrives as separate numbers, so a file whose mounted rows did not move is not rendered.
+interface FileSectionProps extends RowCallbacks, FileRowWindow {
+  body: FileBodySource;
   surface: DiffSurfaceProps;
   code: CodeStyle;
+  allSelected: boolean;
   initialHorizontalOffset: number;
   onHorizontalScroll: (path: string, offset: number) => void;
 }
 
-function FileSection({
-  file,
-  fileIndex,
-  surface,
-  code,
-  initialHorizontalOffset,
-  onHorizontalScroll,
-}: FileSectionProps) {
-  const isCollapsed = surface.collapsedFilePaths.has(file.path);
+const FileSection = memo(function FileSection({ body, surface, ...rest }: FileSectionProps) {
+  const { fileIndex } = rest;
+  const { file, isCollapsed } = body;
   const section = useMemo(
     () => ({ file, fileIndex, path: file.path, isCollapsed }),
     [file, fileIndex, isCollapsed],
@@ -154,59 +340,56 @@ function FileSection({
       />
       {isCollapsed ? null : (
         <FileBody
-          file={file}
-          fileIndex={fileIndex}
+          body={body}
           wrapLines={surface.displayPreferences.wrapLines}
           palette={surface.palette}
-          code={code}
-          initialHorizontalOffset={initialHorizontalOffset}
-          onHorizontalScroll={onHorizontalScroll}
+          {...rest}
         />
       )}
     </View>
   );
-}
+});
 
-interface FileBodyProps {
-  file: ParsedDiffFile;
-  fileIndex: number;
+interface FileBodyProps extends Omit<FileSectionProps, "surface"> {
   wrapLines: boolean;
   palette: DiffPalette;
-  code: CodeStyle;
-  initialHorizontalOffset: number;
-  onHorizontalScroll: (path: string, offset: number) => void;
 }
 
 const FileBody = memo(function FileBody({
-  file,
+  body,
   fileIndex,
+  rowStart,
+  rowEnd,
+  before,
+  after,
   wrapLines,
   palette,
   code,
+  allSelected,
   initialHorizontalOffset,
   onHorizontalScroll,
+  onPressLine,
+  onRowLayout,
 }: FileBodyProps) {
   const { t } = useTranslation();
+  const { file } = body;
+  const gutterWidth = lineNumberGutterWidth(body.maxLineNumber, code.fontSize);
   const bodyStyle = useMemo<ViewStyle>(
     () => ({ borderTopWidth: StyleSheet.hairlineWidth, borderColor: palette.border }),
     [palette.border],
   );
-  const rows = useMemo(
-    () => (file.status === "binary" || file.status === "too_large" ? [] : bodyRows(file)),
-    [file],
-  );
-  const gutterWidth = useMemo(
-    () => lineNumberGutterWidth(maxLineNumber(file), code.fontSize),
-    [file, code.fontSize],
+  const statusStyle = useMemo<ViewStyle>(
+    () => ({ ...bodyStyle, height: statusHeight(code) + StyleSheet.hairlineWidth }),
+    [bodyStyle, code],
   );
 
-  if (file.status === "binary" || file.status === "too_large") {
+  if (body.notice) {
     const label =
-      file.status === "binary"
+      body.notice === "binary"
         ? t("workspace.git.diff.binaryFile")
         : t("workspace.git.diff.tooLarge");
     return (
-      <View style={[bodyStyle, styles.status]} testID="diff-status">
+      <View style={[statusStyle, styles.status]} testID="diff-status">
         <ColoredText color={palette.foregroundMuted} fontFamily={code.fontFamily}>
           {label}
         </ColoredText>
@@ -214,16 +397,23 @@ const FileBody = memo(function FileBody({
     );
   }
 
-  const lines = rows.map((row) => (
-    <LineRow
-      key={row.key}
-      cell={row.cell}
-      palette={palette}
-      code={code}
-      gutterWidth={gutterWidth}
-      wrapLines={wrapLines}
-    />
-  ));
+  const cell = { palette, code, gutterWidth, wrapLines };
+  const lines = (
+    <>
+      <Spacer height={before} />
+      {body.lines.slice(rowStart, rowEnd).map((entry) => (
+        <LineRow
+          key={entry.key}
+          entry={entry}
+          selected={allSelected}
+          onPressLine={onPressLine}
+          onRowLayout={onRowLayout}
+          {...cell}
+        />
+      ))}
+      <Spacer height={after} />
+    </>
+  );
   if (wrapLines) return <View style={bodyStyle}>{lines}</View>;
   return (
     <UnwrappedFileScroll
@@ -234,6 +424,11 @@ const FileBody = memo(function FileBody({
       onScrollOffset={onHorizontalScroll}
     >
       {lines}
+      {body.widest.map((entry) => (
+        <View key={entry.key} style={styles.widthSizer}>
+          <LineCellContent entry={entry} {...cell} />
+        </View>
+      ))}
     </UnwrappedFileScroll>
   );
 });
@@ -284,48 +479,65 @@ function UnwrappedFileScroll({
   );
 }
 
-function bodyRows(file: ParsedDiffFile): Array<{ key: string; cell: LineCell }> {
-  return buildUnifiedDiffLines(file).map((entry) => ({
-    key: entry.key,
-    cell: {
-      type: entry.line.type,
-      content: entry.line.content,
-      lineNumber: entry.lineNumber,
-      tokens: entry.line.tokens,
-    },
-  }));
-}
-
-function maxLineNumber(file: ParsedDiffFile): number {
-  return file.hunks.reduce(
-    (max, hunk) => Math.max(max, hunk.oldStart + hunk.oldCount, hunk.newStart + hunk.newCount),
-    0,
-  );
-}
-
 interface CellProps {
+  entry: UnifiedDiffDisplayLine;
   palette: DiffPalette;
   code: CodeStyle;
   gutterWidth: number;
   wrapLines: boolean;
 }
 
-function LineRow({ cell, ...rest }: CellProps & { cell: LineCell }) {
+const LineRow = memo(function LineRow({
+  selected,
+  onPressLine,
+  onRowLayout,
+  ...cell
+}: CellProps & RowCallbacks & { selected: boolean }) {
+  const { entry, palette, code, wrapLines } = cell;
+  const { line } = entry;
+  const style = useMemo<ViewStyle>(
+    // An unwrapped row is exactly one line tall, which is what stands in for it when unmounted.
+    () => ({ ...rowStyle(line.type, palette), height: wrapLines ? undefined : code.lineHeight }),
+    [code.lineHeight, line.type, palette, wrapLines],
+  );
+  const selectionStyle = useMemo<ViewStyle>(
+    () => ({ ...styles.selection, backgroundColor: palette.selection }),
+    [palette.selection],
+  );
+  // Only a secondary press opens the menu; a line recorded by any other would outlive it.
+  const handlePointerDown = useCallback(
+    (event: PointerEvent) => {
+      if (event.nativeEvent.button === 2) onPressLine(line.content);
+    },
+    [line.content, onPressLine],
+  );
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => onRowLayout?.(line, event.nativeEvent.layout),
+    [line, onRowLayout],
+  );
   return (
-    <View testID={`diff-line-${cell.type}`} style={rowStyle(cell.type, rest.palette)}>
-      <LineCellContent cell={cell} {...rest} />
+    <View
+      testID={`diff-line-${line.type}`}
+      style={style}
+      onPointerDown={handlePointerDown}
+      onLayout={onRowLayout ? handleLayout : undefined}
+    >
+      {selected ? <View style={selectionStyle} /> : null}
+      <LineCellContent {...cell} />
     </View>
   );
-}
+});
 
-function LineCellContent({
-  cell,
+// Memoized for the width-sizer lines, which have no row of their own to hold them still.
+const LineCellContent = memo(function LineCellContent({
+  entry,
   palette,
   code,
   gutterWidth,
   wrapLines,
-}: CellProps & { cell: LineCell }) {
-  const isHeader = cell.type === "header";
+}: CellProps) {
+  const { line, lineNumber } = entry;
+  const isHeader = line.type === "header";
   const textStyle = useMemo<TextStyle>(
     () => ({
       ...code,
@@ -333,7 +545,7 @@ function LineCellContent({
     }),
     [code, isHeader, palette.foreground, palette.foregroundMuted],
   );
-  const tokens = isHeader || !cell.tokens ? [] : compactHighlightTokens(cell.tokens);
+  const tokens = isHeader || !line.tokens ? [] : compactHighlightTokens(line.tokens);
   return (
     <View style={styles.cell}>
       {isHeader ? null : (
@@ -342,10 +554,10 @@ function LineCellContent({
           style={[
             textStyle,
             styles.gutter,
-            { width: gutterWidth, color: lineNumberColor(cell.type, palette) },
+            { width: gutterWidth, color: lineNumberColor(line.type, palette) },
           ]}
         >
-          {cell.lineNumber == null ? " " : cell.lineNumber}
+          {lineNumber == null ? " " : lineNumber}
         </Text>
       )}
       <Text
@@ -363,11 +575,11 @@ function LineCellContent({
                 {token.text}
               </ColoredText>
             ))
-          : formatDiffContentText(cell.content)}
+          : formatDiffContentText(line.content)}
       </Text>
     </View>
   );
-}
+});
 
 function ColoredText({
   color,
@@ -395,10 +607,14 @@ function lineNumberColor(type: LineType, palette: DiffPalette): string {
 }
 
 const styles = StyleSheet.create({
-  fill: { flex: 1 },
-  status: { paddingHorizontal: 12, paddingVertical: 12 },
+  fill: { flex: 1, minHeight: 0 },
+  status: { paddingHorizontal: 12, paddingVertical: STATUS_PADDING },
   unwrappedContent: { minWidth: "100%" },
   unwrappedRows: { minWidth: "100%", alignSelf: "flex-start" },
+  // Lays out the longest line for its width alone, so the file keeps that width while the line
+  // itself is unmounted.
+  widthSizer: { height: 0, overflow: "hidden" },
+  selection: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: 0.45 },
   cell: { flexDirection: "row", alignItems: "flex-start" },
   gutter: { textAlign: "right", paddingRight: 4, flexShrink: 0 },
   code: { flex: 1, minWidth: 0 },

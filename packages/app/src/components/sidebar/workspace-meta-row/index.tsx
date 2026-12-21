@@ -1,3 +1,5 @@
+import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
+
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -27,7 +29,7 @@ import {
 import { DiffStat } from "@/components/diff-stat";
 import { CheckIndicator } from "./check-indicator";
 import type { CheckSummary, CheckSummaryState } from "./check-summary";
-import { SIDEBAR_ROW_META_LINE } from "@/components/sidebar/sidebar-metrics";
+
 import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
 import { workspaceServiceLabelKey, type WorkspaceServiceSummary } from "./service-summary";
 
@@ -363,109 +365,112 @@ function pressableItemStyle({ pressed }: { pressed: boolean }) {
   return [styles.item, pressed && styles.itemPressed];
 }
 
-const styles = StyleSheet.create((theme) => ({
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    minWidth: 0,
-  },
-  item: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minWidth: 0,
-    flexShrink: 0,
-  },
-  identityItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  identityIcon: {
-    flexShrink: 0,
-  },
-  identityText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 1,
-  },
-  diffItem: {
-    height: 16,
-    flexShrink: 0,
-    justifyContent: "center",
-  },
-  itemPressed: {
-    opacity: 0.82,
-  },
-  // Shrinks at the same weight as the service name: both are arbitrary text somebody chose, so
-  // a crowded line takes from the two of them in proportion rather than emptying one of them.
-  // The host badge still gives up its space before either — see `flexShrink` in host-badge.tsx.
-  labels: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  labelsLeading: {
-    marginLeft: -WORKSPACE_LABEL_CHIP_INSET,
-  },
-  // The one item that gives way when the line runs out of room — see `ServiceItem`.
-  serviceItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  serviceName: {
-    color: theme.colors.statusSuccess,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 1,
-  },
-  serviceNameUnhealthy: {
-    color: theme.colors.statusDanger,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 1,
-  },
-  prText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 0,
-  },
-  prTextHovered: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 0,
-  },
-  // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
-  checksTextPassed: {
-    color: theme.colors.statusSuccess,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 0,
-  },
-  checksTextFailed: {
-    color: theme.colors.statusDanger,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 0,
-  },
-  checksTextRunning: {
-    color: theme.colors.statusWarning,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
-    flexShrink: 0,
-  },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    row: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      minWidth: 0,
+    },
+    item: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 3,
+      minWidth: 0,
+      flexShrink: 0,
+    },
+    identityItem: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 3,
+      minWidth: 0,
+      flexShrink: 1,
+    },
+    identityIcon: {
+      flexShrink: 0,
+    },
+    identityText: {
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 1,
+    },
+    diffItem: {
+      height: 16,
+      flexShrink: 0,
+      justifyContent: "center",
+    },
+    itemPressed: {
+      opacity: 0.82,
+    },
+    // Shrinks at the same weight as the service name: both are arbitrary text somebody chose, so
+    // a crowded line takes from the two of them in proportion rather than emptying one of them.
+    // The host badge still gives up its space before either — see `flexShrink` in host-badge.tsx.
+    labels: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      minWidth: 0,
+      flexShrink: 1,
+    },
+    labelsLeading: {
+      marginLeft: -WORKSPACE_LABEL_CHIP_INSET,
+    },
+    // The one item that gives way when the line runs out of room — see `ServiceItem`.
+    serviceItem: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 3,
+      minWidth: 0,
+      flexShrink: 1,
+    },
+    serviceName: {
+      color: theme.colors.statusSuccess,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 1,
+    },
+    serviceNameUnhealthy: {
+      color: theme.colors.statusDanger,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 1,
+    },
+    prText: {
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 0,
+    },
+    prTextHovered: {
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 0,
+    },
+    // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
+    checksTextPassed: {
+      color: theme.colors.statusSuccess,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 0,
+    },
+    checksTextFailed: {
+      color: theme.colors.statusDanger,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 0,
+    },
+    checksTextRunning: {
+      color: theme.colors.statusWarning,
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.metaLine,
+      flexShrink: 0,
+    },
+  };
+});
 
 // Read inside render, never into a module-scope table: touching `styles.x` at module load
 // materializes the Unistyles proxy before the persisted theme has resolved, and the style

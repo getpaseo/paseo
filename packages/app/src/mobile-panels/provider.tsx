@@ -10,6 +10,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,14 +24,12 @@ import {
   useIsMobilePanelActive,
   useSettledMobilePanel,
 } from "./settled-panel";
-import { Keyboard } from "react-native";
+import { AppState, Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
-  cancelAnimation,
-  Easing,
   useAnimatedReaction,
+  useReducedMotion,
   useSharedValue,
-  withTiming,
   type SharedValue,
 } from "react-native-reanimated";
 import { WorkspaceSwitchProvider } from "./switch-cover";
@@ -46,24 +45,32 @@ import {
   canBeginMobilePanelGesture,
   createMobilePanelMotionState,
   getMobilePanelAnchor,
+  getMobilePanelSlideStart,
   isMobilePanelGestureCurrent,
   transitionMobilePanel,
   type MobilePanelCommit,
   type MobilePanelMotionState,
   type MobilePanelTransition,
 } from "./model";
-
-const ANIMATION_DURATION = 220;
-const ANIMATION_EASING = Easing.bezier(0.25, 0.1, 0.25, 1);
+import {
+  arrivePanelPosition,
+  isPanelPositionHeld,
+  samplePanelPosition,
+  type PanelPosition,
+} from "./position";
+import { usePanelPositionDriver, type PanelPositionDriver } from "./position-driver";
 
 interface MobilePanelsRuntime {
-  beginGesture: (input: BeginGestureInput) => number;
+  abortPendingCommit: (expectedRevision: number) => void;
+  beginGesture: (input: BeginGestureInput) => HeldGesture;
+  cancelGesture: (startedRevision: number) => void;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
   leftOpenGestureRef: RefObject<GestureType | undefined>;
   motionState: SharedValue<MobilePanelMotionState>;
   openGesturesBlocked: SharedValue<boolean>;
-  position: SharedValue<number>;
+  positionDriver: PanelPositionDriver;
+  readPosition: () => number;
   rightOpenGestureRef: RefObject<GestureType | undefined>;
   updateGesture: (startedRevision: number, nextPosition: number) => boolean;
   setOpenGestureBlocked: (owner: symbol, blocked: boolean) => void;
@@ -71,6 +78,14 @@ interface MobilePanelsRuntime {
 
 interface BeginGestureInput {
   origin: MobilePanelView;
+  destination: MobilePanelView;
+}
+
+interface HeldGesture {
+  /** -1 when the gesture was refused. */
+  startedRevision: number;
+  /** Where the drawer was caught, which the swipe moves from. */
+  startPosition: number;
 }
 
 interface FinishGestureInput {
@@ -88,9 +103,17 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leadingDisallowsOverlay = leading.placement !== "overlay";
   const prevViewportRef = useRef(viewport);
   const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
-  const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));
+  const [initialAnchor] = useState(() => getMobilePanelAnchor(initialSelection.target));
+  const position = useSharedValue<PanelPosition>({
+    seq: 0,
+    from: initialAnchor,
+    to: initialAnchor,
+    startMs: 0,
+  });
   const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
   const openGesturesBlocked = useSharedValue(false);
+  // Native `Animated` ignores the system setting, so the slide is planned without motion here.
+  const reducedMotion = useReducedMotion();
   const openGestureBlockersRef = useRef(new Set<symbol>());
   const leftOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
@@ -125,12 +148,27 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [settledPanel],
   );
 
+  const arriveOnUI = useCallback(
+    (seq: number) => {
+      "worklet";
+      position.value = arrivePanelPosition(position.value, seq);
+    },
+    [position],
+  );
+  const handleArrive = useCallback((seq: number) => scheduleOnUI(arriveOnUI, seq), [arriveOnUI]);
+  const positionDriver = usePanelPositionDriver(initialAnchor, handleArrive);
+  // Worklets capture this function alone; capturing the driver would copy its animated value.
+  const { apply: applyPosition } = positionDriver;
+
   useAnimatedReaction(
     () => ({ motionState: motionState.value, position: position.value }),
     ({ motionState: currentState, position: currentPosition }) => {
+      if (!isPanelPositionHeld(currentPosition)) {
+        return;
+      }
       const settled = transitionMobilePanel(currentState, {
         type: "position.changed",
-        position: currentPosition,
+        position: currentPosition.to,
       });
       if (settled.state === currentState) {
         return;
@@ -141,28 +179,62 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [motionState, position, publishActivePanel],
   );
 
+  const readPosition = useCallback(() => {
+    "worklet";
+    return samplePanelPosition(position.value, Date.now());
+  }, [position]);
+
+  const moveTo = useCallback(
+    (from: number, to: number): PanelPosition => {
+      "worklet";
+      const next = { seq: position.value.seq + 1, from, to, startMs: Date.now() };
+      position.value = next;
+      scheduleOnRN(applyPosition, next);
+      return next;
+    },
+    [applyPosition, position],
+  );
+
   const animateTransition = useCallback(
-    (transition: MobilePanelTransition) => {
+    (transition: MobilePanelTransition): PanelPosition | null => {
       "worklet";
       if (transition.snapTarget) {
-        cancelAnimation(position);
-        position.value = getMobilePanelAnchor(transition.snapTarget);
-        return;
+        const anchor = getMobilePanelAnchor(transition.snapTarget);
+        return moveTo(anchor, anchor);
       }
       if (!transition.animationTarget) {
+        return null;
+      }
+      const from = getMobilePanelSlideStart({
+        position: readPosition(),
+        target: transition.animationTarget,
+        reducedMotion,
+      });
+      return moveTo(from, getMobilePanelAnchor(transition.animationTarget));
+    },
+    [moveTo, readPosition, reducedMotion],
+  );
+
+  /**
+   * Runs a motion worklet from JS. Native applies the result before returning, so a slide starts
+   * ahead of the React render that the same store change is about to cause.
+   */
+  const runFromJS = useCallback(
+    <Args extends unknown[]>(worklet: (...args: Args) => PanelPosition | null, ...args: Args) => {
+      if (isWeb) {
+        scheduleOnUI(worklet, ...args);
         return;
       }
-      const target = transition.animationTarget;
-      position.value = withTiming(getMobilePanelAnchor(target), {
-        duration: ANIMATION_DURATION,
-        easing: ANIMATION_EASING,
-      });
+      const next = runOnUISync(worklet, ...args);
+      if (next) {
+        applyPosition(next);
+      }
     },
-    [position],
+    [applyPosition],
   );
 
   const applySelection = useCallback(
-    (selection: MobilePanelSelection) => {
+    (selection: MobilePanelSelection): PanelPosition | null => {
       "worklet";
       const currentState = motionState.value;
       const transition = transitionMobilePanel(currentState, {
@@ -170,10 +242,10 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
         selection,
       });
       if (transition.state === currentState) {
-        return;
+        return null;
       }
       motionState.value = transition.state;
-      animateTransition(transition);
+      return animateTransition(transition);
     },
     [animateTransition, motionState],
   );
@@ -187,10 +259,38 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
         revision,
       });
       motionState.value = transition.state;
-      animateTransition(transition);
+      return animateTransition(transition);
     },
     [animateTransition, motionState],
   );
+
+  const cancelActiveGestureOnUI = useCallback(() => {
+    "worklet";
+    const currentState = motionState.value;
+    const transition = transitionMobilePanel(currentState, {
+      type: "gesture.cancel",
+      immediate: true,
+    });
+    if (transition.state === currentState) {
+      return null;
+    }
+    motionState.value = transition.state;
+    return animateTransition(transition);
+  }, [animateTransition, motionState]);
+
+  // If the app resigns active or enters background mid-drag (e.g. iOS app switcher or notification
+  // shade cancelling UIKit touches without firing RNGH onEnd/onFinalize), snap any active gesture
+  // straight back to its canonical anchor so the overlay never freezes partially open.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") {
+        runFromJS(cancelActiveGestureOnUI);
+      }
+    });
+    return () => {
+      subscription?.remove();
+    };
+  }, [cancelActiveGestureOnUI, runFromJS]);
 
   // Whenever ViewportSnapshot changes (rotate, fold, resize) or leading stops presenting as an
   // overlay (e.g. docking on toggle), synchronously cancel any in-flight animation or mid-swipe
@@ -207,14 +307,21 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       : shellOverlayToMobilePanelTarget(effectiveOverlay);
     if (selection.closingWorkspaceSidebar)
       usePanelStore.getState().finishWorkspaceClose(selection.revision);
-    scheduleOnUI(snapToTargetOnUI, settledTarget, selection.revision);
+    runFromJS(snapToTargetOnUI, settledTarget, selection.revision);
     if (
       settledPanel.getState().target !== settledTarget ||
       settledPanel.getState().revision !== selection.revision
     ) {
       settledPanel.setState({ target: settledTarget, revision: selection.revision });
     }
-  }, [effectiveOverlay, leadingDisallowsOverlay, settledPanel, snapToTargetOnUI, viewport]);
+  }, [
+    effectiveOverlay,
+    leadingDisallowsOverlay,
+    runFromJS,
+    settledPanel,
+    snapToTargetOnUI,
+    viewport,
+  ]);
 
   useLayoutEffect(() => {
     return subscribeMobilePanelSelection((selection) => {
@@ -225,27 +332,54 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
           return;
         }
       }
-      if (!isWeb && selection.target === "agent") runOnUISync(applySelection, selection);
-      else scheduleOnUI(applySelection, selection);
+      runFromJS(applySelection, selection);
     });
-  }, [applySelection, publishActivePanel]);
+  }, [applySelection, publishActivePanel, runFromJS]);
 
-  const beginGesture = useCallback(
-    ({ origin }: BeginGestureInput): number => {
+  const abortPendingCommit = useCallback(
+    (expectedRevision: number) => {
       "worklet";
       const currentState = motionState.value;
-      if (!canBeginMobilePanelGesture(currentState, origin, position.value)) {
-        return -1;
+      const transition = transitionMobilePanel(currentState, {
+        type: "commit.aborted",
+        expectedRevision,
+      });
+      if (transition.state === currentState) {
+        return;
+      }
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
+
+  const beginGesture = useCallback(
+    ({ origin, destination }: BeginGestureInput): HeldGesture => {
+      "worklet";
+      const currentState = motionState.value;
+      const held = readPosition();
+      if (
+        !canBeginMobilePanelGesture({
+          state: currentState,
+          origin,
+          destination,
+          position: held,
+        })
+      ) {
+        return { startedRevision: -1, startPosition: held };
       }
       const transition = transitionMobilePanel(currentState, {
         type: "gesture.begin",
         origin,
       });
       motionState.value = transition.state;
-      cancelAnimation(position);
-      return transition.state.gesture?.startedRevision ?? -1;
+      moveTo(held, held);
+      return {
+        startedRevision: transition.state.gesture?.startedRevision ?? -1,
+        startPosition: held,
+      };
     },
-    [motionState, position],
+    [motionState, moveTo, readPosition],
   );
 
   const updateGesture = useCallback(
@@ -254,10 +388,28 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (!isMobilePanelGestureCurrent(motionState.value, startedRevision)) {
         return false;
       }
-      position.value = Math.max(-1, Math.min(1, nextPosition));
+      const held = Math.max(-1, Math.min(1, nextPosition));
+      moveTo(held, held);
       return true;
     },
-    [motionState, position],
+    [motionState, moveTo],
+  );
+
+  const cancelGesture = useCallback(
+    (startedRevision: number) => {
+      "worklet";
+      const currentState = motionState.value;
+      const transition = transitionMobilePanel(currentState, {
+        type: "gesture.cancel",
+        startedRevision,
+      });
+      if (transition.state === currentState) {
+        return;
+      }
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
   );
 
   const finishGesture = useCallback(
@@ -282,23 +434,29 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<MobilePanelsRuntime>(
     () => ({
+      abortPendingCommit,
       beginGesture,
+      cancelGesture,
       finishGesture,
       leftCloseGestureRef,
       leftOpenGestureRef,
       motionState,
       openGesturesBlocked,
-      position,
+      positionDriver,
+      readPosition,
       rightOpenGestureRef,
       updateGesture,
       setOpenGestureBlocked,
     }),
     [
+      abortPendingCommit,
       beginGesture,
+      cancelGesture,
       finishGesture,
       motionState,
       openGesturesBlocked,
-      position,
+      positionDriver,
+      readPosition,
       setOpenGestureBlocked,
       updateGesture,
     ],

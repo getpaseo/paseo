@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
-  buildStoredAgentPayload,
+  AgentProjector,
   toAgentPayload,
   toAgentListItemPayload,
   toRecentProviderSessionDescriptorPayload,
   toStoredAgentRecord,
   type ManagedAgent,
 } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import type { AgentSession } from "./agent-sdk-types.js";
 import type {
   AgentOptionControl,
@@ -17,9 +18,6 @@ import type {
   AgentPersistenceHandle,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
-
-/** A provider with no defaults of its own: the effective options are the agent's own. */
-const ownOptionsOnly = (_provider: string, own: Record<string, unknown> | undefined) => own ?? {};
 
 type ManagedAgentOverrides = Omit<Partial<ManagedAgent>, "config" | "pendingPermissions"> & {
   config?: Partial<AgentSessionConfig>;
@@ -256,10 +254,7 @@ describe("toAgentPayload", () => {
     expect(payload.availableModes).not.toBe(agent.availableModes);
     expect(payload.availableModes).toEqual(agent.availableModes);
     expect(payload.capabilities).not.toBe(agent.capabilities);
-    expect(payload.capabilities).toEqual({
-      ...agent.capabilities,
-      supportsActiveTurnSteering: false,
-    });
+    expect(payload.capabilities).toEqual(agent.capabilities);
     expect(payload.lastUsage).toEqual(agent.lastUsage);
     expect(payload.lastUsage).not.toBe(agent.lastUsage);
     expect(payload.lastError).toBe("boom");
@@ -271,31 +266,6 @@ describe("toAgentPayload", () => {
     expect(agent.capabilities.supportsStreaming).toBe(true);
     payload.pendingPermissions[0].title = "Mutated title";
     expect(permissionA.title).toBe("Run command");
-  });
-
-  it("projects supportsActiveTurnSteering from the live session's steerActiveTurn", () => {
-    const steeringSession = {
-      steerActiveTurn: async () => ({ status: "accepted" as const }),
-    } as unknown as AgentSession;
-    const steeringAgent = createManagedAgent({ session: steeringSession });
-    expect(toAgentPayload(steeringAgent).capabilities.supportsActiveTurnSteering).toBe(true);
-
-    const nonSteeringAgent = createManagedAgent({ session: {} as AgentSession });
-    expect(toAgentPayload(nonSteeringAgent).capabilities.supportsActiveTurnSteering).toBe(false);
-
-    const closedAgent = createManagedAgent({ lifecycle: "closed" });
-    expect(toAgentPayload(closedAgent).capabilities.supportsActiveTurnSteering).toBe(false);
-
-    let canSteer = false;
-    const dynamicSession = {
-      get steerActiveTurn() {
-        return canSteer ? async () => ({ status: "accepted" as const }) : undefined;
-      },
-    } as unknown as AgentSession;
-    const dynamicAgent = createManagedAgent({ session: dynamicSession });
-    expect(toAgentPayload(dynamicAgent).capabilities.supportsActiveTurnSteering).toBe(false);
-    canSteer = true;
-    expect(toAgentPayload(dynamicAgent).capabilities.supportsActiveTurnSteering).toBe(true);
   });
 
   it("changes the usage scope key when the harness session or its model changes", () => {
@@ -429,7 +399,9 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+    });
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
@@ -472,7 +444,9 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+    });
 
     expect(payload.status).toBe("closed");
     expect(payload.controls).toEqual(controls);
@@ -505,7 +479,10 @@ describe("toAgentPayload", () => {
       ...own,
     });
 
-    const payload = buildStoredAgentPayload(record, ["claude"], withConfigDefaults);
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["claude"],
+      effectiveOptionsFor: withConfigDefaults,
+    });
 
     expect(payload.options).toEqual({ fast_mode: true });
     expect(payload.features).toEqual([
@@ -518,10 +495,67 @@ describe("toAgentPayload", () => {
       createManagedAgent({ provider: "codex", config: { provider: "codex" }, lastError: "boom" }),
     );
 
-    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).lastError).toBe("boom");
     expect(
-      buildStoredAgentPayload({ ...record, lastError: null }, ["codex"], ownOptionsOnly),
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+      }).lastError,
+    ).toBe("boom");
+    expect(
+      projectTestStoredAgent(
+        { ...record, lastError: null },
+        {
+          validProviders: ["codex"],
+        },
+      ),
     ).not.toHaveProperty("lastError");
+  });
+
+  it("projects lastSettledTurnId from live and stored agents, defaulting to null", () => {
+    const settled = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      lastSettledTurnId: "turn-settled-1",
+    });
+    const settledRecord = toStoredAgentRecord(settled);
+    expect(toAgentPayload(settled).lastSettledTurnId).toBe("turn-settled-1");
+    expect(settledRecord.lastSettledTurnId).toBe("turn-settled-1");
+    expect(
+      projectTestStoredAgent(settledRecord, {
+        validProviders: ["codex"],
+      }).lastSettledTurnId,
+    ).toBe("turn-settled-1");
+    expect(
+      projectTestStoredAgent(
+        { ...settledRecord, archivedAt: "2026-12-21T00:00:00.000Z" },
+        {
+          validProviders: ["codex"],
+        },
+      ).lastSettledTurnId,
+    ).toBe("turn-settled-1");
+
+    const unsettled = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      lastSettledTurnId: null,
+    });
+    const unsettledRecord = toStoredAgentRecord(unsettled);
+    expect(toAgentPayload(unsettled).lastSettledTurnId).toBeNull();
+    expect(
+      toAgentPayload(createManagedAgent({ lastSettledTurnId: undefined })).lastSettledTurnId,
+    ).toBeNull();
+    expect(
+      projectTestStoredAgent(unsettledRecord, {
+        validProviders: ["codex"],
+      }).lastSettledTurnId,
+    ).toBeNull();
+    expect(
+      projectTestStoredAgent(
+        { ...unsettledRecord, lastSettledTurnId: null },
+        {
+          validProviders: ["codex"],
+        },
+      ).lastSettledTurnId,
+    ).toBeNull();
   });
 
   it("shows session metrics on a live agent and on the same agent once it is closed", () => {
@@ -539,9 +573,11 @@ describe("toAgentPayload", () => {
 
     expect(toAgentPayload(agent).sessionMetrics).toEqual(sessionMetrics);
     expect(record.sessionMetrics).toEqual(sessionMetrics);
-    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).sessionMetrics).toEqual(
-      sessionMetrics,
-    );
+    expect(
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+      }).sessionMetrics,
+    ).toEqual(sessionMetrics);
   });
 
   it("omits session metrics for an agent whose provider reports none", () => {
@@ -550,9 +586,11 @@ describe("toAgentPayload", () => {
 
     expect(toAgentPayload(agent)).not.toHaveProperty("sessionMetrics");
     expect(record).not.toHaveProperty("sessionMetrics");
-    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly)).not.toHaveProperty(
-      "sessionMetrics",
-    );
+    expect(
+      projectTestStoredAgent(record, {
+        validProviders: ["codex"],
+      }),
+    ).not.toHaveProperty("sessionMetrics");
     expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
   });
 
@@ -714,5 +752,147 @@ it("omits unknown background work and preserves known summary in list items", ()
   expect(toAgentListItemPayload(snapshot)).not.toHaveProperty("backgroundWork");
   expect(toAgentListItemPayload({ ...snapshot, backgroundWork: { count: 2 } })).toMatchObject({
     backgroundWork: { count: 2 },
+  });
+});
+
+describe("AgentProjector", () => {
+  it("resolves capabilities and peeked modes for available providers and falls back when unavailable", () => {
+    const record = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        config: { provider: "claude", cwd: "/tmp/project", providerOptions: { fast: true } },
+      }),
+    );
+    let registeredProviders = ["claude"];
+    const projector = new AgentProjector({
+      agentManager: {
+        effectiveOptionsFor: (_provider, own) => ({ base: true, ...own }),
+        resolveCapabilitiesFor: (provider, effectiveOptions) =>
+          provider === "claude" && effectiveOptions.base === true && effectiveOptions.fast === true
+            ? {
+                supportsStreaming: true,
+                supportsSessionPersistence: true,
+                supportsDynamicModes: true,
+                supportsMcpServers: true,
+                supportsReasoningStream: true,
+                supportsToolInvocations: true,
+                supportsRewindConversation: true,
+                supportsRewindFiles: true,
+                supportsRewindBoth: true,
+              }
+            : null,
+        getAgentBackgroundWorkSummary: () => ({ count: 1 }),
+        getAgentWaitingOn: () => 2,
+        getAgentLocalWaitingOn: () => 1,
+      },
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => registeredProviders,
+        peek: (cwd, provider) =>
+          cwd === "/tmp/project" && provider === "claude"
+            ? { modes: [{ id: "plan", label: "Plan" }] }
+            : { modes: [] },
+      },
+    });
+
+    const available = projector.projectStored(record);
+    expect(available.capabilities.supportsRewindConversation).toBe(true);
+    expect(available.capabilities.supportsRewindBoth).toBe(true);
+    expect(available.availableModes).toEqual([{ id: "plan", label: "Plan" }]);
+    expect(available.waitingOn).toBe(2);
+    expect(available.localWaitingOn).toBe(1);
+    expect(available.backgroundWork).toEqual({ count: 1 });
+    expect(available.providerUnavailable).toBeUndefined();
+
+    // Keep the same Claude record and positive resolver/peek responses so this fails
+    // if projectStored stops gating capabilities and modes on provider availability.
+    registeredProviders = [];
+    const unavailable = projector.projectStored(record);
+    expect(unavailable.providerUnavailable).toBe(true);
+    expect(unavailable.capabilities.supportsRewindConversation).toBe(false);
+    expect(unavailable.availableModes).toEqual([]);
+  });
+
+  it("prefers persisted lastCapabilities and lastAvailableModes (including empty array) over resolver and peek fallbacks", () => {
+    const persistedCapabilities = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+      supportsRewindConversation: true,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+      supportsCustomPluginFlag: true,
+    };
+    const persistedModes = [{ id: "dynamic", label: "Dynamic Mode" }];
+    const baseRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        capabilities: persistedCapabilities,
+        capabilitiesLoaded: true,
+        availableModes: persistedModes,
+        availableModesLoaded: true,
+        commands: [{ name: "compact", description: "Compact", argumentHint: "" }],
+      }),
+    );
+    expect(baseRecord.lastCapabilities).toEqual(persistedCapabilities);
+    expect(baseRecord.lastAvailableModes).toEqual(persistedModes);
+    expect(baseRecord.lastCommands).toEqual([
+      { name: "compact", description: "Compact", argumentHint: "" },
+    ]);
+
+    const unloadedRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        capabilities: persistedCapabilities,
+        capabilitiesLoaded: false,
+        availableModes: persistedModes,
+        availableModesLoaded: false,
+        commands: undefined,
+      }),
+    );
+    expect(unloadedRecord).not.toHaveProperty("lastCapabilities");
+    expect(unloadedRecord).not.toHaveProperty("lastAvailableModes");
+    expect(unloadedRecord).not.toHaveProperty("lastCommands");
+
+    const projector = new AgentProjector({
+      agentManager: {
+        effectiveOptionsFor: (_provider, own) => own ?? {},
+        resolveCapabilitiesFor: () => ({
+          supportsStreaming: false,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+          supportsRewindConversation: false,
+        }),
+        getAgentBackgroundWorkSummary: () => undefined,
+        getAgentWaitingOn: () => 0,
+        getAgentLocalWaitingOn: () => 0,
+      },
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["opencode"],
+        peek: () => ({ modes: [{ id: "static", label: "Static Fallback" }] }),
+      },
+    });
+
+    const projected = projector.projectStored(baseRecord);
+    expect(projected.capabilities).toEqual(persistedCapabilities);
+    expect(projected.availableModes).toEqual(persistedModes);
+
+    const zeroModes = projector.projectStored({ ...baseRecord, lastAvailableModes: [] });
+    expect(zeroModes.availableModes).toEqual([]);
+
+    const legacy = projector.projectStored(unloadedRecord);
+    expect(legacy.capabilities.supportsRewindConversation).toBe(false);
+    expect(legacy.availableModes).toEqual([{ id: "static", label: "Static Fallback" }]);
   });
 });

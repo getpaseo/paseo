@@ -1,6 +1,6 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act, cleanup, render } from "@testing-library/react";
+import React from "react";
 import { Text, View } from "react-native";
 import {
   SafeAreaInsetsContext,
@@ -8,7 +8,6 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SheetBottomInset } from "@/components/adaptive-modal-sheet";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
@@ -16,6 +15,11 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionHosts } from "@/test/seed-session";
+import {
+  expectClearsBottomInset,
+  expectConsumesBottomInsetOnce,
+  expectPreservesZeroBottomInset,
+} from "@/test/safe-area-inset";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
@@ -26,7 +30,6 @@ beforeEach(() => vi.stubGlobal("React", React));
 
 const SERVER_ID = "screen-safe-area-server";
 const PLUGIN_ID = "screen-safe-area-plugin";
-const FRAME_HEIGHT = 600;
 const FILL_STYLE = { flex: 1, minHeight: 0 };
 const BAR_STYLE = { padding: 12 };
 const IDENTITY = { kind: "surface" as const, id: "main" };
@@ -36,10 +39,10 @@ const INSETS_34: EdgeInsets = { top: 47, right: 0, bottom: 34, left: 0 };
 const INSETS_0: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const noop = () => {};
 
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
-
-function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
+function setHostRuntimeSnapshot(
+  serverId: string,
+  patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+) {
   const controllers = (
     getHostRuntimeStore() as unknown as {
       controllers: Map<string, HostRuntimeController>;
@@ -53,7 +56,11 @@ function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
         patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
       ) => void;
     }
-  ).updateSnapshot({ client });
+  ).updateSnapshot(patch);
+}
+
+function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
+  setHostRuntimeSnapshot(serverId, { client });
 }
 
 function createFakeClient() {
@@ -118,47 +125,22 @@ function installScreenPlugin() {
   };
 }
 
-function mountScreen(insets: EdgeInsets, options?: { insideSheet?: boolean }) {
-  container = document.createElement("div");
-  container.style.width = "390px";
-  container.style.height = `${FRAME_HEIGHT}px`;
-  container.style.display = "flex";
-  container.style.flexDirection = "column";
-  document.body.appendChild(container);
-  root = createRoot(container);
-
-  const screenNode = (
-    <PluginSurfaceScreenView
-      serverId={SERVER_ID}
-      pluginId={PLUGIN_ID}
-      identity={IDENTITY}
-      params={SCREEN_PARAMS}
-      focused
-      onClose={noop}
-    />
-  );
-  const body = options?.insideSheet ? (
-    <SheetBottomInset style={FILL_STYLE} testID="sheet-body">
-      {screenNode}
-    </SheetBottomInset>
-  ) : (
-    screenNode
-  );
-  act(() =>
-    root?.render(
-      <CoreRegistriesProvider>
-        <SafeAreaInsetsContext.Provider value={insets}>{body}</SafeAreaInsetsContext.Provider>
-      </CoreRegistriesProvider>,
-    ),
-  );
-  return container;
-}
-
-function queryEl(host: HTMLElement, testID: string): HTMLElement {
-  const el = host.querySelector(`[data-testid="${testID}"]`);
-  if (!(el instanceof HTMLElement)) throw new Error(`Missing element ${testID}`);
-  return el;
-}
+const SCREEN_PROBE = {
+  renderSubject: () => (
+    <CoreRegistriesProvider>
+      <PluginSurfaceScreenView
+        serverId={SERVER_ID}
+        pluginId={PLUGIN_ID}
+        identity={IDENTITY}
+        params={SCREEN_PARAMS}
+        focused
+        onClose={noop}
+      />
+    </CoreRegistriesProvider>
+  ),
+  barTestID: "screen-bottom-bar",
+  descendantTestID: "screen-descendant-insets",
+};
 
 describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
   beforeEach(async () => {
@@ -170,10 +152,7 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
   });
 
   afterEach(() => {
-    act(() => root?.unmount());
-    container?.remove();
-    root = null;
-    container = null;
+    cleanup();
     pluginRegistry.removeHost(SERVER_ID);
     pluginExecutionApprovals.clearHost(SERVER_ID);
     seedSessionHosts([]);
@@ -182,47 +161,53 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
   it.each([
     { label: "48", insets: INSETS_48 },
     { label: "34", insets: INSETS_34 },
-  ])("pads screen body bottom=$label and clears layout below bottom bar", ({ insets }) => {
+  ])(
+    "clears screen bottom=$label relative to zero inset and zeroes descendant bottom inset",
+    ({ insets }) => {
+      installScreenPlugin();
+      expectClearsBottomInset({
+        ...SCREEN_PROBE,
+        insets,
+        expectedDescendantInsets: `${insets.top}|0`,
+      });
+    },
+  );
+
+  it("offers Allow on a declined plugin's screen through the shared blocked state", async () => {
     installScreenPlugin();
-    const host = mountScreen(insets);
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+    setHostRuntimeSnapshot(SERVER_ID, { connectionStatus: "online" });
+    pluginRegistry.setCatalogStatus(SERVER_ID, "ready");
+    const view = render(
+      <SafeAreaInsetsContext.Provider value={INSETS_0}>
+        {SCREEN_PROBE.renderSubject()}
+      </SafeAreaInsetsContext.Provider>,
+    );
 
-    const frameRect = host.getBoundingClientRect();
-    const body = queryEl(host, "plugin-surface-body");
-    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(body).paddingBottom).toBe(`${insets.bottom}px`);
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - insets.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - insets.bottom - 1);
-    expect(queryEl(host, "screen-descendant-insets").textContent).toBe(`${insets.top}|0`);
+    expect(view.getByTestId("plugin-blocked-state")).toBeInstanceOf(HTMLElement);
+    await act(async () => {
+      view.getByTestId("plugin-blocked-allow").click();
+    });
+    expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, PLUGIN_ID)).toBe("approved");
   });
 
-  it("does not double-pad when nested inside SheetBottomInset", () => {
+  it("consumes bottom safe-area inset once when nested inside SheetBottomInset", () => {
     installScreenPlugin();
-    const host = mountScreen(INSETS_48, { insideSheet: true });
-
-    const frameRect = host.getBoundingClientRect();
-    const sheet = queryEl(host, "sheet-body");
-    const body = queryEl(host, "plugin-surface-body");
-    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(sheet).paddingBottom).toBe("48px");
-    expect(getComputedStyle(body).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
-    expect(queryEl(host, "screen-descendant-insets").textContent).toBe("24|0");
+    expectConsumesBottomInsetOnce({
+      ...SCREEN_PROBE,
+      insets: INSETS_48,
+      expectedDescendantInsets: "24|0",
+    });
   });
 
-  it("adds no bottom padding when insets.bottom is 0", () => {
+  it("preserves zero bottom inset for descendants when insets.bottom is 0", () => {
     installScreenPlugin();
-    const host = mountScreen(INSETS_0);
-
-    const frameRect = host.getBoundingClientRect();
-    const body = queryEl(host, "plugin-surface-body");
-    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
-
-    expect(getComputedStyle(body).paddingBottom).toBe("0px");
-    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
-    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
-    expect(queryEl(host, "screen-descendant-insets").textContent).toBe("0|0");
+    expectPreservesZeroBottomInset({
+      ...SCREEN_PROBE,
+      expectedDescendantInsets: "0|0",
+    });
   });
 });

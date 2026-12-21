@@ -16,6 +16,7 @@ export const builtinPlugins = [
   "hoplite-provider",
   "kimi-usage-source",
   "minimax-usage-source",
+  "mistral-vibe-provider",
   "muse-provider",
   "omp-usage-source",
   "opencode-go-usage-source",

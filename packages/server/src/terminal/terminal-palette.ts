@@ -144,3 +144,18 @@ export function formatColorSchemeReport(colorScheme: TerminalColorScheme): strin
 export function formatColorSchemeModeReport(enabled: boolean): string {
   return `\x1b[?2031;${enabled ? 1 : 2}$y`;
 }
+
+/**
+ * The unsolicited report DEC mode 2031 owes a program when the palette's color scheme changes,
+ * or undefined when nothing is owed. Both VT engines report through this.
+ */
+export function formatColorSchemeChangeReport(input: {
+  previous: ResolvedTerminalPalette;
+  next: ResolvedTerminalPalette;
+  reportingEnabled: boolean;
+}): string | undefined {
+  if (!input.reportingEnabled || input.next.colorScheme === input.previous.colorScheme) {
+    return undefined;
+  }
+  return formatColorSchemeReport(input.next.colorScheme);
+}

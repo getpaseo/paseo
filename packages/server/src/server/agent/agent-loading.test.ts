@@ -182,8 +182,8 @@ test("clearing unread before resume preserves last activity", async () => {
     });
     const seen: string[] = [];
     const unsub = manager.subscribe((event) => {
-      if (event.type === "agent_state" && event.agent.id === agentId) {
-        seen.push(toAgentPayload(event.agent).lastActivityAt ?? "missing");
+      if (event.type === "stored_agent_updated" && event.record.id === agentId) {
+        seen.push(event.record.lastActivityAt ?? "missing");
       }
     });
     await manager.clearAgentAttention(agentId);
@@ -533,6 +533,76 @@ test("timeline requests read unarchived stored history with a deleted cwd", asyn
   }
 }, 30000);
 
+test.each([
+  {
+    name: "with a provider session",
+    persistence: { provider: "codex", sessionId: "legacy-session" },
+  },
+  { name: "without a provider session", persistence: null },
+] satisfies Array<{ name: string; persistence: AgentPersistenceHandle | null }>)(
+  "reading a closed agent $name before timeline migration does not broadcast a busy status",
+  async ({ persistence }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "timeline-legacy-status-"));
+    const agentId = "00000000-0000-4000-8000-000000000602";
+    const now = new Date().toISOString();
+    try {
+      const storage = new AgentStorage(path.join(root, ".paseo", "agents"), createTestLogger());
+      await storage.upsert({
+        id: agentId,
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+        labels: {},
+        lastStatus: "closed",
+        archivedAt: null,
+        persistence,
+      });
+      await storage.flush();
+      const ctx = await createDaemonTestContext({
+        paseoHomeRoot: root,
+        agentClients: createTestAgentClients({
+          historyEvents: [
+            {
+              type: "timeline",
+              provider: "codex",
+              item: { type: "user_message", text: "saved question" },
+            },
+          ],
+        }),
+      });
+      try {
+        const statuses = new Set<string>();
+        const stop = ctx.client.on("agent_update", (message) => {
+          if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
+            statuses.add(message.payload.agent.status);
+          }
+        });
+        try {
+          const page = await ctx.client.fetchAgentTimeline(agentId, {
+            direction: "tail",
+            limit: 50,
+          });
+          await ctx.client.fetchAgents();
+          expect(page.entries.map(({ item }) => item)).toEqual(
+            persistence
+              ? [expect.objectContaining({ type: "user_message", text: "saved question" })]
+              : [],
+          );
+          expect([...statuses]).toEqual(["idle"]);
+        } finally {
+          stop();
+        }
+      } finally {
+        await ctx.cleanup();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
 test("timeline reads of stored history leave the provider closed until a prompt resumes it interactively", async () => {
   const clients = createTestAgentClients();
   const base = clients.codex!;
@@ -689,3 +759,103 @@ test.each(["mode", "thinking", "rewind"])(
   },
   30000,
 );
+
+test("two AgentManager instances loading the same agentId concurrently do not share pending initializations", async () => {
+  const rootA = await mkdtemp(path.join(tmpdir(), "agent-loading-iso-a-"));
+  const rootB = await mkdtemp(path.join(tmpdir(), "agent-loading-iso-b-"));
+  const logger = createTestLogger();
+  const storageA = new AgentStorage(path.join(rootA, "agents"), logger);
+  const storageB = new AgentStorage(path.join(rootB, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000999";
+
+  let releaseA!: () => void;
+  const releaseAPromise = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  let startedA!: () => void;
+  const startedAPromise = new Promise<void>((resolve) => {
+    startedA = resolve;
+  });
+
+  const clientA = createTestAgentClient("codex", {
+    beforeResumeSession: async () => {
+      startedA();
+      await releaseAPromise;
+    },
+  });
+  const clientB = createTestAgentClient("codex");
+
+  const managerA = new AgentManager({
+    clients: { codex: clientA },
+    registry: storageA,
+    logger,
+  });
+  const managerB = new AgentManager({
+    clients: { codex: clientB },
+    registry: storageB,
+    logger,
+  });
+
+  try {
+    const now = "2026-01-01T00:00:00.000Z";
+    await storageA.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: rootA,
+      createdAt: now,
+      updatedAt: now,
+      title: "Instance A",
+      lastStatus: "closed",
+      persistence: { provider: "codex", sessionId: "session-a" },
+    });
+    await storageB.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd: rootB,
+      createdAt: now,
+      updatedAt: now,
+      title: "Instance B",
+      lastStatus: "closed",
+      persistence: { provider: "codex", sessionId: "session-b" },
+    });
+
+    const loadA = ensureAgentLoaded(agentId, {
+      agentManager: managerA,
+      agentStorage: storageA,
+      logger,
+    });
+    await startedAPromise;
+
+    // Start B while A is in flight, then release A before awaiting both so a shared
+    // pending promise fails directly on the distinct cwd/sessionId assertions.
+    const loadB = ensureAgentLoaded(agentId, {
+      agentManager: managerB,
+      agentStorage: storageB,
+      logger,
+    });
+    releaseA();
+    const [agentA, agentB] = await Promise.all([loadA, loadB]);
+    expect(agentA.cwd).toBe(rootA);
+    expect(agentA.persistence?.sessionId).toBe("session-a");
+    expect(agentB.cwd).toBe(rootB);
+    expect(agentB.persistence?.sessionId).toBe("session-b");
+  } finally {
+    releaseA();
+    await Promise.all([
+      managerA.closeAgent(agentId).catch(() => undefined),
+      managerB.closeAgent(agentId).catch(() => undefined),
+    ]);
+    await Promise.all([
+      managerA.flush().catch(() => undefined),
+      managerB.flush().catch(() => undefined),
+    ]);
+    await Promise.all([
+      storageA.flush().catch(() => undefined),
+      storageB.flush().catch(() => undefined),
+    ]);
+    await Promise.all([
+      rm(rootA, { recursive: true, force: true }),
+      rm(rootB, { recursive: true, force: true }),
+    ]);
+  }
+});

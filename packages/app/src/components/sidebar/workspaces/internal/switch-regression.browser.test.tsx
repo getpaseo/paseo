@@ -1,4 +1,4 @@
-import React, { act, Profiler, useCallback, useState, type PropsWithChildren } from "react";
+import React, { act, memo, Profiler, useCallback, useState, type PropsWithChildren } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
@@ -9,6 +9,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { LoadingState } from "@/components/ui/loading-state";
 import { CoreActionsProvider } from "@/core-actions";
 import {
@@ -49,7 +50,9 @@ import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-vie
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
+import { workspaceRef } from "@/workspace/ref";
 import { acceptWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback/src/accept";
+import { useSidebarVisualSnapshot } from "./model-provider";
 
 beforeAll(async () => {
   await page.viewport(390, 844);
@@ -426,11 +429,11 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
   for (const groupMode of Object.keys(SIX_CELL_FIXTURES) as SidebarGroupMode[]) {
     for (const placement of ["pinned", "regular"] as const) {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
-      it(`orders ack -> cover -> close -> prepare -> settle -> open -> usable identically in ${fixture.label}`, async () => {
+      it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
         const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
-        let settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
+        const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
@@ -443,7 +446,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
           },
-          exists: (dest) => hasWorkspaceInHosts(fixture.hosts, dest),
           navigate: (dest) => {
             opened.push(dest);
             events.push(`open:${dest.serverId}:${dest.workspaceId}`);
@@ -459,7 +461,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
           closeWorkspaceSidebar: () => {
             revision += 1;
             events.push(`close:r${revision}`);
-            return revision;
           },
           workspaceExists: (dest) => hasWorkspaceInHosts(fixture.hosts, dest),
           navigateToWorkspace: (dest) => {
@@ -500,30 +501,21 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         const row = container.querySelector<HTMLElement>(`[data-testid="${rowTestId}"]`)!;
         act(() => row.click());
 
-        // 1. Ack -> dismiss kb -> mask+indicator cover -> close -> prepare BEFORE any navigation.
+        // 1. Ack -> dismiss kb -> mask+indicator cover -> close -> prepare -> open IMMEDIATELY at t=0.
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
           "present:true:true",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
+          `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
         ]);
-        expect(opened).toEqual([]);
-
-        // 2. Stale revision settle (r - 1) and intermediate motion must NOT open.
-        controller.settle({ target: "agent", revision: revision - 1 });
-        expect(opened).toEqual([]);
-        expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
-
-        // 3. Matching revision settle opens EXACTLY ONCE even on duplicate settlement.
-        settled = { target: "agent", revision };
-        controller.settle(settled);
-        controller.settle(settled);
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
+        expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
 
-        // 4. Destination layout lifts mask & releases lease once while spinner stays active.
+        // 2. Destination layout lifts mask & releases lease once while spinner stays active.
         const dest = controller.getOpeningDestination(
           fixture.targetServerId,
           fixture.targetWorkspaceId,
@@ -602,7 +594,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 function createTestSwitchOverrides(onNavigate: () => void) {
   return {
     prepare: () => () => {},
-    exists: () => true,
     navigate: onNavigate,
   };
 }
@@ -629,7 +620,6 @@ describe("persistent centered spinner host continuity", () => {
     type Stage = "outgoing" | "workspace" | "agent" | "sync" | "placement" | "chat" | "post-switch";
     let setStage!: (next: Stage) => void;
     let triggerBegin!: () => void;
-    let triggerSettle!: () => void;
     let triggerLayout!: () => void;
 
     function SimulatedDestination({ stage }: { stage: Stage }) {
@@ -670,10 +660,7 @@ describe("persistent centered spinner host continuity", () => {
       setStage = updateStage;
       const controller = useWorkspaceSwitchControllerForTest()!;
       triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
-      };
-      triggerSettle = () => {
-        settledStore.setState({ target: "agent", revision: 2 });
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
       };
       return (
         <WorkspaceSwitchDeck>
@@ -712,14 +699,10 @@ describe("persistent centered spinner host continuity", () => {
     expect(progressbars()).toHaveLength(1);
     const persistentSpinner = progressbars()[0]!;
 
-    // 1. Begin switch -> mask + indicator visible, still 1 spinner.
+    // 1. Begin switch -> mask + indicator visible AND destination mounts WorkspaceLoading immediately at t=0.
     act(() => triggerBegin());
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
-    expect(progressbars()).toEqual([persistentSpinner]);
-
-    // 2. Settle -> destination mounts WorkspaceLoading (workspace-loading testID present, NO second spinner!).
-    act(() => triggerSettle());
     await expect
       .poll(() => container.querySelector('[data-testid="workspace-loading"]'))
       .not.toBeNull();
@@ -789,7 +772,6 @@ describe("persistent centered spinner host continuity", () => {
 
     let setOpening!: (opening: boolean) => void;
     let triggerBegin!: () => void;
-    let triggerSettle!: () => void;
     let triggerLayout!: () => void;
     let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
 
@@ -801,7 +783,7 @@ describe("persistent centered spinner host continuity", () => {
           {opening ? (
             <AgentPanelContent
               serverId={SERVER_A}
-              workspaceId="ws-2"
+              workspace={workspaceRef(SERVER_A, "ws-2")}
               target={UNAVAILABLE_TARGET}
               surface={UNAVAILABLE_SURFACE}
               isPaneFocused
@@ -817,10 +799,7 @@ describe("persistent centered spinner host continuity", () => {
       const controller = useWorkspaceSwitchControllerForTest()!;
       getController = () => controller;
       triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
-      };
-      triggerSettle = () => {
-        settledStore.setState({ target: "agent", revision: 2 });
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
       };
       return (
         <WorkspaceSwitchDeck>
@@ -853,12 +832,13 @@ describe("persistent centered spinner host continuity", () => {
     act(() => triggerBegin());
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
-
-    act(() => triggerSettle());
     await expect
       .poll(() => container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
-    expect(getController()?.getSnapshot()?.stage).toBe("opening");
+    expect(getController()?.getSnapshot()?.destination).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "ws-2",
+    });
 
     act(() => triggerLayout());
     await expect.poll(() => getController()?.getSnapshot()).toBeNull();
@@ -1120,7 +1100,323 @@ describe("shared workspace row parity across grouping modes", () => {
       container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
     ).toBeNull();
   });
+});
 
+describe("sidebar one-way decoupling (selection, visibility, and live entry isolation)", () => {
+  async function mountStatefulSidebar(input: {
+    hosts: HostFixture[];
+    groupMode: SidebarGroupMode;
+    collapsedProjectKeys?: Set<string>;
+    initialRoute?: string;
+    readyTestId: string;
+  }) {
+    await page.viewport(390, 844);
+    const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
+    seedHosts(input.hosts, { groupMode: input.groupMode });
+    if (input.collapsedProjectKeys) {
+      act(() => {
+        useSidebarCollapsedSectionsStore.setState({
+          collapsedProjectKeys: input.collapsedProjectKeys,
+        });
+      });
+    }
+
+    let setActive!: (active: boolean) => void;
+    let visualRenders = 0;
+    let listCommits = 0;
+    const VisualObserver = memo(function VisualObserver() {
+      useSidebarVisualSnapshot();
+      visualRenders += 1;
+      return null;
+    });
+    const MemoizedList = memo(function MemoizedList() {
+      const onRender = useCallback(() => {
+        listCommits += 1;
+      }, []);
+      return (
+        <Profiler id="sidebar-decoupled-list" onRender={onRender}>
+          <SidebarWorkspaceList />
+        </Profiler>
+      );
+    });
+
+    function Harness() {
+      const [active, updateActive] = useState(true);
+      setActive = updateActive;
+      return (
+        <RouteLocationProvider store={routeStore}>
+          <CompactSidebarViewport>
+            <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+              <VisualObserver />
+              <SidebarWorkspaceSwitchProvider value={NOOP_SWITCH_COMMAND}>
+                <View style={COMPACT_BOX}>
+                  <MemoizedList />
+                </View>
+              </SidebarWorkspaceSwitchProvider>
+            </SidebarModelProvider>
+          </CompactSidebarViewport>
+        </RouteLocationProvider>
+      );
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    container.style.width = "390px";
+    container.style.height = "700px";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <CoreActionsProvider>
+                <ToastProvider>
+                  <Harness />
+                </ToastProvider>
+              </CoreActionsProvider>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+    mounted.push({ root, container });
+    await expect
+      .poll(() => container.querySelector(`[data-testid="${input.readyTestId}"]`))
+      .not.toBeNull();
+
+    return {
+      container,
+      setRoute: (pathname: string) => act(() => routeStore.setPathname(pathname)),
+      setActive: (next: boolean) => act(() => setActive(next)),
+      resetCounts: () => {
+        visualRenders = 0;
+        listCommits = 0;
+      },
+      getVisualRenders: () => visualRenders,
+      getListCommits: () => listCommits,
+    };
+  }
+
+  it("updates visible row highlight live while active=true and active=false with 0 visualStore updates and frame-1 parity on reopen", async () => {
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "One" }),
+          makeWorkspace({ id: "ws-2", name: "Two" }),
+          makeWorkspace({ id: "ws-3", name: "Three" }),
+        ],
+      },
+    ];
+    const harness = await mountStatefulSidebar({
+      hosts,
+      groupMode: "project",
+      initialRoute: `/h/${SERVER_A}/workspace/ws-1`,
+      readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-3`,
+    });
+
+    const rowEl = (id: string) =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:${id}"]`,
+      )!;
+
+    await expect.poll(() => rowEl("ws-1").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
+    expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("false");
+
+    // 1. Active visible switch ws-1 -> ws-2: 0 visualStore updates!
+    harness.resetCounts();
+    harness.setRoute(`/h/${SERVER_A}/workspace/ws-2`);
+    await expect.poll(() => rowEl("ws-2").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-1").getAttribute("aria-selected")).toBe("false");
+    expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("false");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // 2. Mobile drawer closes (active=false), then navigates ws-2 -> ws-3 offscreen.
+    harness.setActive(false);
+    harness.resetCounts();
+    harness.setRoute(`/h/${SERVER_A}/workspace/ws-3`);
+    await expect.poll(() => rowEl("ws-3").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // 3. Reopening the drawer already shows ws-3 highlighted on frame 1 with 0 visual updates or list commits!
+    harness.resetCounts();
+    harness.setActive(true);
+    expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
+    expect(harness.getVisualRenders()).toBe(0);
+    expect(harness.getListCommits()).toBe(0);
+  });
+
+  it("updates collapsed section peeks and promoted overflow leaders with 0 visualStore updates, including while active=false", async () => {
+    const collapsedProjectId = "prj-collapsed";
+    const overflowWorkspaces = Array.from({ length: 9 }, (_, index) =>
+      makeWorkspace({
+        id: `w-${index + 1}`,
+        name: `Row ${index + 1}`,
+        createdAt: new Date(Date.UTC(2026, 11, 20 - index)),
+      }),
+    );
+    const collapsedWorkspaces = [
+      makeWorkspace({
+        id: "c-1",
+        name: "Collapsed One",
+        projectId: collapsedProjectId,
+        projectDisplayName: "Collapsed Project",
+      }),
+      makeWorkspace({
+        id: "c-2",
+        name: "Collapsed Two",
+        projectId: collapsedProjectId,
+        projectDisplayName: "Collapsed Project",
+      }),
+    ];
+    const harness = await mountStatefulSidebar({
+      hosts: [
+        {
+          serverId: SERVER_A,
+          label: "Host A",
+          workspaces: [...overflowWorkspaces, ...collapsedWorkspaces],
+        },
+      ],
+      groupMode: "project",
+      collapsedProjectKeys: new Set([collapsedProjectId]),
+      initialRoute: `/h/${SERVER_A}/workspace/w-1`,
+      readyTestId: `sidebar-project-show-more-${PROJECT_ID}`,
+    });
+    act(() => {
+      useSidebarOrderStore.setState({ projectOrder: [PROJECT_ID, collapsedProjectId] });
+    });
+
+    const queryRow = (id: string) =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:${id}"]`,
+      );
+    const showMore = () =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-project-show-more-${PROJECT_ID}"]`,
+      );
+
+    await expect.poll(() => queryRow("w-1")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("w-8")).toBeNull();
+    expect(queryRow("c-1")).toBeNull();
+
+    // Hide drawer (active=false), then navigate into collapsed project: peek appears offscreen with 0 visualStore updates.
+    harness.setActive(false);
+    harness.resetCounts();
+    harness.setRoute(`/h/${SERVER_A}/workspace/c-1`);
+    await expect.poll(() => queryRow("c-1")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("c-2")).toBeNull();
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // Switch inside collapsed project c-1 -> c-2 offscreen.
+    harness.setRoute(`/h/${SERVER_A}/workspace/c-2`);
+    await expect.poll(() => queryRow("c-2")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("c-1")).toBeNull();
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // Switch to promoted overflow row w-8 offscreen: c-2 unpeeks, w-8 promotes above Show more (1 hidden).
+    harness.setRoute(`/h/${SERVER_A}/workspace/w-8`);
+    await expect.poll(() => queryRow("w-8")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("c-2")).toBeNull();
+    expect(showMore()?.textContent).toContain("1");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // Reopen drawer: promoted overflow row is already mounted and highlighted on frame 1!
+    harness.setActive(true);
+    expect(queryRow("w-8")?.getAttribute("aria-selected")).toBe("true");
+
+    // Leave overflow w-8 -> w-1: w-8 unpromotes, Show more returns to 2 hidden, 0 visualStore updates.
+    harness.resetCounts();
+    harness.setRoute(`/h/${SERVER_A}/workspace/w-1`);
+    await expect.poll(() => queryRow("w-8")).toBeNull();
+    expect(showMore()?.textContent).toContain("2");
+    expect(harness.getVisualRenders()).toBe(0);
+  });
+
+  it("isolates in-place live updates to 1 row, moves rows across status sections on bucket changes, and commits 0 times on idle reopen", async () => {
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "Alpha", status: "done" }),
+          makeWorkspace({ id: "ws-2", name: "Beta", status: "done" }),
+        ],
+      },
+    ];
+    const harness = await mountStatefulSidebar({
+      hosts,
+      groupMode: "status",
+      readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-2`,
+    });
+
+    const titleEl = (id: string) =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-title-${SERVER_A}:${id}"]`,
+      );
+
+    expect(titleEl("ws-2")?.textContent).toBe("Beta");
+
+    // 1. In-place diffStat + title update on ws-2: 0 visualStore updates, ws-2 updates live!
+    harness.resetCounts();
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_A,
+        new Map([
+          ["ws-1", makeWorkspace({ id: "ws-1", name: "Alpha", status: "done" })],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              name: "Beta Updated",
+              status: "done",
+              diffStat: { additions: 12, deletions: 3 },
+            }),
+          ],
+        ]),
+      );
+    });
+    await expect.poll(() => titleEl("ws-2")?.textContent).toBe("Beta Updated");
+    expect(titleEl("ws-1")?.textContent).toBe("Alpha");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // 2. Status-bucket change (done -> running) moves ws-2 into the Working section.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_A,
+        new Map([
+          ["ws-1", makeWorkspace({ id: "ws-1", name: "Alpha", status: "done" })],
+          ["ws-2", makeWorkspace({ id: "ws-2", name: "Beta Updated", status: "running" })],
+        ]),
+      );
+    });
+    await expect
+      .poll(() =>
+        harness.container
+          .querySelector('[data-testid="sidebar-status-group-rows-running"]')
+          ?.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+      )
+      .not.toBeNull();
+    expect(
+      harness.container
+        .querySelector('[data-testid="sidebar-status-group-rows-done"]')
+        ?.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+    ).toBeNull();
+
+    // 3. Idle drawer hide & reopen with no changes -> 0 visualStore updates, 0 list/row commits!
+    harness.setActive(false);
+    harness.resetCounts();
+    harness.setActive(true);
+    expect(harness.getVisualRenders()).toBe(0);
+    expect(harness.getListCommits()).toBe(0);
+  });
+});
+
+describe("arrangement bucket transitions", () => {
   it("resets Show more expansion and scroll position on project <-> grouped transitions, preserving across status <-> none", async () => {
     const pinnedWorkspaces = Array.from({ length: 22 }, (_, index) =>
       makeWorkspace({

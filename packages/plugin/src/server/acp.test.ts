@@ -11,6 +11,7 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
+  ProviderCapability,
   ProviderConnection,
   ProviderEvent,
   ProviderInput,
@@ -21,6 +22,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
   runAcpProvider,
+  type AcpSessionObserverContext,
   type AcpStreamMessage,
   type AcpTransformer,
   type AcpTurnEndContext,
@@ -40,6 +42,25 @@ async function fakeAcp(source: string): Promise<string> {
   const executable = path.join(directory, "agent.cjs");
   await writeFile(executable, source, "utf8");
   return executable;
+}
+
+/** An ACP agent that only opens and closes sessions, for observer tests that never prompt. */
+async function fakeObserverAcp(): Promise<string> {
+  return fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-observer" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
 }
 
 async function connect(
@@ -106,7 +127,11 @@ interface ConnectorInstance {
   closeFromAgent(): void;
   request(method: string, params: unknown): Promise<unknown>;
   respond(request: AcpRequestMessage, result: unknown): void;
-  reject(request: AcpRequestMessage, message: string): void;
+  reject(
+    request: AcpRequestMessage,
+    message: string,
+    error?: { code?: number; data?: unknown },
+  ): void;
   notify(method: string, params: unknown): void;
 }
 
@@ -202,8 +227,12 @@ function connectorHarness(options?: ConnectorHarnessOptions) {
         return response;
       },
       respond: (request, result) => controller.enqueue({ jsonrpc: "2.0", id: request.id, result }),
-      reject: (request, message) =>
-        controller.enqueue({ jsonrpc: "2.0", id: request.id, error: { code: -32603, message } }),
+      reject: (request, message, { code = -32603, data } = {}) =>
+        controller.enqueue({
+          jsonrpc: "2.0",
+          id: request.id,
+          error: { code, message, ...(data === undefined ? {} : { data }) },
+        }),
       notify: (method, params) => controller.enqueue({ jsonrpc: "2.0", method, params }),
     };
     instances.push(instance);
@@ -1873,6 +1902,83 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     },
   );
 
+  it("sends attachments to the agent as readable text, not JSON", async () => {
+    const prompts: unknown[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, message) {
+        if (message.method !== "session/prompt") return false;
+        prompts.push((message.params as { prompt: unknown }).prompt);
+        instance.respond(message, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "attachment-acp",
+      label: "Attachment ACP",
+      connector: harness.connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "first",
+          delivery: "auto",
+          input: {
+            type: "message",
+            content: [
+              { type: "text", text: "Read these" },
+              {
+                type: "uploaded_file",
+                id: "upload-1",
+                fileName: "notes.txt",
+                mimeType: "text/plain",
+                size: 14,
+                path: "/tmp/uploads/upload-1/notes.txt",
+              },
+              {
+                type: "forge_issue",
+                mimeType: "application/paseo-forge-issue",
+                number: 7,
+                title: "Broken thing",
+                url: "https://github.com/acme/app/issues/7",
+              },
+              { type: "text", mimeType: "text/plain", title: "Pasted", text: "pasted body" },
+            ],
+          },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(prompts).toEqual([
+        [
+          { type: "text", text: "Read these" },
+          {
+            type: "text",
+            text: "Uploaded file: notes.txt\nPath: /tmp/uploads/upload-1/notes.txt\nMIME: text/plain\nSize: 14 bytes",
+          },
+          {
+            type: "text",
+            text: "GitHub Issue #7: Broken thing\nhttps://github.com/acme/app/issues/7",
+          },
+          { type: "text", text: "pasted body" },
+        ],
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it.each([
     { status: "failed", output: undefined, error: { message: "Tool failed" } },
     { status: "failed", output: null, error: { message: "Tool failed" } },
@@ -2361,6 +2467,69 @@ lines.on("line", (line) => {
         { id: "orchestrator", thinkingOptions: [], defaultThinkingOptionId: undefined },
       ]);
       expect(modelSeenByTransformer).toBe("neon");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves model descriptions and _meta on discovered models for transformers", async () => {
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "devstral-2",
+          options: [
+            {
+              value: "devstral-2",
+              name: "Devstral 2",
+              description: "mistral/devstral-2",
+              _meta: { thinking_levels: ["low", "high"] },
+            },
+            {
+              group: "Small",
+              options: [
+                {
+                  value: "devstral-small",
+                  name: "Devstral Small",
+                  _meta: { thinking_levels: ["off", "high"] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "meta-models",
+      label: "Meta Models",
+      connector: harness.connector,
+    });
+    const connection = await registration.connect({ versions: [1], capabilities: [] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "catalog-1" });
+      const event = await waitForEvent(
+        events,
+        (candidate) => candidate.type === "catalog" || candidate.type === "request.failed",
+      );
+      if (event.type !== "catalog") throw new Error(`Expected catalog, got ${event.type}`);
+      expect(event.catalog.models).toEqual([
+        {
+          id: "devstral-2",
+          label: "Devstral 2",
+          description: "mistral/devstral-2",
+          metadata: { thinking_levels: ["low", "high"] },
+        },
+        {
+          id: "devstral-small",
+          label: "Devstral Small",
+          metadata: { thinking_levels: ["off", "high"] },
+        },
+      ]);
     } finally {
       await connection.close();
     }
@@ -2927,6 +3096,19 @@ describe("ACP streamed message boundaries", () => {
       ]),
     ).toEqual([
       { type: "assistant_message", text: "Still speaking" },
+      { type: "assistant_message", text: "Next turn" },
+    ]);
+  });
+
+  it("continues text across a status update for an unseen tool", async () => {
+    expect(
+      await streamChunkTurns([
+        textChunk("Before"),
+        { sessionUpdate: "tool_call_update", toolCallId: "unseen", status: "completed" },
+        textChunk("After"),
+      ]),
+    ).toEqual([
+      { type: "assistant_message", text: "BeforeAfter" },
       { type: "assistant_message", text: "Next turn" },
     ]);
   });
@@ -8257,7 +8439,7 @@ describe("respectful ACP probing defaults and hygiene", () => {
     });
     const keyWorkspace = await registration.getCatalogCacheKey!({
       scope: "workspace",
-      cwd: "/tmp/ws-1",
+      cwd: process.cwd(),
       launch: launchAReorderedEnv,
     });
     const keyDifferentArgs = await registration.getCatalogCacheKey!({
@@ -10201,6 +10383,1350 @@ lines.on("line", (line) => {
   }, 15_000);
 });
 
+describe("session.subsession observer", () => {
+  it("negotiates session.subsession only when a transformer defines createSessionObserver and host offers it", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1" } });
+  }
+});
+`);
+    let createdCount = 0;
+    const withObserver: AcpTransformer = {
+      createSessionObserver() {
+        createdCount += 1;
+        return {};
+      },
+    };
+    const withoutReg = runAcpProvider({
+      id: "no-observer",
+      label: "No Observer",
+      command: [process.execPath, executable],
+    });
+    const noCapConn = await withoutReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    expect(noCapConn.capabilities).not.toContain("session.subsession");
+    await noCapConn.close();
+
+    const withReg = runAcpProvider({
+      id: "with-observer",
+      label: "With Observer",
+      command: [process.execPath, executable],
+      transformers: [withObserver],
+    });
+    const omittedConn = await withReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    expect(omittedConn.capabilities).not.toContain("session.subsession");
+    try {
+      const events: ProviderEvent[] = [];
+      omittedConn.onEvent((event) => events.push(event));
+      await omittedConn.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(createdCount).toBe(0);
+    } finally {
+      await omittedConn.close();
+    }
+
+    const offeredConn = await withReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    expect(offeredConn.capabilities).toContain("session.subsession");
+    await offeredConn.close();
+  });
+
+  it("delivers tool, turn, and idempotent close hooks and guards root session events", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-live" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-live",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "in_progress",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-live",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "call-1", status: "completed" },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let capturedContext: AcpSessionObserverContext | undefined;
+    const seenToolStatuses: string[] = [];
+    const seenTurnOutcomes: string[] = [];
+    let closeCalls = 0;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        capturedContext = context;
+        expect(() =>
+          context.emit({
+            type: "session.opened",
+            sessionId: context.sessionId,
+            parentSessionId: context.sessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: context.cwd,
+          }),
+        ).toThrow(/cannot reopen the parent session/);
+        expect(() =>
+          context.emit({
+            type: "session.turn",
+            sessionId: context.sessionId,
+            turnId: "bad",
+            state: "started",
+          }),
+        ).toThrow(/cannot emit session.turn/);
+        expect(() =>
+          context.emit({ type: "session.closed", sessionId: context.sessionId }),
+        ).toThrow(/cannot emit session.closed/);
+
+        context.emit({
+          type: "session.opened",
+          sessionId: "child-live",
+          parentSessionId: context.sessionId,
+          toolCallId: "call-1",
+          capabilities: [],
+          restoration: "parent",
+          title: "Research",
+          cwd: context.cwd,
+        });
+        return {
+          onToolCall(snapshot) {
+            seenToolStatuses.push(`${snapshot.id}:${snapshot.status}`);
+            if (snapshot.status === "completed") {
+              context.emit({
+                type: "timeline.item",
+                sessionId: "child-live",
+                item: { type: "assistant_message", id: "child-msg", text: "Done" },
+              });
+            }
+          },
+          onTurnEnd(outcome) {
+            seenTurnOutcomes.push(`${outcome.turnId}:${outcome.state}`);
+          },
+          async onClose() {
+            closeCalls += 1;
+            context.emit({
+              type: "session.turn",
+              sessionId: "child-live",
+              turnId: "child-turn",
+              state: "canceled",
+            });
+            context.emit({ type: "session.closed", sessionId: "child-live" });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-live",
+      label: "Observer Live",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession", "session.launch_wrap"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: { EXTRA_VAR: "hello" },
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(capturedContext).toMatchObject({
+        sessionId: "session-1",
+        nativeSessionId: "native-live",
+        cwd: process.cwd(),
+        history: "skip",
+      });
+      expect(capturedContext?.launch?.env.EXTRA_VAR).toBe("hello");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-1" &&
+          event.state === "completed",
+      );
+      expect(seenToolStatuses).toEqual(["call-1:in_progress", "call-1:completed"]);
+      expect(seenTurnOutcomes).toEqual(["acp:msg-1:completed"]);
+
+      await connection.send({
+        type: "session.close",
+        requestId: "close-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.closed" && event.sessionId === "session-1",
+      );
+      const childClosedIndex = events.findIndex(
+        (event) => event.type === "session.closed" && event.sessionId === "child-live",
+      );
+      const parentClosedIndex = events.findIndex(
+        (event) => event.type === "session.closed" && event.sessionId === "session-1",
+      );
+      expect(childClosedIndex).toBeGreaterThan(-1);
+      expect(childClosedIndex).toBeLessThan(parentClosedIndex);
+      expect(closeCalls).toBe(1);
+    } finally {
+      await connection.close();
+      expect(closeCalls).toBe(1);
+    }
+  });
+
+  it("drops observer session.opened beneath a closed or non-subsession parent and closes orphaned descendants", async () => {
+    const executable = await fakeObserverAcp();
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        const open = (
+          sessionId: string,
+          parentSessionId: string,
+          capabilities: ProviderCapability[],
+        ) =>
+          context.emit({
+            type: "session.opened",
+            sessionId,
+            parentSessionId,
+            capabilities,
+            restoration: "parent",
+            cwd: context.cwd,
+          });
+        return {
+          onReady() {
+            open("leaf", context.sessionId, []);
+            open("under-leaf", "leaf", []);
+            context.emit({
+              type: "timeline.item",
+              sessionId: "under-leaf",
+              item: { type: "assistant_message", id: "orphan-msg", text: "Never published" },
+            });
+            open("mid", context.sessionId, ["session.subsession"]);
+            open("inner", "mid", ["session.subsession"]);
+            // Re-opening an open session would re-parent it, here into a cycle with its own child.
+            open("mid", "inner", ["session.subsession"]);
+            context.emit({ type: "session.closed", sessionId: "mid" });
+            open("late", "mid", []);
+            open("fresh", context.sessionId, []);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-topology",
+      label: "Observer Topology",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const lifecycle: string[] = [];
+      for (const event of events) {
+        if (event.type === "session.opened" && event.parentSessionId) {
+          lifecycle.push(`opened ${event.sessionId} under ${event.parentSessionId}`);
+        } else if (event.type === "session.closed") {
+          lifecycle.push(`closed ${event.sessionId}`);
+        }
+      }
+      expect(lifecycle).toEqual([
+        "opened leaf under session-1",
+        "opened mid under session-1",
+        "opened inner under mid",
+        "closed inner",
+        "closed mid",
+        "opened fresh under session-1",
+      ]);
+      expect(
+        events.some((event) => event.type === "timeline.item" && event.sessionId === "under-leaf"),
+      ).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("closes every observer when one onClose throws synchronously", async () => {
+    const executable = await fakeObserverAcp();
+    const closed: string[] = [];
+    const throwing: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("throwing");
+            throw new Error("observer close failed");
+          },
+        };
+      },
+    };
+    const recording: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("recording");
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-throw",
+      label: "Observer Throw",
+      command: [process.execPath, executable],
+      transformers: [throwing, recording],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+    } finally {
+      await connection.close();
+    }
+    expect(closed.sort()).toEqual(["recording", "throwing"]);
+  });
+
+  it("isolates errors thrown by createSessionObserver, onReady, onToolCall, and onTurnEnd from the parent session and sibling observers", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-isolated" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-isolated",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-iso-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const siblingCalls: string[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const brokenCreate: AcpTransformer = {
+      createSessionObserver() {
+        throw new Error("create failed");
+      },
+    };
+    const brokenHooks: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          async onReady() {
+            throw new Error("ready failed");
+          },
+          onToolCall() {
+            throw new Error("toolCall failed");
+          },
+          onTurnEnd() {
+            throw new Error("turnEnd failed");
+          },
+        };
+      },
+    };
+    const healthySibling: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onReady() {
+            siblingCalls.push("ready");
+          },
+          onToolCall(snapshot) {
+            siblingCalls.push(`tool:${snapshot.id}`);
+          },
+          onTurnEnd(outcome) {
+            siblingCalls.push(`turn:${outcome.state}`);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-isolated",
+      label: "Observer Isolated",
+      command: [process.execPath, executable],
+      transformers: [brokenCreate, brokenHooks, healthySibling],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-iso",
+        sessionId: "session-iso",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-iso",
+        prompt: {
+          clientMessageId: "msg-iso",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-iso" &&
+          event.state === "completed",
+      );
+      expect(siblingCalls).toEqual(["ready", "tool:call-iso-1", "turn:completed"]);
+      expect(errorSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      errorSpy.mockRestore();
+      await connection.close();
+    }
+  });
+
+  it("awaits onReady before emitting session.ready and feeds pre-opened replayed tool calls", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: message.params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "replay-call-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { Role: "Explorer" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const replayCalls: string[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          onToolCall(snapshot) {
+            replayCalls.push(snapshot.id);
+          },
+          async onReady() {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            context.emit({
+              type: "session.opened",
+              sessionId: "replayed-child",
+              parentSessionId: context.sessionId,
+              toolCallId: replayCalls[0],
+              capabilities: [],
+              restoration: "parent",
+              title: "Explorer",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "replayed-child",
+              turnId: "replayed-turn",
+              state: "completed",
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay",
+      label: "Observer Replay",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay",
+        sessionId: "session-replay",
+        persistence: { version: 1, data: { sessionId: "native-replay" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childOpenIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "replayed-child",
+      );
+      const childTurnIndex = events.findIndex(
+        (event) => event.type === "session.turn" && event.sessionId === "replayed-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childOpenIndex).toBeGreaterThan(-1);
+      expect(childTurnIndex).toBeGreaterThan(childOpenIndex);
+      expect(readyIndex).toBeGreaterThan(childTurnIndex);
+      expect(replayCalls).toEqual(["replay-call-1"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("awaits onReady before emitting session.ready when history is skipped", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-ready", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const readyGate = Promise.withResolvers<void>();
+    let readyEntered = false;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          async onReady() {
+            readyEntered = true;
+            await readyGate.promise;
+            context.emit({
+              type: "session.opened",
+              sessionId: "baseline-child",
+              parentSessionId: context.sessionId,
+              capabilities: [],
+              restoration: "parent",
+              title: "Baseline",
+              cwd: context.cwd,
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-ready",
+      label: "Observer Ready",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const opened = connection.send({
+        type: "session.open",
+        requestId: "open-ready",
+        sessionId: "session-ready",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await expect.poll(() => readyEntered).toBe(true);
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      readyGate.resolve();
+      await opened;
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "baseline-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childIndex).toBeGreaterThan(-1);
+      expect(readyIndex).toBeGreaterThan(childIndex);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports skip history to observers when replay is requested without a loaded session", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-replay-new", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let history: string | undefined;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        history = context.history;
+        return {};
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay-new",
+      label: "Observer Replay New",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-new",
+        sessionId: "session-replay-new",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(history).toBe("skip");
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
+describe("toolCallTimeline", () => {
+  const notify = (instance: ConnectorInstance, update: unknown) =>
+    instance.notify("session/update", { sessionId: "connector-session", update });
+
+  async function runTimelineSession(options: {
+    acpOptions?: NonNullable<Parameters<typeof runAcpProvider>[0]["acpOptions"]>;
+    capabilities?: Record<string, unknown>;
+    handleMessage?: ConnectorHarnessOptions["handleMessage"];
+    handleRequest?(instance: ConnectorInstance, request: AcpRequestMessage): boolean;
+    transformer: AcpTransformer;
+  }) {
+    const turnEnds: AcpTurnEndContext[] = [];
+    const harness = connectorHarness({
+      capabilities: options.capabilities,
+      handleMessage: options.handleMessage,
+      handleRequest: options.handleRequest,
+    });
+    const connection = await runAcpProvider({
+      id: "tool-call-timeline",
+      label: "Tool Call Timeline",
+      connector: harness.connector,
+      acpOptions: options.acpOptions,
+      transformers: [
+        options.transformer,
+        {
+          turnEnd(context) {
+            turnEnds.push(context);
+            return null;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const timeline = () =>
+      events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+    const messages = () => {
+      const texts = new Map<string, string>();
+      for (const item of timeline())
+        if (item.type === "assistant_message") texts.set(item.id, item.text);
+      return [...texts.values()];
+    };
+    return { connection, events, turnEnds, timeline, messages };
+  }
+
+  const mapStepsTransformer: AcpTransformer = {
+    toolCallTimeline(toolCall) {
+      if (toolCall.name !== "update_steps" || toolCall.status === "failed") return undefined;
+      if (toolCall.status === "pending" || toolCall.status === "in_progress") return { items: [] };
+      const steps =
+        typeof toolCall.input === "object" &&
+        toolCall.input !== null &&
+        !Array.isArray(toolCall.input) &&
+        Array.isArray(toolCall.input.steps)
+          ? toolCall.input.steps
+          : null;
+      if (!steps) return undefined;
+      return {
+        items: [
+          {
+            type: "todo",
+            id: "acp-plan",
+            items: steps.map((step, index) => {
+              const entry = step as { title: string; status: string };
+              return {
+                id: String(index),
+                text: entry.title,
+                status: entry.status === "done" ? "completed" : "pending",
+                completed: entry.status === "done",
+              };
+            }),
+          },
+        ],
+      };
+    },
+  };
+
+  it("replaces a tool call with emitted timeline items and suppresses intermediate updates", async () => {
+    const session = await runTimelineSession({
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 } },
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const promptText =
+          (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+        if (promptText === "first") {
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Before " },
+          });
+          notify(instance, {
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { steps: [{ title: "One", status: "pending" }] },
+          });
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "middle" },
+          });
+          notify(instance, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-1",
+            status: "completed",
+            rawInput: { steps: [{ title: "One", status: "done" }] },
+          });
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "After" },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        notify(instance, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Trailing" },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-2",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { steps: [{ title: "Two", status: "done" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "first" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      expect(session.messages()).toEqual(["Before middle", "After"]);
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([
+        {
+          type: "todo",
+          id: "acp-plan",
+          items: [{ id: "0", text: "One", status: "completed", completed: true }],
+        },
+      ]);
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "second" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+      expect(session.turnEnds[1]?.lastAssistantMessage).toBeUndefined();
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("closes a published tool row when a later update is replaced by timeline items", async () => {
+    const session = await runTimelineSession({
+      transformer: {
+        toolCallTimeline(toolCall) {
+          if (toolCall.name !== "update_steps" || toolCall.status !== "completed") return undefined;
+          return {
+            items: [
+              {
+                type: "todo",
+                id: "acp-plan",
+                items: [{ id: "step", text: "Step", status: "completed", completed: true }],
+              },
+            ],
+          };
+        },
+      },
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-late",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "Step", status: "in_progress" }] },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "steps-late",
+          status: "completed",
+          rawInput: { steps: [{ title: "Step", status: "done" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "late-replace",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:late-replace" &&
+          event.state === "completed",
+      );
+      const toolRows = session.timeline().filter((item) => item.type === "tool_call");
+      expect(toolRows.at(-1)).toMatchObject({ id: "steps-late", status: "completed" });
+      expect(session.timeline().some((item) => item.type === "todo")).toBe(true);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("does not terminalize a suppressed tool call when a turn ends or cancels", async () => {
+    let promptRequest: AcpRequestMessage | null = null;
+    const session = await runTimelineSession({
+      transformer: mapStepsTransformer,
+      handleMessage(instance, message) {
+        if ("method" in message && message.method === "session/cancel") {
+          if (promptRequest) {
+            instance.respond(promptRequest, { stopReason: "cancelled" });
+            promptRequest = null;
+          }
+          return true;
+        }
+        return false;
+      },
+      handleRequest(instance, request) {
+        if (request.method === "session/prompt") {
+          const text =
+            (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+          notify(instance, {
+            sessionUpdate: "tool_call",
+            toolCallId: `steps-${text}`,
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { steps: [{ title: "Step", status: "pending" }] },
+          });
+          if (text === "end") {
+            instance.respond(request, { stopReason: "end_turn" });
+          } else {
+            promptRequest = request;
+          }
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-end",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "end" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-end" &&
+          event.state === "completed",
+      );
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-cancel",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "cancel" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "started",
+      );
+      await session.connection.send({
+        type: "session.interrupt",
+        requestId: "interrupt-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "canceled",
+      );
+
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("falls back to normal tool_call rows when toolCallTimeline returns undefined", async () => {
+    const session = await runTimelineSession({
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-1",
+          name: "run_command",
+          title: "Run pwd",
+          kind: "execute",
+          status: "completed",
+          rawInput: { command: "pwd" },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-bad",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { bad: true },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-failed",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "failed",
+          rawInput: { steps: [{ title: "One", status: "pending" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      expect(
+        session
+          .timeline()
+          .flatMap((item) => (item.type === "tool_call" ? [[item.id, item.status]] : [])),
+      ).toEqual([
+        ["cmd-1", "completed"],
+        ["steps-bad", "completed"],
+        ["steps-failed", "failed"],
+      ]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("does not publish a failed update_steps card when a replaced-open call echoes back during cancel", async () => {
+    const session = await runTimelineSession({
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 } },
+      transformer: mapStepsTransformer,
+      handleMessage(instance, message) {
+        if (!("method" in message) || message.method !== "session/cancel") return false;
+        // The agent reports its suppressed update_steps call as failed once Stop arrives.
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "steps-open",
+          status: "failed",
+          rawInput: { steps: [{ title: "One", status: "in_progress" }] },
+        });
+        return true;
+      },
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        // A qualifying running tool that keeps the deferred turn open.
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-open",
+          name: "run_command",
+          title: "Background job",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { CommandLine: "sleep 100" },
+        });
+        // A replaced update_steps call that should be suppressed on cancel.
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-open",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "One", status: "in_progress" }] },
+        });
+        // end_turn while cmd-open still runs: the turn stays deferred, so Stop retires it.
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-cancel",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "cmd-open",
+      );
+      await session.connection.send({
+        type: "session.interrupt",
+        requestId: "stop-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "canceled",
+      );
+      // The suppressed update_steps failure echo must not appear as a tool_call item.
+      const toolItems = session
+        .timeline()
+        .flatMap((item) => (item.type === "tool_call" ? [[item.id, item.status]] : []));
+      expect(toolItems.some(([id]) => id === "steps-open")).toBe(false);
+    } finally {
+      await session.connection.close();
+    }
+  });
+  it("runs toolCallTimeline during session/load replay", async () => {
+    const session = await runTimelineSession({
+      capabilities: { loadSession: true },
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/load") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-replay",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { steps: [{ title: "Saved step", status: "done" }] },
+        });
+        instance.respond(request, { modes: null, configOptions: [] });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send({
+        ...openInput(),
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+        history: "replay",
+      });
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([
+        {
+          type: "todo",
+          id: "acp-plan",
+          items: [{ id: "0", text: "Saved step", status: "completed", completed: true }],
+        },
+      ]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("lets the first non-undefined toolCallTimeline transformer win, including empty suppression", async () => {
+    const secondCalls: string[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "suppressed-1",
+          name: "suppress_me",
+          title: "Suppress",
+          kind: "other",
+          status: "completed",
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "handled-by-second",
+          name: "second_tool",
+          title: "Second",
+          kind: "other",
+          status: "completed",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "tool-call-timeline-chain",
+      label: "Tool Call Timeline Chain",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCallTimeline(call) {
+            if (call.name === "suppress_me") return { items: [] };
+            return undefined;
+          },
+        },
+        {
+          toolCallTimeline(call) {
+            secondCalls.push(call.id);
+            if (call.name === "second_tool") {
+              return {
+                items: [
+                  { type: "notification", id: "second-notice", level: "info", message: "ok" },
+                ],
+              };
+            }
+            return undefined;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-chain",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-chain" &&
+          event.state === "completed",
+      );
+      expect(secondCalls).toEqual(["handled-by-second"]);
+      expect(
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type !== "user_message" ? [e.item] : [],
+        ),
+      ).toEqual([{ type: "notification", id: "second-notice", level: "info", message: "ok" }]);
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
 describe("runAcpProvider MCP tool identity", () => {
   const mcp = { server: "test_mcp", tool: "echo_ping" };
 
@@ -10266,5 +11792,201 @@ describe("runAcpProvider MCP tool identity", () => {
 
     expect(row).toMatchObject({ item: { name: "vendor.ping", mcp: presented } });
     expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
+  });
+});
+
+describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
+  it("decorates modes in discovery and session config and changes cache keys per modeMetadata table", async () => {
+    const launch = { command: "/usr/bin/agent", args: ["acp"], env: { A: "1" } };
+    const bare = runAcpProvider({ id: "mode-meta", label: "Mode Meta", command: ["agent", "acp"] });
+    const tableA = {
+      ask: { permissionTier: "safe" as const, icon: "Shield" as const },
+    };
+    const tableB = {
+      ask: { permissionTier: "moderate" as const, icon: "ShieldPlus" as const },
+    };
+    const baseKey = await bare.getCatalogCacheKey!({ scope: "global", launch });
+    const keyA = await runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      command: ["agent", "acp"],
+      acpOptions: { modeMetadata: tableA },
+    }).getCatalogCacheKey!({ scope: "global", launch });
+    const keyB = await runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      command: ["agent", "acp"],
+      acpOptions: { modeMetadata: tableB },
+    }).getCatalogCacheKey!({ scope: "global", launch });
+
+    expect(keyA).toBeDefined();
+    expect(keyB).toBeDefined();
+    expect(keyA).not.toBe(baseKey);
+    expect(keyB).not.toBe(baseKey);
+    expect(keyA).not.toBe(keyB);
+
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [{ value: "ask", name: "Ask" }],
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      connector: harness.connector,
+      acpOptions: { modeMetadata: tableA },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "cat-1" });
+      const catalogEvent = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "catalog" }> => event.type === "catalog",
+      );
+      expect(catalogEvent.catalog.modes).toContainEqual(
+        expect.objectContaining({ id: "ask", permissionTier: "safe", icon: "Shield" }),
+      );
+
+      await connection.send(openInput());
+      const configEvent = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "session.config" }> =>
+          event.type === "session.config",
+      );
+      expect(configEvent.config.modes).toContainEqual(
+        expect.objectContaining({ id: "ask", permissionTier: "safe", icon: "Shield" }),
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("sets context.contentUpdated only when the incoming ACP tool update supplies content or null", async () => {
+    const observations: Array<{ contentUpdated?: boolean; content: unknown }> = [];
+    const harness = connectorHarness({
+      promptUpdates: () => [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "bash-1",
+          title: "bash",
+          kind: "execute",
+          status: "in_progress",
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "in_progress",
+          title: "Still running",
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "completed",
+          content: null,
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "tool-content-flag",
+      label: "Tool Content Flag",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCall(snapshot, context) {
+            observations.push({
+              contentUpdated: context.contentUpdated,
+              content: snapshot.content,
+            });
+            return snapshot;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "first",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(observations).toEqual([
+        {
+          contentUpdated: true,
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          contentUpdated: false,
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          contentUpdated: true,
+          content: null,
+        },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves JSON-RPC error code and message on request.failed", async () => {
+    const { connector } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/new") return false;
+        instance.reject(request, "Authentication required", {
+          code: -32000,
+          data: { reason: "signed_out" },
+        });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({ id: "rpc-err", label: "RPC Err", connector }).connect(
+      { versions: [1], capabilities: ["prompt.message"] },
+    );
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      const failed = await waitForEvent(events, (event) => event.type === "request.failed");
+      expect(failed).toMatchObject({
+        type: "request.failed",
+        error: {
+          message: "Authentication required",
+          code: "-32000",
+          diagnostic: 'Authentication required | code=-32000 | data={"reason":"signed_out"}',
+        },
+      });
+    } finally {
+      await connection.close();
+    }
   });
 });

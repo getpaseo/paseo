@@ -10,6 +10,7 @@ export {
 
 export { ExternalLink } from "@/components/ui/external-link";
 
+export { SidebarFooterIcon } from "@/plugins/sidebar-items/footer-icon";
 export { SidebarRow, SidebarSeparator } from "@/plugins/sidebar-items/kit";
 export { ComposerPill } from "@/plugins/composer-pill-items/kit";
 export { WorkspaceRowBadge } from "@/plugins/workspace-row-badge-items/kit";

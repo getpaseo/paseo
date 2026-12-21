@@ -12,6 +12,15 @@ export const BAR_HEIGHT = { touch: TOUCH_TARGET, pointer: 36 } as const;
 // This ensures both headers have the same visual height
 export const HEADER_INNER_HEIGHT = BAR_HEIGHT[controlSizingForLayout(false)];
 export const HEADER_INNER_HEIGHT_MOBILE = 56;
+// Of the mobile row, this much is padding and icon chrome; the rest holds title text and scales with it.
+const HEADER_MOBILE_TEXT_BLOCK = 28;
+/** Compact header row height. The title block grows with the system font scale; 1x stays 56pt. */
+export function compactHeaderInnerHeight(fontScale: number): number {
+  const scale = Math.max(1, fontScale);
+  return Math.ceil(
+    HEADER_INNER_HEIGHT_MOBILE - HEADER_MOBILE_TEXT_BLOCK + HEADER_MOBILE_TEXT_BLOCK * scale,
+  );
+}
 /** The tab rail and pane toolbars under the header. A breakpoint value for stylesheets. */
 export const WORKSPACE_SECONDARY_HEADER_HEIGHT = bySizing(BAR_HEIGHT);
 export const HEADER_TOP_PADDING_MOBILE = 8;
@@ -52,7 +61,7 @@ export function useIsCompactFormFactor(): boolean {
   return useIsCompactViewport();
 }
 
-// SplitContainer relies on dnd-kit and DOM-backed accessibility helpers.
+// Split panes rely on dnd-kit and DOM-backed accessibility helpers.
 // Keep that capability distinct from desktop-width layout so touch tablets
 // can use the desktop shell without entering web-only code paths.
 export function supportsDesktopPaneSplits(): boolean {

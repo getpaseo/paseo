@@ -11,7 +11,6 @@ import {
   createPaneFocusContextValue,
   PaneFocusProvider,
   PaneProvider,
-  type PaneContextValue,
 } from "@/panels/pane-context";
 import {
   getHostRuntimeStore,
@@ -22,6 +21,7 @@ import {
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 import { pluginButtonStore } from "./buttons";
 import { PluginHeaderButtons } from "./buttons/view";
 import { usePluginAttachmentPicker } from "./attachments/picker";
@@ -35,6 +35,7 @@ import { PluginSurfaceScreenView } from "./surface-screen";
 import { PluginTimelineItemView } from "./timeline/view";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 import { pluginPanelRegistration } from "./workspace-panels/panel";
+import { testPane } from "@/test/pane";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -58,23 +59,14 @@ const TIMELINE_ITEM = {
 };
 const noop = () => {};
 
-function buildPaneValue(tab: ReturnType<typeof collectAllTabs>[number]): PaneContextValue {
-  return {
-    serverId: SERVER_ID,
-    workspaceId: WORKSPACE_ID,
-    host: "main",
+function buildPane(tab: ReturnType<typeof collectAllTabs>[number]) {
+  return testPane({
+    workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
     tabId: tab.tabId,
     target: tab.target,
     state: tab.state,
     panelRevision: 1,
-    openTab: noop,
-    openPreferredTarget: noop,
-    closeCurrentTab: noop,
-    retargetCurrentTab: noop,
-    setCurrentTabState: noop,
-    openFileInWorkspace: noop,
-    openImportSheet: noop,
-  };
+  });
 }
 
 let root: Root | null = null;
@@ -306,7 +298,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
       : undefined;
     if (!tab) throw new Error("Missing opened panel tab");
 
-    const paneValue = buildPaneValue(tab);
+    const pane = buildPane(tab);
     const sidebarGroups = groupPluginSidebarItems([plugin], "header");
     const sidebarGroup = sidebarGroups[0]!;
     const fallbackRef = createRef<View | null>();
@@ -330,7 +322,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
                   focused
                   onClose={noop}
                 />
-                <PaneProvider value={paneValue}>
+                <PaneProvider {...pane}>
                   <PaneFocusProvider
                     value={createPaneFocusContextValue({
                       isWorkspaceFocused: true,

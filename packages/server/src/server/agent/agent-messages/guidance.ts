@@ -45,3 +45,13 @@ export function describeAgentMessage(admission: Admission): string {
     ? "Steering the running turn. The agent reads your message at its next step and keeps working."
     : "This agent's provider cannot steer, so your message is queued until the running turn ends.";
 }
+
+/**
+ * Tells a subscribed caller how to wait for updates. A caller whose provider cannot steer reads
+ * an update only when its current turn ends, so it must not be told to wait inside that turn.
+ */
+export function describeSubscribedUpdates(callerCanSteer: boolean): string {
+  return callerCanSteer
+    ? "Do not poll for status; continue with other work or end your turn until updates arrive."
+    : "Updates reach you when your current turn ends, not before. If you need one sooner, use get_agent_status or get_agent_activity.";
+}

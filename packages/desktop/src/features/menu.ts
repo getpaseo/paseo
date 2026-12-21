@@ -1,4 +1,6 @@
-import { app, Menu, BrowserWindow, ipcMain } from "electron";
+import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
+import { app, Menu, BrowserWindow, ipcMain, webContents } from "electron";
 import { getActivePaseoBrowserWebContentsForHostWindow } from "./browser-webviews/index.js";
 
 interface ShowContextMenuInput {
@@ -64,12 +66,95 @@ export function reloadActiveBrowserOrWindow({
   win.webContents.reload();
 }
 
-function buildApplicationMenuTemplate(
+type EditCommand = "undo" | "redo";
+
+interface EditCommandContents {
+  id: number;
+  undo(): void;
+  redo(): void;
+}
+
+interface RunEditCommandInput {
+  hostContents: EditCommandContents;
+  focusedContents: EditCommandContents | null;
+  command: EditCommand;
+  /** Resolves with whether an editor in the app took the command. */
+  askApp: (command: EditCommand) => Promise<boolean>;
+}
+
+/**
+ * Undo and Redo belong to the editor that has focus. The app's rich editors keep their history in
+ * the page, which Chromium's edit commands do not track, so the app gets the first try. Anything
+ * it does not take, such as text fields, embedded frames and browser pages, keeps Chromium's own.
+ */
+export async function runEditCommand({
+  hostContents,
+  focusedContents,
+  command,
+  askApp,
+}: RunEditCommandInput): Promise<void> {
+  if (focusedContents && focusedContents.id !== hostContents.id) {
+    focusedContents[command]();
+    return;
+  }
+  if (await askApp(command)) return;
+  hostContents[command]();
+}
+
+const EDIT_COMMAND_REPLY_TIMEOUT_MS = 1_000;
+const pendingEditCommands = new Map<string, (handled: boolean) => void>();
+
+async function askAppToRunEditCommand(
+  hostContents: Electron.WebContents,
+  command: EditCommand,
+): Promise<boolean> {
+  const requestId = randomUUID();
+  const reply = new Promise<boolean>((resolve) => {
+    pendingEditCommands.set(requestId, resolve);
+  });
+  // A page that never answers gets Chromium's command, as if no editor had taken it.
+  const silence = setTimeout(EDIT_COMMAND_REPLY_TIMEOUT_MS).then(() => false);
+  try {
+    hostContents.send("paseo:event:edit-command", { command, requestId });
+    return await Promise.race([reply, silence]);
+  } finally {
+    pendingEditCommands.delete(requestId);
+  }
+}
+
+function editCommandItem(
+  command: EditCommand,
+  label: string,
+  accelerator: string,
+): Electron.MenuItemConstructorOptions {
+  return {
+    label,
+    accelerator,
+    click: withBrowserWindow((win) => {
+      void runEditCommand({
+        hostContents: win.webContents,
+        focusedContents: webContents.getFocusedWebContents() ?? null,
+        command,
+        askApp: (askedCommand) => askAppToRunEditCommand(win.webContents, askedCommand),
+      }).catch((error: unknown) => {
+        console.error("[menu] Could not run the Edit command", error);
+      });
+    }),
+  };
+}
+
+export function buildApplicationMenuTemplate(
   options: ApplicationMenuOptions,
   capturing: boolean,
 ): Electron.MenuItemConstructorOptions[] {
   const isMac = process.platform === "darwin";
   const zoomEnabled = !capturing;
+  const closeWindowItem: Electron.MenuItemConstructorOptions = { role: "close" };
+  if (!isMac) {
+    // Electron's Close role defaults to Ctrl+W, which Paseo uses to close tabs.
+    closeWindowItem.accelerator = "";
+    closeWindowItem.registerAccelerator = false;
+  }
 
   return [
     ...(isMac
@@ -105,8 +190,8 @@ function buildApplicationMenuTemplate(
     {
       label: "Edit",
       submenu: [
-        { role: "undo" },
-        { role: "redo" },
+        editCommandItem("undo", "Undo", "CmdOrCtrl+Z"),
+        editCommandItem("redo", "Redo", isMac ? "Shift+CmdOrCtrl+Z" : "CmdOrCtrl+Y"),
         { type: "separator" },
         { role: "cut" },
         { role: "copy" },
@@ -175,7 +260,7 @@ function buildApplicationMenuTemplate(
         { role: "zoom" },
         ...(isMac
           ? [{ type: "separator" as const }, { role: "front" as const }]
-          : [{ role: "close" as const }]),
+          : [closeWindowItem]),
       ],
     },
   ];
@@ -227,6 +312,13 @@ export function setupApplicationMenu(options: ApplicationMenuOptions): void {
 
     contextMenu.popup({ window: win });
   });
+
+  ipcMain.handle(
+    "paseo:menu:edit-command-handled",
+    (_event, input?: { requestId?: string; handled?: boolean }) => {
+      if (input?.requestId) pendingEditCommands.get(input.requestId)?.(input.handled === true);
+    },
+  );
 
   // Disable the zoom accelerators while capturing a shortcut so combos like
   // Cmd+- / Cmd+= reach the renderer instead of zooming the window.
