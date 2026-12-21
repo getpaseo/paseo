@@ -19,13 +19,13 @@ import {
   renderLinuxLauncher,
   resolveConfiguredAppIcon,
   stageLinuxDesktopAssets,
+  verifyAsciiBundle,
   verifyLinuxDesktopAssets,
 } from "../../../scripts/gpui.mjs";
 import {
   DEFAULT_CANONICAL_ICNS_PATH,
   DEFAULT_CLI_ICON_PNG_PATH,
   readBundleInfoPlist,
-  verifyAsciiBundle,
   verifyMacosAppIcon,
   verifyMacosMicrophoneAccess,
 } from "./verify-macos-package.mjs";

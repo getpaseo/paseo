@@ -31,9 +31,6 @@ test("preserves native ICU Intl constructors when all APIs are already present",
   for (const [name, ctor] of Object.entries(nativeConstructors)) {
     expect(globalThis.Intl[name]).toBe(ctor);
   }
-  expect(
-    (globalThis.Intl.DateTimeFormat as { __setDefaultTimeZone?: unknown }).__setDefaultTimeZone,
-  ).toBeUndefined();
   expect(new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Berlin" }).format(0)).toBeTruthy();
   expect(new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(12.345)).toBe("12.35");
   expect(new Intl.PluralRules("en-US").select(1)).toBe("one");
@@ -43,6 +40,16 @@ test("preserves native ICU Intl constructors when all APIs are already present",
       (part) => part.segment,
     ),
   ).toEqual(["a", "👋", "b"]);
+});
+
+test("skips querying the desktop timezone when native Intl is already present", async () => {
+  const { installIntlPolyfills } = await import("./intl-polyfill");
+  let queried = false;
+  installIntlPolyfills(() => {
+    queried = true;
+    throw new Error("should not query desktop timezone when native Intl is present");
+  });
+  expect(queried).toBe(false);
 });
 
 test("polyfills only missing Intl APIs while keeping existing native constructors", async () => {

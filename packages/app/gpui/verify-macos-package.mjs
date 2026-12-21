@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { verifyAsciiBundle } from "../../../scripts/gpui.mjs";
+
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
 export const DEFAULT_CANONICAL_ICNS_PATH = path.resolve(gpuiDir, "../../desktop/assets/icon.icns");
 export const DEFAULT_CLI_ICON_PNG_PATH = path.join(
@@ -156,31 +158,6 @@ export function verifyMacosMicrophoneAccess(info, entitlements) {
 function version(value) {
   const parts = value.split(".").map(Number);
   return (parts[0] * 256 + (parts[1] ?? 0)) * 256 + (parts[2] ?? 0);
-}
-
-/**
- * V8 can zero-copy mmap a JS bundle as an external one-byte string only when
- * every byte is 7-bit ASCII. Any byte >= 0x80 forces a two-byte copy into V8
- * old space (~2x bundle size in dirty heap).
- */
-export function verifyAsciiBundle(bundlePath) {
-  assert.ok(existsSync(bundlePath), `Missing GPUI JS bundle: ${bundlePath}`);
-  const buffer = readFileSync(bundlePath);
-  for (let offset = 0; offset < buffer.length; offset++) {
-    const byte = buffer[offset];
-    if (byte >= 0x80) {
-      const start = Math.max(0, offset - 32);
-      const end = Math.min(buffer.length, offset + 32);
-      const snippet = buffer
-        .subarray(start, end)
-        .toString("utf8")
-        .replace(/[\r\n\t]/g, " ");
-      assert.fail(
-        `GPUI JS bundle must be pure ASCII for zero-copy V8 mmap; found byte 0x${byte.toString(16).toUpperCase()} at offset ${offset} in ${bundlePath}: ${JSON.stringify(snippet)}`,
-      );
-    }
-  }
-  return buffer.length;
 }
 
 export function verifyMacosPackage(appPath, options = {}) {
