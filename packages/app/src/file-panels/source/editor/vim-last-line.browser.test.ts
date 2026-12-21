@@ -36,6 +36,8 @@ describe("file editor vim deletes at the end of the file", () => {
     const editor = await openEditor("one\ntwo\nthree\nfour");
     await press("{Escape} g g j j d j");
     expect(docOf(editor)).toBe("one\ntwo");
+    await press("p");
+    expect(docOf(editor)).toBe("one\ntwo\nthree\nfour");
   });
 
   it("keeps the file's last line break", async () => {
