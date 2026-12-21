@@ -214,18 +214,30 @@ function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
   useLayoutEffect(flushPresentations);
   useEffect(() => {
     const currentTabKeys = new Set(tabs.map((tab) => tab.key));
-    setPresentations((current) => {
-      const removedKeys = [...current.keys()].filter((key) => !currentTabKeys.has(key));
-      if (removedKeys.length === 0) {
-        return current;
+    let hasStale = false;
+    for (const key of presentations.keys()) {
+      if (!currentTabKeys.has(key)) {
+        hasStale = true;
+        break;
       }
-      const next = new Map(current);
-      for (const key of removedKeys) {
+    }
+    if (!hasStale) {
+      return;
+    }
+    setPresentations((current) => {
+      let next: Map<string, WorkspaceTabPresentation> | null = null;
+      for (const key of current.keys()) {
+        if (currentTabKeys.has(key)) {
+          continue;
+        }
+        if (!next) {
+          next = new Map(current);
+        }
         next.delete(key);
       }
-      return next;
+      return next ?? current;
     });
-  }, [tabs]);
+  }, [presentations, tabs]);
   return { presentations, handlePresentation };
 }
 

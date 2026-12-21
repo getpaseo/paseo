@@ -269,3 +269,75 @@ describe("shared review submission ownership", () => {
     expect(first.model.getState().phase).toEqual({ kind: "idle" });
   });
 });
+
+describe("review feedback listener notifications", () => {
+  it("skips notifying subscribers when refresh produces an unchanged state", async () => {
+    let comments = [makeComment("first")];
+    let recipients = [makeRecipient("one")];
+    let connected = true;
+    let attachment = makeAttachment(comments);
+    const model = createReviewFeedback({
+      read: () => ({ comments, recipients, connected, attachment }),
+      send: async () => undefined,
+      clearSent: () => undefined,
+      failedMessage: () => "Failed",
+    });
+
+    let notifications = 0;
+    model.subscribe(() => {
+      notifications += 1;
+    });
+    const initial = model.getState();
+
+    // Fresh arrays/objects with identical derived ReviewFeedbackState must not notify.
+    comments = [makeComment("first")];
+    recipients = [makeRecipient("one")];
+    attachment = makeAttachment(comments);
+    model.refresh();
+    expect(notifications).toBe(0);
+    expect(model.getState()).toBe(initial);
+
+    // Every mutable state field must notify when it changes.
+    comments = [makeComment("first"), makeComment("second")];
+    attachment = makeAttachment(comments);
+    model.refresh();
+    expect(notifications).toBe(1);
+
+    // sendableCommentCount change (attachment drops one comment while comments stay 2).
+    attachment = makeAttachment([makeComment("first")]);
+    model.refresh();
+    expect(notifications).toBe(2);
+
+    // disabledReason + canSend change (disconnect).
+    connected = false;
+    model.refresh();
+    expect(notifications).toBe(3);
+
+    connected = true;
+    model.refresh();
+    expect(notifications).toBe(4);
+
+    // recipients change: add, reorder, tab state change.
+    recipients = [makeRecipient("one"), makeRecipient("two")];
+    model.refresh();
+    expect(notifications).toBe(5);
+
+    recipients = [makeRecipient("two"), makeRecipient("one")];
+    model.refresh();
+    expect(notifications).toBe(6);
+
+    const updatedRecipient = makeRecipient("two");
+    recipients = [
+      { ...updatedRecipient, tab: { ...updatedRecipient.tab, state: { v: 1 } } },
+      makeRecipient("one"),
+    ];
+    model.refresh();
+    expect(notifications).toBe(7);
+
+    // phase transitions (idle -> choosing -> idle).
+    await model.press();
+    expect(notifications).toBe(8);
+    model.closeMenu();
+    expect(notifications).toBe(9);
+  });
+});
