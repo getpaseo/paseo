@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 
@@ -31,6 +31,7 @@ import {
 import { OpenCodeV2AgentClient } from "./providers/opencode/v2/agent.js";
 import { V2Harness } from "./providers/opencode/test-utils/v2-harness.js";
 import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
+import { writeControllableAcpScript } from "./providers/test-utils/controllable-acp-script.js";
 
 async function withTempStorage<T>(
   prefix: string,
@@ -114,7 +115,7 @@ async function runStoredClearResumeJourney(input: {
     logger: ReturnType<typeof createTestLogger>;
     client: AgentClient;
     manager: AgentManager;
-    resumed: Awaited<ReturnType<AgentManager["resumeAgentFromRecord"]>>;
+    resumed: Awaited<ReturnType<AgentManager["loadAgentFromRecord"]>>;
   }) => Promise<void>;
 }) {
   await withTempStorage(
@@ -151,7 +152,7 @@ async function runStoredClearResumeJourney(input: {
         registry: reopenStorage(),
         logger,
       });
-      const resumed = await reloadedManager.resumeAgentFromRecord(input.agentId);
+      const resumed = await reloadedManager.loadAgentFromRecord(input.agentId);
       try {
         await input.verify({ root, logger, client, manager: reloadedManager, resumed });
       } finally {
@@ -332,77 +333,11 @@ async function readRecordedAcpMethods(logPath: string): Promise<string[]> {
     .trim()
     .split("\n")
     .filter(Boolean)
-    .map((line) => (JSON.parse(line) as { method: string }).method);
+    .map((line) => (JSON.parse(line) as { method: string }).method)
+    .filter((method) => method !== "initialize");
 }
 
-async function writeFakeAcpScript(root: string, logPath: string): Promise<[string, ...string[]]> {
-  const scriptPath = path.join(root, "fake-acp.mjs");
-  const script = `
-import { appendFileSync } from "node:fs";
-import readline from "node:readline";
-
-const logPath = ${JSON.stringify(logPath)};
-const record = (entry) => appendFileSync(logPath, JSON.stringify(entry) + "\\n");
-
-const rl = readline.createInterface({ input: process.stdin });
-const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");
-
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  const msg = JSON.parse(line);
-  if (msg.method === "initialize") {
-    send({
-      jsonrpc: "2.0",
-      id: msg.id,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
-        authMethods: [],
-      },
-    });
-    return;
-  }
-  if (msg.method === "session/load") {
-    record({ method: msg.method, params: msg.params });
-    send({
-      jsonrpc: "2.0",
-      id: msg.id,
-      result: {
-        modes: {
-          currentModeId: "default",
-          availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
-        },
-        models: {
-          currentModelId: "default-acp-model",
-          availableModels: [
-            { modelId: "default-acp-model", name: "Default" },
-            { modelId: "stale-acp-model", name: "Stale" },
-          ],
-        },
-      },
-    });
-    return;
-  }
-  if (
-    msg.method === "session/set_mode" ||
-    msg.method === "session/set_config_option" ||
-    msg.method === "session/set_model" ||
-    msg.method === "unstable_setSessionModel"
-  ) {
-    record({ method: msg.method, params: msg.params });
-    send({ jsonrpc: "2.0", id: msg.id, result: {} });
-    return;
-  }
-  if (msg.id !== undefined) {
-    send({ jsonrpc: "2.0", id: msg.id, result: {} });
-  }
-});
-`;
-  await writeFile(scriptPath, script, "utf8");
-  return [process.execPath, scriptPath];
-}
-
-describe("AgentManager.resumeAgentFromRecord", () => {
+describe("AgentManager.loadAgentFromRecord", () => {
   test("reads handle, config, timestamps, and attention inside the lane, strips config metadata, and passes authoritativeConfig", async () => {
     await withTempStorage(
       "resume-conformance-lane-",
@@ -526,8 +461,8 @@ describe("AgentManager.resumeAgentFromRecord", () => {
         const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
         await entered;
 
-        // Queue resume while the lane is held so it must observe the mutation committed above.
-        const resuming = manager.resumeAgentFromRecord(agentId);
+        // Queue load while the lane is held so it must observe the mutation committed above.
+        const resuming = manager.loadAgentFromRecord(agentId);
         gateReleased = true;
         releaseGate();
         await queuedMeta;
@@ -553,6 +488,93 @@ describe("AgentManager.resumeAgentFromRecord", () => {
           attentionTimestamp: new Date(updatedAt),
         });
         expect(resumed.updatedAt.getTime()).toBeGreaterThanOrEqual(Date.parse(updatedAt));
+        await manager.closeAgent(agentId);
+        await freshStorage.flush();
+      },
+    );
+  });
+
+  test("chooses create vs resume inside the lane when a queued write clears persistence", async () => {
+    await withTempStorage(
+      "resume-conformance-lane-switch-",
+      async ({ root, storageDir, storage, logger }) => {
+        const base = createTestAgentClient("pi");
+        let createCalls = 0;
+        let resumeCalls = 0;
+        const client: AgentClient = {
+          provider: base.provider,
+          capabilities: base.capabilities,
+          createSession: async (config, ctx) => {
+            createCalls += 1;
+            return await base.createSession(config, ctx);
+          },
+          resumeSession: async (handle, overrides, ctx, options) => {
+            resumeCalls += 1;
+            return await base.resumeSession(handle, overrides, ctx, options);
+          },
+          fetchCatalog: (opts) => base.fetchCatalog(opts),
+          isAvailable: () => base.isAvailable(),
+        };
+
+        const seedManager = new AgentManager({
+          clients: { pi: client },
+          registry: storage,
+          logger,
+        });
+        const agentId = "00000000-0000-4000-8000-000000001002";
+        await seedManager.createAgent({ provider: "pi", cwd: root }, agentId, {
+          workspaceId: "ws-1",
+        });
+        await seedManager.closeAgent(agentId);
+        await seedManager.flush();
+        await storage.flush();
+
+        createCalls = 0;
+        resumeCalls = 0;
+
+        const freshStorage = new AgentStorage(storageDir, logger);
+        let releaseGate!: () => void;
+        let gateEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          gateEntered = resolve;
+        });
+        let holdNextGet = true;
+        const gatedRegistry = Object.create(freshStorage) as AgentStorage;
+        gatedRegistry.get = async (id: string) => {
+          if (holdNextGet) {
+            holdNextGet = false;
+            gateEntered();
+            await new Promise<void>((resolve) => {
+              releaseGate = resolve;
+            });
+          }
+          return await freshStorage.get(id);
+        };
+        let clearPersistenceOnUpsert = true;
+        const originalUpsert = freshStorage.upsert.bind(freshStorage);
+        gatedRegistry.upsert = async (record) => {
+          await originalUpsert(record);
+          if (clearPersistenceOnUpsert && record.id === agentId) {
+            clearPersistenceOnUpsert = false;
+            await originalUpsert({ ...record, persistence: null });
+            await freshStorage.flush();
+          }
+        };
+
+        const manager = new AgentManager({
+          clients: { pi: client },
+          registry: gatedRegistry,
+          logger,
+        });
+        const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
+        await entered;
+        const loading = manager.loadAgentFromRecord(agentId);
+        releaseGate();
+        await queuedMeta;
+        await loading;
+
+        expect(createCalls).toBe(1);
+        expect(resumeCalls).toBe(0);
         await manager.closeAgent(agentId);
         await freshStorage.flush();
       },
@@ -677,7 +699,7 @@ describe("Provider disk round-trip resume conformance", () => {
           registry: reopenStorage(),
           logger,
         });
-        const resumed = await reloadedManager.resumeAgentFromRecord(agentId);
+        const resumed = await reloadedManager.loadAgentFromRecord(agentId);
         expect(resumed.config.model).toBeUndefined();
         expect(resumed.config.thinkingOptionId).toBeUndefined();
         expect(resumed.config.modeId).toBe("default");
@@ -698,7 +720,7 @@ describe("Provider disk round-trip resume conformance", () => {
           registry: reopenStorage(),
           logger,
         });
-        await recoveryManager.resumeAgentFromRecord(agentId);
+        await recoveryManager.loadAgentFromRecord(agentId);
         const thinkingEvents = collectAgentStreamEvents(recoveryManager, agentId);
         try {
           await expect(recoveryManager.runAgent(agentId, "trigger thinking error")).rejects.toThrow(
@@ -735,7 +757,7 @@ describe("Provider disk round-trip resume conformance", () => {
           registry: reopenStorage(),
           logger,
         });
-        await modeRecoveryManager.resumeAgentFromRecord(agentId);
+        await modeRecoveryManager.loadAgentFromRecord(agentId);
         const modeEvents = collectAgentStreamEvents(modeRecoveryManager, agentId);
         try {
           await expect(modeRecoveryManager.runAgent(agentId, "trigger mode error")).rejects.toThrow(
@@ -866,7 +888,7 @@ describe("Provider disk round-trip resume conformance", () => {
           registry: reopenStorage(),
           logger,
         });
-        await reloadedManager.resumeAgentFromRecord(agentId);
+        await reloadedManager.loadAgentFromRecord(agentId);
         await reloadedManager.runAgent(agentId, "after clear");
         const sent = findLastTurnStartParams(resumeAppServer);
         expect(sent.model).toBe("gpt-default");
@@ -1237,7 +1259,6 @@ describe("Provider disk round-trip resume conformance", () => {
       try {
         initialClient.calls.sessionUpdate.length = 0;
         initialClient.emitEvent({ type: "server-exited", error: new Error("server died") });
-        await new Promise<void>((resolve) => setImmediate(resolve));
         await session.setMode!("plan");
         expect(initialClient.calls.sessionUpdate).toEqual([]);
         expect(reconnectedClient.calls.sessionUpdate).toEqual([
@@ -1392,8 +1413,27 @@ describe("Provider disk round-trip resume conformance", () => {
   test("ACP: real GenericACPAgentClient ignores stale config keys in handle.metadata on authoritative resume", async () => {
     await withTempStorage("resume-conformance-acp-", async ({ root, logger }) => {
       const logPath = path.join(root, "acp-requests.jsonl");
-      const command = await writeFakeAcpScript(root, logPath);
-      const client = new GenericACPAgentClient({ logger, command });
+      const scriptPath = await writeControllableAcpScript(root, {
+        methodLog: logPath,
+        resumeMode: "load",
+        loadResult: {
+          modes: {
+            currentModeId: "default",
+            availableModes: [
+              { id: "default", name: "Default" },
+              { id: "plan", name: "Plan" },
+            ],
+          },
+          models: {
+            currentModelId: "default-acp-model",
+            availableModels: [
+              { modelId: "default-acp-model", name: "Default" },
+              { modelId: "stale-acp-model", name: "Stale" },
+            ],
+          },
+        },
+      });
+      const client = new GenericACPAgentClient({ logger, command: [process.execPath, scriptPath] });
 
       const session = await client.resumeSession(
         {

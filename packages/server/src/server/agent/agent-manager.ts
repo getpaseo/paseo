@@ -3008,28 +3008,6 @@ export class AgentManager {
     });
   }
 
-  /**
-   * Reconstruct an agent from its stored record, reading handle, desired config, timestamps, and
-   * attention inside the lifecycle lane. Callers should explicitly hydrate timeline history.
-   */
-  resumeAgentFromRecord(
-    agentId: string,
-    purpose?: AgentResumePurpose,
-    options?: { caller?: DaemonCaller },
-  ): Promise<ManagedAgent> {
-    const resolvedAgentId = validateAgentId(agentId, "resumeAgentFromRecord");
-    return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(resolvedAgentId, async () => {
-        const record = await this.requireRegistry().get(resolvedAgentId);
-        if (!record) throw new AgentNotFoundError(resolvedAgentId);
-        return this.resumeStoredRecordUnlocked(record, {
-          purpose,
-          caller: options?.caller,
-        });
-      }),
-    );
-  }
-
   // Reconstruct an agent from provider persistence. Callers should explicitly
   // hydrate timeline history after resume.
   resumeAgentFromPersistence(
