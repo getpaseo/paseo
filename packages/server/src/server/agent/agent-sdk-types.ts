@@ -580,6 +580,26 @@ export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | und
   return "turnId" in event ? event.turnId : undefined;
 }
 
+export function isTerminalTurnStreamEvent(
+  event: AgentStreamEvent,
+): event is Extract<
+  AgentStreamEvent,
+  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
+> {
+  return (
+    event.type === "turn_completed" ||
+    event.type === "turn_canceled" ||
+    event.type === "turn_failed"
+  );
+}
+
+/** A tool the agent ran, as opposed to a message it received that is stored as a tool call. */
+export function isWorkToolCallEvent(
+  event: AgentStreamEvent,
+): event is Extract<AgentStreamEvent, { type: "timeline" }> & { item: ToolCallTimelineItem } {
+  return event.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage;
+}
+
 export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
 
 export type AgentPermissionUpdate = AgentMetadata;

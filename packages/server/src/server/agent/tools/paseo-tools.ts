@@ -1,7 +1,7 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
-import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
+import { type AgentSubscriptions, NO_SETTLED_TURN } from "../agent-subscriptions/index.js";
 import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -11,6 +11,8 @@ import {
 } from "../agent-messages/guidance.js";
 import {
   createHostResolver,
+  isRemoteSnapshotActive,
+  remoteSettledToken,
   type HostOperation,
   type HostOperations,
   type ToolHosts,
@@ -2679,7 +2681,7 @@ function createToolCatalog(
       targetWaitingOn,
     );
     const settledTurnId = live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null;
-    const initialSettledTurnId = initiallyActive ? undefined : (settledTurnId ?? "settled:initial");
+    const initialSettledTurnId = initiallyActive ? undefined : (settledTurnId ?? NO_SETTLED_TURN);
     return {
       resolvedAgentId,
       targetStatus,
@@ -2716,17 +2718,10 @@ function createToolCatalog(
       throw new PaseoToolInputError(`Agent ${remote.id} is archived`);
     }
     const targetWaitingOn = remote.waitingOn ?? 0;
-    // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-    const remoteLocalWaitingOn = remote.localWaitingOn ?? targetWaitingOn;
-    const initiallyActive =
-      remote.status === "running" ||
-      remote.status === "initializing" ||
-      remoteLocalWaitingOn > 0 ||
-      remote.pendingPermissions.length > 0;
-    let initialSettledTurnId: string | undefined;
-    if (!initiallyActive) {
-      initialSettledTurnId = remote.updatedAt ? `remote:${remote.updatedAt}` : "settled:initial";
-    }
+    const initiallyActive = isRemoteSnapshotActive(remote);
+    const initialSettledTurnId = initiallyActive
+      ? undefined
+      : (remoteSettledToken(remote) ?? NO_SETTLED_TURN);
     return {
       resolvedAgentId: remote.id,
       targetStatus: remote.status,

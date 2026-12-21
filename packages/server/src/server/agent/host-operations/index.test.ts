@@ -1598,7 +1598,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
   return {
     resolver: createHostObservationResolver({
       serverId: "origin",
-      local: { wait: unexpectedLocal, observe: unexpectedLocal },
+      local: { observe: unexpectedLocal },
       hosts: () => toolHosts,
     }),
     directoryReads: () => directoryReads,
@@ -1625,7 +1625,7 @@ test.each([
     const error = await h.resolver.use(
       "srv_remote",
       async (host) => {
-        const release = await host.observe(
+        const { current, release } = await host.observe(
           "ag_remote_1",
           () => {},
           lifetime.signal,
@@ -1634,7 +1634,7 @@ test.each([
             firstError.resolve(observed);
           },
         );
-        expect((await host.wait("ag_remote_1", lifetime.signal)).status).toBe("idle");
+        expect(current?.status).toBe("idle");
         h.setHostStatus(status);
         h.dropRoute();
         const result = await firstError.promise;
@@ -1684,7 +1684,7 @@ test("remote observation does not report an error when aborted cleanly", async (
   await h.resolver.use(
     "srv_remote",
     async (host) => {
-      const release = await host.observe(
+      const { release } = await host.observe(
         "ag_remote_1",
         () => {},
         lifetime.signal,

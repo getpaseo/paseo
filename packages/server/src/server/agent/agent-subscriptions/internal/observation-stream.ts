@@ -1,6 +1,15 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
-import type { HostObservation } from "../../host-operations/index.js";
+import {
+  getAgentStreamEventTurnId,
+  isTerminalTurnStreamEvent,
+  isWorkToolCallEvent,
+  type AgentStreamEvent,
+} from "../../agent-sdk-types.js";
+import {
+  isRemoteSnapshotActive,
+  type AgentObservation,
+  type HostObservation,
+} from "../../host-operations/index.js";
 import type { SubscriptionObservationSession } from "../index.js";
 import type { AgentSubscription } from "../store.js";
 import {
@@ -9,7 +18,7 @@ import {
 } from "./observation-buffer.js";
 import type { ReportTracker } from "./report-tracker.js";
 
-type ObservationReportTracker = Pick<ReportTracker, "onActivity" | "isReported">;
+type ObservationReportTracker = Pick<ReportTracker, "onActivity">;
 
 interface ObservationScope {
   use<T>(
@@ -17,22 +26,6 @@ interface ObservationScope {
     action: (host: HostObservation) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T>;
-}
-
-function recordToolActivity(
-  event: AgentStreamEvent | undefined,
-  reportTracker?: ObservationReportTracker,
-): boolean {
-  if (event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage) {
-    reportTracker?.onActivity({
-      type: "tool_call",
-      callId: event.item.callId,
-      name: event.item.name,
-      status: event.item.status,
-    });
-    return true;
-  }
-  return false;
 }
 
 function extractTurnError(
@@ -46,137 +39,113 @@ function extractTurnError(
 }
 
 function isSnapshotActive(snapshot: AgentSnapshotPayload, isRemote: boolean): boolean {
-  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-  const waitingOn = isRemote
-    ? (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0)
-    : (snapshot.waitingOn ?? 0);
+  if (isRemote) return isRemoteSnapshotActive(snapshot);
   return (
     snapshot.status === "running" ||
     snapshot.status === "initializing" ||
-    waitingOn > 0 ||
+    (snapshot.waitingOn ?? 0) > 0 ||
     snapshot.pendingPermissions.length > 0
   );
 }
 
-function observeTurnTerminalFrame(input: {
+function initialEvent(
+  current: AgentSnapshotPayload | null,
+  isRemote: boolean,
+): SubscriptionObservationEvent {
+  if (current && !current.archivedAt) {
+    if (current.pendingPermissions.length > 0) return { kind: "permission", snapshot: current };
+    if (isSnapshotActive(current, isRemote)) return { kind: "activity", snapshot: current };
+  }
+  return {
+    kind: "outcome",
+    status: current?.status === "error" ? "error" : "idle",
+    final: current,
+    error: current?.lastError ?? null,
+    turnId: current?.lastSettledTurnId ?? undefined,
+    fromInitial: true,
+  };
+}
+
+interface FrameContext {
   buffer: ReturnType<typeof createObservationBuffer>;
-  snapshot: AgentSnapshotPayload;
-  event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" | "turn_failed" }>;
-  lastMessage: string | null;
   reportTracker?: ObservationReportTracker;
-}): void {
-  const { buffer, snapshot, event, lastMessage, reportTracker } = input;
+  isRemote: boolean;
+}
+
+function observeTurnEnd(
+  { buffer, reportTracker }: FrameContext,
+  snapshot: AgentSnapshotPayload,
+  event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" | "turn_failed" }>,
+): void {
+  const eventTurnId = getAgentStreamEventTurnId(event);
   const handingOffToNextTurn =
-    (event.type === "turn_completed" || event.type === "turn_canceled") &&
+    event.type !== "turn_failed" &&
     (event.nextTurnPending || snapshot.status === "running" || snapshot.status === "initializing");
   if (handingOffToNextTurn) {
-    reportTracker?.onActivity({ type: "turn_completed" });
-    buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
+    reportTracker?.onActivity({ type: "turn_ended", turnId: eventTurnId });
+    buffer.push({ kind: "activity", snapshot });
     return;
   }
-  const cleanCompletion = snapshot.status === "idle" && event.type === "turn_completed";
-  const reportedToCaller =
-    reportTracker && cleanCompletion ? reportTracker.isReported() : undefined;
-  reportTracker?.onActivity({ type: "turn_completed" });
-  const status = event.type === "turn_failed" || snapshot.status === "error" ? "error" : "idle";
+  const turnId = eventTurnId ?? snapshot.lastSettledTurnId ?? undefined;
+  reportTracker?.onActivity({ type: "turn_ended", turnId });
   buffer.push({
     kind: "outcome",
-    status,
+    status: event.type === "turn_failed" || snapshot.status === "error" ? "error" : "idle",
     final: snapshot,
-    lastMessage,
     error: extractTurnError(snapshot, event),
     ...(event.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
-    turnId: getAgentStreamEventTurnId(event),
-    ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
+    turnId,
   });
 }
 
-function observeSnapshotFrame(input: {
-  buffer: ReturnType<typeof createObservationBuffer>;
-  snapshot: AgentSnapshotPayload;
-  lastMessage: string | null;
-  reportTracker?: ObservationReportTracker;
-  isRemote: boolean;
-}): void {
-  const { buffer, snapshot, lastMessage, reportTracker, isRemote } = input;
-  if (snapshot.archivedAt) {
-    buffer.push({ kind: "state_change", snapshot, lastMessage });
-    return;
-  }
-  if (snapshot.status === "error") {
+function observeSnapshot(
+  { buffer, isRemote }: FrameContext,
+  snapshot: AgentSnapshotPayload | null,
+): void {
+  if (!snapshot || snapshot.archivedAt) {
+    buffer.push({ kind: "state_change", snapshot });
+  } else if (snapshot.status === "error") {
     buffer.push({
       kind: "outcome",
       status: "error",
       final: snapshot,
-      lastMessage,
       error: snapshot.lastError ?? null,
+      turnId: snapshot.lastSettledTurnId ?? undefined,
     });
-    return;
-  }
-  if (isSnapshotActive(snapshot, isRemote)) {
+  } else if (isSnapshotActive(snapshot, isRemote)) {
     buffer.push({ kind: "activity", snapshot });
-    return;
-  }
-  if (isRemote || snapshot.status === "idle") {
-    buffer.push({
-      kind: "state_change",
-      snapshot,
-      lastMessage,
-      ...(reportTracker ? { reportedToCaller: reportTracker.isReported() } : {}),
-    });
+  } else if (isRemote || snapshot.status === "idle") {
+    buffer.push({ kind: "state_change", snapshot });
   }
 }
 
-function observeFrame(input: {
-  buffer: ReturnType<typeof createObservationBuffer>;
-  snapshot: AgentSnapshotPayload | null;
-  event?: AgentStreamEvent;
-  lastMessage: string | null;
-  reportTracker?: ObservationReportTracker;
-  isRemote: boolean;
-}): void {
-  const { buffer, snapshot, event, lastMessage, reportTracker, isRemote } = input;
-  if (recordToolActivity(event, reportTracker)) return;
-
-  if (event?.type === "turn_started") {
-    reportTracker?.onActivity({ type: "turn_started" });
-    buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
-    return;
-  }
-  if (event?.type === "permission_resolved") {
+function observeFrame(
+  context: FrameContext,
+  snapshot: AgentSnapshotPayload | null,
+  event?: AgentStreamEvent,
+): void {
+  const { buffer, reportTracker } = context;
+  if (event && isWorkToolCallEvent(event)) {
+    const { callId, name, status } = event.item;
+    const turnId = getAgentStreamEventTurnId(event);
+    reportTracker?.onActivity({ type: "tool_call", turnId, callId, name, status });
+  } else if (event?.type === "turn_started") {
+    reportTracker?.onActivity({ type: "turn_started", turnId: getAgentStreamEventTurnId(event) });
+    buffer.push({ kind: "activity", snapshot });
+  } else if (event?.type === "permission_resolved") {
     buffer.resolved(event.requestId);
-    return;
-  }
-  if (!snapshot) {
-    buffer.push({ kind: "state_change", snapshot: null, lastMessage: null });
-    return;
-  }
-  if (event?.type === "permission_requested") {
+  } else if (snapshot && event?.type === "permission_requested") {
     buffer.push({
       kind: "permission",
       snapshot: { ...snapshot, pendingPermissions: [event.request] },
-      lastMessage,
     });
-    return;
+  } else if (snapshot && event?.type === "background_work") {
+    buffer.push({ kind: "state_change", snapshot });
+  } else if (snapshot && event && isTerminalTurnStreamEvent(event)) {
+    observeTurnEnd(context, snapshot, event);
+  } else {
+    observeSnapshot(context, snapshot);
   }
-  if (event?.type === "background_work") {
-    buffer.push({
-      kind: "state_change",
-      snapshot,
-      lastMessage,
-      ...(reportTracker ? { reportedToCaller: reportTracker.isReported() } : {}),
-    });
-    return;
-  }
-  if (
-    event?.type === "turn_completed" ||
-    event?.type === "turn_canceled" ||
-    event?.type === "turn_failed"
-  ) {
-    observeTurnTerminalFrame({ buffer, snapshot, event, lastMessage, reportTracker });
-    return;
-  }
-  observeSnapshotFrame({ buffer, snapshot, lastMessage, reportTracker, isRemote });
 }
 
 /** Opens one continuous observation session feeding an ordered buffer. */
@@ -186,87 +155,38 @@ export async function openSubscriptionObservation(input: {
   signal: AbortSignal;
   reportTracker?: ObservationReportTracker;
   holdPermissionNotices?: () => boolean;
-  readInitial?: (signal: AbortSignal) => Promise<SubscriptionObservationEvent | null>;
 }): Promise<SubscriptionObservationSession> {
-  const { resolver, record, signal, reportTracker, holdPermissionNotices, readInitial } = input;
+  const { resolver, record, signal, reportTracker, holdPermissionNotices } = input;
   signal.throwIfAborted();
   const isRemote = record.targetServerId !== null;
   const controller = new AbortController();
   const lifetime = AbortSignal.any([signal, controller.signal]);
   const buffer = createObservationBuffer(lifetime, holdPermissionNotices);
 
-  let opened!: () => void;
-  let failed!: (error: unknown) => void;
-  const ready = new Promise<void>((resolve, reject) => {
-    opened = resolve;
-    failed = reject;
+  const context: FrameContext = { buffer, reportTracker, isRemote };
+  let resolveOpened: (observed: AgentObservation) => void = () => {};
+  let rejectOpened: (error: unknown) => void = () => {};
+  const opened = new Promise<AgentObservation>((resolve, reject) => {
+    resolveOpened = resolve;
+    rejectOpened = reject;
   });
 
   const route = resolver
     .use(
       record.targetServerId ?? undefined,
       async (host) => {
-        const release = await host.observe(
+        const observed = await host.observe(
           record.targetAgentId,
-          (snapshot, event, lastMessage = null) =>
-            observeFrame({
-              buffer,
-              snapshot,
-              event,
-              lastMessage,
-              reportTracker,
-              isRemote,
-            }),
+          (snapshot, event) => observeFrame(context, snapshot, event),
           lifetime,
           (error) => buffer.fail(error),
         );
-        opened();
-
-        if (readInitial && !isRemote) {
-          void readInitial(lifetime)
-            .then((initial) => {
-              if (initial) buffer.pushInitial(initial);
-              return undefined;
-            })
-            .catch((error) => {
-              if (!lifetime.aborted) buffer.fail(error);
-            });
-        } else if (isRemote) {
-          void host
-            .wait(record.targetAgentId, lifetime)
-            .then((result) => {
-              if (result.status === "permission" && result.final) {
-                buffer.pushInitial({
-                  kind: "permission",
-                  snapshot: result.final,
-                  lastMessage: result.lastMessage,
-                });
-                return undefined;
-              }
-              if (result.final && isSnapshotActive(result.final, true)) {
-                buffer.pushInitial({
-                  kind: "activity",
-                  snapshot: result.final,
-                });
-                return undefined;
-              }
-              buffer.pushInitial({
-                kind: "outcome",
-                status: result.status === "error" ? "error" : "idle",
-                final: result.final,
-                lastMessage: result.lastMessage,
-                error: result.error ?? result.final?.lastError ?? null,
-                fromInitial: true,
-                ...(reportTracker && result.status === "idle" && result.final?.status === "idle"
-                  ? { reportedToCaller: reportTracker.isReported() }
-                  : {}),
-              });
-              return undefined;
-            })
-            .catch((error) => {
-              if (!lifetime.aborted) buffer.fail(error);
-            });
+        const initial = initialEvent(observed.current, isRemote);
+        if (initial.kind === "outcome" && initial.turnId) {
+          reportTracker?.onActivity({ type: "turn_ended", turnId: initial.turnId });
         }
+        buffer.pushInitial(initial);
+        resolveOpened(observed);
 
         try {
           if (!lifetime.aborted) {
@@ -275,18 +195,19 @@ export async function openSubscriptionObservation(input: {
             );
           }
         } finally {
-          await release();
+          await observed.release();
         }
       },
       lifetime,
     )
     .catch((error) => {
-      failed(error);
+      rejectOpened(error);
       buffer.fail(error);
     });
 
+  let observed: AgentObservation;
   try {
-    await ready;
+    observed = await opened;
   } catch (error) {
     controller.abort();
     buffer.dispose();
@@ -296,6 +217,7 @@ export async function openSubscriptionObservation(input: {
 
   return {
     next: () => buffer.next(),
+    readTurnReply: (turnId) => observed.readTurnReply(turnId),
     async close() {
       controller.abort();
       buffer.dispose();

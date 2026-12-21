@@ -5,22 +5,23 @@ import {
 import type { ToolCallTimelineItem } from "../../agent-sdk-types.js";
 
 export type SubscriptionActivityEvent =
-  | { type: "turn_started" }
-  | { type: "turn_completed" }
+  | { type: "turn_started"; turnId?: string }
+  | { type: "turn_ended"; turnId?: string }
   | {
       type: "tool_call";
+      turnId?: string;
       callId: string;
       name: string;
       status: ToolCallTimelineItem["status"];
     };
 
 export interface ReportTracker {
-  /** The watched target sent an agent message to its subscriber during this turn. */
+  /** The target messaged its subscriber. The message counts for the latest turn seen so far. */
   markReported(): void;
   /** Live target stream activity that shows whether substantive work continued after reporting. */
   onActivity(event: SubscriptionActivityEvent): void;
-  /** True when the target already messaged its subscriber and started no further tool work since. */
-  isReported(): boolean;
+  /** True when the target messaged its subscriber in that turn and did no further tool work. */
+  isReported(turnId?: string): boolean;
 }
 
 export function isSendAgentPromptTool(name: string): boolean {
@@ -35,63 +36,93 @@ export function isSendAgentPromptTool(name: string): boolean {
   );
 }
 
+interface TurnReport {
+  /** Unset until a frame names the turn. */
+  id?: string;
+  ended: boolean;
+  reported: boolean;
+  workedAfterReport: boolean;
+  awaitingSendTool: boolean;
+  activeToolCalls: Set<string>;
+  activeSendCalls: Set<string>;
+}
+
+const MAX_TRACKED_TURNS = 32;
+
+function createTurnReport(): TurnReport {
+  return {
+    ended: false,
+    reported: false,
+    workedAfterReport: false,
+    awaitingSendTool: false,
+    activeToolCalls: new Set(),
+    activeSendCalls: new Set(),
+  };
+}
+
 /**
- * Tracks whether a watched target already reported directly to its subscriber at the end of its
- * current turn. A target that calls `send_agent_prompt` and wraps up does not need a duplicate
- * `finished` wakeup; a target that runs further tools or starts a new turn clears the mark so its
- * later completion still fires. Durable subscriptions remain active regardless.
+ * Tracks whether a watched target already reported directly to its subscriber at the end of a turn.
+ * A target that calls `send_agent_prompt` and wraps up does not need a duplicate `finished` wakeup;
+ * a target that runs further tools or starts a new turn still gets one. Each turn keeps its own
+ * record, so handling one turn late does not depend on what later turns did.
  */
 export function createReportTracker(options: { remote: boolean }): ReportTracker {
-  let reported = false;
-  let workedAfterReport = false;
-  // Only a turn_started after a completed turn resets per-turn state. Ignoring the first turn's
-  // turn_started prevents a late remote observation frame from clearing a report that already
-  // arrived over the send route.
-  let turnEnded = false;
-  let awaitingSendTool = false;
-  const activeToolCalls = new Set<string>();
-  const activeSendCalls = new Set<string>();
+  let latest = createTurnReport();
+  const turns = [latest];
+
+  function beginTurn(): TurnReport {
+    latest = createTurnReport();
+    turns.push(latest);
+    if (turns.length > MAX_TRACKED_TURNS) turns.shift();
+    return latest;
+  }
+
+  /** A report can arrive before the first frame of its turn; that frame then names the record. */
+  function turnFor(turnId: string | undefined): TurnReport {
+    if (!turnId) return latest;
+    const known = turns.find((turn) => turn.id === turnId);
+    if (known) return known;
+    const turn = latest.ended || latest.id ? beginTurn() : latest;
+    turn.id = turnId;
+    return turn;
+  }
 
   return {
     markReported() {
-      reported = true;
-      workedAfterReport = false;
-      awaitingSendTool = options.remote && activeSendCalls.size === 0;
+      latest.reported = true;
+      latest.workedAfterReport = false;
+      latest.awaitingSendTool = options.remote && latest.activeSendCalls.size === 0;
     },
     onActivity(event) {
-      if (event.type === "turn_completed") {
-        turnEnded = true;
+      if (event.type === "turn_started" && !event.turnId && latest.ended) {
+        beginTurn();
         return;
       }
-      if (event.type === "turn_started") {
-        if (!turnEnded) return;
-        turnEnded = false;
-        reported = false;
-        workedAfterReport = false;
-        awaitingSendTool = false;
-        activeToolCalls.clear();
-        activeSendCalls.clear();
+      const turn = turnFor(event.turnId);
+      if (event.type === "turn_started") return;
+      if (event.type === "turn_ended") {
+        turn.ended = true;
         return;
       }
       if (isSendAgentPromptTool(event.name)) {
-        if (event.status === "running") activeSendCalls.add(event.callId);
-        else activeSendCalls.delete(event.callId);
-        if (awaitingSendTool) {
-          awaitingSendTool = false;
-          workedAfterReport = false;
+        if (event.status === "running") turn.activeSendCalls.add(event.callId);
+        else turn.activeSendCalls.delete(event.callId);
+        if (turn.awaitingSendTool) {
+          turn.awaitingSendTool = false;
+          turn.workedAfterReport = false;
         }
         return;
       }
-      if (event.status === "running") {
-        activeToolCalls.add(event.callId);
-        if (reported) workedAfterReport = true;
-      } else {
-        const wasActive = activeToolCalls.delete(event.callId);
-        if (!wasActive && reported) workedAfterReport = true;
+      const wasActive = turn.activeToolCalls.delete(event.callId);
+      if (event.status === "running") turn.activeToolCalls.add(event.callId);
+      if (turn.reported && (event.status === "running" || !wasActive)) {
+        turn.workedAfterReport = true;
       }
     },
-    isReported() {
-      return reported && !workedAfterReport;
+    isReported(turnId) {
+      const named = turnId ? turns.find((turn) => turn.id === turnId) : latest;
+      const turn = named ?? (latest.id ? undefined : latest);
+      return turn !== undefined && turn.reported && !turn.workedAfterReport;
     },
   };
 }
