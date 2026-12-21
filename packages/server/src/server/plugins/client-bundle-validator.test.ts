@@ -427,6 +427,107 @@ export default function contribute(client) {
       expect(clientBundle).toBeTruthy();
     },
   );
+
+  it("supports default imports from react and react-native", async () => {
+    const directory = await createTempDir("paseo-default-imports-smoke-");
+    const entry = path.join(directory, "index.client.tsx");
+    await writeFile(
+      entry,
+      `import React from "react";
+import RN from "react-native";
+
+const styles = RN.StyleSheet.create({ box: { flex: RN.Platform.OS === "ios" ? 1 : 2 } });
+const Screen = React.memo(function Screen() {
+  return <RN.View style={styles.box} />;
+});
+
+export default function contribute(client: any) {
+  client.addScreen({ id: "default-imports", title: "Default Imports", Component: Screen });
+  return () => undefined;
+}`,
+    );
+
+    const { clientBundle } = await compilePlugin({ client: entry, server: null });
+    expect(clientBundle).toContain("default-imports");
+  });
+
+  it("defines __DEV__ as false without throwing ReferenceError", async () => {
+    const directory = await createTempDir("paseo-dev-flag-smoke-");
+    const entry = path.join(directory, "index.client.tsx");
+    await writeFile(
+      entry,
+      `if (__DEV__ || globalThis.__DEV__) {
+  throw new Error("should not run in smoke");
+}
+export default function contribute(client: any) {
+  client.addScreen({ id: "dev-flag-ok", title: "OK", Component: () => null });
+  return () => undefined;
+}`,
+    );
+
+    const { clientBundle } = await compilePlugin({ client: entry, server: null });
+    expect(clientBundle).toContain("dev-flag-ok");
+  });
+
+  it("isolates fetch, process, and unhandled promise rejections", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      validateClientBundle(
+        bundle(`
+          if (Object.keys(process.env).length !== 0) {
+            throw new Error("host process.env leaked");
+          }
+          process.exit(1);
+          process.nextTick(() => {
+            throw new Error("nextTick must not run");
+          });
+          void fetch("https://invalid.example").then((response) => response.json());
+          void globalThis.fetch("https://invalid.example");
+          void Promise.reject(new Error("boom"));
+          void Promise.resolve().then(() => {
+            throw new Error("boom2");
+          });
+          client.addScreen({ id: "isolated-direct", title: "OK", Component: () => null });
+        `),
+      );
+
+      const directory = await createTempDir("paseo-isolation-smoke-");
+      const entry = path.join(directory, "index.client.tsx");
+      await writeFile(
+        entry,
+        `export default function contribute(client: any) {
+  if (Object.keys(process.env).length !== 0) {
+    throw new Error("host process.env leaked");
+  }
+  process.exit(1);
+  process.nextTick(() => {
+    throw new Error("nextTick must not run");
+  });
+  void fetch("https://invalid.example").then((response) => response.json());
+  void globalThis.fetch("https://invalid.example");
+  void Promise.reject(new Error("boom"));
+  void Promise.resolve().then(() => {
+    throw new Error("boom2");
+  });
+  client.addScreen({ id: "isolated-ok", title: "OK", Component: () => null });
+  return () => undefined;
+}`,
+      );
+
+      const { clientBundle } = await compilePlugin({ client: entry, server: null });
+      expect(clientBundle).toContain("isolated-ok");
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 describe("PluginService reload with invalid client contribution ID", () => {

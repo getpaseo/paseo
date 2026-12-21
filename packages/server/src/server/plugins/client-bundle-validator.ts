@@ -44,6 +44,79 @@ interface GlobalEnvironment {
   setImmediate: (callback: unknown, ...args: unknown[]) => SmokeTimerHandle;
   clearImmediate: (handle?: unknown) => void;
   queueMicrotask: (callback: unknown) => void;
+  Promise: PromiseConstructor;
+  fetch: (...args: unknown[]) => unknown;
+  process: Readonly<{
+    env: Readonly<Record<string, never>>;
+    platform: "browser";
+    nextTick: () => undefined;
+    exit: () => undefined;
+  }>;
+  devFlag: false;
+}
+
+const activeSmokeSources = new Set<string>();
+let smokeRunCounter = 0;
+
+function trackSmokeSource(sourceUrl: string): void {
+  if (activeSmokeSources.size === 0) {
+    process.on("unhandledRejection", safeNoop);
+  }
+  activeSmokeSources.add(sourceUrl);
+}
+
+function releaseSmokeSource(sourceUrl: string): void {
+  const handle = globalThis.setImmediate(() => {
+    activeSmokeSources.delete(sourceUrl);
+    if (activeSmokeSources.size === 0) {
+      process.off("unhandledRejection", safeNoop);
+    }
+  });
+  handle.unref();
+}
+
+function createSmokePromise(): PromiseConstructor {
+  const NativePromise = globalThis.Promise;
+  let observing = false;
+  class SmokePromise<T> extends NativePromise<T> {
+    constructor(
+      executor: (
+        resolve: (value: T | PromiseLike<T>) => void,
+        reject: (reason?: unknown) => void,
+      ) => void,
+    ) {
+      super(executor);
+      if (!observing) {
+        observing = true;
+        try {
+          NativePromise.prototype.then.call(this, undefined, safeNoop);
+        } finally {
+          observing = false;
+        }
+      }
+    }
+  }
+  return SmokePromise;
+}
+
+function createNamespaceProxy(
+  target: Record<PropertyKey, unknown>,
+  fallback: (prop: PropertyKey) => unknown,
+): unknown {
+  let proxy: unknown;
+  Object.defineProperty(target, "default", {
+    enumerable: true,
+    configurable: true,
+    get: () => proxy,
+  });
+  proxy = new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (prop === "__esModule") return true;
+      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver);
+      return fallback(prop);
+    },
+  });
+  return proxy;
 }
 
 function safeNoop(): undefined {
@@ -142,6 +215,15 @@ function createInertGlobalEnvironment(): GlobalEnvironment {
   const timerSetInterval = () => makeTimerHandle();
   const timerSetImmediate = () => makeTimerHandle();
   const timerClear = safeNoop;
+  const smokePromise = createSmokePromise();
+  const smokeFetch = () => safeProxy;
+  const smokeProcess = Object.freeze({
+    env: Object.freeze({}),
+    platform: "browser" as const,
+    nextTick: safeNoop,
+    exit: safeNoop,
+  });
+  const devFlag = false;
   const localValues = new Map<PropertyKey, unknown>([
     ["setTimeout", timerSetTimeout],
     ["clearTimeout", timerClear],
@@ -150,6 +232,10 @@ function createInertGlobalEnvironment(): GlobalEnvironment {
     ["setImmediate", timerSetImmediate],
     ["clearImmediate", timerClear],
     ["queueMicrotask", safeNoop],
+    ["Promise", smokePromise],
+    ["fetch", smokeFetch],
+    ["process", smokeProcess],
+    ["__DEV__", devFlag],
   ]);
 
   const proxy = new Proxy(
@@ -190,6 +276,10 @@ function createInertGlobalEnvironment(): GlobalEnvironment {
     setImmediate: timerSetImmediate,
     clearImmediate: timerClear,
     queueMicrotask: safeNoop,
+    Promise: smokePromise,
+    fetch: smokeFetch,
+    process: smokeProcess,
+    devFlag,
   };
 }
 
@@ -281,15 +371,7 @@ function createReactShim(): unknown {
     useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     startTransition: (fn: () => void) => fn(),
   };
-  const proxy: unknown = new Proxy(target, {
-    get(obj, prop, receiver) {
-      if (prop === "default") return proxy;
-      if (prop === "__esModule") return true;
-      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver);
-      return safeProxy;
-    },
-  });
-  return proxy;
+  return createNamespaceProxy(target, () => safeProxy);
 }
 
 const RN_COMPONENT_NAMES = [
@@ -403,14 +485,9 @@ function createReactNativeShim(): unknown {
   for (const name of RN_COMPONENT_NAMES) {
     target[name] = createComponentStub(name);
   }
-  return new Proxy(target, {
-    get(obj, prop, receiver) {
-      if (prop === "__esModule") return true;
-      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver);
-      if (typeof prop === "string") return createComponentStub(prop);
-      return safeProxy;
-    },
-  });
+  return createNamespaceProxy(target, (prop) =>
+    typeof prop === "string" ? createComponentStub(prop) : safeProxy,
+  );
 }
 
 function createPluginClientShim(smokePluginMessages: WeakSet<object>): unknown {
@@ -480,13 +557,7 @@ function createPluginClientShim(smokePluginMessages: WeakSet<object>): unknown {
     getPaseoClient: () => safeProxy,
     openExternalUrl: () => Promise.resolve(),
   };
-  return new Proxy(target, {
-    get(obj, prop, receiver) {
-      if (prop === "__esModule") return true;
-      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver);
-      return safeProxy;
-    },
-  });
+  return createNamespaceProxy(target, () => safeProxy);
 }
 
 const UI_COMPONENT_NAMES = [
@@ -535,14 +606,9 @@ function createPluginUiShim(includeLegacyRevealHook: boolean): unknown {
   for (const name of UI_COMPONENT_NAMES) {
     target[name] = createComponentStub(name);
   }
-  return new Proxy(target, {
-    get(obj, prop, receiver) {
-      if (prop === "__esModule") return true;
-      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver);
-      if (typeof prop === "string") return createComponentStub(prop);
-      return safeProxy;
-    },
-  });
+  return createNamespaceProxy(target, (prop) =>
+    typeof prop === "string" ? createComponentStub(prop) : safeProxy,
+  );
 }
 
 function createReactQueryShim(): unknown {
@@ -556,13 +622,7 @@ function createReactQueryShim(): unknown {
     mutationOptions: <T>(options: T): T => options,
     keepPreviousData: <T>(previous: T): T => previous,
   };
-  return new Proxy(target, {
-    get(obj, prop, receiver) {
-      if (prop === "__esModule") return true;
-      if (Reflect.has(obj, prop)) return Reflect.get(obj, prop, receiver);
-      return safeProxy;
-    },
-  });
+  return createNamespaceProxy(target, () => safeProxy);
 }
 
 function createRuntimeRequire(smokePluginMessages: WeakSet<object>) {
@@ -1243,47 +1303,61 @@ function suppressRejection(value: unknown): void {
 export function validateClientBundle(bundle: string): void {
   const env = createInertGlobalEnvironment();
   const smokePluginMessages = new WeakSet<object>();
-  const scope = NativeFunction(
-    "setTimeout",
-    "clearTimeout",
-    "setInterval",
-    "clearInterval",
-    "setImmediate",
-    "clearImmediate",
-    "queueMicrotask",
-    "globalThis",
-    `return (\n${bundle}\n);`,
-  ) as (...args: unknown[]) => unknown;
-  const factory = scope(
-    env.setTimeout,
-    env.clearTimeout,
-    env.setInterval,
-    env.clearInterval,
-    env.setImmediate,
-    env.clearImmediate,
-    env.queueMicrotask,
-    env.proxy,
-  );
-  if (typeof factory !== "function") return;
-  const exports = factory(createRuntimeRequire(smokePluginMessages));
-  const setup =
-    exports !== null && typeof exports === "object" ? Reflect.get(exports, "default") : undefined;
-  if (typeof setup !== "function") return;
-
-  const { context, verifyAfterSetup } = createSmokeClientContext(smokePluginMessages);
-  let entryCleanup: unknown;
+  const sourceUrl = `paseo-plugin-smoke://validation/${String(++smokeRunCounter)}.js`;
+  trackSmokeSource(sourceUrl);
   try {
-    entryCleanup = setup(context);
-    verifyAfterSetup();
-  } finally {
-    if (typeof entryCleanup === "function" && entryCleanup !== safeProxy) {
-      try {
-        suppressRejection(entryCleanup());
-      } catch {
-        // Ignore cleanup failures during smoke validation so valid bundles are not rejected.
+    const scope = NativeFunction(
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "setImmediate",
+      "clearImmediate",
+      "queueMicrotask",
+      "Promise",
+      "fetch",
+      "process",
+      "__DEV__",
+      "globalThis",
+      `return (\n${bundle}\n);\n//# sourceURL=${sourceUrl}`,
+    ) as (...args: unknown[]) => unknown;
+    const factory = scope(
+      env.setTimeout,
+      env.clearTimeout,
+      env.setInterval,
+      env.clearInterval,
+      env.setImmediate,
+      env.clearImmediate,
+      env.queueMicrotask,
+      env.Promise,
+      env.fetch,
+      env.process,
+      env.devFlag,
+      env.proxy,
+    );
+    if (typeof factory !== "function") return;
+    const exports = factory(createRuntimeRequire(smokePluginMessages));
+    const setup =
+      exports !== null && typeof exports === "object" ? Reflect.get(exports, "default") : undefined;
+    if (typeof setup !== "function") return;
+
+    const { context, verifyAfterSetup } = createSmokeClientContext(smokePluginMessages);
+    let entryCleanup: unknown;
+    try {
+      entryCleanup = setup(context);
+      verifyAfterSetup();
+    } finally {
+      if (typeof entryCleanup === "function" && entryCleanup !== safeProxy) {
+        try {
+          suppressRejection(entryCleanup());
+        } catch {
+          // Ignore cleanup failures during smoke validation so valid bundles are not rejected.
+        }
+      } else {
+        suppressRejection(entryCleanup);
       }
-    } else {
-      suppressRejection(entryCleanup);
     }
+  } finally {
+    releaseSmokeSource(sourceUrl);
   }
 }
