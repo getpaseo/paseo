@@ -111,7 +111,11 @@ import {
   serializeSnapshotWithMetadata,
   toScheduleSummary,
 } from "../mcp-shared.js";
-import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
+import {
+  resolveLocalSenderTitle,
+  sendPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
@@ -2582,7 +2586,7 @@ function createToolCatalog(
             ? {
                 kind: "agent-message",
                 agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
+                title: await resolveLocalSenderTitle(callerAgentId, agentManager, agentStorage),
               }
             : undefined,
           sessionMode,
