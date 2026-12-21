@@ -128,13 +128,7 @@ class VisibleContentPositionClampTest {
   // Initial end-pinning places the scroll offset at the end in the same layout pass where content
   // height grows, without maintainVisibleContentPosition or a JS scrollTo round-trip.
   @Test fun initialEndPinFollowsContentGrowthInTheSameLayoutPass() {
-    val timeline =
-      openTimeline(
-        anchor = Anchor.INITIAL_END,
-        initialHeight = 100,
-        maintainPosition = false,
-        startAtEnd = false,
-      )
+    val timeline = openTimeline(anchor = Anchor.INITIAL_END, initialHeight = 100)
 
     timeline.growInOneMount(targetHeight = CONTENT_HEIGHT)
 
@@ -143,13 +137,7 @@ class VisibleContentPositionClampTest {
   }
 
   @Test fun initialEndPinClampsShortContentToZero() {
-    val timeline =
-      openTimeline(
-        anchor = Anchor.INITIAL_END,
-        initialHeight = 100,
-        maintainPosition = false,
-        startAtEnd = false,
-      )
+    val timeline = openTimeline(anchor = Anchor.INITIAL_END, initialHeight = 100)
 
     timeline.growInOneMount(targetHeight = VIEWPORT - 100)
 
@@ -158,13 +146,7 @@ class VisibleContentPositionClampTest {
   }
 
   @Test fun initialEndPinDoesNotFightATouchDrag() {
-    val timeline =
-      openTimeline(
-        anchor = Anchor.INITIAL_END,
-        initialHeight = CONTENT_HEIGHT,
-        maintainPosition = false,
-        startAtEnd = false,
-      )
+    val timeline = openTimeline(anchor = Anchor.INITIAL_END, initialHeight = CONTENT_HEIGHT)
 
     assertEquals("Initial pin starts at the end", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
     timeline.beginDrag()
@@ -320,9 +302,9 @@ class VisibleContentPositionClampTest {
   private fun openTimeline(
     anchor: Anchor,
     initialHeight: Int = CONTENT_HEIGHT,
-    maintainPosition: Boolean = true,
-    startAtEnd: Boolean = true,
   ): Timeline {
+    val maintainPosition = anchor != Anchor.INITIAL_END
+    val startAtEnd = anchor != Anchor.INITIAL_END
     val started =
       instrumentation.startActivitySync(
         Intent(instrumentation.targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

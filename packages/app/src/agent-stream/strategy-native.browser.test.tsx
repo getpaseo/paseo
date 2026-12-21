@@ -1,6 +1,6 @@
 import React, { act, createRef, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -408,7 +408,9 @@ describe("NativeStreamViewport", () => {
     expect(button()).toBeNull();
   });
 
-  it("renders paseo-initial-end-pin before placement and swaps to paseo-end-pin once ready", async () => {
+  it("renders paseo-initial-end-pin before placement on Android and swaps to paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "android";
     const strategy = createNativeStreamStrategy();
     const idTransitions: Array<{ from: string | null; to: string | null }> = [];
     const observer = new MutationObserver((records) => {
@@ -427,16 +429,47 @@ describe("NativeStreamViewport", () => {
       attributeOldValue: true,
     });
 
-    await renderMountedHistory({
-      strategy,
-      agentId: "agent-pin",
-      rows: makeRows(ROW_COUNT),
-    });
+    try {
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-pin-android",
+        rows: makeRows(ROW_COUNT),
+      });
 
-    await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
-    observer.disconnect();
-    expect(idTransitions).toEqual([{ from: "paseo-initial-end-pin", to: "paseo-end-pin" }]);
-    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+      await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(idTransitions).toEqual([{ from: "paseo-initial-end-pin", to: "paseo-end-pin" }]);
+      expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    } finally {
+      observer.disconnect();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("skips paseo-initial-end-pin before placement on iOS and attaches paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "ios";
+    const strategy = createNativeStreamStrategy();
+    let sawInitialPin = false;
+    const observer = new MutationObserver(() => {
+      if (host.querySelector("#paseo-initial-end-pin")) {
+        sawInitialPin = true;
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true, attributes: true });
+
+    try {
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-pin-ios",
+        rows: makeRows(ROW_COUNT),
+      });
+
+      await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(sawInitialPin).toBe(false);
+    } finally {
+      observer.disconnect();
+      (Platform as { OS: string }).OS = originalOS;
+    }
   });
 });
 

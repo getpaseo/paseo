@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   View,
+  Platform,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -26,7 +27,6 @@ import {
 import { withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Button } from "@/components/ui/button";
-import { isNative } from "@/constants/platform";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
 import { useTranslation } from "react-i18next";
@@ -503,9 +503,19 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
+  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
+  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
+  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
+  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
+  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
+  const usesInitialEndPin = Platform.OS === "android";
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
-    endPinMode = isListPlaced ? "following" : "initial";
+    if (isListPlaced) {
+      endPinMode = "following";
+    } else if (usesInitialEndPin) {
+      endPinMode = "initial";
+    }
   }
   const pinsEnd = endPinMode === "following";
   const initialPinsEnd = endPinMode === "initial";
@@ -797,8 +807,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     setIsListPlaced(true);
     const metrics = streamViewportMetricsRef.current;
     // LegendList records the authoritative settled offset before firing `onReady`; read it
-    // directly so pagination matches LegendList even if nativeContentSize lags a shrink.
-    const settledScroll = isNative ? listRef.current?.getState().scroll : undefined;
+    // directly when native initial end-pinning settles without an `onScroll` event.
+    const settledScroll = usesInitialEndPin ? listRef.current?.getState().scroll : undefined;
     const nextOffsetY =
       settledScroll !== undefined &&
       Number.isFinite(settledScroll) &&
