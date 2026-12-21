@@ -11428,7 +11428,12 @@ export class Session {
         msg.activeTurnBehavior,
       );
       if (outcome.status === "promoted") {
-        const dispatchedIds = [...(await outcome.dispatched)];
+        // Answer on acceptance, not on dispatch: the promotion is already saved and
+        // lined up behind any dispatch in flight, so awaiting the dispatch outcome
+        // would hold this response for as long as the provider stalls and leave the
+        // caller unable to tell whether a retry is safe. The response is explicitly
+        // pending and carries no dispatchedIds; the queue stream reports the
+        // eventual disposition.
         await this.agentQueue.flush({ agentId: msg.agentId });
         this.emit({
           type: "agent.queue.promote.response",
@@ -11437,7 +11442,7 @@ export class Session {
             agentId: msg.agentId,
             messageId: msg.messageId,
             promoted: true,
-            dispatchedIds,
+            pending: true,
             reason: null,
             error: null,
           },

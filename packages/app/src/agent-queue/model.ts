@@ -137,7 +137,10 @@ export function createAgentQueueModel({
           // COMPAT(agentQueuePromoteDispatchedIds): added in v0.20.2, remove after 2027-06-01.
           // Older hosts answer `promote` without `dispatchedIds` before flushing the queue, so keep
           // the dispatching overlay until the follow-up queue update arrives.
-          if (result.promoted && result.dispatchedIds === undefined) {
+          // COMPAT(agentQueuePromotePending): added in v0.22.1, remove after 2027-06-01.
+          // A pending answer means the host accepted the promotion but has not dispatched
+          // it yet, so the overlay likewise stays until the queue update reports it.
+          if (result.promoted && (result.pending || result.dispatchedIds === undefined)) {
             overlay.commit();
           } else {
             overlay.rollback();

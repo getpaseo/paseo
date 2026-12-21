@@ -6211,6 +6211,10 @@ export const AgentQueuePromoteResponseMessageSchema = z.object({
     agentId: z.string(),
     messageId: z.string(),
     promoted: z.boolean(),
+    // COMPAT(agentQueuePromotePending): added in v0.22.1, keep optional while older
+    // daemons omit it. True when the daemon accepted the promotion but has not
+    // dispatched it yet; the queue stream reports the eventual disposition.
+    pending: z.boolean().optional(),
     dispatchedIds: z.array(z.string()).optional(),
     reason: AgentQueueMissReasonSchema.nullable().optional(),
     error: z.string().nullable(),

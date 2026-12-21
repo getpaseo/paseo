@@ -12477,6 +12477,24 @@ describe("agent queue RPCs and observation", () => {
       dispatchedIds: ["msg-1", "msg-2"],
     });
 
+    const promotePending = client.promoteAgentQueueItem("agent-a", "msg-3", "steer");
+    const promoteReqPending = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReqPending.requestId,
+          agentId: "agent-a",
+          messageId: "msg-3",
+          promoted: true,
+          pending: true,
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(promotePending).resolves.toEqual({ promoted: true, pending: true });
+
     const promoteMiss = client.promoteAgentQueueItem("agent-a", "msg-9", "steer");
     const promoteReq2 = parseSentFrame(transport.sent.at(-1));
     transport.triggerMessage(

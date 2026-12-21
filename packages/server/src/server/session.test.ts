@@ -7759,15 +7759,25 @@ describe("agent.queue RPCs and live updates in Session", () => {
         activeTurnBehavior: "queue",
       });
 
-      const promoteOk = session.handleMessage({
+      // The response arrives on acceptance, explicitly pending, while the dispatch
+      // is still in flight; the queue stream reports the eventual disposition.
+      await session.handleMessage({
         type: "agent.queue.promote.request",
         requestId: "promote-ok",
         agentId: "agent-1",
         messageId: "m-1",
         activeTurnBehavior: "steer",
       });
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-ok",
+        agentId: "agent-1",
+        messageId: "m-1",
+        promoted: true,
+        pending: true,
+        reason: null,
+        error: null,
+      });
       await expect.poll(() => dispatchedBehaviors).toEqual(["steer"]);
-      expect(findByType(messages, "agent.queue.promote.response")).toBeUndefined();
 
       messages.length = 0;
       await session.handleMessage({
@@ -7803,18 +7813,132 @@ describe("agent.queue RPCs and live updates in Session", () => {
         error: null,
       });
 
-      messages.length = 0;
       inFlight.resolve("turn_started");
-      await promoteOk;
-      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
-        requestId: "promote-ok",
+      await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
+    } finally {
+      inFlight.resolve("turn_started");
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("answers a promote on acceptance while an earlier dispatch is stalled, and a repeat promote does not re-apply urgency", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-promote-pending-"));
+    const inFlight = deferred<"turn_started">();
+    const dispatchedBehaviors: string[] = [];
+    let dispatchCalls = 0;
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      canSteer: () => true,
+      dispatch: async (request) => {
+        dispatchCalls += 1;
+        dispatchedBehaviors.push(request.activeTurnBehavior);
+        return dispatchCalls === 1 ? inFlight.promise : "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts: new MessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: {
+        getAgent: (id: string) =>
+          id === "agent-1"
+            ? ({ id: "agent-1", status: "running", config: {} } as never)
+            : undefined,
+      },
+      agentStorage: {
+        get: async (id: string) => (id === "agent-1" ? ({ id: "agent-1" } as never) : null),
+      },
+    });
+
+    try {
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-1",
+        text: "First queued",
+        activeTurnBehavior: "queue",
+      });
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-2",
+        text: "Second queued",
+        activeTurnBehavior: "queue",
+      });
+
+      // m-1 starts dispatching and the provider stalls before turn_started.
+      const promoteFirst = session.handleMessage({
+        type: "agent.queue.promote.request",
+        requestId: "promote-first",
         agentId: "agent-1",
         messageId: "m-1",
+        activeTurnBehavior: "steer",
+      });
+      await expect.poll(() => dispatchedBehaviors).toEqual(["steer"]);
+
+      // The m-2 promote is accepted behind the stalled dispatch. Its response must
+      // arrive on acceptance, not once m-1 unblocks: a caller whose request times
+      // out here cannot tell whether retrying is safe.
+      messages.length = 0;
+      const answeredOnAcceptance = await Promise.race([
+        session
+          .handleMessage({
+            type: "agent.queue.promote.request",
+            requestId: "promote-second",
+            agentId: "agent-1",
+            messageId: "m-2",
+            activeTurnBehavior: "steer",
+          })
+          .then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 250)),
+      ]);
+      expect(answeredOnAcceptance).toBe(true);
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-second",
+        agentId: "agent-1",
+        messageId: "m-2",
         promoted: true,
-        dispatchedIds: ["m-1"],
+        pending: true,
         reason: null,
         error: null,
       });
+
+      // The retry a timed-out caller makes: it must be acknowledged as the same
+      // pending promotion, never apply new urgency, and never line up more work.
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.promote.request",
+        requestId: "promote-second-retry",
+        agentId: "agent-1",
+        messageId: "m-2",
+        activeTurnBehavior: "interrupt",
+      });
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-second-retry",
+        agentId: "agent-1",
+        messageId: "m-2",
+        promoted: true,
+        pending: true,
+        reason: null,
+        error: null,
+      });
+      const storedSecond = (await agentMessages.list("agent-1")).items.find(
+        (item) => item.id === "m-2",
+      );
+      expect(storedSecond?.urgency).toBe("steer");
+
+      // Releasing the stalled dispatch delivers m-2 exactly once, with the first
+      // request's urgency.
+      inFlight.resolve("turn_started");
+      await promoteFirst;
+      await expect.poll(() => dispatchedBehaviors).toEqual(["steer", "steer"]);
       await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
     } finally {
       inFlight.resolve("turn_started");

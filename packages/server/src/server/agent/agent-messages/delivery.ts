@@ -1683,6 +1683,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     async promote(recipientId, messageId, urgency) {
       if (closed) throw new Error("Agent message delivery is closed");
+      const existing = inboxes.get(recipientId)?.messages.find((entry) => entry.id === messageId);
+      // A repeat of a promotion that was already accepted and is still waiting to
+      // dispatch — the retry a caller makes when the first response never arrived —
+      // must not apply new urgency or line up another queue step behind the current
+      // dispatch: the first request owns the delivery, and this one only observes it.
+      // A message the store already marked dispatching is not this case; the store
+      // answers already_dispatching for it below.
+      const existingRecord =
+        existing?.state === "queued" && existing.promoted
+          ? (await store.listByRecipient(recipientId)).find((entry) => entry.id === messageId)
+          : undefined;
+      if (existing?.state === "queued" && existing.promoted && existingRecord?.state === "queued") {
+        return {
+          status: "promoted",
+          dispatched: existing.receipt.dispatched.then(
+            () => [messageId] as readonly string[],
+            () => [] as readonly string[],
+          ),
+        };
+      }
       const before = inboxes.get(recipientId);
       const stopped = before ? watchForStop(before) : () => false;
       const result = await store.promote(recipientId, messageId, urgency);
