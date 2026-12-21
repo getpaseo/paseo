@@ -80,6 +80,7 @@ import {
   createProviderSnapshot,
   createProviderSnapshotManagerStub,
 } from "./test-utils/session-stubs.js";
+import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   GitHubAuthenticationError,
@@ -9023,11 +9024,16 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       createdAt: storedSettled.createdAt,
       updatedAt: storedSettled.updatedAt,
     });
-    const liveAgent = {
+    const fakeSession = await createTestAgentClient("codex").createSession({
+      provider: "codex",
+      cwd: "/tmp/settle-repo",
+    });
+    const liveAgent: ManagedAgent = {
       id: "agent-live-settled",
       provider: "codex",
       cwd: "/tmp/settle-repo",
       workspaceId: "ws-settle",
+      session: fakeSession,
       lifecycle: "idle",
       activeTurnId: null,
       activeForegroundTurnId: null,
@@ -9037,23 +9043,26 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       lastUserMessageAt: new Date(storedSettled.updatedAt),
       lastSettledTurnId: "turn-live-3",
       config: { provider: "codex", cwd: "/tmp/settle-repo" },
-      capabilities: {
-        supportsStreaming: true,
-        supportsSessionPersistence: true,
-        supportsDynamicModes: true,
-        supportsMcpServers: true,
-        supportsReasoningStream: true,
-        supportsToolInvocations: true,
-      },
+      capabilities: fakeSession.capabilities,
       currentModeId: null,
       availableModes: [],
       pendingPermissions: new Map(),
+      bufferedPermissionResolutions: new Map(),
+      inFlightPermissionResponses: new Set(),
+      policyAnsweredPermissions: new Set(),
+      pendingTurnClaim: null,
+      turnCallers: new Map(),
+      permissionCallers: new Map(),
+      foregroundTurnWaiters: new Set(),
+      finalizedForegroundTurnIds: new Set(),
+      unsubscribeSession: null,
       persistence: null,
       labels: {},
+      metadata: {},
       attention: { requiresAttention: false },
       internal: false,
       background: false,
-    } as unknown as ManagedAgent;
+    };
 
     const liveById = new Map<string, ManagedAgent>([[liveAgent.id, liveAgent]]);
     const storedById = new Map<string, StoredAgentRecord>([
@@ -9069,8 +9078,6 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       permissions: ["workspace.read"],
       agentManager: {
         getAgent: (agentId: string) => liveById.get(agentId) ?? undefined,
-        getAgentBackgroundWorkSummary: () => undefined,
-        getAgentWaitingOn: () => 0,
         getLastAssistantMessage: async () => "done",
         waitForProviderSwitchUnlessAborted: async () => {},
         waitForAgentEvent: async () => ({
@@ -9087,7 +9094,7 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
         get: async (agentId: string) => storedById.get(agentId) ?? null,
         listAll: async () => [...storedById.values()],
       },
-      workspaceRegistry: { get: vi.fn(async () => workspace) },
+      workspaceRegistry: { get: async () => workspace },
       projectRegistry: { get: async () => project },
     });
 
@@ -9102,80 +9109,49 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
 
       if (!listener) throw new Error("Agent event listener was not installed");
 
-      // 1. Live agent_update
       listener({ type: "agent_state", agent: liveAgent });
       await expect.poll(() => findByType(messages, "agent_update")).toBeDefined();
-      const rawUpdate = findByType(messages, "agent_update");
-      const parsedUpdate = SessionOutboundMessageSchema.parse(rawUpdate);
+      const parsedUpdate = SessionOutboundMessageSchema.parse(findByType(messages, "agent_update"));
       expect(
         parsedUpdate.type === "agent_update" &&
           parsedUpdate.payload.kind === "upsert" &&
           parsedUpdate.payload.agent.lastSettledTurnId,
       ).toBe("turn-live-3");
 
-      // 2. Live + stored fetch_agent
-      messages.length = 0;
-      await session.handleMessage({
-        type: "fetch_agent_request",
-        requestId: "fetch-live",
-        agentId: liveAgent.id,
-      });
-      await session.handleMessage({
-        type: "fetch_agent_request",
-        requestId: "fetch-stored-settled",
-        agentId: storedSettled.id,
-      });
-      await session.handleMessage({
-        type: "fetch_agent_request",
-        requestId: "fetch-stored-unsettled",
-        agentId: storedUnsettled.id,
-      });
-      const fetchedByRequest = new Map(
-        messages
-          .filter((m) => m.type === "fetch_agent_response")
-          .map((m) => {
-            const parsed = SessionOutboundMessageSchema.parse(m);
-            if (parsed.type !== "fetch_agent_response") {
-              throw new Error("Expected fetch_agent_response");
-            }
-            return [parsed.payload.requestId, parsed.payload.agent?.lastSettledTurnId];
-          }),
-      );
-      expect(fetchedByRequest.get("fetch-live")).toBe("turn-live-3");
-      expect(fetchedByRequest.get("fetch-stored-settled")).toBe("turn-stored-7");
-      expect(fetchedByRequest.get("fetch-stored-unsettled")).toBeNull();
-
-      // 3. Live + stored wait_for_finish_response.final
-      messages.length = 0;
-      await session.handleMessage({
-        type: "wait_for_finish_request",
-        requestId: "wait-live",
-        agentId: liveAgent.id,
-      });
-      await session.handleMessage({
-        type: "wait_for_finish_request",
-        requestId: "wait-stored-settled",
-        agentId: storedSettled.id,
-      });
-      await session.handleMessage({
-        type: "wait_for_finish_request",
-        requestId: "wait-stored-unsettled",
-        agentId: storedUnsettled.id,
-      });
-      const waitedByRequest = new Map(
-        messages
-          .filter((m) => m.type === "wait_for_finish_response")
-          .map((m) => {
-            const parsed = SessionOutboundMessageSchema.parse(m);
-            if (parsed.type !== "wait_for_finish_response") {
-              throw new Error("Expected wait_for_finish_response");
-            }
-            return [parsed.payload.requestId, parsed.payload.final?.lastSettledTurnId];
-          }),
-      );
-      expect(waitedByRequest.get("wait-live")).toBe("turn-live-3");
-      expect(waitedByRequest.get("wait-stored-settled")).toBe("turn-stored-7");
-      expect(waitedByRequest.get("wait-stored-unsettled")).toBeNull();
+      const cases: Array<{ label: string; agentId: string; expected: string | null }> = [
+        { label: "live", agentId: liveAgent.id, expected: "turn-live-3" },
+        { label: "stored-settled", agentId: storedSettled.id, expected: "turn-stored-7" },
+        { label: "stored-unsettled", agentId: storedUnsettled.id, expected: null },
+      ];
+      for (const { label, agentId, expected } of cases) {
+        messages.length = 0;
+        const fetchRequestId = `fetch-${label}`;
+        const waitRequestId = `wait-${label}`;
+        await session.handleMessage({
+          type: "fetch_agent_request",
+          requestId: fetchRequestId,
+          agentId,
+        });
+        await session.handleMessage({
+          type: "wait_for_finish_request",
+          requestId: waitRequestId,
+          agentId,
+        });
+        const fetched = SessionOutboundMessageSchema.parse(
+          findByType(messages, "fetch_agent_response"),
+        );
+        const waited = SessionOutboundMessageSchema.parse(
+          findByType(messages, "wait_for_finish_response"),
+        );
+        expect(
+          fetched.type === "fetch_agent_response" ? fetched.payload.agent?.lastSettledTurnId : null,
+        ).toBe(expected);
+        expect(
+          waited.type === "wait_for_finish_response"
+            ? waited.payload.final?.lastSettledTurnId
+            : null,
+        ).toBe(expected);
+      }
     } finally {
       await session.cleanup();
     }

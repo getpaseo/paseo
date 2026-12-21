@@ -540,6 +540,60 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
   }
 }, 60_000);
 
+test("live turn settlement emits the same lastSettledTurnId across agent_update, fetchAgent, and waitForFinish", async () => {
+  const cwd = tmpCwd();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients(),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+
+    const created = await client.createAgent({
+      provider: "codex",
+      cwd,
+      title: "Settled turn ID check",
+      modeId: "full-access",
+      model: "gpt-5.4-mini",
+    });
+    expect(created.lastSettledTurnId).toBeNull();
+
+    let settledUpdateTurnId: string | null = null;
+    const unsubscribe = client.on("agent_update", (message) => {
+      if (
+        message.type === "agent_update" &&
+        message.payload.kind === "upsert" &&
+        message.payload.agent.id === created.id &&
+        message.payload.agent.status === "idle" &&
+        typeof message.payload.agent.lastSettledTurnId === "string"
+      ) {
+        settledUpdateTurnId = message.payload.agent.lastSettledTurnId;
+      }
+    });
+
+    try {
+      await client.sendMessage(created.id, "Say hello");
+      const waited = await client.waitForFinish(created.id, 10_000);
+      await expect.poll(() => settledUpdateTurnId, { timeout: 10_000 }).toEqual(expect.any(String));
+      const fetched = await client.fetchAgent(created.id);
+
+      expect(waited.status).toBe("idle");
+      expect(waited.final?.lastSettledTurnId).toBe(settledUpdateTurnId);
+      expect(fetched?.agent.lastSettledTurnId).toBe(settledUpdateTurnId);
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("agent.config.apply sets an option that has no control and the next snapshot reports it", async () => {
   const clients = createTestAgentClients();
   const codex = clients.codex as AgentClient;

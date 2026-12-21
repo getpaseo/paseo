@@ -1167,8 +1167,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
   /**
-   * ID of the most recently settled turn, or `null` when no turn has settled yet.
-   * Absent from daemons that predate this field.
+   * Opaque identifier for the most recent settlement (a completed turn ID, or a synthetic ID
+   * generated when a turn has no ID or on an error outside a turn). `null` means no recorded
+   * identifier; absent from daemons that predate this field.
    */
   lastSettledTurnId: z.string().nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
