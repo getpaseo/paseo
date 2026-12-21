@@ -247,15 +247,16 @@ function collectAgentStreamEvents(
   return { events, unsubscribe };
 }
 
-function setupResetModelSessions<
+function wrapResetModelRuntime<
   TModel extends { provider: string; id: string },
   TSession extends {
     state: Record<string, unknown>;
     models: TModel[];
     setModelResult?: TModel | null;
   },
+  TInput extends { session?: string; noSession?: boolean },
 >(
-  runtime: { queueSessionSetup: (fn: (session: TSession) => void) => void },
+  runtime: { startSession: (input: TInput) => Promise<TSession> },
   input: {
     sessionId: string;
     root: string;
@@ -263,7 +264,7 @@ function setupResetModelSessions<
     oldModel: TModel;
     extraState?: Record<string, unknown>;
   },
-): () => TSession {
+): { getResumedSession: () => TSession } {
   let resumedSession!: TSession;
   const sessionFile = path.join(input.root, `${input.sessionId}.jsonl`);
   const baseState = {
@@ -272,28 +273,32 @@ function setupResetModelSessions<
     model: input.oldModel,
     ...input.extraState,
   };
-  runtime.queueSessionSetup((session) => {
+  const originalStartSession = runtime.startSession.bind(runtime);
+  runtime.startSession = async (startInput: TInput): Promise<TSession> => {
+    const session = await originalStartSession(startInput);
+    session.models = [input.defaultModel, input.oldModel];
+    if (startInput.noSession) {
+      session.state = { ...session.state, model: input.defaultModel };
+      return session;
+    }
+    if (startInput.session) {
+      resumedSession = session;
+      session.state = {
+        ...session.state,
+        ...baseState,
+        thinkingLevel: "medium",
+      };
+      session.setModelResult = input.defaultModel;
+      return session;
+    }
     session.state = {
       ...session.state,
       ...baseState,
       thinkingLevel: "high",
     };
-    session.models = [input.defaultModel, input.oldModel];
-  });
-  runtime.queueSessionSetup((session) => {
-    resumedSession = session;
-    session.state = {
-      ...session.state,
-      ...baseState,
-      thinkingLevel: "medium",
-    };
-    session.models = [input.defaultModel, input.oldModel];
-    session.setModelResult = input.defaultModel;
-  });
-  runtime.queueSessionSetup((session) => {
-    session.state = { ...session.state, model: input.defaultModel };
-  });
-  return () => resumedSession;
+    return session;
+  };
+  return { getResumedSession: () => resumedSession };
 }
 
 function setupPiConformanceSessions(
@@ -302,7 +307,8 @@ function setupPiConformanceSessions(
   defaultModel: PiModel,
   oldModel: PiModel,
 ): () => FakePiSession {
-  return setupResetModelSessions(pi, { sessionId: "pi-1", root, defaultModel, oldModel });
+  return wrapResetModelRuntime(pi, { sessionId: "pi-1", root, defaultModel, oldModel })
+    .getResumedSession;
 }
 
 function setupOmpConformanceSessions(
@@ -311,13 +317,13 @@ function setupOmpConformanceSessions(
   defaultModel: { provider: string; id: string },
   oldModel: { provider: string; id: string },
 ): () => FakeOmpSession {
-  return setupResetModelSessions(omp, {
+  return wrapResetModelRuntime(omp, {
     sessionId: "omp-1",
     root,
     defaultModel,
     oldModel,
     extraState: { fastModeEnabled: true, fastModeActive: true },
-  });
+  }).getResumedSession;
 }
 
 async function readRecordedAcpMethods(logPath: string): Promise<string[]> {
@@ -1044,7 +1050,6 @@ describe("Provider disk round-trip resume conformance", () => {
         expect(resumed.config.model).toBeUndefined();
         expect(resumed.config.thinkingOptionId).toBeUndefined();
         expect(resumed.config.modeId).toBeUndefined();
-        expect(resumeClient.calls.configGet).toHaveLength(1);
         expect(resumeClient.calls.sessionUpdate).toEqual([
           expect.objectContaining({
             sessionID: "ses_oc1",
@@ -1132,7 +1137,6 @@ describe("Provider disk round-trip resume conformance", () => {
       clearOptions: { clearModeId: true },
       verify: async ({ resumed }) => {
         expect(resumed.config.modeId).toBeUndefined();
-        expect(resumeClient.calls.configGet).toHaveLength(1);
         expect(resumeClient.calls.sessionUpdate).toEqual([
           expect.objectContaining({
             sessionID: "ses_oc_plan_default",
@@ -1140,6 +1144,111 @@ describe("Provider disk round-trip resume conformance", () => {
           }),
         ]);
       },
+    });
+  });
+
+  test("OpenCode v1: clearing permissions while keeping toolPolicy restores agent defaults before remaining overrides", async () => {
+    await withTempStorage(
+      "resume-conformance-opencode-v1-tool-policy-",
+      async ({ root, logger }) => {
+        const runtime = new TestOpenCodeHarness();
+        const buildRules = [{ permission: "*", pattern: "*", action: "ask" }];
+        const ocClient = new TestOpenCodeClient();
+        ocClient.sessionGetResponse = {
+          data: {
+            id: "ses_oc_policy",
+            directory: root,
+            title: null,
+            permission: [{ permission: "bash", pattern: "*", action: "allow" }],
+          },
+        };
+        ocClient.appAgentsResponse = {
+          data: [{ name: "build", permission: buildRules }],
+        };
+        runtime.enqueueClient(ocClient);
+
+        const client = new OpenCodeAgentClient(logger, undefined, {
+          serverManager: runtime,
+          createClient: runtime.createClient,
+        });
+        const session = await client.resumeSession(
+          { provider: "opencode", sessionId: "ses_oc_policy", metadata: { cwd: root } },
+          {
+            provider: "opencode",
+            cwd: root,
+            toolPolicy: { unmatched: "deny" },
+          },
+          undefined,
+          { purpose: "interactive", authoritativeConfig: true },
+        );
+        try {
+          expect(ocClient.calls.sessionUpdate).toEqual([
+            expect.objectContaining({
+              sessionID: "ses_oc_policy",
+              permission: [...buildRules, { permission: "question", pattern: "*", action: "deny" }],
+            }),
+          ]);
+        } finally {
+          await session.close();
+        }
+      },
+    );
+  });
+
+  test("OpenCode v1: setMode reconnects after server-exited before syncing permissions", async () => {
+    await withTempStorage("resume-conformance-opencode-v1-reconnect-", async ({ root, logger }) => {
+      const runtime = new TestOpenCodeHarness();
+      const buildRules = [{ permission: "*", pattern: "*", action: "allow" }];
+      const planRules = [
+        { permission: "*", pattern: "*", action: "allow" },
+        { permission: "edit", pattern: "*", action: "deny" },
+      ];
+      const initialClient = new TestOpenCodeClient();
+      initialClient.sessionGetResponse = {
+        data: {
+          id: "ses_oc_reconnect",
+          directory: root,
+          title: null,
+          permission: buildRules,
+        },
+      };
+      initialClient.appAgentsResponse = {
+        data: [
+          { name: "build", permission: buildRules },
+          { name: "plan", permission: planRules },
+        ],
+      };
+      const reconnectedClient = new TestOpenCodeClient();
+      reconnectedClient.sessionGetResponse = initialClient.sessionGetResponse;
+      reconnectedClient.appAgentsResponse = initialClient.appAgentsResponse;
+      runtime.enqueueClient(initialClient);
+      runtime.enqueueClient(reconnectedClient);
+
+      const client = new OpenCodeAgentClient(logger, undefined, {
+        serverManager: runtime,
+        createClient: runtime.createClient,
+      });
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_oc_reconnect", metadata: { cwd: root } },
+        { provider: "opencode", cwd: root },
+        undefined,
+        { purpose: "interactive", authoritativeConfig: true },
+      );
+      try {
+        initialClient.calls.sessionUpdate.length = 0;
+        initialClient.emitEvent({ type: "server-exited", error: new Error("server died") });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await session.setMode!("plan");
+        expect(initialClient.calls.sessionUpdate).toEqual([]);
+        expect(reconnectedClient.calls.sessionUpdate).toEqual([
+          expect.objectContaining({
+            sessionID: "ses_oc_reconnect",
+            permission: planRules,
+          }),
+        ]);
+      } finally {
+        await session.close();
+      }
     });
   });
 

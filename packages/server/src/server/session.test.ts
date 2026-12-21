@@ -6841,7 +6841,7 @@ test("projects dormant heartbeat counts in directory snapshots and live updates"
 
 test("reports an unavailable inventory for a stored agent without loading it", async () => {
   const messages: SessionOutboundMessage[] = [];
-  const resumeAgentFromRecord = vi.fn();
+  const loadAgentFromRecord = vi.fn();
   const createAgent = vi.fn();
   const listAgentBackgroundWork = vi.fn(() => []);
   const session = createSessionForTest({
@@ -6850,7 +6850,7 @@ test("reports an unavailable inventory for a stored agent without loading it", a
       waitForAgentClose: vi.fn().mockResolvedValue(undefined),
       getAgent: () => undefined,
       getRegisteredProviderIds: vi.fn(() => ["claude"]),
-      resumeAgentFromRecord,
+      loadAgentFromRecord,
       createAgent,
       listAgentBackgroundWork,
     },
@@ -6881,7 +6881,7 @@ test("reports an unavailable inventory for a stored agent without loading it", a
       error: "Background work inventory is unavailable",
     },
   });
-  expect(resumeAgentFromRecord).not.toHaveBeenCalled();
+  expect(loadAgentFromRecord).not.toHaveBeenCalled();
   expect(createAgent).not.toHaveBeenCalled();
   expect(listAgentBackgroundWork).not.toHaveBeenCalled();
 });
@@ -6911,7 +6911,7 @@ test.each([
       waitForAgentClose: vi.fn().mockResolvedValue(undefined),
       getAgent: () => undefined,
       getRegisteredProviderIds: vi.fn(() => ["codex"]),
-      resumeAgentFromRecord: vi.fn(),
+      loadAgentFromRecord: vi.fn(),
       createAgent: vi.fn(),
       subscribe: (callback: (event: AgentManagerEvent) => void) => {
         listener = callback;
@@ -7491,7 +7491,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
     archivedAt: "2026-01-01T00:00:00.000Z",
     persistence: { provider: "claude", sessionId: "session-archived" },
   });
-  const resumeAgentFromRecord = vi.fn();
+  const loadAgentFromRecord = vi.fn();
   const queryLiveAgentCommands = vi.fn(async () => ({
     kind: "commands" as const,
     commands: [{ name: "should-not-run", description: "Nope", argumentHint: "" }],
@@ -7503,7 +7503,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
       getAgent: () => undefined,
       getRegisteredProviderIds: () => ["claude"],
       queryLiveAgentCommands,
-      resumeAgentFromRecord,
+      loadAgentFromRecord,
     },
     agentStorage: { get: async () => record },
   });
@@ -7523,7 +7523,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
     },
   });
   expect(queryLiveAgentCommands).not.toHaveBeenCalled();
-  expect(resumeAgentFromRecord).not.toHaveBeenCalled();
+  expect(loadAgentFromRecord).not.toHaveBeenCalled();
 });
 
 describe("non-agent activeTurnBehavior queue in Session", () => {
@@ -8617,7 +8617,7 @@ describe("session agent_update and agent_stream ordering", () => {
         effectiveOptionsFor: () => ({}),
         waitForAgentClose: async () => undefined,
         reconcilePendingProviderSwitch: async () => undefined,
-        resumeAgentFromRecord: async () => preArchiveSnapshot,
+        loadAgentFromRecord: async () => preArchiveSnapshot,
         getAgent: (id: string) => (id === storedRecord.id ? liveAgent : null),
         hasStoredHistory: async () => true,
         reloadAgentSession: async () => preArchiveSnapshot,
@@ -8956,7 +8956,7 @@ describe("session agent_update and agent_stream ordering", () => {
         effectiveOptionsFor: () => ({}),
         waitForAgentClose: async () => undefined,
         reconcilePendingProviderSwitch: async () => undefined,
-        resumeAgentFromRecord: async () => makeRaceManagedAgent(storedRecord),
+        loadAgentFromRecord: async () => makeRaceManagedAgent(storedRecord),
         unarchiveSnapshot: async () => false,
         notifyAgentState: () => {},
         hasStoredHistory: async () => true,

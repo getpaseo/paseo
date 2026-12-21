@@ -283,7 +283,7 @@ function buildAgentManagerSpies() {
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
-    resumeAgentFromRecord: vi.fn(),
+    loadAgentFromRecord: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
@@ -6819,7 +6819,7 @@ describe("update_agent MCP tool", () => {
       }),
     ).rejects.toThrow("switching providers");
 
-    expect(spies.agentManager.resumeAgentFromRecord).not.toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
     expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
   });
 
@@ -9258,7 +9258,7 @@ describe("agent snapshot MCP serialization", () => {
     let resumed = false;
     spies.agentManager.getAgent.mockImplementation(() => (resumed ? snapshot : null));
     spies.agentStorage.get.mockResolvedValue(record);
-    spies.agentManager.resumeAgentFromRecord.mockImplementation(async () => {
+    spies.agentManager.loadAgentFromRecord.mockImplementation(async () => {
       resumed = true;
       return snapshot;
     });
@@ -9286,7 +9286,7 @@ describe("agent snapshot MCP serialization", () => {
         currentModeId: "default",
       }),
     );
-    expect(spies.agentManager.resumeAgentFromRecord).toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).toHaveBeenCalled();
   });
 
   it("reads get_agent_activity from stored history without resuming the provider", async () => {
@@ -9315,7 +9315,7 @@ describe("agent snapshot MCP serialization", () => {
         currentModeId: "plan",
       }),
     );
-    expect(spies.agentManager.resumeAgentFromRecord).not.toHaveBeenCalled();
+    expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
   });
 
   it("get_agent_activity limit counts projected messages, not raw deltas", async () => {

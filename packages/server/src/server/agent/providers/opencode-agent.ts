@@ -2262,8 +2262,12 @@ async function syncOpenCodeSessionPermissions(input: {
   const existing = await readOpenCodeSessionPermissions(client, sessionId, config.cwd);
   const hasStoredRules = Array.isArray(existing) && existing.length > 0;
   if (!explicitRules && !hasStoredRules) return;
+  // OpenCode v1 session rules are append-only, so whenever an authoritative wake or live
+  // mode switch syncs a session with stored rules, restore the target agent's defaults
+  // before appending any remaining overrides (including toolPolicy rules after a clear).
   const needAgentDefaults =
-    !explicitRules || (input.includeAgentDefaults === true && hasStoredRules);
+    hasStoredRules &&
+    (!explicitRules || input.authoritativeConfig === true || input.includeAgentDefaults === true);
   const agentDefaults = needAgentDefaults
     ? await readOpenCodeDefaultAgentPermissionRules(client, config.cwd, config.modeId)
     : [];
@@ -5193,24 +5197,21 @@ class OpenCodeAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
-    const normalizedModeId = normalizeOpenCodeModeId(modeId);
-    const isLegacyFullAccess = normalizedModeId === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID;
-    const nextModeId = isLegacyFullAccess ? OPENCODE_BUILD_MODE_ID : normalizedModeId;
-    const nextConfig: OpenCodeAgentConfig = {
+    await this.reconnectIfServerExited();
+    const isLegacyFullAccess =
+      normalizeOpenCodeModeId(modeId) === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID;
+    const nextConfig = normalizeOpenCodeConfig({
       ...this.config,
-      modeId: nextModeId ?? undefined,
-      providerOptions: isLegacyFullAccess
-        ? withOpenCodeAutoAccept(this.config.providerOptions, true)
-        : this.config.providerOptions,
-    };
+      modeId: normalizeOpenCodeModeId(modeId) ?? undefined,
+    });
     await syncOpenCodeSessionPermissions({
       client: this.client,
       sessionId: this.sessionId,
       config: nextConfig,
       includeAgentDefaults: true,
     });
-    this.currentMode = nextModeId;
-    this.config.modeId = nextModeId ?? undefined;
+    this.currentMode = normalizeOpenCodeModeId(nextConfig.modeId);
+    this.config.modeId = nextConfig.modeId;
     if (isLegacyFullAccess) {
       this.setAutoAccept(true);
       this.notifySubscribers(

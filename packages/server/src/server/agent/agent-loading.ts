@@ -5,7 +5,7 @@ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import type { DaemonCaller } from "../authorization/index.js";
-import { isStoredAgentProviderAvailable, toAgentPersistenceHandle } from "../persistence-hooks.js";
+import { isStoredAgentProviderAvailable } from "../persistence-hooks.js";
 
 export class AgentNotFoundError extends Error {
   constructor(agentId: string) {
@@ -16,11 +16,7 @@ export class AgentNotFoundError extends Error {
 
 export type AgentLoaderManager = Pick<
   AgentManager,
-  | "createAgentFromRecord"
-  | "ensureAgentInitialized"
-  | "getAgent"
-  | "getRegisteredProviderIds"
-  | "resumeAgentFromRecord"
+  "ensureAgentInitialized" | "getAgent" | "getRegisteredProviderIds" | "loadAgentFromRecord"
 > &
   Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
 
@@ -177,30 +173,13 @@ export async function ensureAgentLoaded(
 ): Promise<ManagedAgent> {
   return deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
-    const record = await requireLoadableRecord(agentId, deps);
-    const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
-    const handle = toAgentPersistenceHandle(validProviders, record.persistence);
-
-    let snapshot: ManagedAgent;
-    if (handle) {
-      snapshot = await deps.agentManager.resumeAgentFromRecord(
-        agentId,
-        deps.purpose,
-        deps.caller ? { caller: deps.caller } : undefined,
-      );
-      deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from stored record");
-    } else {
-      // No provider handle to resume: this starts the agent's first session rather than
-      // bringing one back, so it stamps activity and carries no stored attention. Records
-      // without a handle never got far enough to accumulate either. The manager rereads the
-      // record inside the agent's lane, so a write that lands after this read is not lost.
-      snapshot = await deps.agentManager.createAgentFromRecord(
-        agentId,
-        deps.purpose,
-        deps.caller ? { caller: deps.caller } : undefined,
-      );
-      deps.logger.info({ agentId, provider: record.provider }, "Agent created from stored config");
-    }
+    await requireLoadableRecord(agentId, deps);
+    const snapshot = await deps.agentManager.loadAgentFromRecord(
+      agentId,
+      deps.purpose,
+      deps.caller ? { caller: deps.caller } : undefined,
+    );
+    deps.logger.info({ agentId }, "Agent loaded from stored record");
 
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   });

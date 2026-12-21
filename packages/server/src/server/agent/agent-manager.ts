@@ -2965,6 +2965,50 @@ export class AgentManager {
   }
 
   /**
+   * Open an agent from its stored record, deciding inside the lifecycle lane whether to resume
+   * an existing provider handle or create the agent's first session.
+   */
+  loadAgentFromRecord(
+    agentId: string,
+    purpose?: AgentResumePurpose,
+    options?: { caller?: DaemonCaller },
+  ): Promise<ManagedAgent> {
+    const resolvedAgentId = validateAgentId(agentId, "loadAgentFromRecord");
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(resolvedAgentId, async () => {
+        const record = await this.requireRegistry().get(resolvedAgentId);
+        if (!record) throw new AgentNotFoundError(resolvedAgentId);
+        return this.loadStoredRecordUnlocked(record, {
+          purpose,
+          caller: options?.caller,
+          publishWhenReady: purpose === "history",
+        });
+      }),
+    );
+  }
+
+  private loadStoredRecordUnlocked(
+    record: StoredAgentRecord,
+    options?: {
+      purpose?: AgentResumePurpose;
+      caller?: DaemonCaller;
+      publishWhenReady?: boolean;
+    },
+  ): Promise<ManagedAgent> {
+    const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (handle) {
+      return this.resumeStoredRecordUnlocked(record, {
+        purpose: options?.purpose,
+        caller: options?.caller,
+      });
+    }
+    return this.createFromRecordUnlocked(record, {
+      caller: options?.caller,
+      publishWhenReady: options?.publishWhenReady,
+    });
+  }
+
+  /**
    * Reconstruct an agent from its stored record, reading handle, desired config, timestamps, and
    * attention inside the lifecycle lane. Callers should explicitly hydrate timeline history.
    */
@@ -3465,10 +3509,7 @@ export class AgentManager {
     if (!storedRecord) {
       throw new AgentNotFoundError(agentId);
     }
-    if (storedRecord.persistence) {
-      return await this.resumeStoredRecordUnlocked(storedRecord);
-    }
-    return await this.createFromRecordUnlocked(storedRecord);
+    return await this.loadStoredRecordUnlocked(storedRecord);
   }
 
   private async tryResumeCommittedEmptySegmentSwitch(
