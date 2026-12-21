@@ -2,9 +2,13 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
+import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
-import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
+import {
+  describeSubscribedUpdates,
+  TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
+} from "../agent-messages/guidance.js";
 import {
   createHostResolver,
   type HostOperation,
@@ -16,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { HostDirectorySchema } from "@getpaseo/protocol/hosts";
 import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { ensureValidJson } from "../../json-utils.js";
 import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
@@ -46,7 +51,7 @@ import {
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
-import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
+import { AgentProjector, toAgentPayload } from "../agent-projections.js";
 import {
   AgentDiscoveryItemSchema,
   toAgentMcpListItem,
@@ -57,7 +62,11 @@ import {
 } from "../discovery-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
+import {
+  AgentNotFoundError,
+  ensureUnarchivedAgentLoaded,
+  loadAgentHistory,
+} from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   killTerminalsForWorkspace,
@@ -192,6 +201,7 @@ export interface PaseoToolHostDependencies {
       background?: boolean;
       callerWorkspaceId?: string;
       metadata?: Record<string, JsonValue>;
+      caller?: DaemonCaller;
     },
   ) => Promise<PersistedWorkspaceRecord>;
   createManagedDirectoryWorkspace?: (input: {
@@ -200,6 +210,7 @@ export interface PaseoToolHostDependencies {
     metadata?: Record<string, JsonValue>;
     background?: boolean;
     callerWorkspaceId?: string;
+    caller?: DaemonCaller;
   }) => Promise<PersistedWorkspaceRecord>;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
@@ -747,6 +758,7 @@ function createToolCatalog(
     logger,
   } = options;
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
+  const agentProjector = new AgentProjector({ agentManager, providerSnapshotManager });
   const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
   const callerPolicy = createAgentCallerPolicy({
     callerAgentId,
@@ -781,6 +793,17 @@ function createToolCatalog(
   function agentSubscriptions(): AgentSubscriptions {
     if (!options.agentSubscriptions) throw new Error("Agent subscriptions are not configured");
     return options.agentSubscriptions();
+  }
+  /** Settings apply to a running session, so a stored agent is resumed first, as the app does. */
+  async function loadAgentForSettings(agentId: string): Promise<void> {
+    // Reject first, like the app's settings path: a call that waits out a provider switch would
+    // otherwise land on the replacement provider's session.
+    agentManager.assertSettingsMutationAllowedDuringSwitch(agentId);
+    await ensureUnarchivedAgentLoaded(agentId, {
+      agentManager,
+      agentStorage,
+      logger: childLogger,
+    });
   }
   async function resolveToolAgentId(requestedId: string): Promise<string> {
     const trimmed = requestedId.trim();
@@ -836,8 +859,8 @@ function createToolCatalog(
     return trimmed;
   }
 
-  const SUBSCRIBED_CREATE_GUIDANCE =
-    "You have a durable subscription to this agent and will be notified when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Do not poll for status; continue with other work or end your turn until updates arrive. Call unsubscribe_agent to stop receiving updates.";
+  const subscribedCreateGuidance = (callerCanSteer: boolean) =>
+    `You have a durable subscription to this agent and will be notified when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)} Call unsubscribe_agent to stop receiving updates.`;
   const UNSUBSCRIBED_CREATE_GUIDANCE =
     "Creation acknowledged. You are not subscribed to this agent; call subscribe_agent if you want lifecycle updates, or check with get_agent_status/get_agent_activity.";
   const TOP_LEVEL_CREATE_GUIDANCE =
@@ -845,7 +868,9 @@ function createToolCatalog(
 
   function createAgentGuidance(subscribed: boolean): string {
     if (!callerAgentId) return TOP_LEVEL_CREATE_GUIDANCE;
-    return subscribed ? SUBSCRIBED_CREATE_GUIDANCE : UNSUBSCRIBED_CREATE_GUIDANCE;
+    return subscribed
+      ? subscribedCreateGuidance(agentManager.canSteer(callerAgentId))
+      : UNSUBSCRIBED_CREATE_GUIDANCE;
   }
 
   async function registerRemoteCreation(
@@ -958,12 +983,25 @@ function createToolCatalog(
           .optional()
           .describe("Destination server ID from list_hosts; omit for this host."),
       };
+      const outputServerId = { serverId: z.string().optional() };
+      const originalOutput = config.outputSchema;
+      let outputSchema = originalOutput;
+      if (originalOutput instanceof z.ZodObject) {
+        outputSchema = originalOutput.extend(outputServerId);
+      } else if (originalOutput instanceof z.ZodType) {
+        throw new Error(
+          `Host tool "${name}" outputSchema must be a ZodRawShape or ZodObject to inject serverId`,
+        );
+      } else if (originalOutput !== undefined) {
+        outputSchema = { ...originalOutput, ...outputServerId };
+      }
       config = {
         ...config,
         inputSchema:
           original instanceof z.ZodObject
             ? original.extend(selector)
             : { ...(original as z.ZodRawShape), ...selector },
+        outputSchema,
       };
       handler = async ({ serverId, ...input }, context) => {
         const destination = serverId ?? options.serverId;
@@ -971,12 +1009,15 @@ function createToolCatalog(
           name === "send_agent_prompt" && destination !== options.serverId && callerAgentId
             ? {
                 ...context,
-                isSubscribedToRemoteAgent: (resolvedAgentId: string) =>
-                  options.agentSubscriptions?.().isSubscribed({
-                    subscriberAgentId: callerAgentId,
-                    targetAgentId: resolvedAgentId,
-                    targetServerId: destination,
-                  }) ?? false,
+                remoteCaller: {
+                  canSteer: agentManager.canSteer(callerAgentId),
+                  isSubscribed: (resolvedAgentId: string) =>
+                    options.agentSubscriptions?.().isSubscribed({
+                      subscriberAgentId: callerAgentId,
+                      targetAgentId: resolvedAgentId,
+                      targetServerId: destination,
+                    }) ?? false,
+                },
               }
             : context;
         try {
@@ -1017,6 +1058,7 @@ function createToolCatalog(
       permission: metadata.permission,
       inputSchema: config.inputSchema,
       outputSchema: config.outputSchema,
+      inlineImageOutput: config.inlineImageOutput,
       handler: handler as PaseoToolDefinition["handler"],
     });
   };
@@ -1070,6 +1112,20 @@ function createToolCatalog(
     }
     return parentAgent;
   };
+
+  const resolveToolCaller = (): DaemonCaller => {
+    if (callerAgentId) {
+      const active = agentManager.getActiveCaller(callerAgentId) ?? SYSTEM_PLUGIN_CALLER;
+      return {
+        account: active.account,
+        origin: { ...active.origin, agentId: callerAgentId },
+      };
+    }
+    return SYSTEM_PLUGIN_CALLER;
+  };
+
+  const toQueuedToolSender = (caller: DaemonCaller) =>
+    toQueuedSender(caller, { permissionCeiling: caller.account.permissions });
 
   const workspaceBackgroundIntent = (background: boolean | undefined) => {
     const caller = resolveCallerAgent();
@@ -1626,6 +1682,7 @@ function createToolCatalog(
       title: "List hosts",
       description: "Discover this host and registered destination hosts for fleet tools.",
       inputSchema: {},
+      outputSchema: HostDirectorySchema.shape,
     },
     async () => ({
       content: [],
@@ -1747,6 +1804,7 @@ function createToolCatalog(
           ...(title ? { title } : {}),
           ...workspaceBackgroundIntent(background),
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+          caller: resolveToolCaller(),
         });
       } else if (isolation === "local") {
         const cwd = resolveScopedCwd(path, { required: true });
@@ -1760,6 +1818,7 @@ function createToolCatalog(
         workspace = await options.createDirectoryWorkspace(cwd, title, projectId, {
           ...workspaceBackgroundIntent(background),
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+          caller: resolveToolCaller(),
         });
       } else {
         let cwd =
@@ -1793,6 +1852,7 @@ function createToolCatalog(
             ...(title ? { title } : {}),
             ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
             ...workspaceBackgroundIntent(background),
+            caller: resolveToolCaller(),
           },
         );
         if (!result.ok) {
@@ -1840,8 +1900,7 @@ function createToolCatalog(
         },
         projectLive: (agent) =>
           projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent),
-        projectStored: (record) =>
-          projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record),
+        projectStored: (record) => agentProjector.projectStored(record),
         isProviderVisible: () => true,
         isStoredProviderAvailable: (record) =>
           isStoredAgentProviderAvailable(
@@ -1861,7 +1920,7 @@ function createToolCatalog(
     const agentDirectory = getAgentDirectory();
     return new WorkspaceDirectory({
       logger: childLogger,
-      projectRegistry: options.projectRegistry ?? { list: async () => [] },
+      projectRegistry: options.projectRegistry ?? { list: async () => [], get: async () => null },
       workspaceRegistry,
       getArchivingAt: options.getArchivingAt ?? (() => null),
       listAgentPayloads: (workspaceIds) =>
@@ -2050,6 +2109,7 @@ function createToolCatalog(
         requestId: "mcp:archive_workspace",
         force,
         ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+        caller: resolveToolCaller(),
         scope: { kind: "workspace", workspaceId: workspace.workspaceId },
       });
       if (result.status === "blocked") {
@@ -2151,6 +2211,7 @@ function createToolCatalog(
           detached,
           callerAgentId,
           callerContext,
+          caller: resolveToolCaller(),
         },
       );
 
@@ -2442,8 +2503,12 @@ function createToolCatalog(
     );
   }
 
-  const SUBSCRIBED_PROMPT_GUIDANCE =
-    "You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. Do not poll for status.";
+  const subscribedPromptGuidance = (callerCanSteer: boolean) =>
+    `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)}`;
+  const promptSubscriptionGuidance = (subscribed: boolean, subscriberAgentId: string) =>
+    subscribed
+      ? subscribedPromptGuidance(agentManager.canSteer(subscriberAgentId))
+      : UNSUBSCRIBED_PROMPT_GUIDANCE;
   const UNSUBSCRIBED_PROMPT_GUIDANCE =
     "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
 
@@ -2490,7 +2555,7 @@ function createToolCatalog(
       function formatQueuedResponse(receipt: AgentMessageReceipt) {
         const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         const guidance = callerAgentId
-          ? `${baseGuidance} ${subscribed ? SUBSCRIBED_PROMPT_GUIDANCE : UNSUBSCRIBED_PROMPT_GUIDANCE}`
+          ? `${baseGuidance} ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : baseGuidance;
         return {
           content: [],
@@ -2506,11 +2571,13 @@ function createToolCatalog(
         };
       }
 
+      const toolCaller = resolveToolCaller();
       if (useQueue) {
         const receipt = await agentMessages().enqueue({
           recipientId: agentId,
           messageId,
           text: prompt,
+          author: toQueuedToolSender(toolCaller),
           source: callerAgentId
             ? {
                 kind: "agent-message",
@@ -2530,6 +2597,7 @@ function createToolCatalog(
         agentStorage,
         agentId,
         prompt,
+        identity: { caller: toolCaller, permissionCeiling: toolCaller.account.permissions },
         source: undefined,
         sessionMode,
         activeTurnBehavior,
@@ -2557,7 +2625,7 @@ function createToolCatalog(
         status: currentSnapshot?.lifecycle ?? "idle",
         subscribed,
         guidance: callerAgentId
-          ? `Dispatch acknowledged. ${subscribed ? SUBSCRIBED_PROMPT_GUIDANCE : UNSUBSCRIBED_PROMPT_GUIDANCE}`
+          ? `Dispatch acknowledged. ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
       };
       const validJson = ensureValidJson(responseData);
@@ -2846,7 +2914,7 @@ function createToolCatalog(
   }
 
   function projectStoredAgent(record: StoredAgentRecord) {
-    return projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record);
+    return agentProjector.projectStored(record);
   }
 
   registerTool(
@@ -2992,7 +3060,7 @@ function createToolCatalog(
     async ({ agentId: requestedAgentId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       const { cancelled } = await cancelAgentRunCommand(
-        { agentManager, logger: childLogger },
+        { agentManager, agentStorage, logger: childLogger },
         agentId,
       );
       return {
@@ -3024,7 +3092,10 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
-        callerAgentId ? { actorAgentId: callerAgentId } : undefined,
+        {
+          ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+          caller: resolveToolCaller(),
+        },
       );
       return {
         content: [],
@@ -3047,7 +3118,7 @@ function createToolCatalog(
     },
     async ({ agentId: requestedAgentId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      await closeAgentCommand({ agentManager }, agentId);
+      await closeAgentCommand({ agentManager }, agentId, { caller: resolveToolCaller() });
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
@@ -3080,6 +3151,14 @@ function createToolCatalog(
         modeId: settings?.modeId,
         featurePatch: settings?.features,
       });
+      const hasRuntimeSettings =
+        settings?.modeId !== undefined ||
+        settings?.model !== undefined ||
+        settings?.thinkingOptionId !== undefined ||
+        Boolean(settings?.features);
+      if (hasRuntimeSettings) {
+        await loadAgentForSettings(agentId);
+      }
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
       }
@@ -3380,7 +3459,7 @@ function createToolCatalog(
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
       const terminal = await terminalManager.createTerminal({
-        origin: { source: "agent" },
+        origin: { source: "agent", caller: resolveToolCaller() },
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),
@@ -4001,6 +4080,7 @@ function createToolCatalog(
     async ({ provider }) => {
       const models = await providerSnapshotManager.listModels({
         provider,
+        cwd: resolveCallerAgent()?.cwd,
         wait: true,
       });
       return {
@@ -4020,9 +4100,10 @@ function createToolCatalog(
       description:
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating, then copy its `provider`, `model`, `modeId`, `thinkingOptionId`, " +
-        "`systemPrompt` (as `settings.systemPrompt`), and `options` (as `settings.features`) " +
-        "into create_agent (there is no `profile` parameter). " +
+        "delegating, then map it into create_agent (there is no `profile` parameter): " +
+        "`provider` and `model` combined as `provider/model` go to `provider`, `modeId` to " +
+        "`settings.modeId`, `thinkingOptionId` to `settings.thinkingOptionId`, `systemPrompt` " +
+        "to `settings.systemPrompt`, and `options` to `settings.features`. " +
         "Returns an empty list if none are configured. When host usage reporting is enabled, " +
         "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
         "Factor usage, exhaustion, reset times and staleness into profile choice alongside notes.",
@@ -4193,6 +4274,7 @@ function createToolCatalog(
     async ({ agentId: requestedAgentId, modeId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       await callerPolicy.assertSelfWithinCeiling({ agentId, modeId });
+      await loadAgentForSettings(agentId);
       const result = await setAgentModeCommand({ agentManager }, { agentId, modeId });
       return {
         content: [],
@@ -4264,6 +4346,7 @@ function createToolCatalog(
         agentId,
         requestId,
         response,
+        caller: resolveToolCaller(),
         logger: childLogger,
       });
       return {
@@ -4371,25 +4454,6 @@ async function projectLiveAgentSnapshot(
     ...snapshot,
     ...(backgroundWork ? { backgroundWork } : {}),
     waitingOn: deps.agentManager.getAgentWaitingOn(agent.id),
-    localWaitingOn:
-      typeof deps.agentManager.getAgentLocalWaitingOn === "function"
-        ? deps.agentManager.getAgentLocalWaitingOn(agent.id)
-        : deps.agentManager.getAgentWaitingOn(agent.id),
+    localWaitingOn: deps.agentManager.getAgentLocalWaitingOn(agent.id),
   };
-}
-
-function projectStoredAgentSnapshot(
-  deps: { agentManager: AgentManager; providerSnapshotManager: ProviderSnapshotManager },
-  record: StoredAgentRecord,
-) {
-  return buildStoredAgentPayload(
-    record,
-    new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
-    (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
-    deps.agentManager.getAgentBackgroundWorkSummary(record.id),
-    deps.agentManager.getAgentWaitingOn(record.id),
-    typeof deps.agentManager.getAgentLocalWaitingOn === "function"
-      ? deps.agentManager.getAgentLocalWaitingOn(record.id)
-      : deps.agentManager.getAgentWaitingOn(record.id),
-  );
 }

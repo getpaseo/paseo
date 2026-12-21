@@ -216,6 +216,7 @@ test("Pi import config preserves thinking before a later model in large sessions
   const importConfig = await readPiImportSessionConfig(sessionFile);
 
   expect(importConfig).toEqual({
+    title: "large session",
     model: "openrouter/google/gemini-2.5-pro",
     thinkingOptionId: "low",
   });
@@ -430,6 +431,7 @@ test("workspace filtering preserves large-session metadata and malformed-file ha
       lastActivityAt: new Date("2026-06-09T00:00:00Z"),
     });
     expect(await readPiImportSessionConfig(olderActivity)).toEqual({
+      title: "latest title",
       model: "test/latest",
       thinkingOptionId: "high",
     });
@@ -487,3 +489,48 @@ test.each(["Project plan", null])(
     ]);
   },
 );
+
+test.each(["blank line", "large header"])(
+  "direct Pi import reads names beyond a %s",
+  async (format) => {
+    const root = await mkdtemp(path.join(tmpdir(), "pi-direct-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const header = {
+      type: "session",
+      id: "direct",
+      cwd: root,
+      padding: format === "large header" ? "x".repeat(70000) : "",
+    };
+    const file = path.join(root, "direct.jsonl");
+    await writeFile(
+      file,
+      (format === "blank line" ? "\n" : "") +
+        JSON.stringify(header) +
+        '\n{"type":"session_info","name":"Saved"}\n',
+    );
+    expect(await readPiImportSessionConfig(file)).toEqual({ title: "Saved" });
+  },
+);
+
+test.each([0, 300000])(
+  "Pi picker ignores generated names with %i trailing bytes",
+  async (padding) => {
+    const root = await mkdtemp(path.join(tmpdir(), "pi-picker-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await writeSession(root, [
+      { type: "session", id: "generated", cwd: root },
+      { type: "message", message: { role: "user", content: "Prompt" } },
+      { type: "session_info", name: "Generated", autoTitle: true },
+      { type: "custom", data: "x".repeat(padding) },
+    ]);
+    expect(
+      await listPiImportableSessions({ sessionDir: path.join(root, "sessions"), cwd: root }),
+    ).toMatchObject([{ title: "Prompt" }]);
+  },
+);
+
+test("Pi import reports an invalid transcript path instead of silently dropping the name", async () => {
+  await expect(readPiImportSessionConfig("invalid\0session.jsonl")).rejects.toMatchObject({
+    code: "ERR_INVALID_ARG_VALUE",
+  });
+});

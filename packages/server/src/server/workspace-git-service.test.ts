@@ -3,14 +3,16 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { join } from "node:path";
+import { createTempDir, removeTempDirSync } from "../test-utils/temp-dir.js";
 import type pino from "pino";
 import { ForgeAuthenticationError, ForgeCliMissingError } from "../services/forge-cli-command.js";
 import type { ForgeService } from "../services/forge-service.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
+  CheckoutIdentity,
   CheckoutSnapshotFacts,
   CheckoutStatusGit,
   PullRequestStatusResult,
@@ -295,6 +297,28 @@ function buildDefaultTestServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
+    getCheckoutIdentity: vi.fn(
+      async (cwd: string): Promise<CheckoutIdentity> => ({
+        isGit: true as const,
+        gitCommonDir: null,
+        repoRoot: cwd,
+        mainRepoRoot: null,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/acme/repo.git",
+        isPaseoOwnedWorktree: false,
+      }),
+    ),
+    readCheckoutCoverageState: vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    })),
     getCheckoutShortstat: vi.fn(async () => ({
       additions: 1,
       deletions: 0,
@@ -323,8 +347,8 @@ function buildDefaultTestServiceDeps() {
   };
 }
 
-// Registering a workspace reads the checkout twice: once at start and once
-// when observation setup establishes watcher coverage.
+// Registering a workspace reads the checkout once at start, then runs a
+// lightweight coverage probe once watchers subscribe (only refreshing again if state moved).
 function createService(options?: CreateServiceTestOptions) {
   const deps = { ...buildDefaultTestServiceDeps(), ...options };
   deps.getCheckoutWorktreeState =
@@ -373,6 +397,35 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
   const getCheckoutStatus = vi.fn(async (cwd: string) =>
     existsSync(cwd) ? createCheckoutStatus(cwd) : ({ isGit: false } as const),
   );
+  const getCheckoutIdentity = vi.fn(
+    async (cwd: string): Promise<CheckoutIdentity> =>
+      existsSync(cwd)
+        ? {
+            isGit: true as const,
+            gitCommonDir: null,
+            repoRoot: cwd,
+            mainRepoRoot: null,
+            currentBranch: "main",
+            remoteUrl: "https://github.com/acme/repo.git",
+            isPaseoOwnedWorktree: false,
+          }
+        : ({ isGit: false } as const),
+  );
+  const readCheckoutCoverageState = vi.fn(async (cwd: string) =>
+    existsSync(cwd)
+      ? {
+          headOid: null,
+          branchHead: "main",
+          isDetached: false,
+          isUnborn: false,
+          upstreamName: null,
+          upstreamGone: false,
+          upstreamAheadBehind: null,
+          isDirty: false,
+          hasUntracked: false,
+        }
+      : null,
+  );
   const getCheckoutShortstat = vi.fn(async (_cwd: string) => ({ additions: 1, deletions: 0 }));
   const getCheckoutWorktreeState = vi.fn(async (_cwd: string) => ({
     isDirty: false,
@@ -394,6 +447,8 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
       subscribe,
       getCheckoutSnapshotFacts,
       getCheckoutStatus,
+      getCheckoutIdentity,
+      readCheckoutCoverageState,
       getCheckoutShortstat,
       getCheckoutWorktreeState,
       runGitCommand,
@@ -1448,7 +1503,7 @@ describe("WorkspaceGitServiceImpl", () => {
     const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     const second = service.registerWorkspace({ cwd: secondCwd }, vi.fn());
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1463,7 +1518,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await flushPromises();
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(2);
     });
 
@@ -1511,7 +1566,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.waitFor(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
     getCheckoutSnapshotFacts.mockClear();
 
@@ -1531,14 +1586,7 @@ describe("WorkspaceGitServiceImpl", () => {
 
   test.each([
     {
-      name: "an added remote ref",
-      result: {
-        changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
-        error: null,
-      },
-    },
-    {
-      name: "a deleted remote ref",
+      name: "a deleted remote ref every workspace uses as its base",
       result: {
         changes: [{ kind: "deleted" as const, ref: "origin/main", beforeOid: "a" }],
         error: null,
@@ -1548,7 +1596,7 @@ describe("WorkspaceGitServiceImpl", () => {
       name: "a concurrent local ref change",
       result: { changes: [], nonRemoteRefsChanged: true, error: null },
     },
-  ])("$name takes the repository-wide structural fallback", async ({ result }) => {
+  ])("$name refreshes every workspace", async ({ result }) => {
     const releaseFetch = createDeferred<void>();
     const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
       ...createCheckoutSnapshotFacts(cwd),
@@ -1573,7 +1621,7 @@ describe("WorkspaceGitServiceImpl", () => {
     );
     await vi.waitFor(
       () => {
-        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
         expect(service.getMetrics()).toMatchObject({
           repositoryWorkspaceLinkCount: 2,
           workspaceObservationSetupInFlightCount: 0,
@@ -1590,8 +1638,61 @@ describe("WorkspaceGitServiceImpl", () => {
     });
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(6);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
     });
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+
+    first.unsubscribe();
+    second.unsubscribe();
+    service.dispose();
+  });
+
+  test("an added remote ref no workspace names refreshes no workspace", async () => {
+    const releaseFetch = createDeferred<void>();
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      gitCommonDir: join(REPO_CWD, ".git"),
+      absoluteGitDir: join(REPO_CWD, ".git"),
+    }));
+    const getCheckoutRefDerivedState = vi.fn();
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutRefDerivedState,
+      resolveAbsoluteGitDir: vi.fn(async () => join(REPO_CWD, ".git")),
+      hasOriginRemote: vi.fn(async () => true),
+      runGitFetch: vi.fn(async () => {
+        await releaseFetch.promise;
+        return {
+          changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
+          error: null,
+        };
+      }),
+    });
+    const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    const second = service.registerWorkspace(
+      { cwd: join(REPO_CWD, "packages", "server") },
+      vi.fn(),
+    );
+    await vi.waitFor(
+      () => {
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+        expect(service.getMetrics()).toMatchObject({
+          repositoryWorkspaceLinkCount: 2,
+          workspaceObservationSetupInFlightCount: 0,
+          workspaceRefreshInFlightCount: 0,
+          fetchInFlightCount: 1,
+        });
+      },
+      { timeout: 10_000 },
+    );
+
+    releaseFetch.resolve();
+    await vi.waitFor(() => {
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+    expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
 
     first.unsubscribe();
@@ -1630,7 +1731,7 @@ describe("WorkspaceGitServiceImpl", () => {
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(1);
     });
 
@@ -1642,10 +1743,9 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
-      // Initial read, the checkout read once the watcher covers the tree,
-      // then the fallback.
-      expect(getCheckoutShortstat).toHaveBeenCalledTimes(3);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      // Initial read, then the fallback when the narrow remote-ref refresh fails.
+      expect(getCheckoutShortstat).toHaveBeenCalledTimes(2);
     });
     expect(listener.mock.lastCall?.[0].git.diffStat).toEqual({ additions: 2, deletions: 0 });
 
@@ -2510,23 +2610,16 @@ describe("WorkspaceGitServiceImpl", () => {
 });
 
 describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", () => {
-  const temporaryFolders: string[] = [];
-
-  async function createTemporaryFolder(): Promise<string> {
-    const folder = await mkdtemp(join(os.tmpdir(), "paseo-workspace-git-"));
-    temporaryFolders.push(folder);
-    return folder;
+  function createTemporaryFolder(): Promise<string> {
+    return createTempDir("paseo-workspace-git-");
   }
 
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.useRealTimers();
-    await Promise.all(
-      temporaryFolders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })),
-    );
   });
 
   test("polling stops for a workspace whose folder no longer exists", async () => {
@@ -2536,7 +2629,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
 
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     const gitCommandsAtDeletion = git.gitCommandsIn(workspace);
     await advanceThroughDegradedPolls(service);
 
@@ -2580,7 +2673,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
         await waitForObservationToSettle(service, 2);
         expect(Date.now()).toBe(pollingTime);
 
-        await rm(deletedWorktree, { recursive: true, force: true });
+        removeTempDirSync(deletedWorktree);
         await vi.advanceTimersByTimeAsync(60_000);
         await waitForRefreshesToSettle(service);
         const deletedWorktreeCommands = git.gitCommandsIn(deletedWorktree);
@@ -2622,8 +2715,8 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const secondSubscription = service.registerWorkspace({ cwd: secondWorktree }, vi.fn());
     await waitForObservationToSettle(service, 2);
 
-    await rm(firstWorktree, { recursive: true, force: true });
-    await rm(secondWorktree, { recursive: true, force: true });
+    removeTempDirSync(firstWorktree);
+    removeTempDirSync(secondWorktree);
     const commandsAtDeletion = [
       git.gitCommandsIn(firstWorktree),
       git.gitCommandsIn(secondWorktree),
@@ -2652,7 +2745,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
 
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     git.watchCallbackFor(workspace)(new Error("watched directory was deleted"), []);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
@@ -2674,7 +2767,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const service = createService(git.deps);
     const firstSubscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     const commandsWhileMissing = git.gitCommandsIn(workspace);
     await advanceThroughDegradedPolls(service);
     expect(git.gitCommandsIn(workspace)).toBe(commandsWhileMissing);
@@ -2699,7 +2792,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const service = createService(git.deps);
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     await advanceThroughDegradedPolls(service);
     const commandsWhileMissing = git.gitCommandsIn(workspace);
 
@@ -2726,7 +2819,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const service = createService(git.deps);
     const subscription = service.registerWorkspace({ cwd: worktree }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(worktree, { recursive: true, force: true });
+    removeTempDirSync(worktree);
     await advanceThroughDegradedPolls(service);
     await waitForObservationToSettle(service, 0);
 
@@ -2751,7 +2844,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const service = createService(git.deps);
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     await advanceThroughDegradedPolls(service);
     await waitForObservationToSettle(service, 0);
 
@@ -2775,7 +2868,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const service = createService(git.deps);
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     service.onWorkspaceStateMayHaveChanged(workspace);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
@@ -2810,7 +2903,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     });
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     service.onWorkspaceStateMayHaveChanged(workspace);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
@@ -2838,7 +2931,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const service = createService(git.deps);
     const firstSubscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     service.onWorkspaceStateMayHaveChanged(workspace);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
@@ -2872,7 +2965,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
       expect(git.watchAttemptsFor(gitDir)).toBe(1);
     });
 
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     await vi.advanceTimersByTimeAsync(5_000);
     await settle(() => {
       expect(service.getMetrics()).toMatchObject({
@@ -2902,7 +2995,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const diffListener = vi.fn();
     const diffWatch = await service.requestWorkingTreeWatch(workspace, diffListener);
 
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     git.watchCallbackFor(workspace)(new Error("watched directory was deleted"), []);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
@@ -2971,7 +3064,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
       includeForge: true,
       reason: "queued-refresh",
     });
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     await vi.advanceTimersByTimeAsync(5_000);
     await settle(() => expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(0));
     const readsAtSuspension = factsReads;
@@ -3016,7 +3109,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
       reason: "overlapping-refresh",
     });
     await started.promise;
-    await rm(workspace, { recursive: true, force: true });
+    removeTempDirSync(workspace);
     await vi.advanceTimersByTimeAsync(5_000);
     await settle(() => expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(0));
     const updatesAtSuspension = updates.length;
@@ -3048,23 +3141,16 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
 });
 
 describe("WorkspaceGitServiceImpl background fetch backoff", () => {
-  const temporaryFolders: string[] = [];
-
-  async function createTemporaryFolder(): Promise<string> {
-    const folder = await mkdtemp(join(os.tmpdir(), "paseo-git-fetch-backoff-"));
-    temporaryFolders.push(folder);
-    return folder;
+  function createTemporaryFolder(): Promise<string> {
+    return createTempDir("paseo-git-fetch-backoff-");
   }
 
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.useRealTimers();
-    await Promise.all(
-      temporaryFolders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })),
-    );
   });
 
   test("pauses periodic background fetches on auth failure and resumes on forced refresh, state change, or remoteUrl change", async () => {

@@ -1,13 +1,11 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
 }
 
 describe("daemon E2E - persistence", () => {
@@ -34,56 +32,53 @@ describe("daemon E2E - persistence", () => {
 
   test("persists and resumes Codex agent with conversation context", async () => {
     const cwd = tmpCwd();
-    try {
-      const agent = await ctx.client.createAgent({
-        provider: "codex",
-        cwd,
-        title: "Persistence Test Agent",
-        modeId: "full-access",
-      });
+    const agent = await ctx.client.createAgent({
+      provider: "codex",
+      cwd,
+      title: "Persistence Test Agent",
+      modeId: "full-access",
+    });
 
-      messages.length = 0;
-      await ctx.client.sendMessage(agent.id, "Say 'state saved' and nothing else");
-      const afterMessage = await ctx.client.waitForFinish(agent.id, 5_000);
-      expect(afterMessage.status).toBe("idle");
-      expect(afterMessage.final?.persistence).toBeTruthy();
-      expect(afterMessage.final?.persistence?.provider).toBe("codex");
-      expect(afterMessage.final?.persistence?.sessionId).toBeTruthy();
-      expect(
-        (afterMessage.final?.persistence?.metadata as { conversationId?: string } | undefined)
-          ?.conversationId,
-      ).toBeTruthy();
+    messages.length = 0;
+    await ctx.client.sendMessage(agent.id, "Say 'state saved' and nothing else");
+    const afterMessage = await ctx.client.waitForFinish(agent.id, 5_000);
+    expect(afterMessage.status).toBe("idle");
+    expect(afterMessage.final?.persistence).toBeTruthy();
+    expect(afterMessage.final?.persistence?.provider).toBe("codex");
+    expect(afterMessage.final?.persistence?.sessionId).toBeTruthy();
+    expect(
+      (afterMessage.final?.persistence?.metadata as { conversationId?: string } | undefined)
+        ?.conversationId,
+    ).toBeTruthy();
 
-      const handle = afterMessage.final!.persistence!;
+    const handle = afterMessage.final!.persistence!;
 
-      await ctx.client.deleteAgent(agent.id);
+    await ctx.client.deleteAgent(agent.id);
 
-      const resumed = await ctx.client.resumeAgent(handle);
-      expect(resumed.provider).toBe("codex");
-      expect(resumed.cwd).toBe(cwd);
-      await ctx.client.subscribeAgentTimeline(resumed.id, () => {}).ready;
+    const resumed = await ctx.client.resumeAgent(handle);
+    expect(resumed.provider).toBe("codex");
+    expect(resumed.cwd).toBe(cwd);
+    await ctx.client.subscribeAgentTimeline(resumed.id, () => {}).ready;
 
-      messages.length = 0;
-      await ctx.client.sendMessage(resumed.id, "What did I ask you to say earlier?");
-      const afterResume = await ctx.client.waitForFinish(resumed.id, 5_000);
-      expect(afterResume.status).toBe("idle");
+    messages.length = 0;
+    await ctx.client.sendMessage(resumed.id, "What did I ask you to say earlier?");
+    const afterResume = await ctx.client.waitForFinish(resumed.id, 5_000);
+    expect(afterResume.status).toBe("idle");
 
-      const assistantText = extractAssistantText(messages, resumed.id);
-      expect(assistantText.toLowerCase()).toContain("state saved");
+    const assistantText = extractAssistantText(messages, resumed.id);
+    expect(assistantText.toLowerCase()).toContain("state saved");
 
-      await ctx.client.deleteAgent(resumed.id);
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
+    await ctx.client.deleteAgent(resumed.id);
   }, 30_000);
 
   test("timeline survives daemon restart", async () => {
     const cwd = tmpCwd();
-    const paseoHomeRoot = mkdtempSync(path.join(tmpdir(), "paseo-home-root-"));
+    const paseoHomeRoot = createTempDirSync("paseo-home-root-");
+    const workDir = createTempDirSync("paseo-home-work-");
     try {
       // Start daemon with a stable on-disk home so "restart" can observe persisted timeline.
       await ctx.cleanup();
-      ctx = await createDaemonTestContext({ paseoHomeRoot, cleanup: false });
+      ctx = await createDaemonTestContext({ paseoHomeRoot, workDir, cleanup: false });
       unsubscribe?.();
       messages = [];
       unsubscribe = ctx.client.subscribeRawMessages((message) => {
@@ -105,7 +100,7 @@ describe("daemon E2E - persistence", () => {
       expect(afterMessage.final?.persistence).toBeTruthy();
 
       await ctx.cleanup();
-      ctx = await createDaemonTestContext({ paseoHomeRoot, cleanup: false });
+      ctx = await createDaemonTestContext({ paseoHomeRoot, workDir, cleanup: false });
       unsubscribe?.();
       messages = [];
       unsubscribe = ctx.client.subscribeRawMessages((message) => {
@@ -127,8 +122,6 @@ describe("daemon E2E - persistence", () => {
     } finally {
       await ctx.cleanup();
       cleaned = true;
-      rmSync(cwd, { recursive: true, force: true });
-      rmSync(paseoHomeRoot, { recursive: true, force: true });
     }
   }, 30_000);
 });

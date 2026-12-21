@@ -1,5 +1,17 @@
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
+import { resolveCloseAgentTabPolicy } from "./close-tab-policy";
+
+export function isSameWorkspaceSubagent(
+  agent: Agent | null | undefined,
+  getAgent: (agentId: string) => Agent | null | undefined,
+): agent is Agent {
+  if (!agent || agent.archivedAt != null || !agent.parentAgentId) {
+    return false;
+  }
+  const parentAgent = getAgent(agent.parentAgentId) ?? undefined;
+  return resolveCloseAgentTabPolicy(agent, parentAgent).kind === "layout-only";
+}
 
 export function getAgentTabsNeedingOpenLabel(input: {
   tabs: WorkspaceTab[];
@@ -14,7 +26,7 @@ export function getAgentTabsNeedingOpenLabel(input: {
     }
     const agent = input.getAgent(tab.target.agentId);
     if (
-      agent?.parentAgentId &&
+      isSameWorkspaceSubagent(agent, input.getAgent) &&
       agent.labels[input.label] !== "true" &&
       !input.pendingAgentIds.has(agent.id)
     ) {

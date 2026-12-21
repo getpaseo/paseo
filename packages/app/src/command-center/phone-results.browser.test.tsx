@@ -2,6 +2,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { Text, View } from "react-native";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CommandCenterResultsFrame } from "./fullscreen";
+import { getCommandCenterListMetrics, type CommandCenterListMetrics } from "./list-metrics";
 import { CommandCenterPhoneResults } from "./phone-results";
 import {
   projectCommandCenterRows,
@@ -16,6 +17,13 @@ const FRAME: CommandCenterResultsFrame = {
   list: { ListFooterComponent: <View /> },
 };
 const SCREEN = { height: 600, width: 390 };
+const LIST_METRICS = {
+  singleLineRow: 40,
+  twoLineRow: 60,
+  threeLineRow: 80,
+  sectionTitle: 20,
+  sectionDivider: 10,
+};
 const ignore = () => {};
 const UNDER_THE_BAR: CommandCenterResultsFrame = { ...FRAME, nearEndClearance: 80 };
 const viewportLengths: number[] = [];
@@ -25,7 +33,10 @@ function recordViewportLength(length: number) {
 const EMPTY = <Text testID="empty">No results</Text>;
 const SEARCHING_FOOTER = <Text testID="searching-footer">Searching archived…</Text>;
 
-function rowsFor(titles: readonly string[]): readonly CommandCenterListRow[] {
+function rowsFor(
+  titles: readonly string[],
+  listMetrics: CommandCenterListMetrics = LIST_METRICS,
+): readonly CommandCenterListRow[] {
   return projectCommandCenterRows(
     [
       {
@@ -43,25 +54,29 @@ function rowsFor(titles: readonly string[]): readonly CommandCenterListRow[] {
         })),
       },
     ],
-    { singleLineRow: 40, twoLineRow: 60, threeLineRow: 80, sectionTitle: 20, sectionDivider: 10 },
+    listMetrics,
     "bottom-up",
   ).rows;
 }
 
 function renderRow(row: CommandCenterListRow) {
   return (
-    <Text testID="row">{row.kind === "section" ? `section ${row.title}` : row.result.id}</Text>
+    <View testID="row">
+      <Text>{row.kind === "section" ? `section ${row.title}` : row.result.id}</Text>
+    </View>
   );
 }
 
 function Results({
   rows,
+  listMetrics = LIST_METRICS,
   frame = FRAME,
   empty = EMPTY,
   footer = null,
   onViewportLength = ignore,
 }: {
   rows: readonly CommandCenterListRow[];
+  listMetrics?: CommandCenterListMetrics;
   frame?: CommandCenterResultsFrame;
   empty?: React.ReactElement | null;
   footer?: React.ReactElement | null;
@@ -72,6 +87,7 @@ function Results({
       <CommandCenterPhoneResults
         listRef={ignore}
         rows={rows}
+        listMetrics={listMetrics}
         renderRow={renderRow}
         empty={empty}
         footer={footer}
@@ -134,5 +150,50 @@ describe("CommandCenterPhoneResults", () => {
       expect(view.getByTestId("searching-footer").textContent).toBe("Searching archived…"),
     );
     expect(view.queryByTestId("empty")).toBeNull();
+  });
+
+  it("grows the mounted phone list rows when listMetrics grows on rerender", async () => {
+    const titles = ["alpha.ts", "beta.ts", "gamma.ts"];
+    const baseMetrics = getCommandCenterListMetrics(14, false);
+    const largeMetrics = getCommandCenterListMetrics(21, false);
+
+    const view = render(<Results rows={rowsFor(titles, baseMetrics)} listMetrics={baseMetrics} />);
+    await expectShownRows(view, ["section Files", ...titles]);
+
+    const rowTop = (title: string) => {
+      const element = view
+        .getAllByTestId("row")
+        .find((candidate) => candidate.textContent === title);
+      return Math.round(element?.getBoundingClientRect().top ?? Number.NaN);
+    };
+    const resultSpacing = (first: string, second: string) =>
+      Math.abs(rowTop(second) - rowTop(first));
+
+    await waitFor(() => {
+      expect(
+        resultSpacing("alpha.ts", "beta.ts"),
+        `base row spacing expected ${baseMetrics.singleLineRow} got ${resultSpacing("alpha.ts", "beta.ts")}`,
+      ).toBe(baseMetrics.singleLineRow);
+      expect(
+        resultSpacing("beta.ts", "gamma.ts"),
+        `base row spacing expected ${baseMetrics.singleLineRow} got ${resultSpacing("beta.ts", "gamma.ts")}`,
+      ).toBe(baseMetrics.singleLineRow);
+    });
+
+    view.rerender(<Results rows={rowsFor(titles, largeMetrics)} listMetrics={largeMetrics} />);
+
+    await waitFor(
+      () => {
+        expect(
+          resultSpacing("alpha.ts", "beta.ts"),
+          `row spacing expected ${largeMetrics.singleLineRow} got ${resultSpacing("alpha.ts", "beta.ts")}`,
+        ).toBe(largeMetrics.singleLineRow);
+        expect(
+          resultSpacing("beta.ts", "gamma.ts"),
+          `row spacing expected ${largeMetrics.singleLineRow} got ${resultSpacing("beta.ts", "gamma.ts")}`,
+        ).toBe(largeMetrics.singleLineRow);
+      },
+      { timeout: 4_000 },
+    );
   });
 });

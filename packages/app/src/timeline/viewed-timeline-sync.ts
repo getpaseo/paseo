@@ -35,7 +35,59 @@ import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
+  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | undefined;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
+}
+
+function applyCachedTimeline(input: {
+  serverId: string;
+  agentId: string;
+  stored: CachedTimeline;
+  beforeTimeline: AgentTimelineState;
+  isTurnSettled: () => boolean;
+}): CachedTimeline | undefined {
+  const session = useSessionStore.getState().sessions[input.serverId];
+  const currentTimeline = selectAgentTimelineState(session, input.agentId);
+  const currentHead = session?.agentStreamHead.get(input.agentId);
+  if (currentTimeline.status === "synced") return undefined;
+  if (!input.stored.range) {
+    if (input.beforeTimeline.status === "painted") {
+      return currentTimeline.status === "painted" &&
+        currentTimeline.items === input.beforeTimeline.items
+        ? input.stored
+        : undefined;
+    }
+    if (currentTimeline.status !== "cold") return undefined;
+  }
+  const liveItems =
+    currentTimeline.status === "painted"
+      ? [...currentTimeline.items, ...(currentHead ?? [])]
+      : (currentHead ?? []);
+  const replacement = replaceWithCanonicalStream({
+    canonical: input.stored.items,
+    previousTail: [],
+    previousHead: liveItems,
+    sendingClientMessageIds: getSendingClientMessageIds(
+      session?.messageSubmissions.get(input.agentId),
+    ),
+    preserveContinuity: true,
+    // Display-only rows claim no coverage over the live head.
+    canonicalCoverage: input.stored.range ?? {
+      epoch: liveItems.find((item) => item.timelineCursor)?.timelineCursor?.epoch ?? "",
+      endSeq: null,
+    },
+  });
+  useSessionStore.getState().applyAgentTimelineResponseState(input.serverId, input.agentId, {
+    items: replacement.tail,
+    head: replacement.head,
+    range: input.stored.range,
+    older: input.stored.hasOlder ? "available" : "none",
+    newer: false,
+    synchronized: false,
+    acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
+    unsettledTurn: input.isTurnSettled() ? undefined : input.stored.unsettledTurn,
+  });
+  return input.stored;
 }
 
 async function prepareCachedTimeline(input: {
@@ -53,47 +105,13 @@ async function prepareCachedTimeline(input: {
     input.prepareAgent(input.agentId),
   ]);
   if (!stored) return undefined;
-  const session = useSessionStore.getState().sessions[input.serverId];
-  const currentTimeline = selectAgentTimelineState(session, input.agentId);
-  const currentHead = session?.agentStreamHead.get(input.agentId);
-  if (currentTimeline.status === "synced") return undefined;
-  if (!stored.range) {
-    if (beforeTimeline.status === "painted") {
-      return currentTimeline.status === "painted" && currentTimeline.items === beforeTimeline.items
-        ? stored
-        : undefined;
-    }
-    if (currentTimeline.status !== "cold") return undefined;
-  }
-  const liveItems =
-    currentTimeline.status === "painted"
-      ? [...currentTimeline.items, ...(currentHead ?? [])]
-      : (currentHead ?? []);
-  const replacement = replaceWithCanonicalStream({
-    canonical: stored.items,
-    previousTail: [],
-    previousHead: liveItems,
-    sendingClientMessageIds: getSendingClientMessageIds(
-      session?.messageSubmissions.get(input.agentId),
-    ),
-    preserveContinuity: true,
-    // Display-only rows claim no coverage over the live head.
-    canonicalCoverage: stored.range ?? {
-      epoch: liveItems.find((item) => item.timelineCursor)?.timelineCursor?.epoch ?? "",
-      endSeq: null,
-    },
+  return applyCachedTimeline({
+    serverId: input.serverId,
+    agentId: input.agentId,
+    stored,
+    beforeTimeline,
+    isTurnSettled: input.isTurnSettled,
   });
-  useSessionStore.getState().applyAgentTimelineResponseState(input.serverId, input.agentId, {
-    items: replacement.tail,
-    head: replacement.head,
-    range: stored.range,
-    older: stored.hasOlder ? "available" : "none",
-    newer: false,
-    synchronized: false,
-    acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
-    unsettledTurn: input.isTurnSettled() ? undefined : stored.unsettledTurn,
-  });
-  return stored;
 }
 
 export interface TimelineReplica {
@@ -120,19 +138,54 @@ class TimelineReplicaOwner implements TimelineReplica {
     private readonly prepareAgent: (agentId: string) => Promise<void>,
   ) {}
 
-  async prepare(agentId: string): Promise<void> {
+  prepare(agentId: string): Promise<void> {
     const existing = this.preparations.get(agentId);
     if (existing) return existing;
-    const timeline = selectAgentTimelineState(
-      useSessionStore.getState().sessions[this.serverId],
-      agentId,
-    );
+    const before = useSessionStore.getState().sessions[this.serverId];
+    const beforeTimeline = selectAgentTimelineState(before, agentId);
     // A route and the visible-chat owner can both prepare before catch-up finishes.
     // Repainting that same cache would treat its history as a live head.
-    if (timeline.status !== "cold" && this.cachedRanges.has(agentId)) {
-      return;
+    if (beforeTimeline.status !== "cold" && this.cachedRanges.has(agentId)) {
+      return Promise.resolve();
     }
-    const preparation = this.load(agentId).finally(() => {
+    if (beforeTimeline.status !== "synced") {
+      const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
+      if (stored) {
+        this.completeRestoration(agentId, () =>
+          applyCachedTimeline({
+            serverId: this.serverId,
+            agentId,
+            stored,
+            beforeTimeline,
+            isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+          }),
+        );
+        return this.trackPreparation(agentId, () => this.prepareAgent(agentId));
+      }
+    }
+    return this.trackPreparation(agentId, () => this.load(agentId));
+  }
+
+  private publishRestoredRange(agentId: string, stored: CachedTimeline | undefined): void {
+    if (stored?.range) {
+      this.cachedRanges.set(agentId, stored.range);
+    }
+  }
+
+  private completeRestoration(agentId: string, apply: () => CachedTimeline | undefined): void {
+    let applied: CachedTimeline | undefined;
+    try {
+      applied = apply();
+    } finally {
+      useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
+    }
+    this.publishRestoredRange(agentId, applied);
+  }
+
+  private trackPreparation(agentId: string, work: () => Promise<void>): Promise<void> {
+    const preparation = (async () => {
+      await work();
+    })().finally(() => {
       if (this.preparations.get(agentId) === preparation) {
         this.preparations.delete(agentId);
         this.settledDuringPreparation.delete(agentId);
@@ -150,10 +203,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       prepareAgent: this.prepareAgent,
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
     }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
-    if (!stored) return;
-    if (stored.range) {
-      this.cachedRanges.set(agentId, stored.range);
-    }
+    this.publishRestoredRange(agentId, stored);
   }
 
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined {
@@ -204,9 +254,20 @@ export function createTimelineReplica(input: {
   return new TimelineReplicaOwner(input.serverId, input.storage, input.prepareAgent);
 }
 
+export type TimelineSettledOutcome = Exclude<TimelineResponseOutcome, "stale">;
+
 export interface TimelinePageResult {
   hasNewer: boolean;
   endCursor: { epoch: string; seq: number } | null;
+  outcome: TimelineSettledOutcome;
+}
+
+export interface TimelineResponseApplyOptions {
+  /**
+   * Discard an overflowing `after` page instead of committing it, returning `"overflow"` so the
+   * caller immediately supersedes it with a fresh tail fetch.
+   */
+  discardOnOverflow?: boolean;
 }
 
 export type TimelineResponsePayload = Extract<
@@ -324,6 +385,20 @@ function settleRecoveredTurn(input: {
   return { ...result, commit: "apply", tail: flushHeadToTail(result.tail, result.head), head: [] };
 }
 
+function streamingTurnId(
+  session: SessionState | undefined,
+  agentId: string,
+): string | null | undefined {
+  if (!session) return undefined;
+  const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+  if (agent?.turn.phase !== "open") return undefined;
+  // Permission events update the chat before the next directory snapshot.
+  for (const permission of session.pendingPermissions.values()) {
+    if (permission.agentId === agentId) return undefined;
+  }
+  return agent.turn.turnId;
+}
+
 function applyAuthoritativeTimelineResponse(input: {
   serverId: string;
   payload: TimelineResponsePayload;
@@ -339,6 +414,7 @@ function applyAuthoritativeTimelineResponse(input: {
   const currentCursor =
     timeline.status === "synced" ? (timeline.range ?? undefined) : input.cachedCursor;
   const result = processTimelineResponse({
+    openTurnId: streamingTurnId(session, agentId),
     payload,
     currentTail: timeline.status === "cold" ? [] : timeline.items,
     currentHead: session?.agentStreamHead.get(agentId) ?? [],
@@ -438,8 +514,9 @@ export interface ViewedTimelineSyncPorts {
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
+    options?: TimelineResponseApplyOptions,
   ): Promise<TimelinePageResult>;
-  fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
+  fetchLatestTail(agentId: string): Promise<void>;
   /**
    * The sync no longer owes this chat a catch-up: it reached current, or it left the
    * demanded set. Disconnect and backgrounding keep the obligation and do not report here.
@@ -513,11 +590,16 @@ export type ViewedTimelineOwnerPorts = Omit<
  * `stale`: the page was served before a rewind this client already applied, so it can hold rows
  * that rewind retired. Nothing was applied; request the page again.
  * `discarded`: the archived chat was released while the page was in flight. Nothing was applied.
+ * `overflow`: an overflowing resume `after` page was skipped so the sync loop immediately
+ * supersedes it with `fetchLatestTail`. Nothing was applied.
  */
-export type TimelineResponseOutcome = "applied" | "stale" | "discarded";
+export type TimelineResponseOutcome = "applied" | "stale" | "discarded" | "overflow";
 
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
-  applyTimelineResponse(payload: TimelineResponsePayload): TimelineResponseOutcome;
+  applyTimelineResponse(
+    payload: TimelineResponsePayload,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome;
   /**
    * Accepts one live stream event. Content is coalesced to the next frame; a turn boundary
    * commits the turn's queued content before its liveness changes, so the view never shows
@@ -578,7 +660,7 @@ export function createViewedTimelineOwner(input: {
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
-        return await input.ports.fetchLatestTail(agentId);
+        await input.ports.fetchLatestTail(agentId);
       } finally {
         forcedTailReplacements.delete(agentId);
       }
@@ -644,11 +726,22 @@ export function createViewedTimelineOwner(input: {
       sync.replaceVisibleAgentIds(sourceId, agentIds);
       releaseHiddenArchivedTimelines();
     },
-    applyTimelineResponse(receivedPayload) {
+    applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its archived chat was released must not bring it back.
       if (!isResident(receivedPayload.agentId)) return "discarded";
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
+      // An overflowing resume after-page is immediately superseded by fetchLatestTail.
+      // Signaling "overflow" keeps the cached timeline stable until the authoritative tail lands.
+      if (
+        options?.discardOnOverflow &&
+        receivedPayload.direction === "after" &&
+        receivedPayload.hasNewer &&
+        receivedPayload.endCursor !== null &&
+        !receivedPayload.error
+      ) {
+        return "overflow";
+      }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
       const accepted = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
@@ -952,16 +1045,26 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!ownsCatchUp(agentId, generation)) return;
 
     try {
-      const page = await ports.fetchPage(agentId, request.page);
+      const discardOnOverflow =
+        request.page.direction === "after" && fallbackToLatestTailOnOverflow;
+      const page = await ports.fetchPage(
+        agentId,
+        request.page,
+        discardOnOverflow ? { discardOnOverflow: true } : undefined,
+      );
       if (!ownsCatchUp(agentId, generation)) return;
+      if (page.outcome === "overflow") {
+        await ports.fetchLatestTail(agentId);
+        if (!ownsCatchUp(agentId, generation)) return;
+        catchUps.set(agentId, { generation, status: "complete" });
+        setVisibilityCatchUpReady(agentId);
+        return;
+      }
+      if (page.outcome === "discarded") {
+        catchUps.set(agentId, { generation, status: "complete" });
+        return;
+      }
       if (page.hasNewer && page.endCursor) {
-        if (request.page.direction === "after" && fallbackToLatestTailOnOverflow) {
-          await ports.fetchLatestTail(agentId);
-          if (!ownsCatchUp(agentId, generation)) return;
-          catchUps.set(agentId, { generation, status: "complete" });
-          setVisibilityCatchUpReady(agentId);
-          return;
-        }
         await fetchUntilCurrent(
           agentId,
           generation,
