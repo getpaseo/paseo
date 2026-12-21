@@ -1,6 +1,8 @@
 import {
   createIntegrationRegistry,
   type ActiveAuthLease,
+  type AgentStepRequest,
+  type AgentStepStartResult,
   type CompleteAgentStepInput,
   type GateResolutionInput,
   type IngestResult,
@@ -48,6 +50,12 @@ import { resolveTransition } from "./machine.js";
 
 /** Retry delay when the engine itself parks an agent step. Hosts can `advance()` sooner. */
 const PARKED_RETRY_MS = 60_000;
+
+interface AgentLaunch {
+  readonly result: AgentStepStartResult;
+  /** Minted for this launch. */
+  readonly leases: readonly ActiveAuthLease[];
+}
 
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
@@ -406,16 +414,25 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     });
   };
 
-  // cancel() and pause() can take an attempt away while the engine awaits a runner or a mint.
-  const isAttemptRunning = async (runId: string, attemptId: string): Promise<boolean> => {
-    const run = await store.loadRun(runId);
-    const attempt = run?.attempts.find((item) => item.id === attemptId);
-    return run?.status === "running" && attempt?.status === "running";
+  const cancelExecution = async (executionId: string, reason: string): Promise<void> => {
+    try {
+      await runner.cancel(executionId, reason);
+    } catch (error) {
+      log.warn("agent runner cancel failed", { executionId, error: errorMessage(error) });
+    }
   };
 
-  const isAttemptCancelled = async (runId: string, attemptId: string): Promise<boolean> => {
+  // cancel(), pause() and a superseding run take an attempt away. Neither mark is ever undone.
+  const findTakenAttempt = async (
+    runId: string,
+    attemptId: string,
+  ): Promise<{ readonly reason: string } | undefined> => {
     const run = await store.loadRun(runId);
-    return run?.attempts.find((item) => item.id === attemptId)?.status === "cancelled";
+    const attempt = run?.attempts.find((item) => item.id === attemptId);
+    if (run?.status !== "cancelled" && attempt?.status !== "cancelled") {
+      return undefined;
+    }
+    return { reason: attempt?.error ?? run?.terminalReason ?? "cancelled" };
   };
 
   const parkAgentStep = async (
@@ -424,13 +441,123 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     reason: string,
     retryAfterMs: number | undefined,
   ): Promise<void> => {
-    if (!(await isAttemptRunning(runId, attemptId))) {
-      return;
-    }
     const now = clock.now();
     const wakeAt = retryAfterMs === undefined ? undefined : new Date(now.getTime() + retryAfterMs);
     await store.suspendStepAttempt(attemptId, { kind: "pending", reason, wakeAt });
     await store.transitionRun({ runId, status: "waiting", now });
+  };
+
+  const failAgentStep = async (
+    workflow: WorkflowIR,
+    runId: string,
+    attemptId: string,
+    message: string,
+  ): Promise<{ readonly done: boolean }> => {
+    await store.completeStepAttempt({
+      runId,
+      attemptId,
+      status: "failed",
+      error: message,
+      now: clock.now(),
+    });
+    await finalizeRunTerminal(workflow, runId, "failed", message);
+    return { done: false };
+  };
+
+  /** Probes, mints and starts. Every way out is a start result, a rejection included. */
+  const launchAgent = async (
+    authSpec: AgentStepIR["auth"],
+    attempt: StepAttemptRecord,
+    request: Omit<AgentStepRequest, "secrets">,
+  ): Promise<AgentLaunch> => {
+    const parked = (reason: string): AgentStepStartResult => ({
+      status: "pending",
+      reason,
+      retryAfterMs: PARKED_RETRY_MS,
+    });
+    let leases: readonly ActiveAuthLease[] = [];
+    try {
+      // A retried attempt can still hold leases. Never mint on top of a live credential.
+      const unrevoked = await revokeLeases(attempt.id, attempt.activeLeases);
+      if (unrevoked.length > 0) {
+        return { result: parked("lease_revocation_failed"), leases };
+      }
+      if (runner.canStart !== undefined && !(await runner.canStart(request.target))) {
+        return { result: parked("target_unavailable"), leases };
+      }
+      const auth = await mintStepAuth(attempt.id, authSpec);
+      leases = auth.leases;
+      // Do not launch an agent for a taken attempt. Settling discards this result.
+      if (await findTakenAttempt(request.runId, attempt.id)) {
+        return { result: { status: "failed", error: "attempt taken before start" }, leases };
+      }
+      return { result: await runner.start({ ...request, secrets: auth.secrets }), leases };
+    } catch (error) {
+      return { result: { status: "failed", error: errorMessage(error) }, leases };
+    }
+  };
+
+  /** Applies a launch result, unless the attempt was taken while the launch was in flight. */
+  const settleAgentLaunch = async (
+    workflow: WorkflowIR,
+    step: AgentStepIR,
+    attempt: StepAttemptRecord,
+    { result, leases }: AgentLaunch,
+  ): Promise<{ readonly done: boolean }> => {
+    const { runId } = attempt;
+    // Only a running agent keeps its credentials.
+    if (result.status !== "running") {
+      await revokeLeases(attempt.id, leases);
+    }
+
+    const taken = await findTakenAttempt(runId, attempt.id);
+    if (taken !== undefined) {
+      if (result.status === "running") {
+        await cancelExecution(result.executionId ?? attempt.executionId, taken.reason);
+        await revokeLeases(attempt.id, leases);
+      }
+      return { done: false };
+    }
+
+    if (result.status === "running") {
+      if (result.executionId !== undefined && result.executionId !== attempt.executionId) {
+        await store.setAttemptExecutionId(attempt.id, result.executionId);
+      }
+      return { done: false };
+    }
+    if (result.status === "pending") {
+      await parkAgentStep(runId, attempt.id, result.reason, result.retryAfterMs);
+      return { done: false };
+    }
+    if (result.status === "failed") {
+      return failAgentStep(workflow, runId, attempt.id, result.error);
+    }
+
+    const output = result.output;
+    if (step.outputSchema !== undefined) {
+      const validation = validateAgainstSchema(step.outputSchema, output ?? {}, "output");
+      if (!validation.ok) {
+        const message = `agent output validation failed: ${validation.errors.join("; ")}`;
+        return failAgentStep(workflow, runId, attempt.id, message);
+      }
+    }
+
+    const outcome =
+      result.outcome ??
+      (output !== undefined && typeof output["outcome"] === "string"
+        ? (output["outcome"] as string)
+        : "ok");
+
+    await store.completeStepAttempt({
+      runId,
+      attemptId: attempt.id,
+      status: "completed",
+      outcome,
+      output,
+      now: clock.now(),
+    });
+    await transitionAfterStepOutcome(workflow, runId, step.id, outcome);
+    return { done: true };
   };
 
   const executeAgentStep = async (
@@ -444,131 +571,35 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     const title = step.title === undefined ? undefined : evaluateStringExpression(step.title, ctx);
     const stepEnv = evaluateStringMap(step.env, ctx);
 
-    let mintedLeases: ActiveAuthLease[] = [];
+    const launch = await launchAgent(step.auth, attempt, {
+      runId: run.id,
+      workflowId: workflow.id,
+      stepId: step.id,
+      attempt: attempt.attempt,
+      executionId: attempt.executionId,
+      prompt,
+      title,
+      target: step.target,
+      agent: step.agent,
+      continuation: step.continuation,
+      env: stepEnv,
+      outputSchema: step.outputSchema,
+      tools: step.tools,
+      allowOutputs: step.allowOutputs,
+      maxRuntimeMs: step.maxRuntimeMs,
+      idleTimeoutMs: step.idleTimeoutMs,
+      startupTimeoutMs: step.startupTimeoutMs,
+      autoArchive: step.autoArchive,
+      background: step.background,
+    });
+
     try {
-      // A retried attempt can still hold leases. Never mint on top of a live credential.
-      const unrevoked = await revokeLeases(attempt.id, attempt.activeLeases);
-      if (unrevoked.length > 0) {
-        await parkAgentStep(run.id, attempt.id, "lease_revocation_failed", PARKED_RETRY_MS);
-        return { done: false };
-      }
-
-      if (runner.canStart !== undefined && !(await runner.canStart(step.target))) {
-        await parkAgentStep(run.id, attempt.id, "target_unavailable", PARKED_RETRY_MS);
-        return { done: false };
-      }
-
-      const authResult = await mintStepAuth(attempt.id, step.auth);
-      mintedLeases = authResult.leases;
-
-      if (!(await isAttemptRunning(run.id, attempt.id))) {
-        await revokeLeases(attempt.id, mintedLeases);
-        return { done: false };
-      }
-
-      const startResult = await runner.start({
-        runId: run.id,
-        workflowId: workflow.id,
-        stepId: step.id,
-        attempt: attempt.attempt,
-        executionId: attempt.executionId,
-        prompt,
-        title,
-        target: step.target,
-        agent: step.agent,
-        continuation: step.continuation,
-        env: stepEnv,
-        secrets: authResult.secrets,
-        outputSchema: step.outputSchema,
-        tools: step.tools,
-        allowOutputs: step.allowOutputs,
-        maxRuntimeMs: step.maxRuntimeMs,
-        idleTimeoutMs: step.idleTimeoutMs,
-        startupTimeoutMs: step.startupTimeoutMs,
-        autoArchive: step.autoArchive,
-        background: step.background,
-      });
-
-      if (startResult.status === "running") {
-        if (
-          startResult.executionId !== undefined &&
-          startResult.executionId !== attempt.executionId
-        ) {
-          await store.setAttemptExecutionId(attempt.id, startResult.executionId);
-        }
-        return { done: false };
-      }
-
-      // The agent is not running: ALWAYS revoke auth leases before transitioning.
-      await revokeLeases(attempt.id, mintedLeases);
-      mintedLeases = [];
-
-      if (startResult.status === "pending") {
-        await parkAgentStep(run.id, attempt.id, startResult.reason, startResult.retryAfterMs);
-        return { done: false };
-      }
-
-      if (startResult.status === "failed") {
-        await store.completeStepAttempt({
-          runId: run.id,
-          attemptId: attempt.id,
-          status: "failed",
-          error: startResult.error,
-          now: clock.now(),
-        });
-        await finalizeRunTerminal(workflow, run.id, "failed", startResult.error);
-        return { done: false };
-      }
-
-      const output = startResult.output;
-      if (step.outputSchema !== undefined) {
-        const validation = validateAgainstSchema(step.outputSchema, output ?? {}, "output");
-        if (!validation.ok) {
-          const message = `agent output validation failed: ${validation.errors.join("; ")}`;
-          await store.completeStepAttempt({
-            runId: run.id,
-            attemptId: attempt.id,
-            status: "failed",
-            error: message,
-            now: clock.now(),
-          });
-          await finalizeRunTerminal(workflow, run.id, "failed", message);
-          return { done: false };
-        }
-      }
-
-      const outcome =
-        startResult.outcome ??
-        (output !== undefined && typeof output["outcome"] === "string"
-          ? (output["outcome"] as string)
-          : "ok");
-
-      await store.completeStepAttempt({
-        runId: run.id,
-        attemptId: attempt.id,
-        status: "completed",
-        outcome,
-        output,
-        now: clock.now(),
-      });
-      await transitionAfterStepOutcome(workflow, run.id, step.id, outcome);
-      return { done: true };
+      return await settleAgentLaunch(workflow, step, attempt, launch);
     } catch (error) {
-      await revokeLeases(attempt.id, mintedLeases);
-      // cancel() or pause() can land during the await that threw. Their outcome stands.
-      if (await isAttemptCancelled(run.id, attempt.id)) {
-        return { done: false };
+      if (launch.result.status === "running") {
+        await revokeLeases(attempt.id, launch.leases);
       }
-      const message = error instanceof Error ? error.message : String(error);
-      await store.completeStepAttempt({
-        runId: run.id,
-        attemptId: attempt.id,
-        status: "failed",
-        error: message,
-        now: clock.now(),
-      });
-      await finalizeRunTerminal(workflow, run.id, "failed", message);
-      return { done: false };
+      return failAgentStep(workflow, run.id, attempt.id, errorMessage(error));
     }
   };
 
@@ -912,7 +943,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         if (run === undefined) {
           throw new Error(`run "${runId}" not found`);
         }
-        const parked = findParkedAttempt(run);
+        const parked =
+          run.status === "running" || run.status === "waiting" ? findParkedAttempt(run) : undefined;
         if (run.status !== "running" && parked === undefined) {
           return run;
         }
@@ -1070,14 +1102,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     for (const attempt of run.attempts) {
       if (attempt.status === "running") {
-        try {
-          await runner.cancel(attempt.executionId, reason);
-        } catch (error) {
-          log.warn("agent runner cancel failed", {
-            executionId: attempt.executionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await cancelExecution(attempt.executionId, reason);
       }
       if (attempt.activeLeases.length > 0) {
         await revokeLeases(attempt.id, attempt.activeLeases);
@@ -1168,6 +1193,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     workflow: WorkflowIR,
     run: WorkflowRunSnapshot,
   ): Promise<WorkflowRunSnapshot | undefined> => {
+    // A wake sent while paused was ignored, so retry now instead of waiting for another.
+    if (findParkedAttempt(run) !== undefined) {
+      await store.transitionRun({ runId: run.id, status: "waiting", now: clock.now() });
+      return advanceRun(run.id);
+    }
     const lastAttempt = run.attempts[run.attempts.length - 1];
     if (lastAttempt === undefined || lastAttempt.stepId !== run.currentState) {
       return undefined;
@@ -1192,11 +1222,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         lastAttempt.stepId,
         lastAttempt.outcome ?? "ok",
       );
-      return advanceRun(run.id);
-    }
-    if (lastAttempt.status === "waiting" && lastAttempt.wait?.kind === "pending") {
-      // A wake sent while paused was ignored, so retry now instead of waiting for another.
-      await store.transitionRun({ runId: run.id, status: "waiting", now: clock.now() });
       return advanceRun(run.id);
     }
     if (lastAttempt.status === "waiting" && lastAttempt.wait?.kind === "wait_workflow") {
@@ -1625,15 +1650,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
 /** The current step's attempt, when its agent has yet to start and can be retried. */
 function findParkedAttempt(run: WorkflowRunSnapshot): StepAttemptRecord | undefined {
-  if (run.status !== "running" && run.status !== "waiting") {
-    return undefined;
-  }
   return run.attempts.find(
     (attempt) =>
       attempt.stepId === run.currentState &&
       attempt.status === "waiting" &&
       attempt.wait?.kind === "pending",
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function extractPublishedOutcome(payload: JsonObject): string {

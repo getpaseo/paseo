@@ -1128,16 +1128,18 @@ function createUnreachableTargetHarness(workflow: WorkflowIR = makeAuthedAgentWo
     },
   };
   const store = createMemoryWorkflowStore();
-  const engine = createWorkflowEngine({
-    store,
-    runner,
-    gates: createFakeGateSink(),
-    integrations: [acme.integration],
-    clock,
-    workflows: [workflow],
-  });
+  const createEngine = () =>
+    createWorkflowEngine({
+      store,
+      runner,
+      gates: createFakeGateSink(),
+      integrations: [acme.integration],
+      clock,
+      workflows: [workflow],
+    });
+  const engine = createEngine();
   const start = () => engine.start({ workflowId: workflow.id });
-  return { acme, clock, fake, target, store, engine, start };
+  return { acme, clock, fake, target, store, engine, createEngine, start };
 }
 
 describe("agent step auth and temporarily unavailable targets", () => {
@@ -1283,13 +1285,13 @@ describe("agent step auth and temporarily unavailable targets", () => {
     expect(acme.revokedLeases).toEqual(acme.mintedLeases);
   });
 
-  it("launches once when a target comes back and the host advances twice", async () => {
-    const { acme, fake, target, engine, start } = createUnreachableTargetHarness();
+  it("launches once when two hosts advance the same parked run", async () => {
+    const { acme, fake, target, engine, createEngine, start } = createUnreachableTargetHarness();
     target.online = false;
     const parked = await start();
 
     target.online = true;
-    await Promise.all([engine.advance(parked.id), engine.advance(parked.id)]);
+    await Promise.all([engine.advance(parked.id), createEngine().advance(parked.id)]);
 
     expect(fake.requests).toHaveLength(1);
     expect(acme.mintedLeases).toHaveLength(1);
@@ -1354,7 +1356,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
   });
 });
 
-describe("agent step errors that arrive after the attempt was taken away", () => {
+describe("agent launch outcomes that arrive after cancel or pause", () => {
   it.each([
     ["cancel", "cancelled"],
     ["pause", "paused"],
@@ -1384,6 +1386,57 @@ describe("agent step errors that arrive after the attempt was taken away", () =>
 
     expect(run.status).toBe("cancelled");
     expect(acme.activeLeases.size).toBe(0);
+  });
+
+  it.each([
+    ["cancel", "cancelled", { status: "failed", error: "late" }],
+    ["cancel", "cancelled", { status: "completed" }],
+    ["pause", "paused", { status: "failed", error: "late" }],
+    ["pause", "paused", { status: "completed" }],
+  ] as const)("after %s, stays %s when a retry then returns %j", async (action, status, result) => {
+    const { acme, fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(() => ({ status: "pending", reason: "daemon_offline" }));
+    const parked = await start();
+    fake.setHandler(async () => {
+      await engine[action](parked.id);
+      return result;
+    });
+
+    const after = await engine.advance(parked.id);
+
+    expect(after?.status).toBe(status);
+    expect(after?.attempts[0]?.status).toBe("cancelled");
+    expect(acme.activeLeases.size).toBe(0);
+  });
+
+  it.each([
+    ["cancel", "cancelled"],
+    ["pause", "paused"],
+  ] as const)("stops an agent that reports running after %s", async (action, status) => {
+    const { acme, fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(async (request) => {
+      await engine[action](request.runId);
+      return { status: "running", executionId: "late_execution" };
+    });
+
+    const run = await start();
+
+    expect(run.status).toBe(status);
+    expect(fake.cancelled).toContainEqual({ executionId: "late_execution", reason: status });
+    expect(acme.activeLeases.size).toBe(0);
+  });
+
+  it("leaves an agent alone when it completed before start returned", async () => {
+    const { fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(async ({ runId, executionId }) => {
+      await engine.completeAgentStep({ runId, executionId });
+      return { status: "running" };
+    });
+
+    const run = await start();
+
+    expect(run.status).toBe("done");
+    expect(fake.cancelled).toEqual([]);
   });
 });
 

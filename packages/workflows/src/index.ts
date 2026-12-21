@@ -510,6 +510,10 @@ export interface AgentRunner {
   /** Checked before credentials are minted. `false` parks the step without calling `start`. */
   canStart?(target: AgentTargetIR | undefined): Promise<boolean>;
   start(request: AgentStepRequest): Promise<AgentStepStartResult>;
+  /**
+   * Stops an execution. A `start` that was in flight during a cancel or pause and then reports
+   * `running` is cancelled again, so accept repeated and unknown ids.
+   */
   cancel(executionId: string, reason: string): Promise<void>;
   inspect?(executionId: string): Promise<AgentStepStartResult>;
 }
