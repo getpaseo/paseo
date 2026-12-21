@@ -17954,10 +17954,11 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-3" },
     });
 
-    const resolved = manager.resolveCapabilitiesFor(
+    const effectiveOptions = manager.effectiveOptionsFor(
       record.provider,
       record.config?.providerOptions ?? undefined,
     );
+    const resolved = manager.resolveCapabilitiesFor(record.provider, effectiveOptions);
     expect(resolved?.supportsRewindConversation).toBe(true);
     expect(seenOptions).toEqual([{ service_tier: "default", supports_rewind: true }]);
   });

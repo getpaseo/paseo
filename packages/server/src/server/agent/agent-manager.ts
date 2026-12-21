@@ -4756,15 +4756,15 @@ export class AgentManager {
     return client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
   }
 
+  /** Resolves provider capabilities for a stored/asleep agent using already-resolved options. */
   resolveCapabilitiesFor(
     provider: AgentProvider,
-    own: ProviderOptions | undefined,
+    effectiveOptions: ProviderOptions,
   ): AgentCapabilityFlags | null {
     const client = this.clients.get(provider);
     if (!client) {
       return null;
     }
-    const effectiveOptions = this.effectiveOptionsFor(provider, own);
     return { ...this.resolveClientCapabilities(client, effectiveOptions) };
   }
 

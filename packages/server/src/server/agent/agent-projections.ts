@@ -13,7 +13,6 @@ import type {
   AgentMode,
   AgentPermissionRequest,
   AgentPersistenceHandle,
-  AgentProvider,
   AgentSessionConfig,
   AgentRuntimeInfo,
   AgentUsage,
@@ -25,6 +24,7 @@ import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import type { JsonValue } from "../json-utils.js";
 import {
+  extractAttention,
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
@@ -305,7 +305,6 @@ export interface AgentProjectorDeps {
 }
 
 export interface ProjectStoredAgentOptions {
-  registeredProviderIds?: Iterable<AgentProvider>;
   waitingOn?: number;
 }
 
@@ -317,10 +316,9 @@ export class AgentProjector {
     record: StoredAgentRecord,
     options?: ProjectStoredAgentOptions,
   ): AgentSnapshotPayload {
-    const rawProviders =
-      options?.registeredProviderIds ??
-      this.deps.providerSnapshotManager.listRegisteredProviderIds();
-    const registeredProviders = rawProviders instanceof Set ? rawProviders : new Set(rawProviders);
+    const registeredProviders = new Set(
+      this.deps.providerSnapshotManager.listRegisteredProviderIds(),
+    );
     const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
     const ownOptions = record.config?.providerOptions ?? undefined;
     const effectiveOptions = this.deps.agentManager.effectiveOptionsFor(
@@ -328,7 +326,7 @@ export class AgentProjector {
       ownOptions,
     );
     const capabilities = providerAvailable
-      ? (this.deps.agentManager.resolveCapabilitiesFor(record.provider, ownOptions) ??
+      ? (this.deps.agentManager.resolveCapabilitiesFor(record.provider, effectiveOptions) ??
         DEFAULT_STORED_CAPABILITIES)
       : DEFAULT_STORED_CAPABILITIES;
     const availableModes = providerAvailable
@@ -353,10 +351,18 @@ export class AgentProjector {
 function buildStoredAttention(
   record: StoredAgentRecord,
 ): Pick<AgentSnapshotPayload, "requiresAttention" | "attentionReason" | "attentionTimestamp"> {
+  const attention = extractAttention(record);
+  if (!attention.requiresAttention) {
+    return {
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+    };
+  }
   return {
-    requiresAttention: record.requiresAttention ?? false,
-    attentionReason: record.attentionReason ?? null,
-    attentionTimestamp: record.attentionTimestamp ?? null,
+    requiresAttention: true,
+    attentionReason: attention.attentionReason,
+    attentionTimestamp: attention.attentionTimestamp.toISOString(),
   };
 }
 

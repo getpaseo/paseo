@@ -118,6 +118,7 @@ import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import {
   buildConfigOverrides,
+  extractAttention,
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
@@ -2938,6 +2939,7 @@ export class Session {
   }
 
   private handleStoredAgentUpdated(record: StoredAgentRecord): void {
+    const attention = extractAttention(record);
     this.workspaceObservation.onAgentState({
       id: record.id,
       workspaceId: record.workspaceId,
@@ -2946,8 +2948,8 @@ export class Session {
       background: record.background,
       lifecycle: record.archivedAt ? "closed" : record.lastStatus,
       pendingPermissionCount: 0,
-      requiresAttention: record.requiresAttention === true,
-      attentionReason: record.requiresAttention ? (record.attentionReason ?? null) : null,
+      requiresAttention: attention.requiresAttention,
+      attentionReason: attention.requiresAttention ? attention.attentionReason : null,
     });
     void this.agentUpdates.forwardStoredAgent(record);
   }

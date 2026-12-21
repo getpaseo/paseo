@@ -5318,10 +5318,14 @@ describe("peek", () => {
         ),
       ).toBe(false);
 
-      // Cold workspace now falls back to ready global modes without triggering any probe.
+      // Cold workspace now falls back to ready global modes without triggering any probe,
+      // while the ready workspace continues preferring its workspace-specific modes.
       const probesAfterGlobal = fetchCatalog.mock.calls.length;
       expect(manager.peek(cwdCold, "pi").modes).toEqual([
         { id: "global-mode", label: "Global Mode" },
+      ]);
+      expect(manager.peek(cwdReady, "pi").modes).toEqual([
+        { id: "ws-mode", label: "Workspace Mode" },
       ]);
       expect(fetchCatalog).toHaveBeenCalledTimes(probesAfterGlobal);
     } finally {

@@ -920,7 +920,7 @@ class ProviderImportHarness {
       },
       notifyAgentState: () => {},
       getAgent: () => this.activeAgent,
-      ensureAgentInitialized: (_agentId, initialize) => initialize(),
+      ensureAgentInitialized: async (_agentId, initialize) => this.activeAgent ?? initialize(),
       getRegisteredProviderIds: () => ["codex"],
       createAgentFromRecord: async () => {
         throw new Error("Stored provider imports must resume their persisted session");

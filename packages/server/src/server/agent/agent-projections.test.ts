@@ -771,8 +771,8 @@ describe("AgentProjector", () => {
     const projector = new AgentProjector({
       agentManager: {
         effectiveOptionsFor: (_provider, own) => ({ base: true, ...own }),
-        resolveCapabilitiesFor: (provider, own) =>
-          provider === "claude" && own?.fast
+        resolveCapabilitiesFor: (provider, effectiveOptions) =>
+          provider === "claude" && effectiveOptions.base === true && effectiveOptions.fast === true
             ? {
                 supportsStreaming: true,
                 supportsSessionPersistence: true,
