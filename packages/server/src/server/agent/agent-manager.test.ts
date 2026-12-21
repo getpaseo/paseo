@@ -22306,3 +22306,35 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     }
   });
 });
+
+test.each([
+  { path: "resumes its provider session", resumable: true },
+  { path: "opens a first session", resumable: false },
+])("keeps profile attribution when a stored agent $path", async ({ resumable }) => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-load-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const source = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "workspace",
+  });
+  const stored = (await storage.get(source.id))!;
+  const storedId = "00000000-0000-4000-8000-000000000812";
+  const profile = { id: "profile-reviewer", name: "Reviewer" };
+  await storage.upsert({
+    ...stored,
+    id: storedId,
+    profile,
+    persistence: resumable ? stored.persistence : null,
+  });
+
+  const loaded = await manager.loadAgentFromRecord(storedId);
+
+  expect(loaded.profile).toEqual(profile);
+  await loaded.session.close();
+  await source.session.close();
+});
