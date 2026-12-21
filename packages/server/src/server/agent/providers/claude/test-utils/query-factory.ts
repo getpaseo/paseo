@@ -6,6 +6,44 @@ export interface QueryFactoryForTurnsOptions {
   model?: string;
 }
 
+export function createInitMessage(sessionId = "session-1"): Record<string, unknown> {
+  return {
+    type: "system",
+    subtype: "init",
+    session_id: sessionId,
+    permissionMode: "default",
+    model: "claude-sonnet-4-6",
+  };
+}
+
+export function createSuccessResult(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    type: "result",
+    subtype: "success",
+    duration_ms: 100,
+    duration_api_ms: 75,
+    is_error: false,
+    num_turns: 1,
+    result: "done",
+    stop_reason: null,
+    total_cost_usd: 0.25,
+    usage: {
+      input_tokens: 10,
+      cache_read_input_tokens: 5,
+      output_tokens: 7,
+    },
+    modelUsage: {
+      "claude-sonnet-4-6": { contextWindow: 200_000 },
+    },
+    permission_denials: [],
+    uuid: "result-1",
+    session_id: "session-1",
+    ...overrides,
+  };
+}
+
 export function createQueryFactoryForTurns(
   turns: Array<Array<Record<string, unknown>>>,
   options?: QueryFactoryForTurnsOptions,

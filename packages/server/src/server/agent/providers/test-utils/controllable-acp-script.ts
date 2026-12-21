@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export interface ControllableAcpScriptConfig {
@@ -9,6 +9,21 @@ export interface ControllableAcpScriptConfig {
   resumeMode: "load" | "resume" | "none";
   responsiveDelayMs?: number;
   loadResult?: Record<string, unknown>;
+}
+
+export interface ControllableAcpLogEntry {
+  pid: number;
+  method: string;
+  params?: unknown;
+}
+
+export async function readControllableAcpLog(logPath: string): Promise<ControllableAcpLogEntry[]> {
+  const raw = await readFile(logPath, "utf8");
+  return raw
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as ControllableAcpLogEntry);
 }
 
 /**

@@ -56,7 +56,10 @@ import {
   writeCopilotProviderMode,
 } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
-import { writeControllableAcpScript } from "./test-utils/controllable-acp-script.js";
+import {
+  readControllableAcpLog,
+  writeControllableAcpScript,
+} from "./test-utils/controllable-acp-script.js";
 import { parseKiroExtensionCommands } from "./kiro-acp-agent.js";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type {
@@ -6631,10 +6634,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         const pids = (await readFile(pidLog, "utf8")).trim().split("\n").map(Number);
         const reloadedPid = pids.at(-1)!;
         expect(reloadedPid).not.toBe(firstPid);
-        const methods = (await readFile(methodLog, "utf8"))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as { pid: number; method: string });
+        const methods = await readControllableAcpLog(methodLog);
         const expectedMethod = resumeMode === "load" ? "session/load" : "session/resume";
         expect(
           methods.some((entry) => entry.pid === reloadedPid && entry.method === expectedMethod),

@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 
@@ -15,7 +14,11 @@ import type {
 } from "./agent-sdk-types.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
-import { createQueryFactoryForTurns } from "./providers/claude/test-utils/query-factory.js";
+import {
+  createInitMessage,
+  createQueryFactoryForTurns,
+  createSuccessResult,
+} from "./providers/claude/test-utils/query-factory.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
 import { createFakeCodexAppServer } from "./providers/codex/test-utils/fake-app-server.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
@@ -31,7 +34,10 @@ import {
 import { OpenCodeV2AgentClient } from "./providers/opencode/v2/agent.js";
 import { V2Harness } from "./providers/opencode/test-utils/v2-harness.js";
 import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
-import { writeControllableAcpScript } from "./providers/test-utils/controllable-acp-script.js";
+import {
+  readControllableAcpLog,
+  writeControllableAcpScript,
+} from "./providers/test-utils/controllable-acp-script.js";
 
 async function withTempStorage<T>(
   prefix: string,
@@ -195,40 +201,8 @@ function findLastTurnStartParams(
 
 function createClaudeTurn(sessionId: string): Array<Record<string, unknown>> {
   return [
-    {
-      type: "system",
-      subtype: "init",
-      session_id: sessionId,
-      model: "claude-sonnet-4-5",
-      permissionMode: "default",
-      tools: [],
-      mcp_servers: [],
-      slash_commands: [],
-      apiKeySource: "none",
-      claude_code_version: "2.1.0",
-      cwd: process.cwd(),
-      uuid: "00000000-0000-4000-8000-000000000010",
-    },
-    {
-      type: "result",
-      subtype: "success",
-      session_id: sessionId,
-      result: "ok",
-      duration_ms: 1,
-      duration_api_ms: 1,
-      is_error: false,
-      num_turns: 1,
-      total_cost_usd: 0,
-      usage: {
-        input_tokens: 1,
-        output_tokens: 1,
-        cache_creation_input_tokens: 0,
-        cache_read_input_tokens: 0,
-      },
-      modelUsage: {},
-      permission_denials: [],
-      uuid: "00000000-0000-4000-8000-000000000011",
-    },
+    createInitMessage(sessionId),
+    createSuccessResult({ session_id: sessionId, result: "ok" }),
   ];
 }
 
@@ -328,12 +302,8 @@ function setupOmpConformanceSessions(
 }
 
 async function readRecordedAcpMethods(logPath: string): Promise<string[]> {
-  const raw = await readFile(logPath, "utf8");
-  return raw
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => (JSON.parse(line) as { method: string }).method)
+  return (await readControllableAcpLog(logPath))
+    .map((entry) => entry.method)
     .filter((method) => method !== "initialize");
 }
 

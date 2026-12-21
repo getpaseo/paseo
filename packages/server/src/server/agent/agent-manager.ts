@@ -2770,16 +2770,21 @@ export class AgentManager {
     );
   }
 
-  private createFromRecordUnlocked(
-    record: StoredAgentRecord,
-    options?: { caller?: DaemonCaller; publishWhenReady?: boolean },
-  ): Promise<ManagedAgent> {
+  private requireSessionConfig(record: StoredAgentRecord): AgentSessionConfig {
     const config = buildSessionConfig(record, {
       validProviders: this.getRegisteredProviderIds(),
     });
     if (!config) {
       throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
     }
+    return config;
+  }
+
+  private createFromRecordUnlocked(
+    record: StoredAgentRecord,
+    options?: { caller?: DaemonCaller; publishWhenReady?: boolean },
+  ): Promise<ManagedAgent> {
+    const config = this.requireSessionConfig(record);
     return this.createAgentInternal(
       config,
       record.id,
@@ -2918,12 +2923,7 @@ export class AgentManager {
     handle: AgentPersistenceHandle,
     options?: { purpose?: AgentResumePurpose; caller?: DaemonCaller },
   ): Promise<ManagedAgent> {
-    const config = buildSessionConfig(record, {
-      validProviders: this.getRegisteredProviderIds(),
-    });
-    if (!config) {
-      throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
-    }
+    const config = this.requireSessionConfig(record);
     return this.resumeAgentFromPersistenceInternal(
       handle,
       config,
