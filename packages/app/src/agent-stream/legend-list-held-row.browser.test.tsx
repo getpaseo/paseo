@@ -760,6 +760,7 @@ function createNativeScroller(input: { isContentMounted: boolean; restingOffset:
   let moveTo: ScrollView["scrollTo"] | null = null;
   let reportContentSize: ((width: number, height: number) => void) | undefined;
   const commands: number[] = [];
+  const contentHeights: number[] = [];
 
   const Scroller = forwardRef<ScrollView, ScrollViewProps>(function Scroller(
     { onContentSizeChange, onScroll, ...props },
@@ -786,6 +787,7 @@ function createNativeScroller(input: { isContentMounted: boolean; restingOffset:
     );
     const handleContentSizeChange = useCallback((width: number, height: number) => {
       contentSize = [width, height];
+      contentHeights.push(height);
       if (!isContentMounted) return;
       const fits = height - VIEWPORT_HEIGHT >= input.restingOffset;
       if (!isResting && fits && input.restingOffset > 0) {
@@ -818,6 +820,7 @@ function createNativeScroller(input: { isContentMounted: boolean; restingOffset:
 
   return {
     commands,
+    contentHeights,
     renderScrollComponent: (props: ScrollViewProps) => <Scroller {...props} />,
     contentHeight: () => contentSize[1],
     // The browser still owes the event of coming to rest, which would merge with a later move.
@@ -1082,24 +1085,17 @@ it("settles nativeInitialEndPin at the smaller measured offset when an estimate 
       estimatedItemSize: ESTIMATED_HEIGHT,
       restingOffset: INITIAL_END_OFFSET,
     });
-    // Record the 800px overestimate first, then wait separately for all 10 rows to measure at 40px.
-    let initialHeight = 0;
-    await framesUntil(() => {
-      const height = scroller.contentHeight();
-      if (height === INITIAL_ESTIMATED_HEIGHT) {
-        initialHeight = height;
-      }
-      return initialHeight === INITIAL_ESTIMATED_HEIGHT;
-    });
     const areAllRowsMeasured = () => {
       const sizes = listRef.current?.getState().sizes;
       return sizes !== undefined && INITIAL_END_ROWS.every((row) => sizes.has(row.id));
     };
-    await framesUntil(areAllRowsMeasured);
+    await framesUntil(
+      () => scroller.contentHeights.includes(INITIAL_ESTIMATED_HEIGHT) && areAllRowsMeasured(),
+    );
     expect(ready).toEqual([]);
 
     // Native reports the stale 800px overestimate; LegendList settles at the shrunk 400px end (300).
-    act(() => scroller.mountContent(initialHeight));
+    act(() => scroller.mountContent(INITIAL_ESTIMATED_HEIGHT));
 
     expect(ready).toEqual([INITIAL_END_OFFSET]);
     expect(scroller.commands).toEqual([]);
