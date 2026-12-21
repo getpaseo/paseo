@@ -2094,7 +2094,25 @@ test("workspace mark unread selects a finished cross-workspace child with scoped
       throw new Error("No live agents");
     },
     projectStored: (record) =>
-      buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      buildStoredAgentPayload(
+        record,
+        ["codex"],
+        (_provider, own) => own ?? {},
+        undefined,
+        undefined,
+        undefined,
+        {
+          capabilities: {
+            supportsStreaming: false,
+            supportsSessionPersistence: true,
+            supportsDynamicModes: false,
+            supportsMcpServers: false,
+            supportsReasoningStream: false,
+            supportsToolInvocations: true,
+          },
+          availableModes: [],
+        },
+      ),
     isProviderVisible: () => true,
     isStoredProviderAvailable: () => true,
   });

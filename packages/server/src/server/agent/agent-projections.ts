@@ -335,10 +335,11 @@ export class AgentProjector {
     record: StoredAgentRecord,
     options?: ProjectStoredAgentOptions,
   ): AgentSnapshotPayload {
-    const registeredProviderIds =
+    const rawProviders =
       options?.registeredProviderIds ??
       this.deps.providerSnapshotManager.listRegisteredProviderIds();
-    const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviderIds);
+    const registeredProviders = rawProviders instanceof Set ? rawProviders : new Set(rawProviders);
+    const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
     const ownOptions = record.config?.providerOptions ?? undefined;
     const capabilities = providerAvailable
       ? (this.deps.agentManager.resolveCapabilitiesFor(record.provider, ownOptions) ??
@@ -349,7 +350,7 @@ export class AgentProjector {
       : [];
     return buildStoredAgentPayload(
       record,
-      registeredProviderIds,
+      registeredProviders,
       (provider, own) => this.deps.agentManager.effectiveOptionsFor(provider, own),
       this.deps.agentManager.getAgentBackgroundWorkSummary(record.id),
       options?.waitingOn ?? this.deps.agentManager.getAgentWaitingOn(record.id),
@@ -373,23 +374,25 @@ export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,
-  backgroundWork?: AgentSnapshotPayload["backgroundWork"],
-  waitingOn?: number,
-  localWaitingOn?: number,
-  resolved?: {
-    capabilities?: AgentCapabilityFlags;
-    availableModes?: AgentMode[];
+  backgroundWork: AgentSnapshotPayload["backgroundWork"] | undefined,
+  waitingOn: number | undefined,
+  localWaitingOn: number | undefined,
+  resolved: {
+    capabilities: AgentCapabilityFlags;
+    availableModes: AgentMode[];
   },
 ): AgentSnapshotPayload {
+  const registeredProviders =
+    validProviders instanceof Set ? validProviders : new Set(validProviders);
   const createdAt = new Date(record.createdAt);
   const updatedAt = new Date(resolveStoredAgentUpdatedAt(record));
   const lastUserMessageAt = record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null;
 
   const runtimeInfo = buildStoredRuntimeInfo(record);
   const optionControls = buildStoredOptionControls(record, effectiveOptionsFor);
-  const providerAvailable = isStoredAgentProviderAvailable(record, validProviders);
+  const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
   const persistence = projectPersistenceHandleForWire(
-    buildStoredPersistenceHandle(record, validProviders),
+    buildStoredPersistenceHandle(record, registeredProviders),
   );
   const configuredThinkingOptionId = record.config?.thinkingOptionId ?? null;
 
@@ -411,9 +414,9 @@ export function buildStoredAgentPayload(
     status: record.lastStatus,
     lastSettledTurnId: record.lastSettledTurnId ?? null,
     ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
-    capabilities: { ...(resolved?.capabilities ?? DEFAULT_STORED_CAPABILITIES) },
+    capabilities: { ...resolved.capabilities },
     currentModeId: record.lastModeId ?? null,
-    availableModes: cloneAvailableModes(resolved?.availableModes ?? []),
+    availableModes: resolved.availableModes,
     ...optionControls,
     pendingPermissions: [],
     persistence,

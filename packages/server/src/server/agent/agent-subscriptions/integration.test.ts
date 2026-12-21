@@ -1046,7 +1046,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     homes.push(home);
     const daemon = await openIntegratedDaemon(home, {
       canSteer: false,
-      onTurnStart: () => null,
+      onTurnStart: () => "Recovered cleanly",
     });
     try {
       const target = await daemon.createAgent("target");
@@ -1081,13 +1081,29 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           attentionTimestamp: new Date().toISOString(),
         });
         await daemon.manager.clearAgentAttention(target.id);
+        expect((await daemon.storage.get(target.id))?.requiresAttention).toBe(false);
 
-        // Give any spurious async publish a chance to arrive.
-        const spurious = await Promise.race([
-          observation.next(),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 100)),
-        ]);
-        expect(spurious).toBeNull();
+        // Drive a real subsequent turn on the same observation stream; the very next
+        // terminal outcome must be this turn's completion, not a spurious turn_failed
+        // from the stored_agent_updated with lastStatus: "error".
+        await daemon.sendHumanPrompt(target.id, "Follow-up", "queue");
+
+        const nextEvents = [];
+        let sawOutcome = false;
+        while (!sawOutcome) {
+          const ev = await observation.next();
+          nextEvents.push(ev);
+          if (ev.kind === "outcome") sawOutcome = true;
+        }
+        const finalOutcome = nextEvents.at(-1);
+        expect(finalOutcome).toMatchObject({
+          kind: "outcome",
+          status: "idle",
+          lastMessage: "Recovered cleanly",
+        });
+        expect(nextEvents.filter((ev) => ev.kind === "outcome" && ev.status === "error")).toEqual(
+          [],
+        );
       } finally {
         controller.abort();
         await observation.close();

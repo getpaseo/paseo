@@ -1605,19 +1605,36 @@ export class AgentManager {
     return this.sessionStoreProviders.get(provider) ?? [provider];
   }
 
-  getPendingAgentInitialization(agentId: string): Promise<ManagedAgent> | undefined {
-    return this.pendingAgentInitializations.get(agentId);
-  }
-
-  /** Deduplicates concurrent storage-backed loads for one agent on this manager instance. */
-  runAgentInitialization(
+  /**
+   * Deduplicates concurrent storage-backed loads for one agent on this manager instance.
+   * Owns both close barriers, the pending lookup, and the live lookup ordering.
+   */
+  async ensureAgentInitialized(
     agentId: string,
     initialize: () => Promise<ManagedAgent>,
   ): Promise<ManagedAgent> {
+    await this.waitForAgentClose(agentId);
+
     const inflight = this.pendingAgentInitializations.get(agentId);
     if (inflight) {
       return inflight;
     }
+
+    const existing = this.getAgent(agentId);
+    if (existing) {
+      return existing;
+    }
+
+    // A close may have started after the first barrier observed no in-flight
+    // work. Once the live lookup is empty, this second barrier closes that gap
+    // before storage-backed resume begins.
+    await this.waitForAgentClose(agentId);
+
+    const laterInflight = this.pendingAgentInitializations.get(agentId);
+    if (laterInflight) {
+      return laterInflight;
+    }
+
     let resolveInit!: (agent: ManagedAgent) => void;
     let rejectInit!: (error: unknown) => void;
     const promise = new Promise<ManagedAgent>((res, rej) => {
@@ -4749,10 +4766,7 @@ export class AgentManager {
     if (!client) {
       return null;
     }
-    const effectiveOptions = this.launchOptionsFor({
-      client,
-      own: this.convertStoredOptions(provider, own),
-    });
+    const effectiveOptions = this.effectiveOptionsFor(provider, own);
     return { ...(client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities) };
   }
 

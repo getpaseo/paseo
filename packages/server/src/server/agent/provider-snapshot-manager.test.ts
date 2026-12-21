@@ -5227,8 +5227,8 @@ test("invalidateAuthenticationSource drops cached usage activity and ignores a p
 });
 
 describe("peek", () => {
-  test("reads static definition modes with zero target mutation and zero probe calls", async () => {
-    const fetchCatalog = vi.fn(async () => ({
+  test("reads static definition modes without registering the cwd or running probes", async () => {
+    const fetchCatalog = vi.fn(async (_options: FetchCatalogOptions) => ({
       models: [] as AgentModelDefinition[],
       modes: [{ id: "discovered", label: "Discovered" }],
     }));
@@ -5252,11 +5252,18 @@ describe("peek", () => {
       expect(result.modes.length).toBeGreaterThan(0);
       expect(fetchCatalog).not.toHaveBeenCalled();
       expect(isAvailable).not.toHaveBeenCalled();
-      expect((manager as unknown as { targets: Map<string, unknown> }).targets.size).toBe(0);
 
       // Returned modes are detached copies.
       result.modes[0]!.label = "Mutated";
       expect(manager.peek(cwd, "codex").modes[0]!.label).not.toBe("Mutated");
+
+      // Refreshing settings warms every registered workspace target; cwd must not be one of them.
+      await manager.refreshSettingsSnapshot({ providers: ["codex"] });
+      expect(
+        fetchCatalog.mock.calls.some(
+          ([options]) => options.scope === "workspace" && options.cwd === cwd,
+        ),
+      ).toBe(false);
     } finally {
       await manager.shutdown();
       manager.destroy();
@@ -5298,28 +5305,25 @@ describe("peek", () => {
         { id: "ws-mode", label: "Workspace Mode" },
       ]);
 
-      // Workspace cwdCold is not in targets; global is not ready yet; static pi modes are [].
+      // Cold workspace has no target and global is not ready yet; static pi modes are [].
       const probesBeforeColdPeek = fetchCatalog.mock.calls.length;
-      const targetsBeforeColdPeek = (manager as unknown as { targets: Map<string, unknown> })
-        .targets.size;
       expect(manager.peek(cwdCold, "pi").modes).toEqual([]);
       expect(fetchCatalog).toHaveBeenCalledTimes(probesBeforeColdPeek);
-      expect((manager as unknown as { targets: Map<string, unknown> }).targets.size).toBe(
-        targetsBeforeColdPeek,
-      );
 
-      // Populate global snapshot; cold workspace falls back to ready global modes without registering cwdCold.
+      // Populate global snapshot; refreshSettingsSnapshot must NOT probe cwdCold as a registered target.
       await manager.refreshSettingsSnapshot({ providers: ["pi"] });
+      expect(
+        fetchCatalog.mock.calls.some(
+          ([options]) => options.scope === "workspace" && options.cwd === cwdCold,
+        ),
+      ).toBe(false);
+
+      // Cold workspace now falls back to ready global modes without triggering any probe.
       const probesAfterGlobal = fetchCatalog.mock.calls.length;
-      const targetsAfterGlobal = (manager as unknown as { targets: Map<string, unknown> }).targets
-        .size;
       expect(manager.peek(cwdCold, "pi").modes).toEqual([
         { id: "global-mode", label: "Global Mode" },
       ]);
       expect(fetchCatalog).toHaveBeenCalledTimes(probesAfterGlobal);
-      expect((manager as unknown as { targets: Map<string, unknown> }).targets.size).toBe(
-        targetsAfterGlobal,
-      );
     } finally {
       await manager.shutdown();
       manager.destroy();

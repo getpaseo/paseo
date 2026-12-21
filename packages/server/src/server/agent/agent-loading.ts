@@ -22,13 +22,12 @@ export class AgentNotFoundError extends Error {
 export type AgentLoaderManager = Pick<
   AgentManager,
   | "createAgentFromRecord"
+  | "ensureAgentInitialized"
   | "getAgent"
-  | "getPendingAgentInitialization"
   | "getRegisteredProviderIds"
   | "resumeAgentFromPersistence"
-  | "runAgentInitialization"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
+  Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
@@ -111,24 +110,7 @@ export async function ensureAgentLoaded(
   agentId: string,
   deps: EnsureAgentLoadedDeps,
 ): Promise<ManagedAgent> {
-  await deps.agentManager.waitForAgentClose?.(agentId);
-
-  const inflight = deps.agentManager.getPendingAgentInitialization(agentId);
-  if (inflight) {
-    return inflight;
-  }
-
-  const existing = deps.agentManager.getAgent(agentId);
-  if (existing) {
-    return existing;
-  }
-
-  // A close may have started after the first barrier observed no in-flight
-  // work. Once the live lookup is empty, this second barrier closes that gap
-  // before storage-backed resume begins.
-  await deps.agentManager.waitForAgentClose?.(agentId);
-
-  return deps.agentManager.runAgentInitialization(agentId, async () => {
+  return deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
     const record = await requireLoadableRecord(agentId, deps);
     const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();

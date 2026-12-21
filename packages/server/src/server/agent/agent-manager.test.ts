@@ -17888,8 +17888,24 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-1" },
     });
 
-    const payload = buildStoredAgentPayload(record, ["codex"], (provider, own) =>
-      manager.effectiveOptionsFor(provider, own),
+    const payload = buildStoredAgentPayload(
+      record,
+      ["codex"],
+      (provider, own) => manager.effectiveOptionsFor(provider, own),
+      undefined,
+      undefined,
+      undefined,
+      {
+        capabilities: {
+          supportsStreaming: false,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        availableModes: [],
+      },
     );
 
     expect(payload.options).toEqual({ service_tier: "fast" });
@@ -17912,11 +17928,62 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-2" },
     });
 
-    const payload = buildStoredAgentPayload(record, ["codex"], (provider, own) =>
-      manager.effectiveOptionsFor(provider, own),
+    const payload = buildStoredAgentPayload(
+      record,
+      ["codex"],
+      (provider, own) => manager.effectiveOptionsFor(provider, own),
+      undefined,
+      undefined,
+      undefined,
+      {
+        capabilities: {
+          supportsStreaming: false,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        availableModes: [],
+      },
     );
 
     expect(payload.options).toEqual({ service_tier: "default", fast_mode: "false" });
+  });
+
+  test("stored capabilities reuse effectiveOptionsFor so overrides and defaults match", async () => {
+    const client = new OptionsClient();
+    const seenOptions: Array<ProviderOptions | undefined> = [];
+    client.effectiveOptions = (own) => ({
+      service_tier: "default",
+      supports_rewind: false,
+      ...own,
+    });
+    client.resolveCapabilities = (opts) => {
+      seenOptions.push(opts);
+      return {
+        ...client.capabilities,
+        supportsRewindConversation: opts?.supports_rewind === true,
+      };
+    };
+    const manager = new AgentManager({ clients: { codex: client }, logger });
+    const record = parseStoredAgentRecord({
+      id: "agent-cap-override",
+      provider: "codex",
+      cwd: "/repo",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      lastStatus: "closed",
+      config: { providerOptions: { supports_rewind: true } },
+      persistence: { provider: "codex", sessionId: "thread-3" },
+    });
+
+    const resolved = manager.resolveCapabilitiesFor(
+      record.provider,
+      record.config?.providerOptions ?? undefined,
+    );
+    expect(resolved?.supportsRewindConversation).toBe(true);
+    expect(seenOptions).toEqual([{ service_tier: "default", supports_rewind: true }]);
   });
 
   test("setAgentOptions hands the provider only the keys the patch sets", async () => {
@@ -18618,6 +18685,18 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
       (_provider, own) => own ?? {},
       manager.getAgentBackgroundWorkSummary(created.id),
       manager.getAgentWaitingOn(created.id),
+      undefined,
+      {
+        capabilities: {
+          supportsStreaming: false,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        availableModes: [],
+      },
     );
     expect(storedPayload.waitingOn).toBe(1);
     expect(

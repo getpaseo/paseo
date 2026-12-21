@@ -47,6 +47,20 @@ class Host implements HostObservation {
         },
         ["codex"],
         (_provider, own) => own ?? {},
+        undefined,
+        undefined,
+        undefined,
+        {
+          capabilities: {
+            supportsStreaming: false,
+            supportsSessionPersistence: true,
+            supportsDynamicModes: false,
+            supportsMcpServers: false,
+            supportsReasoningStream: false,
+            supportsToolInvocations: true,
+          },
+          availableModes: [],
+        },
       ),
       event,
       "Last response",
@@ -167,6 +181,20 @@ test("late initial permission snapshot cannot resurrect an already resolved requ
       },
       ["codex"],
       (_provider, own) => own ?? {},
+      undefined,
+      undefined,
+      undefined,
+      {
+        capabilities: {
+          supportsStreaming: false,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        availableModes: [],
+      },
     );
     if (requestEvent.type !== "permission_requested") throw new Error("Expected permission");
     final.pendingPermissions = [requestEvent.request];

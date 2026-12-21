@@ -8923,6 +8923,7 @@ describe("session agent_update and agent_stream ordering", () => {
       modes: [{ id: "plan", label: "Plan" }],
     });
 
+    const listActiveWorkspaces = vi.fn(async () => [workspace]);
     const session = createSessionForTest({
       messages,
       providerSnapshotManager: providers.manager,
@@ -8950,7 +8951,10 @@ describe("session agent_update and agent_stream ordering", () => {
         get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
         listAll: async () => [storedRecord],
       },
-      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      workspaceRegistry: {
+        get: async (id: string) => (id === workspaceId ? workspace : null),
+        listActive: listActiveWorkspaces,
+      },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
     });
 
@@ -8963,15 +8967,7 @@ describe("session agent_update and agent_stream ordering", () => {
         subscribe: { subscriptionId: "sub-all" },
       });
       messages.length = 0;
-
-      const onAgentState = vi.spyOn(
-        (
-          session as unknown as {
-            workspaceObservation: { onAgentState: (event: unknown) => void };
-          }
-        ).workspaceObservation,
-        "onAgentState",
-      );
+      const reconcilesBeforeClear = listActiveWorkspaces.mock.calls.length;
 
       // Clear attention on asleep agent via stored_agent_updated.
       storedRecord = {
@@ -8989,6 +8985,7 @@ describe("session agent_update and agent_stream ordering", () => {
       } => m.type === "agent_update" && m.payload.kind === "upsert";
       await vi.waitFor(() => {
         expect(messages.some(isUpsert)).toBe(true);
+        expect(listActiveWorkspaces.mock.calls.length).toBeGreaterThan(reconcilesBeforeClear);
       });
 
       const upsert = messages.find(isUpsert);
@@ -8999,30 +8996,35 @@ describe("session agent_update and agent_stream ordering", () => {
       expect(upsert.payload.agent.capabilities.supportsRewindConversation).toBe(true);
       expect(upsert.payload.agent.capabilities.supportsRewindBoth).toBe(true);
       expect(upsert.payload.agent.requiresAttention).toBe(false);
-      expect(onAgentState).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: storedRecord.id,
-          lifecycle: "idle",
-          requiresAttention: false,
-          attentionReason: null,
-        }),
-      );
 
-      // Archive asleep agent via stored_agent_updated updates workspaceObservation to closed.
+      // Mark unread via stored_agent_updated moves bucket back from done -> attention and reconciles.
+      const reconcilesBeforeUnread = listActiveWorkspaces.mock.calls.length;
       storedRecord = {
         ...storedRecord,
         updatedAt: "2026-12-01T10:06:00.000Z",
-        archivedAt: "2026-12-01T10:06:00.000Z",
+        requiresAttention: true,
+        attentionReason: "finished",
+        attentionTimestamp: "2026-12-01T10:06:00.000Z",
       };
       emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
-      expect(onAgentState).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          id: storedRecord.id,
-          lifecycle: "closed",
-          requiresAttention: false,
-          attentionReason: null,
-        }),
-      );
+      await vi.waitFor(() => {
+        expect(listActiveWorkspaces.mock.calls.length).toBeGreaterThan(reconcilesBeforeUnread);
+      });
+
+      // Archive the unread asleep agent via stored_agent_updated moves bucket attention -> done and reconciles.
+      const reconcilesBeforeArchive = listActiveWorkspaces.mock.calls.length;
+      storedRecord = {
+        ...storedRecord,
+        updatedAt: "2026-12-01T10:07:00.000Z",
+        archivedAt: "2026-12-01T10:07:00.000Z",
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: null,
+      };
+      emitManagerEvent({ type: "stored_agent_updated", record: storedRecord } as AgentManagerEvent);
+      await vi.waitFor(() => {
+        expect(listActiveWorkspaces.mock.calls.length).toBeGreaterThan(reconcilesBeforeArchive);
+      });
     } finally {
       await session.cleanup();
     }

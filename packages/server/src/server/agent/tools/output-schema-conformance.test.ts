@@ -393,8 +393,7 @@ function createConformanceDeps(options?: {
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
-    getPendingAgentInitialization: () => undefined,
-    runAgentInitialization: (_agentId, initialize) => initialize(),
+    ensureAgentInitialized: (_agentId, initialize) => initialize(),
     effectiveOptionsFor: (_provider, own) => own ?? {},
     resolveCapabilitiesFor: () => null,
     assertSettingsMutationAllowedDuringSwitch: () => {},
@@ -424,8 +423,7 @@ function createConformanceDeps(options?: {
     | "getAgentWaitingOn"
     | "getAgentLocalWaitingOn"
     | "getAgentBackgroundWorkSummary"
-    | "getPendingAgentInitialization"
-    | "runAgentInitialization"
+    | "ensureAgentInitialized"
     | "effectiveOptionsFor"
     | "resolveCapabilitiesFor"
     | "assertSettingsMutationAllowedDuringSwitch"

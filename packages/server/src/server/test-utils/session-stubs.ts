@@ -53,8 +53,10 @@ export function asAgentManager(stub: {
     getRetiredInternalAgent: () => null,
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     resolveCapabilitiesFor: () => null,
-    getPendingAgentInitialization: () => undefined,
-    runAgentInitialization: (_agentId: string, initialize: () => Promise<unknown>) => initialize(),
+    ensureAgentInitialized: async (agentId: string, initialize: () => Promise<unknown>) => {
+      const existing = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
+      return existing ?? initialize();
+    },
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,

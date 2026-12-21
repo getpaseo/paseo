@@ -1472,7 +1472,25 @@ test("scoped descriptor builds allocate independently of archived history", asyn
         throw new Error("Unexpected live projection");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+        buildStoredAgentPayload(
+          record,
+          ["codex"],
+          (_provider, own) => own ?? {},
+          undefined,
+          undefined,
+          undefined,
+          {
+            capabilities: {
+              supportsStreaming: false,
+              supportsSessionPersistence: true,
+              supportsDynamicModes: false,
+              supportsMcpServers: false,
+              supportsReasoningStream: false,
+              supportsToolInvocations: true,
+            },
+            availableModes: [],
+          },
+        ),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });

@@ -273,10 +273,9 @@ type ScheduleAgentManager = Pick<
   Pick<
     AgentManager,
     | "createAgentFromRecord"
-    | "getPendingAgentInitialization"
+    | "ensureAgentInitialized"
     | "getRegisteredProviderIds"
     | "resumeAgentFromPersistence"
-    | "runAgentInitialization"
     | "runAgent"
     | "waitForAgentEvent"
     | "waitForAgentClose"
