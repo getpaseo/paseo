@@ -538,10 +538,11 @@ function applyConfigModelField(input: {
 function applyConfigPatchToStoredRecord(input: {
   record: StoredAgentRecord;
   patch: AgentConfigPatch;
+  existingOptions: ProviderOptions | undefined;
   convertedOptions: ProviderOptionsPatch;
   updatedAt: string;
 }): StoredAgentRecord {
-  const { record, patch, convertedOptions, updatedAt } = input;
+  const { record, patch, existingOptions, convertedOptions, updatedAt } = input;
   const nextConfig: NonNullable<StoredAgentRecord["config"]> = { ...record.config };
   let nextRuntimeInfo = record.runtimeInfo ? { ...record.runtimeInfo } : undefined;
   let nextLastModeId = record.lastModeId ?? null;
@@ -579,7 +580,7 @@ function applyConfigPatchToStoredRecord(input: {
 
   if (Object.keys(convertedOptions).length > 0) {
     const mergedOptions = applyProviderOptionsPatch({
-      options: nextConfig.providerOptions ?? undefined,
+      options: existingOptions,
       patch: convertedOptions,
     });
     if (Object.keys(mergedOptions).length > 0) {
@@ -4884,7 +4885,7 @@ export class AgentManager {
 
       return this.applyAsleepAgentConfigUnlocked({
         agentId,
-        hasResidentHistorySession: target.hasResidentHistorySession,
+        target,
         patch,
         definedOptions,
       });
@@ -4894,7 +4895,10 @@ export class AgentManager {
   private async resolveConfigTargetUnlocked(
     agentId: string,
     options?: ApplyAgentConfigOptions,
-  ): Promise<{ kind: "live" } | { kind: "asleep"; hasResidentHistorySession: boolean }> {
+  ): Promise<
+    | { kind: "live" }
+    | { kind: "asleep"; hasResidentHistorySession: boolean; record: StoredAgentRecord }
+  > {
     const pendingCancellation = this.pendingCancellations.get(agentId);
     if (pendingCancellation) {
       await this.waitWithTimeout({
@@ -4927,7 +4931,10 @@ export class AgentManager {
     if (liveAgent && !isHistorySession) {
       return { kind: "live" };
     }
-    return { kind: "asleep", hasResidentHistorySession: isHistorySession };
+    if (!record) {
+      throw new AgentNotFoundError(agentId);
+    }
+    return { kind: "asleep", hasResidentHistorySession: isHistorySession, record };
   }
 
   private async applyLiveAgentConfigUnlocked(
@@ -4997,7 +5004,8 @@ export class AgentManager {
     }
     this.refreshSessionPersistence(agent);
     this.touchUpdatedAt(agent);
-    this.emitState(agent);
+    // The awaited persistSnapshot in applyLiveAgentConfigUnlocked owns durability.
+    this.emitState(agent, { persist: false });
     return notice;
   }
 
@@ -5019,7 +5027,7 @@ export class AgentManager {
     }
     this.refreshSessionPersistence(agent);
     this.touchUpdatedAt(agent);
-    this.emitState(agent);
+    this.emitState(agent, { persist: false });
   }
 
   private async applyLiveThinkingStepUnlocked(
@@ -5048,7 +5056,7 @@ export class AgentManager {
     }
     this.refreshSessionPersistence(agent);
     this.touchUpdatedAt(agent);
-    this.emitState(agent);
+    this.emitState(agent, { persist: false });
     return notice;
   }
 
@@ -5088,37 +5096,43 @@ export class AgentManager {
     this.storeOptionsPatch({ agent, patch: { ...patch, ...ended } });
     this.updateEffectiveOptions({ agent, sent, reported: ended });
     this.touchUpdatedAt(agent);
-    this.emitState(agent);
+    this.emitState(agent, { persist: false });
   }
 
   private async applyAsleepAgentConfigUnlocked(input: {
     agentId: string;
-    hasResidentHistorySession: boolean;
+    target: { hasResidentHistorySession: boolean; record: StoredAgentRecord };
     patch: AgentConfigPatch;
     definedOptions: ProviderOptionsPatch;
   }): Promise<null> {
-    const { agentId, hasResidentHistorySession, patch, definedOptions } = input;
-    if (hasResidentHistorySession) {
+    const { agentId, target, patch, definedOptions } = input;
+    const registry = this.requireRegistry();
+    let record = target.record;
+    if (target.hasResidentHistorySession) {
       // Evict without persisting so stale history-session controls or mode never clobber disk.
       await this.closeAgentRuntime(agentId, undefined, { emitState: false, persist: false });
+      const refreshed = await registry.get(agentId);
+      if (!refreshed) {
+        throw new AgentNotFoundError(agentId);
+      }
+      if (refreshed.archivedAt) {
+        throw new Error(`Agent is archived: ${agentId}`);
+      }
+      record = refreshed;
     }
-    const registry = this.requireRegistry();
-    const record = await registry.get(agentId);
-    if (!record) {
-      throw new AgentNotFoundError(agentId);
-    }
-    if (record.archivedAt) {
-      throw new Error(`Agent is archived: ${agentId}`);
-    }
-    const convertedOptions =
-      Object.keys(definedOptions).length > 0
-        ? this.convertLegacyOptions(record.provider, definedOptions)
-        : {};
+    const hasOptions = Object.keys(definedOptions).length > 0;
+    const existingOptions = hasOptions
+      ? this.convertStoredOptions(record.provider, record.config?.providerOptions ?? undefined)
+      : undefined;
+    const convertedOptions = hasOptions
+      ? this.convertLegacyOptions(record.provider, definedOptions)
+      : {};
     const nextRecord = applyConfigPatchToStoredRecord({
       record,
       patch,
+      existingOptions,
       convertedOptions,
-      updatedAt: new Date().toISOString(),
+      updatedAt: this.nextStoredUpdatedAt(record),
     });
     await registry.upsert(nextRecord);
     if (!nextRecord.internal) {

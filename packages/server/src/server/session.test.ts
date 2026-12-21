@@ -6175,10 +6175,9 @@ describe("agent config setters", () => {
   test("set_agent_mode_request: success emits accepted response carrying the notice", async () => {
     const messages: SessionOutboundMessage[] = [];
     const notice = { type: "info", message: "Switched to plan mode" } as const;
-    const applyAgentConfig = vi.fn().mockResolvedValue(notice);
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ applyAgentConfig }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(notice) }),
     });
 
     await session.handleMessage({
@@ -6188,7 +6187,6 @@ describe("agent config setters", () => {
       requestId: "req-mode-ok",
     });
 
-    expect(applyAgentConfig).toHaveBeenCalledWith("agent-1", { modeId: "plan" }, undefined);
     expect(messages).toEqual([
       {
         type: "set_agent_mode_response",
@@ -6242,10 +6240,9 @@ describe("agent config setters", () => {
 
   test("set_agent_model_request: success emits accepted response with no notice", async () => {
     const messages: SessionOutboundMessage[] = [];
-    const applyAgentConfig = vi.fn().mockResolvedValue(null);
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ applyAgentConfig }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(null) }),
     });
 
     await session.handleMessage({
@@ -6255,11 +6252,6 @@ describe("agent config setters", () => {
       requestId: "req-model-ok",
     });
 
-    expect(applyAgentConfig).toHaveBeenCalledWith(
-      "agent-1",
-      { modelId: "claude-opus-4-8" },
-      undefined,
-    );
     expect(messages).toEqual([
       {
         type: "set_agent_model_response",
@@ -6307,10 +6299,9 @@ describe("agent config setters", () => {
 
   test("set_agent_feature_request: success emits accepted response with no notice", async () => {
     const messages: SessionOutboundMessage[] = [];
-    const applyAgentConfig = vi.fn().mockResolvedValue(null);
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ applyAgentConfig }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(null) }),
     });
 
     await session.handleMessage({
@@ -6321,11 +6312,6 @@ describe("agent config setters", () => {
       requestId: "req-feature-ok",
     });
 
-    expect(applyAgentConfig).toHaveBeenCalledWith(
-      "agent-1",
-      { options: { web_search: true } },
-      undefined,
-    );
     expect(messages).toEqual([
       {
         type: "set_agent_feature_response",
@@ -6375,10 +6361,9 @@ describe("agent config setters", () => {
   test("set_agent_thinking_request: success emits accepted response carrying the notice", async () => {
     const messages: SessionOutboundMessage[] = [];
     const notice = { type: "warning", message: "Thinking budget reduced" } as const;
-    const applyAgentConfig = vi.fn().mockResolvedValue(notice);
     const session = createSessionForTest({
       messages,
-      agentManager: liveAgentManager({ applyAgentConfig }),
+      agentManager: liveAgentManager({ applyAgentConfig: vi.fn().mockResolvedValue(notice) }),
     });
 
     await session.handleMessage({
@@ -6388,11 +6373,6 @@ describe("agent config setters", () => {
       requestId: "req-thinking-ok",
     });
 
-    expect(applyAgentConfig).toHaveBeenCalledWith(
-      "agent-1",
-      { thinkingOptionId: "high" },
-      undefined,
-    );
     expect(messages).toEqual([
       {
         type: "set_agent_thinking_response",

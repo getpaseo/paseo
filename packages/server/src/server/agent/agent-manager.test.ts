@@ -22332,7 +22332,7 @@ describe("AgentManager.applyAgentConfig", () => {
       config: AgentSessionConfig;
       resumeOptions?: AgentResumeSessionOptions;
     }> = [];
-    const createdSessions: AgentSession[] = [];
+    const createdSessions: ConfigTestSession[] = [];
     const caps: AgentCapabilityFlags = options?.capabilities ?? {
       supportsStreaming: true,
       supportsSessionPersistence: true,
@@ -22353,10 +22353,6 @@ describe("AgentManager.applyAgentConfig", () => {
     ];
 
     class ConfigTestSession extends TestAgentSession {
-      modelCalls: Array<string | null> = [];
-      modeCalls: string[] = [];
-      thinkingCalls: Array<string | null> = [];
-      optionCalls: Array<Record<string, unknown>> = [];
       callLog: string[] = [];
       modeNotice: AgentProviderNotice | null = null;
       thinkingNotice: AgentProviderNotice | null = null;
@@ -22389,7 +22385,6 @@ describe("AgentManager.applyAgentConfig", () => {
 
       override async setModel(modelId: string | null): Promise<{ model: string | null } | void> {
         this.callLog.push("model");
-        this.modelCalls.push(modelId);
         if (this.failOnStep?.step === "model") throw this.failOnStep.error;
         this.config = { ...this.config, model: modelId ?? undefined };
         return { model: modelId };
@@ -22397,7 +22392,6 @@ describe("AgentManager.applyAgentConfig", () => {
 
       override async setMode(modeId: string): Promise<AgentProviderNotice | null> {
         this.callLog.push("mode");
-        this.modeCalls.push(modeId);
         if (this.failOnStep?.step === "mode") throw this.failOnStep.error;
         this.currentMode = modeId;
         return this.modeNotice;
@@ -22407,7 +22401,6 @@ describe("AgentManager.applyAgentConfig", () => {
         thinkingOptionId: string | null,
       ): Promise<AgentProviderNotice | null> {
         this.callLog.push("thinking");
-        this.thinkingCalls.push(thinkingOptionId);
         if (this.failOnStep?.step === "thinking") throw this.failOnStep.error;
         this.config = { ...this.config, thinkingOptionId: thinkingOptionId ?? undefined };
         return this.thinkingNotice;
@@ -22415,7 +22408,6 @@ describe("AgentManager.applyAgentConfig", () => {
 
       override async applyOptions(patch: Record<string, unknown>) {
         this.callLog.push("options");
-        this.optionCalls.push(patch);
         if (this.failOnStep?.step === "options") throw this.failOnStep.error;
         if (options?.applyOptions) {
           return await options.applyOptions(patch);
@@ -22488,7 +22480,7 @@ describe("AgentManager.applyAgentConfig", () => {
       manager,
       client,
       resumeCalls,
-      createdSessions: createdSessions as ConfigTestSession[],
+      createdSessions,
       events,
     };
   }
@@ -22547,6 +22539,8 @@ describe("AgentManager.applyAgentConfig", () => {
         extra: { keepMe: "yes" },
       },
     });
+    expect(afterSet?.runtimeInfo?.extra).toStrictEqual({ keepMe: "yes" });
+    expect("runtimeModel" in (afterSet?.runtimeInfo?.extra ?? {})).toBe(false);
     expect(afterSet?.controls).toBeUndefined();
     expect(afterSet?.lastCapabilities?.supportsRewindConversation).toBe(true);
     expect(afterSet?.lastAvailableModes?.map((m) => m.id)).toEqual(["default", "plan"]);
@@ -22623,11 +22617,16 @@ describe("AgentManager.applyAgentConfig", () => {
     await fixture.manager.loadAgentFromRecord(created.id, "history");
     expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
     const historySession = fixture.createdSessions.at(-1)!;
-    // Mutate history session controls to prove eviction does not overwrite stored record.
-    historySession.controls = [
+    // Establish distinct controls on the resident managed agent vs stored record
+    // so a persisted close would fail this test by overwriting keep_ctrl.
+    const resident = fixture.manager.getAgent(created.id)!;
+    resident.controls = [
       { kind: "toggle", key: "stale_history_ctrl", label: "Stale", defaultValue: false },
     ];
-    expect(fixture.manager.getAgent(created.id)).not.toBeNull();
+    expect(resident.controls.map((c) => c.key)).toEqual(["stale_history_ctrl"]);
+    expect((await fixture.storage.get(created.id))?.controls?.map((c) => c.key)).toEqual([
+      "keep_ctrl",
+    ]);
     const resumesBefore = fixture.resumeCalls.length;
 
     await fixture.manager.applyAgentConfig(created.id, { thinkingOptionId: "low" });
@@ -22640,6 +22639,54 @@ describe("AgentManager.applyAgentConfig", () => {
     expect(stored?.config?.thinkingOptionId).toBe("low");
     expect(stored?.runtimeInfo?.thinkingOptionId).toBe("low");
     expect(stored?.controls?.map((c) => c.key)).toEqual(["keep_ctrl"]);
+  });
+
+  test("clearing Codex service_tier while asleep removes legacy fast_mode while keeping sibling options", async () => {
+    const fixture = createConfigFixture({ provider: "codex" });
+    const created = await fixture.manager.createAgent(
+      { provider: "codex", cwd: fixture.workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    const existing = (await fixture.storage.get(created.id))!;
+    await fixture.storage.upsert({
+      ...existing,
+      config: {
+        ...existing.config,
+        providerOptions: { fast_mode: true, web_search: true },
+      },
+    });
+
+    await fixture.manager.applyAgentConfig(created.id, {
+      options: { service_tier: null },
+    });
+
+    const updated = await fixture.storage.get(created.id);
+    expect(updated?.config?.providerOptions).toStrictEqual({ web_search: true });
+    expect(
+      fixture.manager.effectiveOptionsFor("codex", updated?.config?.providerOptions ?? undefined),
+    ).toStrictEqual({ web_search: true });
+  });
+
+  test("asleep edit advances updatedAt monotonically when clock rolls back", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+
+    const futureIso = "2099-01-01T00:00:00.000Z";
+    const existing = (await fixture.storage.get(created.id))!;
+    await fixture.storage.upsert({ ...existing, updatedAt: futureIso });
+
+    await fixture.manager.applyAgentConfig(created.id, { modeId: "plan" });
+
+    const updated = await fixture.storage.get(created.id);
+    expect(updated?.updatedAt && updated.updatedAt > futureIso).toBe(true);
   });
 
   test("boot-only options (no session.applyOptions) save while asleep and apply on wake", async () => {

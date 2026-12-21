@@ -2,13 +2,10 @@ import type { Logger } from "pino";
 
 import {
   AgentRunCancellationError,
-  type AgentConfigPatch,
   type AgentRunCancellationResult,
-  type ApplyAgentConfigOptions,
   type ManagedAgent,
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
-import type { AgentProviderNotice } from "./agent-sdk-types.js";
 import type { DaemonCaller } from "../authorization/index.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
@@ -29,11 +26,6 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  applyAgentConfig(
-    agentId: string,
-    patch: AgentConfigPatch,
-    options?: ApplyAgentConfigOptions,
-  ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
     updates: {
@@ -182,20 +174,4 @@ export async function detachAgentCommand(
     agentId,
     ...result,
   };
-}
-
-export async function setAgentModeCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
-  input: {
-    agentId: string;
-    modeId: string;
-    expectedProvider?: ApplyAgentConfigOptions["expectedProvider"];
-  },
-): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.applyAgentConfig(
-    input.agentId,
-    { modeId: input.modeId },
-    input.expectedProvider ? { expectedProvider: input.expectedProvider } : undefined,
-  );
-  return { modeId: input.modeId, notice };
 }

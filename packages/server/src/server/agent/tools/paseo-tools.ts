@@ -3135,20 +3135,16 @@ function createToolCatalog(
         modeId: settings?.modeId,
         featurePatch: settings?.features,
       });
-      const hasRuntimeSettings =
-        settings?.modeId !== undefined ||
-        settings?.model !== undefined ||
-        settings?.thinkingOptionId !== undefined ||
-        Boolean(settings?.features);
-      if (hasRuntimeSettings) {
-        await agentManager.applyAgentConfig(agentId, {
-          ...(settings?.model !== undefined ? { modelId: settings.model } : {}),
-          ...(settings?.modeId !== undefined ? { modeId: settings.modeId } : {}),
-          ...(settings?.thinkingOptionId !== undefined
-            ? { thinkingOptionId: settings.thinkingOptionId }
-            : {}),
-          ...(settings?.features ? { options: settings.features } : {}),
-        });
+      const configPatch = {
+        ...(settings?.model !== undefined ? { modelId: settings.model } : {}),
+        ...(settings?.modeId !== undefined ? { modeId: settings.modeId } : {}),
+        ...(settings?.thinkingOptionId !== undefined
+          ? { thinkingOptionId: settings.thinkingOptionId }
+          : {}),
+        ...(settings?.features ? { options: settings.features } : {}),
+      };
+      if (Object.keys(configPatch).length > 0) {
+        await agentManager.applyAgentConfig(agentId, configPatch);
       }
 
       await updateAgentCommand({ agentManager }, { agentId, name, labels });
