@@ -1,6 +1,6 @@
 import React, { act, createRef, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -10,6 +10,7 @@ import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
+import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
@@ -174,22 +175,21 @@ describe("computeEstimatedNativeListSize", () => {
 });
 
 describe("NativeStreamViewport", () => {
-  it("mounts with a viewport-first drawDistance, expands after onReady, and reports visibility once", async () => {
-    const strategy = createNativeStreamStrategy();
-    const rows = makeRows(ROW_COUNT);
+  function renderMountedHistory(options: {
+    strategy: ReturnType<typeof createNativeStreamStrategy>;
+    agentId: string;
+    rows: StreamItem[];
+    onInitialHistoryVisibilityChange?: (visible: boolean) => void;
+    onNearBottomChange?: (nearBottom: boolean) => void;
+  }) {
     const viewportRef = createRef<StreamViewportHandle | null>();
-    const visibilityEvents: boolean[] = [];
-    const nearBottomEvents: boolean[] = [];
-    let rowsAtFirstVisibility: number | null = null;
-    let nearBottomCountAtFirstVisibility: number | null = null;
-
-    await act(async () => {
+    return act(async () => {
       root.render(
         <Shell>
           <View style={FILL}>
-            {strategy.render({
-              agentId: "agent-1",
-              ...mountedHistory(rows),
+            {options.strategy.render({
+              agentId: options.agentId,
+              ...mountedHistory(options.rows),
               renderers: {
                 renderHistoryVirtualizedRow: () => null,
                 renderHistoryMountedRow: (item) => (
@@ -206,15 +206,9 @@ describe("NativeStreamViewport", () => {
               isAuthoritativeHistoryReady: true,
               isInitialHistoryLoading: false,
               revealInitialHistory: true,
-              onInitialHistoryVisibilityChange: (visible) => {
-                visibilityEvents.push(visible);
-                if (visible && rowsAtFirstVisibility === null) {
-                  rowsAtFirstVisibility = countRenderedRows();
-                  nearBottomCountAtFirstVisibility = nearBottomEvents.length;
-                }
-              },
-              onNearBottomChange: (value) => nearBottomEvents.push(value),
-              onNearHistoryStart: async () => false,
+              onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+              onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+              onNearHistoryStart: loadNoHistory,
               isLoadingOlderHistory: false,
               hasOlderHistory: false,
               olderHistoryProgressKey: null,
@@ -227,6 +221,29 @@ describe("NativeStreamViewport", () => {
           </View>
         </Shell>,
       );
+    });
+  }
+
+  it("mounts with a viewport-first drawDistance, expands after onReady, and reports visibility once", async () => {
+    const strategy = createNativeStreamStrategy();
+    const rows = makeRows(ROW_COUNT);
+    const visibilityEvents: boolean[] = [];
+    const nearBottomEvents: boolean[] = [];
+    let rowsAtFirstVisibility: number | null = null;
+    let nearBottomCountAtFirstVisibility: number | null = null;
+
+    await renderMountedHistory({
+      strategy,
+      agentId: "agent-1",
+      rows,
+      onInitialHistoryVisibilityChange: (visible) => {
+        visibilityEvents.push(visible);
+        if (visible && rowsAtFirstVisibility === null) {
+          rowsAtFirstVisibility = countRenderedRows();
+          nearBottomCountAtFirstVisibility = nearBottomEvents.length;
+        }
+      },
+      onNearBottomChange: (value) => nearBottomEvents.push(value),
     });
 
     // Wait for initial visibility transition, then confirm drawDistance expands past it.
@@ -389,5 +406,119 @@ describe("NativeStreamViewport", () => {
     // Returning to the end hides the button, so the viewport was reporting throughout.
     await scrollTo(end());
     expect(button()).toBeNull();
+  });
+
+  function observePinIdTransitions() {
+    const transitions: Array<{ from: string | null; to: string | null }> = [];
+    let sawInitialPin = false;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) {
+            if (
+              node instanceof Element &&
+              (node.id === "paseo-initial-end-pin" || node.querySelector("#paseo-initial-end-pin"))
+            ) {
+              sawInitialPin = true;
+            }
+          }
+          continue;
+        }
+        if (record.type !== "attributes" || record.attributeName !== "id") continue;
+        const target = record.target as Element;
+        if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-initial-end-pin") {
+          sawInitialPin = true;
+        }
+        if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-end-pin") {
+          transitions.push({ from: record.oldValue, to: target.getAttribute("id") });
+        }
+      }
+    });
+    observer.observe(host, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["id"],
+      attributeOldValue: true,
+    });
+    return {
+      transitions,
+      sawInitialPin: () => sawInitialPin,
+      disconnect: () => observer.disconnect(),
+    };
+  }
+
+  it("renders paseo-initial-end-pin before placement on Android and swaps to paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "android";
+    const strategy = createNativeStreamStrategy();
+    const pinObserver = observePinIdTransitions();
+
+    try {
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-pin-android",
+        rows: makeRows(ROW_COUNT),
+      });
+
+      await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(pinObserver.transitions).toEqual([
+        { from: "paseo-initial-end-pin", to: "paseo-end-pin" },
+      ]);
+      expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    } finally {
+      pinObserver.disconnect();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("skips paseo-initial-end-pin before placement on iOS and attaches paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "ios";
+    const strategy = createNativeStreamStrategy();
+    const pinObserver = observePinIdTransitions();
+
+    try {
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-pin-ios",
+        rows: makeRows(ROW_COUNT),
+      });
+
+      await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(pinObserver.sawInitialPin()).toBe(false);
+    } finally {
+      pinObserver.disconnect();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+});
+
+describe("EndPinnedScrollView", () => {
+  it("transitions nativeID from paseo-initial-end-pin to paseo-end-pin and omits it when unpinned", async () => {
+    const renderView = (endPinMode: EndPinMode) =>
+      act(() => {
+        root.render(
+          <EndPinnedScrollView endPinMode={endPinMode}>
+            <View testID="child" />
+          </EndPinnedScrollView>,
+        );
+      });
+
+    renderView("initial");
+    const initialAnchor = host.querySelector("#paseo-initial-end-pin");
+    expect(initialAnchor).not.toBeNull();
+    expect(host.querySelector("#paseo-end-pin")).toBeNull();
+
+    renderView("following");
+    const endAnchor = host.querySelector("#paseo-end-pin");
+    expect(endAnchor).not.toBeNull();
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    // Same slot-0 node is updated in place rather than torn down.
+    expect(endAnchor).toBe(initialAnchor);
+
+    renderView("off");
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    expect(host.querySelector("#paseo-end-pin")).toBeNull();
   });
 });
