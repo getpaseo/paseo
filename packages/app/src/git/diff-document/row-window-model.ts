@@ -113,9 +113,31 @@ export class RowWindowModel {
     return this.offset;
   }
 
+  /** The current vertical scroll offset. */
+  scrollOffset(): number {
+    return this.offset;
+  }
+
   /** Where the window of mounted rows starts when it moves in steps of `step`. */
   windowStart(step: number): number {
     return Math.floor(this.offset / step) * step;
+  }
+
+  /** Resolves a file's top offset and queues it for restore if content is not laid out yet. */
+  targetFileOffset(
+    path: string,
+    files: readonly WindowedFile[],
+    geometry: RowWindowGeometry,
+    deferUntilMeasured: boolean,
+  ): number | null {
+    const fileIndex = files.findIndex((file) => file.path === path);
+    if (fileIndex < 0) return null;
+    const offset = rowAnchorOffset(geometry, { fileIndex, rowIndex: -1, into: 0 });
+    this.offset = offset;
+    this.pending = deferUntilMeasured
+      ? { verticalOffset: offset, verticalPosition: { path, rowIndex: -1, into: 0 } }
+      : null;
+    return offset;
   }
 
   /** Records a scroll and returns the position to save with it. */

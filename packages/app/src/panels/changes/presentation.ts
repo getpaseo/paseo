@@ -2,8 +2,10 @@ export function resolveChangesPresentation(input: {
   isTree: boolean;
   inlineDiff: boolean;
   isCompact: boolean;
-  isNative: boolean;
+  opensSupportingViewsInWorkspace: boolean;
 }): "tree" | "diff" | "combined" {
   if (!input.isTree) return "diff";
-  return input.isCompact || input.isNative || input.inlineDiff ? "combined" : "tree";
+  return input.isCompact || !input.opensSupportingViewsInWorkspace || input.inlineDiff
+    ? "combined"
+    : "tree";
 }

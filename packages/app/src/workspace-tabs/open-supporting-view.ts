@@ -1,4 +1,4 @@
-import { supportsDesktopPaneSplits } from "@/constants/layout";
+import { opensSupportingViewsInWorkspace } from "@/constants/presentation";
 import { revealWorkspaceTab } from "./navigation";
 import {
   collectAllPanes,
@@ -23,7 +23,7 @@ import {
 interface WorkspaceViewInput {
   isCompact: boolean;
   workspaceKey: string;
-  supportsPaneSplits?: boolean;
+  opensSupportingViewsInWorkspace?: boolean;
 }
 
 interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
@@ -35,7 +35,9 @@ interface OpenWorkspacePullRequestInput extends WorkspaceViewInput {
 }
 
 function supportingViewsBelongInExplorer(input: WorkspaceViewInput): boolean {
-  return input.isCompact || !(input.supportsPaneSplits ?? supportsDesktopPaneSplits());
+  return (
+    input.isCompact || !(input.opensSupportingViewsInWorkspace ?? opensSupportingViewsInWorkspace)
+  );
 }
 
 function openExplorerView(input: WorkspaceViewInput, view: ExplorerSidebarView): void {
