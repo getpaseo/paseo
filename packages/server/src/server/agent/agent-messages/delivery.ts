@@ -5,6 +5,14 @@ import {
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
+import type { PluginAccount } from "@getpaseo/plugin/server";
+import {
+  EMPTY_PLUGIN_ORIGIN,
+  intersectDaemonCallers,
+  resolveBuiltinServiceAccount,
+  SYSTEM_PLUGIN_CALLER,
+  type DaemonCaller,
+} from "../../authorization/index.js";
 import { randomUUID } from "node:crypto";
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
@@ -26,12 +34,16 @@ import {
 } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
-import type {
-  AgentMessageQueueStore,
-  EnqueueStoreInput,
-  PersistedQueuedMessage,
-  QueuedMessageUrgency,
-  WithdrawStoreResult,
+import {
+  toQueuedSenderFromIdentity,
+  toUserMessageAuthor,
+  type AgentMessageQueueStore,
+  type EnqueueStoreInput,
+  type PersistedQueuedMessage,
+  type PromptCallerIdentity,
+  type QueuedMessageSender,
+  type QueuedMessageUrgency,
+  type WithdrawStoreResult,
 } from "./store.js";
 
 /** A message's quiet window closes this long after the latest arrival. */
@@ -43,8 +55,8 @@ interface Message {
   recipientId: string;
   messageId?: string;
   source?: AgentPromptSource;
-  /** The account that sent a person's message. Never set for agents or the daemon itself. */
-  author?: UserMessageAuthor;
+  /** Unified sender account (human or service). Service accounts never stamp `user_message.author`. */
+  author?: QueuedMessageSender;
   text: string;
   /** Uploaded images are references, read when the message is dispatched. */
   attachments?: readonly AgentAttachment[];
@@ -131,6 +143,8 @@ interface DispatchRequest {
   uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message in the batch, so every row keeps its own author. */
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+  /** Resolved live caller for the batch (single sender or system with intersected permissions). */
+  caller: DaemonCaller;
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /** True when this batch may interrupt/replace an active turn if steering is unavailable. */
@@ -156,8 +170,8 @@ interface DirectPrompt {
   attachments?: readonly AgentAttachment[];
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
-  /** The account that sent a person's prompt. Never set for agents or the daemon itself. */
-  author?: UserMessageAuthor;
+  /** Single caller identity; delivery derives the persisted sender if the prompt queues. */
+  identity?: PromptCallerIdentity;
   messageId?: string;
   sessionMode?: string;
   providerSwitch?: QueuedProviderSwitch;
@@ -215,6 +229,8 @@ interface Dependencies {
     request: DispatchRequest,
     onAccepted: () => boolean | void | Promise<boolean | void>,
   ): Promise<boolean>;
+  /** Live account lookup for resolving queued batch sender identity at dispatch. */
+  resolveSenderAccount?: (sender: QueuedMessageSender) => PluginAccount | null;
   /** Hand a batch to the recipient. Resolves once the provider admitted it. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
@@ -390,10 +406,11 @@ const uploadedImagesByMessageIdOf = (
   new Map(batch.map(({ message, resolved }) => [message.id, resolved.uploadedImages]));
 const authorsByMessageIdOf = (batch: Ready[]): ReadonlyMap<string, UserMessageAuthor> =>
   new Map(
-    batch.flatMap(({ message }) =>
-      // An agent's message never reads as a person's, whatever else it carries.
-      message.author && !message.source ? [[message.id, message.author] as const] : [],
-    ),
+    batch.flatMap(({ message }) => {
+      // An agent's message or service account never reads as a person's, whatever else it carries.
+      const author = message.source ? undefined : toUserMessageAuthor(message.author);
+      return author ? [[message.id, author] as const] : [];
+    }),
   );
 const messagesOf = (batch: Ready[]): Admitted[] => batch.map(({ message }) => message);
 const idsOf = (messages: Admitted[]): string[] => messages.map((message) => message.id);
@@ -659,6 +676,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
+      caller: resolveBatchCaller(messages.map((message) => message.author)),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: resolvedBehavior,
       replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
@@ -668,6 +686,31 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
       unarchive: messages.some((message) => message.unarchive),
     };
+  }
+
+  function resolveBatchCaller(senders: readonly (QueuedMessageSender | undefined)[]): DaemonCaller {
+    const resolveSenderAccount = dependencies.resolveSenderAccount;
+    if (senders.length === 0) {
+      return SYSTEM_PLUGIN_CALLER;
+    }
+    const resolveOne = (sender: QueuedMessageSender | undefined): DaemonCaller => {
+      if (!sender) {
+        return SYSTEM_PLUGIN_CALLER;
+      }
+      const account =
+        (sender.service ? resolveBuiltinServiceAccount(sender.accountId) : null) ??
+        resolveSenderAccount?.(sender) ??
+        null;
+      if (!account) {
+        return SYSTEM_PLUGIN_CALLER;
+      }
+      return { account, origin: sender.origin ?? EMPTY_PLUGIN_ORIGIN };
+    };
+    let merged = resolveOne(senders[0]);
+    for (let index = 1; index < senders.length; index += 1) {
+      merged = intersectDaemonCallers(merged, resolveOne(senders[index]));
+    }
+    return merged;
   }
 
   function clearCap(inbox: Inbox): void {
@@ -1283,7 +1326,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       prompt: direct.prompt,
       source: direct.source,
       id: direct.messageId,
-      author: direct.author,
+      author: toUserMessageAuthor(toQueuedSenderFromIdentity(direct.identity)),
     });
     return {
       prompt: own.prompt,
@@ -1480,7 +1523,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         recipientId: direct.recipientId,
         messageId: direct.messageId,
         source: direct.source,
-        author: direct.author,
+        author: toQueuedSenderFromIdentity(direct.identity),
         text,
         attachments,
         sessionMode: direct.sessionMode,

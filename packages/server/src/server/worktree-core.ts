@@ -9,6 +9,7 @@ import type {
   PluginWorktreeCreateRequest,
 } from "@getpaseo/plugin/server";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import { createNameId } from "mnemonic-id";
 
@@ -57,6 +58,7 @@ export interface CreateWorktreeCoreInput {
   firstAgentContext?: FirstAgentContext;
   paseoHome?: string;
   worktreesRoot?: string;
+  caller?: DaemonCaller;
 }
 
 export interface CreateWorktreeCoreDeps {
@@ -153,7 +155,7 @@ async function createWorktreeAtRepositoryRoot(
     path: defaultPath,
   });
   const transformed = deps.lifecycle
-    ? await deps.lifecycle.before("worktree.create.before", request)
+    ? await deps.lifecycle.before("worktree.create.before", request, input.caller)
     : request;
   const originalUntrustedSource = worktreeUntrustedSource(intent);
   normalizedSlug = validateWorktreeSlug(transformed.slug);
@@ -269,7 +271,7 @@ async function tryCreateWithWorktreeManager(options: {
   transformed: PluginWorktreeCreateRequest;
   intent: WorktreeCreationIntent;
   untrusted: boolean;
-  input: Pick<CreateWorktreeCoreInput, "paseoHome" | "worktreesRoot">;
+  input: Pick<CreateWorktreeCoreInput, "paseoHome" | "worktreesRoot" | "caller">;
   deps: Pick<CreateWorktreeCoreDeps, "worktreeManagers">;
 }): Promise<{ worktree: CreatedWorktree | null; preparedBranchOff?: PreparedWorktreeBranchOff }> {
   const { repoRoot, transformed, intent, untrusted, input, deps } = options;
@@ -292,7 +294,10 @@ async function tryCreateWithWorktreeManager(options: {
         preparedBranchOff = await prepareWorktreeBranchOff(repoRoot, intent);
         request = { ...request, baseRef: preparedBranchOff.baseRef };
       }
-      return deps.worktreeManagers!.createWorktree(request);
+      return deps.worktreeManagers!.createWorktree(
+        request,
+        input.caller ? { caller: input.caller } : undefined,
+      );
     },
   });
   return { worktree, preparedBranchOff };

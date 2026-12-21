@@ -280,7 +280,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     }
   });
 
-  test("every typed built-in tool (including list_hosts) declares a serializable outputSchema while schema-less tools omit it", () => {
+  test("every built-in tool (including list_hosts and browser tools) declares a serializable outputSchema while plugin tools omit it", () => {
     const catalog = createPaseoToolCatalog(
       createMinimalDeps({
         callerAgentId: "agent-1",
@@ -298,11 +298,9 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     );
 
-    const typedBuiltins = [...catalog.tools.values()].filter(
-      (tool) => tool.group !== "plugin" && tool.group !== "browser",
-    );
+    const typedBuiltins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
     const expectedTypedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
-      .filter(([, meta]) => meta.group !== "browser" && isToolAllowedInScope(meta.scope, "agent"))
+      .filter(([, meta]) => isToolAllowedInScope(meta.scope, "agent"))
       .map(([name]) => name)
       .sort();
     expect(typedBuiltins.map((tool) => tool.name).sort()).toEqual(expectedTypedBuiltinNames);
@@ -321,10 +319,5 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     expect(pluginTool).toBeDefined();
     expect(pluginTool?.outputSchema).toBeUndefined();
     expect(serializePaseoToolOutputSchema(pluginTool!)).toBeUndefined();
-
-    const browserTool = catalog.getTool("browser_list_tabs");
-    expect(browserTool).toBeDefined();
-    expect(browserTool?.outputSchema).toBeUndefined();
-    expect(serializePaseoToolOutputSchema(browserTool!)).toBeUndefined();
   });
 });

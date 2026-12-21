@@ -2459,6 +2459,7 @@ export const ko: TranslationResources = {
       pairLink: "초대 링크 붙여넣기",
       scanQr: "QR 코드 스캔",
       checkForUpdates: "업데이트 확인",
+      openSignIn: "로그인",
     },
     passwordSheet: {
       title: "{{hostName}} 비밀번호",

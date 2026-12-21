@@ -27,12 +27,17 @@ function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstC
   return SWITCH_RECOVERY_USABLE;
 }
 
-/** Tells an opening workspace switch cover once the screen has a size. */
-function useSwitchLaidOutReport(input: {
+/**
+ * Tells an opening workspace switch cover once the screen has a size. It covers the gate and is
+ * keyed by workspace, so a screen rebound to another workspace is measured again.
+ */
+function SwitchLaidOutProbe({
+  destination,
+  isRouteFocused,
+}: {
   destination: SwitchDestination | null;
   isRouteFocused: boolean;
 }) {
-  const { destination, isRouteFocused } = input;
   const destinationRef = useRef(destination);
   destinationRef.current = destination;
   const hasLaidOutRef = useRef(false);
@@ -54,7 +59,9 @@ function useSwitchLaidOutReport(input: {
       destination.laidOut();
     }
   }, [destination, isRouteFocused]);
-  return handleLayout;
+  return (
+    <View style={styles.probe} pointerEvents="none" collapsable={false} onLayout={handleLayout} />
+  );
 }
 
 export interface WorkspaceGateProps {
@@ -74,7 +81,7 @@ export function WorkspaceGate({
   switchDestination,
   children,
 }: WorkspaceGateProps) {
-  const { serverId } = useWorkspaceRef();
+  const { serverId, key: workspaceKey } = useWorkspaceRef();
   const { cover, isHoldingHandoff, isPaneRouteFocused } = gate;
   // What the content's sheets need from this workspace.
   const sheetPaneHost = useMemo(
@@ -82,13 +89,15 @@ export function WorkspaceGate({
     [isPaneRouteFocused],
   );
   useSwitchDestinationReport(switchDestination, resolveGateSwitchReport(cover));
-  const handleLayout = useSwitchLaidOutReport({
-    destination: switchDestination,
-    isRouteFocused: isFocused,
-  });
 
   return (
-    <View style={styles.host} onLayout={handleLayout}>
+    <View style={styles.host}>
+      {/* The probe and the cover are siblings, so each needs its own key per workspace. */}
+      <SwitchLaidOutProbe
+        key={`probe:${workspaceKey}`}
+        destination={switchDestination}
+        isRouteFocused={isFocused}
+      />
       {gate.isContentMounted ? (
         <View
           style={isHoldingHandoff ? styles.hiddenContent : styles.visibleContent}
@@ -102,7 +111,7 @@ export function WorkspaceGate({
         </View>
       ) : null}
       {cover ? (
-        <View style={styles.overlay}>
+        <View key={`cover:${workspaceKey}`} style={styles.overlay}>
           <SwitchDestinationProvider value={switchDestination}>
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
@@ -142,6 +151,9 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
     ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
+  },
+  probe: {
+    ...StyleSheet.absoluteFill,
   },
   overlay: {
     ...StyleSheet.absoluteFill,

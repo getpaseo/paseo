@@ -61,7 +61,12 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (runtime !== "server" && serverModule.test(module)) violations.push(label);
         pending.push(local);
       } else if (runtime === "shared") {
-        if (specifier !== "zod" && specifier !== "@getpaseo/protocol/agent-types")
+        if (
+          specifier !== "zod" &&
+          specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/daemon-permissions" &&
+          specifier !== "@getpaseo/protocol/session-scope"
+        )
           violations.push(label);
       } else if (runtime === "server") {
         if (uiDependency.test(specifier) || /^@getpaseo\/plugin\/client(\/|$)/.test(specifier))
@@ -115,6 +120,81 @@ describe("plugin SDK import boundaries", () => {
       "terminateProcess",
     ]);
   });
+
+  it("does not export DEFAULT_PLUGIN_RPC_PERMISSIONS from the public root", async () => {
+    const root = await import("./index.js");
+    expect("DEFAULT_PLUGIN_RPC_PERMISSIONS" in root).toBe(false);
+  });
+
+  it("typechecks caller-scoped ctx.paseo, server.paseo, permissions, and access audit hooks", () => {
+    expect(
+      typeErrors(`
+      import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+      import type {
+        PluginAccount,
+        PluginCallOrigin,
+        PluginServerContext,
+      } from "@getpaseo/plugin/server";
+      import { z } from "zod";
+      const ping = defineRpc({
+        name: "ping",
+        permissions: ["workspace.write"],
+        input: z.object({}),
+        output: z.object({ accountId: z.string(), service: z.boolean() }),
+      });
+      const events = defineSubscription({
+        name: "events",
+        permissions: "workspace.read",
+        input: z.object({}),
+        event: z.object({ sessionId: z.string().optional() }),
+      });
+      export default function contribute(server: PluginServerContext) {
+        void server.paseo.access.accounts.list();
+        server.handle(ping, (_input, ctx) => {
+          const account: PluginAccount = ctx.account;
+          const origin: PluginCallOrigin = ctx.origin;
+          void origin;
+          void ctx.paseo.agents.list();
+          return { accountId: account.id, service: account.service };
+        });
+        server.handle(events, (_input, ctx) => {
+          void ctx.push({ sessionId: ctx.origin.sessionId });
+        });
+        server.addHook("access.admit.after", async (event, ctx) => {
+          if (event.outcome === "rejected") {
+            const method: string = event.authMethod;
+            void method;
+          }
+          void ctx.account.id;
+          void ctx.origin.transport;
+        });
+        server.addHook("access.session.close.after", async (event) => {
+          void event.sessionId;
+          void event.reason;
+        });
+        server.addHook("access.account.change.after", async (event) => {
+          void event.action;
+        });
+        server.addHook("access.invitation.change.after", async (event) => {
+          void event.action;
+          void event.invitationId;
+          void event.targetAccountId;
+        });
+        server.addHook("access.policy.change.after", async (event) => {
+          void event.previousMode;
+          void event.mode;
+          void event.relayRequiresAuth;
+        });
+        server.addHook("access.denied.after", async (event) => {
+          void event.operation;
+          void event.requirement;
+          void event.reason;
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
 
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(

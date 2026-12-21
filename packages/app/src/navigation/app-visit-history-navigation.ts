@@ -29,7 +29,7 @@ type TerminalVisitAvailability = "available" | "closed" | "unavailable";
 let currentPathname: string | undefined;
 let pendingReplayBeforeNavigation: AppVisitReplay | undefined;
 
-function observePathname(pathname: string): void {
+export function observeAppVisitHistoryPathname(pathname: string): void {
   if (currentPathname === pathname) return;
   currentPathname = pathname;
   if (pendingReplayBeforeNavigation) {
@@ -38,16 +38,12 @@ function observePathname(pathname: string): void {
   }
 }
 
-export function useAppVisitHistoryPathname(pathname: string): void {
-  useLayoutEffect(() => observePathname(pathname), [pathname]);
-}
-
 export function navigateAppVisitHistory(
   direction: AppVisitDirection,
   pathname: string,
   activeWorkspace: ActiveWorkspaceSelection | null,
 ): void {
-  observePathname(pathname);
+  observeAppVisitHistoryPathname(pathname);
   appVisitHistory.enqueue(direction);
   replayNextVisit(activeWorkspace ?? parsePluginSurfaceRoute(pathname));
 }
