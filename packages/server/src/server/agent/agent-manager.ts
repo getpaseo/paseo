@@ -7720,9 +7720,12 @@ export class AgentManager {
     }
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "pending") {
-      // A question raised mid-rewind blocks the provider until answered, and the rewind ends only
-      // after that, so it must reach the client now instead of waiting for a turn that never starts.
-      if (pendingRun.holdsRewind && event.type === "permission_requested") {
+      // Rewinds never start a turn. Permission requests can block the rewind, and
+      // subagent updates belong to children of turns that already started.
+      if (
+        pendingRun.holdsRewind &&
+        (event.type === "permission_requested" || event.type === "provider_subagent")
+      ) {
         this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
         return;
       }
