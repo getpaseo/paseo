@@ -60,14 +60,8 @@ export function asAgentManager(stub: {
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
-    isHistorySession: () => false,
     reconcilePendingProviderSwitch: async () => undefined,
     waitForAgentClose: async () => undefined,
-    ensureInteractiveSession: async (agentId: string) => {
-      const agent = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
-      if (!agent) throw new Error(`Agent not found: ${agentId}`);
-      return agent;
-    },
     queryLiveAgentCommands: async () => ({ kind: "unavailable" as const }),
     ...stub,
   });

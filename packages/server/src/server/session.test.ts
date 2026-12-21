@@ -7436,15 +7436,15 @@ test("legacy resident history-only session upgrades to interactive before listin
       undefined,
       { purpose: "history" },
     );
-    expect(h.manager.isHistorySession(h.manager.getAgent(historyId)!)).toBe(true);
     mkdirSync(historyCwd, { recursive: true });
     const listCallsBefore = h.claude.getListCalls();
+    const resumesBefore = h.claude.getResumes();
     await h.session.handleMessage({
       type: "list_commands_request",
       agentId: historyId,
       requestId: "req-history-upgrade",
     });
-    expect(h.manager.isHistorySession(h.manager.getAgent(historyId)!)).toBe(false);
+    expect(h.claude.getResumes()).toBe(resumesBefore + 1);
     expect(h.claude.getListCalls()).toBe(listCallsBefore + 1);
     expect((await h.storage.get(historyId))?.lastCommands).toEqual(h.claudeCommands);
     expect(
@@ -7483,7 +7483,6 @@ test("serves resident history-only session from persisted lastCommands without w
       undefined,
       { purpose: "history" },
     );
-    expect(h.manager.isHistorySession(h.manager.getAgent(historyId)!)).toBe(true);
     const listCallsBefore = h.claude.getListCalls();
     const resumesBefore = h.claude.getResumes();
     await h.session.handleMessage({
@@ -7554,17 +7553,17 @@ test("archived agent returns empty commands with zero wake even with lastCommand
     persistence: { provider: "claude", sessionId: "session-archived" },
   });
   const resumeAgentFromPersistence = vi.fn();
-  const sessionListCommands = vi.fn(async () => []);
+  const queryLiveAgentCommands = vi.fn(async () => ({
+    kind: "commands" as const,
+    commands: [{ name: "should-not-run", description: "Nope", argumentHint: "" }],
+  }));
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
     messages,
     agentManager: {
-      getAgent: () =>
-        ({
-          id: "archived-commands-agent",
-          session: { listCommands: sessionListCommands },
-        }) as never,
+      getAgent: () => undefined,
       getRegisteredProviderIds: () => ["claude"],
+      queryLiveAgentCommands,
       resumeAgentFromPersistence,
     },
     agentStorage: { get: async () => record },
@@ -7584,7 +7583,7 @@ test("archived agent returns empty commands with zero wake even with lastCommand
       error: "Agent not found: archived-commands-agent",
     },
   });
-  expect(sessionListCommands).not.toHaveBeenCalled();
+  expect(queryLiveAgentCommands).not.toHaveBeenCalled();
   expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
 });
 

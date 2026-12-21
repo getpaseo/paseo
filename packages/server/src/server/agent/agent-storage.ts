@@ -14,12 +14,12 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
-  AGENT_MODE_PERMISSION_TIERS,
   type AgentCapabilityFlags,
   type AgentMode,
   type AgentSessionConfig,
   type AgentSlashCommand,
 } from "./agent-sdk-types.js";
+import { AGENT_MODE_OBJECT_SCHEMA } from "./provider-catalog-cache.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
 import { foldFeatureValues } from "./option-controls.js";
@@ -77,15 +77,7 @@ const STORED_CAPABILITY_FLAGS_SCHEMA: z.ZodType<AgentCapabilityFlags> = z
   })
   .catchall(z.boolean().optional());
 
-const STORED_AGENT_MODE_SCHEMA: z.ZodType<AgentMode> = z.object({
-  id: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-  icon: z.string().optional(),
-  colorTier: z.string().optional(),
-  permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
-  isUnattended: z.boolean().optional(),
-});
+const STORED_AGENT_MODE_SCHEMA: z.ZodType<AgentMode> = AGENT_MODE_OBJECT_SCHEMA;
 
 const STORED_AGENT_SLASH_COMMAND_SCHEMA: z.ZodType<AgentSlashCommand> = z.object({
   name: z.string(),

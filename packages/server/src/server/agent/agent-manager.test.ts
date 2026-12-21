@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 
 import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import {
   AgentManager,
   AgentManagerShuttingDownError,
@@ -21741,132 +21742,53 @@ test("activity reads drop a closed parent while a later batch is pending", async
 });
 
 describe("persisted session truth (capabilities, modes, commands)", () => {
-  interface TruthSessionOptions {
-    modes?: AgentMode[];
-    modesError?: Error;
-    onBeforeGetModes?: () => Promise<void>;
-    commands?: AgentSlashCommand[] | "unsupported";
-    onListCommands?: () => Promise<AgentSlashCommand[]>;
-    listCommandsCalls?: { count: number };
-    sessionId?: string;
-    onClose?: () => Promise<void>;
+  interface EmittableSession {
+    id: string;
+    emit: (event: AgentStreamEvent) => void;
   }
 
-  class SessionTruthTestSession implements AgentSession {
-    readonly id = "session-truth-1";
-    private subscribers = new Set<(event: AgentStreamEvent) => void>();
-    constructor(
-      readonly provider: AgentProvider,
-      readonly capabilities: AgentCapabilityFlags,
-      private readonly options: TruthSessionOptions = {},
-    ) {
-      if (options.commands === "unsupported" || (!options.commands && !options.onListCommands)) {
-        // Leave listCommands undefined for unsupported providers.
-        this.listCommands = undefined;
-      }
-    }
-
-    async startTurn(_prompt: AgentPromptInput, _token: string) {
-      return { turnId: "turn-1" };
-    }
-
-    async *stream(_prompt: AgentPromptInput): AsyncGenerator<AgentStreamEvent> {
-      yield { type: "turn_started", provider: this.provider, turnId: "turn-1" };
-      yield { type: "turn_completed", provider: this.provider, turnId: "turn-1" };
-    }
-
-    async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
-
-    async getRuntimeInfo() {
-      return {
-        provider: this.provider,
-        sessionId: this.options.sessionId ?? this.id,
-        model: "test-model",
-        modeId: this.options.modes?.[0]?.id ?? null,
-      };
-    }
-
-    async getAvailableModes() {
-      await this.options.onBeforeGetModes?.();
-      if (this.options.modesError) throw this.options.modesError;
-      return this.options.modes ?? [];
-    }
-
-    async getCurrentMode() {
-      return this.options.modes?.[0]?.id ?? null;
-    }
-
-    async setMode() {}
-    getPendingPermissions() {
-      return [];
-    }
-    async respondToPermission() {}
-    describePersistence() {
-      return { provider: this.provider, sessionId: this.options.sessionId ?? this.id };
-    }
-    subscribe(cb: (event: AgentStreamEvent) => void) {
-      this.subscribers.add(cb);
-      return () => {
-        this.subscribers.delete(cb);
-      };
-    }
-    emit(event: AgentStreamEvent) {
-      for (const cb of this.subscribers) cb(event);
-    }
-    listCommands?: () => Promise<AgentSlashCommand[]> = async () => {
-      if (this.options.listCommandsCalls) {
-        this.options.listCommandsCalls.count += 1;
-      }
-      if (this.options.onListCommands) {
-        return this.options.onListCommands();
-      }
-      return Array.isArray(this.options.commands) ? this.options.commands : [];
-    };
-    async interrupt() {}
-    async close() {
-      await this.options.onClose?.();
-    }
-  }
-
-  class SessionTruthTestClient implements AgentClient {
-    readonly sessions: SessionTruthTestSession[] = [];
-    constructor(
-      readonly provider: AgentProvider,
-      readonly capabilities: AgentCapabilityFlags,
-      private readonly buildSession: () => {
-        capabilities?: AgentCapabilityFlags;
-        options?: TruthSessionOptions;
-      },
-      private readonly buildResumeSession?: () => {
-        capabilities?: AgentCapabilityFlags;
-        options?: TruthSessionOptions;
-      },
-    ) {}
-
-    async isAvailable(): Promise<boolean> {
-      return true;
-    }
-
-    private createTrackedSession(spec: {
+  function createTruthClient(
+    provider: AgentProvider,
+    options: {
       capabilities?: AgentCapabilityFlags;
-      options?: TruthSessionOptions;
-    }): AgentSession {
-      const session = new SessionTruthTestSession(
-        this.provider,
-        spec.capabilities ?? this.capabilities,
-        spec.options,
-      );
-      this.sessions.push(session);
-      return session;
+      modes?: AgentMode[];
+      getAvailableModes?: (context: { resumePurpose?: string }) => Promise<AgentMode[]>;
+      commands?: AgentSlashCommand[] | "unsupported";
+      onListCommands?: (context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>;
+      listCommandsCalls?: { count: number };
+      sessionId?: string;
+      onClose?: () => Promise<void>;
+    } = {},
+  ): { client: AgentClient; sessions: EmittableSession[] } {
+    const sessions: EmittableSession[] = [];
+    const { onListCommands, listCommandsCalls, commands } = options;
+    let wrappedListCommands:
+      | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>)
+      | undefined;
+    if (onListCommands) {
+      wrappedListCommands = async (ctx) => {
+        if (listCommandsCalls) listCommandsCalls.count += 1;
+        return onListCommands(ctx);
+      };
+    } else if (listCommandsCalls && Array.isArray(commands)) {
+      wrappedListCommands = async () => {
+        listCommandsCalls.count += 1;
+        return commands;
+      };
     }
-
-    async createSession(): Promise<AgentSession> {
-      return this.createTrackedSession(this.buildSession());
-    }
-
-    async resumeSession(): Promise<AgentSession> {
-      return this.createTrackedSession((this.buildResumeSession ?? this.buildSession)());
-    }
+    const client = createTestAgentClient(provider, {
+      capabilities: options.capabilities ?? makeCaps(),
+      availableModes: options.modes,
+      getAvailableModes: options.getAvailableModes,
+      commands,
+      onListCommands: wrappedListCommands,
+      sessionId: options.sessionId,
+      closeSession: options.onClose,
+      onSession: (session) => {
+        sessions.push(session);
+      },
+    });
+    return { client, sessions };
   }
 
   function makeCaps(overrides: Partial<AgentCapabilityFlags> = {}): AgentCapabilityFlags {
@@ -21886,12 +21808,14 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
 
   function createSessionTruthFixture(
     prefix: string,
-    clients: Partial<Record<AgentProvider, SessionTruthTestClient>>,
-    options: { timeline?: AgentTimeline } = {},
+    clients: Partial<Record<AgentProvider, AgentClient>>,
+    options: { timeline?: AgentTimeline; workdir?: string; storage?: AgentStorage } = {},
   ) {
-    const workdir = mkdtempSync(join(tmpdir(), prefix));
-    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
-    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const workdir = options.workdir ?? mkdtempSync(join(tmpdir(), prefix));
+    if (!options.workdir) {
+      onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    }
+    const storage = options.storage ?? new AgentStorage(join(workdir, "agents"), logger);
     const manager = new AgentManager({
       clients,
       registry: storage,
@@ -21908,16 +21832,19 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
     ];
     const caps = makeCaps({ supportsRewindConversation: true, supportsRewindBoth: true });
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
+    const claude = createTruthClient("claude", {
       capabilities: caps,
-      options: { modes: dynamicModes, commands, listCommandsCalls },
-    }));
-    const codexClient = new SessionTruthTestClient("codex", makeCaps(), () => ({
-      options: { modes: [], commands: "unsupported" },
-    }));
+      modes: dynamicModes,
+      commands,
+      listCommandsCalls,
+    });
+    const codex = createTruthClient("codex", {
+      modes: [],
+      commands: "unsupported",
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-persist-", {
-      claude: claudeClient,
-      codex: codexClient,
+      claude: claude.client,
+      codex: codex.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
@@ -21928,7 +21855,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     expect(afterCreate?.lastAvailableModes).toEqual(dynamicModes);
     expect(afterCreate?.lastCommands).toBeUndefined();
 
-    const activeSession = claudeClient.sessions[0]!;
+    const activeSession = claude.sessions[0]!;
     // Turn 1 populates commands once asynchronously.
     activeSession.emit({ type: "turn_started", provider: "claude", turnId: "t1" });
     activeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t1" });
@@ -21947,7 +21874,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const unsupported = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const codexSession = codexClient.sessions[0]!;
+    const codexSession = codex.sessions[0]!;
     codexSession.emit({ type: "turn_started", provider: "codex", turnId: "codex-t1" });
     codexSession.emit({ type: "turn_completed", provider: "codex", turnId: "codex-t1" });
     await vi.waitFor(async () => {
@@ -21966,48 +21893,22 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const savedCommands: AgentSlashCommand[] = [
       { name: "saved", description: "Saved command", argumentHint: "" },
     ];
-    let resumeMode: "history" | "transient-error" = "history";
-    let modesDuringInitialPersist: AgentMode[] | undefined;
-    let agentId = "";
-    let storage!: AgentStorage;
-    const claudeClient = new SessionTruthTestClient(
-      "claude",
-      makeCaps({ supportsRewindConversation: false }),
-      () => {
-        throw new Error("unused");
+    let historyListCalls = 0;
+    const historyClaude = createTruthClient("claude", {
+      capabilities: makeCaps({ supportsRewindConversation: false }),
+      modes: [{ id: "wrong-history-mode", label: "Wrong" }],
+      onListCommands: async () => {
+        historyListCalls += 1;
+        return [{ name: "wrong", description: "Wrong", argumentHint: "" }];
       },
-      () => {
-        if (resumeMode === "history") {
-          return {
-            capabilities: makeCaps({ supportsRewindConversation: false }),
-            options: {
-              modes: [{ id: "wrong-history-mode", label: "Wrong" }],
-              commands: [{ name: "wrong", description: "Wrong", argumentHint: "" }],
-              sessionId: "session-saved",
-            },
-          };
-        }
-        return {
-          capabilities: savedCaps,
-          options: {
-            modesError: new Error("transient modes error"),
-            onBeforeGetModes: async () => {
-              // registerSession persists the initial snapshot before calling getAvailableModes().
-              modesDuringInitialPersist = (await storage.get(agentId))?.lastAvailableModes;
-            },
-            commands: savedCommands,
-            sessionId: "session-saved",
-          },
-        };
-      },
-    );
-    const fixture = createSessionTruthFixture("agent-truth-no-clobber-", {
-      claude: claudeClient,
     });
-    storage = fixture.storage;
-    const { workdir, manager } = fixture;
+    const {
+      workdir,
+      storage,
+      manager: historyManager,
+    } = createSessionTruthFixture("agent-truth-no-clobber-", { claude: historyClaude.client });
     const historyCwd = join(workdir, "deleted-history-dir");
-    agentId = randomUUID();
+    const agentId = randomUUID();
     await storage.upsert({
       id: agentId,
       provider: "claude",
@@ -22023,29 +21924,48 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       lastCommands: savedCommands,
     });
 
-    // History-only resume + close must not overwrite any stored last* field.
-    await manager.resumeAgentFromPersistence(
+    // History-only resume + close must not overwrite any stored last* field or query commands.
+    await historyManager.resumeAgentFromPersistence(
       { provider: "claude", sessionId: "session-saved" },
       { cwd: historyCwd },
       agentId,
       undefined,
       { purpose: "history" },
     );
-    expect(manager.isHistorySession(manager.getAgent(agentId)!)).toBe(true);
-    await manager.closeAgent(agentId);
+    await expect(historyManager.queryLiveAgentCommands(agentId)).resolves.toEqual({
+      kind: "unavailable",
+    });
+    await historyManager.closeAgent(agentId);
+    expect(historyListCalls).toBe(0);
     const afterHistory = await storage.get(agentId);
     expect(afterHistory?.lastCapabilities).toEqual(savedCaps);
     expect(afterHistory?.lastAvailableModes).toEqual(savedModes);
     expect(afterHistory?.lastCommands).toEqual(savedCommands);
 
     // Interactive resume where getAvailableModes() fails transiently must preserve stored lastAvailableModes.
-    resumeMode = "transient-error";
-    await manager.resumeAgentFromPersistence(
+    let modesDuringInitialPersist: AgentMode[] | undefined;
+    const interactiveClaude = createTruthClient("claude", {
+      capabilities: savedCaps,
+      getAvailableModes: async () => {
+        // registerSession persists the initial snapshot before calling getAvailableModes().
+        modesDuringInitialPersist = (await storage.get(agentId))?.lastAvailableModes;
+        throw new Error("transient modes error");
+      },
+      commands: savedCommands,
+    });
+    const { manager: interactiveManager } = createSessionTruthFixture(
+      "agent-truth-no-clobber-",
+      {
+        claude: interactiveClaude.client,
+      },
+      { workdir, storage },
+    );
+    await interactiveManager.resumeAgentFromPersistence(
       { provider: "claude", sessionId: "session-saved" },
       { cwd: workdir },
       agentId,
     );
-    await manager.closeAgent(agentId);
+    await interactiveManager.closeAgent(agentId);
     expect(modesDuringInitialPersist).toEqual(savedModes);
     const afterTransient = await storage.get(agentId);
     expect(afterTransient?.lastCapabilities).toEqual(savedCaps);
@@ -22055,21 +21975,19 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
 
   test("guards async post-turn listCommands against concurrent closeAgent", async () => {
     const listCommandsCalls = { count: 0 };
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-      options: {
-        modes: [{ id: "default", label: "Default" }],
-        listCommandsCalls,
-        onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
-      },
-    }));
+    const claude = createTruthClient("claude", {
+      modes: [{ id: "default", label: "Default" }],
+      listCommandsCalls,
+      onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-close-guard-", {
-      claude: claudeClient,
+      claude: claude.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const activeSession = claudeClient.sessions[0]!;
+    const activeSession = claude.sessions[0]!;
     // Start closeAgent BEFORE emitting turn_completed: close drains events while inFlightAgentCloses is set.
     const closePromise = manager.closeAgent(created.id);
     activeSession.emit({ type: "turn_started", provider: "claude", turnId: "t-close" });
@@ -22084,28 +22002,26 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const entered = deferred<void>();
     const gate = deferred<AgentSlashCommand[]>();
     let firstCall = true;
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-      options: {
-        modes: [{ id: "default", label: "Default" }],
-        onListCommands: () => {
-          if (firstCall) {
-            firstCall = false;
-            entered.resolve();
-            return gate.promise;
-          }
-          return Promise.resolve([{ name: "fresh", description: "Fresh", argumentHint: "" }]);
-        },
+    const claude = createTruthClient("claude", {
+      modes: [{ id: "default", label: "Default" }],
+      onListCommands: () => {
+        if (firstCall) {
+          firstCall = false;
+          entered.resolve();
+          return gate.promise;
+        }
+        return Promise.resolve([{ name: "fresh", description: "Fresh", argumentHint: "" }]);
       },
-    }));
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-late-result-", {
-      claude: claudeClient,
+      claude: claude.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
     try {
-      const firstSession = claudeClient.sessions[0]!;
+      const firstSession = claude.sessions[0]!;
       firstSession.emit({ type: "turn_started", provider: "claude", turnId: "t-late" });
       firstSession.emit({ type: "turn_completed", provider: "claude", turnId: "t-late" });
       await entered.promise;
@@ -22121,17 +22037,15 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       // Also cover session replacement via reload while listCommands() is in flight.
       const reloadEntered = deferred<void>();
       const reloadGate = deferred<AgentSlashCommand[]>();
-      const reloadClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-        options: {
-          modes: [{ id: "default", label: "Default" }],
-          onListCommands: () => {
-            reloadEntered.resolve();
-            return reloadGate.promise;
-          },
+      const reloadClaude = createTruthClient("claude", {
+        modes: [{ id: "default", label: "Default" }],
+        onListCommands: () => {
+          reloadEntered.resolve();
+          return reloadGate.promise;
         },
-      }));
+      });
       const reloadFixture = createSessionTruthFixture("agent-truth-late-reload-", {
-        claude: reloadClient,
+        claude: reloadClaude.client,
       });
       const reloadedAgent = await reloadFixture.manager.createAgent(
         { provider: "claude", cwd: reloadFixture.workdir },
@@ -22161,23 +22075,23 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const claudeCommands: AgentSlashCommand[] = [
       { name: "claude-cmd", description: "Claude", argumentHint: "" },
     ];
-    const claudeClient = new SessionTruthTestClient("claude", claudeCaps, () => ({
-      options: { modes: claudeModes, commands: claudeCommands, sessionId: "claude-sess" },
-    }));
-    const codexClient = new SessionTruthTestClient(
-      "codex",
-      makeCaps({ supportsRewindConversation: false }),
-      () => ({
-        options: {
-          modesError: new Error("modes unavailable right after switch"),
-          commands: [{ name: "codex-cmd", description: "Codex", argumentHint: "" }],
-          sessionId: "codex-sess",
-        },
-      }),
-    );
+    const claude = createTruthClient("claude", {
+      capabilities: claudeCaps,
+      modes: claudeModes,
+      commands: claudeCommands,
+      sessionId: "claude-sess",
+    });
+    const codex = createTruthClient("codex", {
+      capabilities: makeCaps({ supportsRewindConversation: false }),
+      getAvailableModes: async () => {
+        throw new Error("modes unavailable right after switch");
+      },
+      commands: [{ name: "codex-cmd", description: "Codex", argumentHint: "" }],
+      sessionId: "codex-sess",
+    });
     const { workdir, storage, manager } = createSessionTruthFixture(
       "agent-truth-switch-",
-      { claude: claudeClient, codex: codexClient },
+      { claude: claude.client, codex: codex.client },
       { timeline },
     );
 
@@ -22185,7 +22099,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       workspaceId: undefined,
     });
     try {
-      const claudeSession = claudeClient.sessions[0]!;
+      const claudeSession = claude.sessions[0]!;
       claudeSession.emit({ type: "turn_started", provider: "claude", turnId: "t1" });
       claudeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t1" });
       await manager.flush();
@@ -22249,22 +22163,20 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     ];
     const expectedDeduped: AgentSlashCommand[] = [duplicateCommands[0]!, duplicateCommands[2]!];
     const listCommandsCalls = { count: 0 };
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-      options: {
-        modes: [{ id: "default", label: "Default" }],
-        listCommandsCalls,
-        onListCommands: async () => duplicateCommands,
-      },
-    }));
+    const claude = createTruthClient("claude", {
+      modes: [{ id: "default", label: "Default" }],
+      listCommandsCalls,
+      onListCommands: async () => duplicateCommands,
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-failed-dedupe-", {
-      claude: claudeClient,
+      claude: claude.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
     try {
-      const activeSession = claudeClient.sessions[0]!;
+      const activeSession = claude.sessions[0]!;
       activeSession.emit({ type: "turn_started", provider: "claude", turnId: "tf1" });
       activeSession.emit({
         type: "turn_failed",
@@ -22289,19 +22201,17 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       { name: "ready", description: "Ready after init", argumentHint: "" },
     ];
     let step = 0;
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-      options: {
-        modes: [{ id: "default", label: "Default" }],
-        onListCommands: async () => {
-          step += 1;
-          if (step === 1) return [];
-          if (step === 2) throw new Error("transient listCommands error");
-          return readyCommands;
-        },
+    const claude = createTruthClient("claude", {
+      modes: [{ id: "default", label: "Default" }],
+      onListCommands: async () => {
+        step += 1;
+        if (step === 1) return [];
+        if (step === 2) throw new Error("transient listCommands error");
+        return readyCommands;
       },
-    }));
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-retry-", {
-      claude: claudeClient,
+      claude: claude.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
@@ -22316,7 +22226,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       expect((await storage.get(created.id))?.lastCommands).toEqual([]);
 
       // Turn 1 fails transiently -> must not lock out future post-turn refreshes.
-      const activeSession = claudeClient.sessions[0]!;
+      const activeSession = claude.sessions[0]!;
       activeSession.emit({ type: "turn_started", provider: "claude", turnId: "tr1" });
       activeSession.emit({ type: "turn_completed", provider: "claude", turnId: "tr1" });
       await manager.flush();
@@ -22335,21 +22245,19 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
 
   test("guards async post-turn listCommands during idle runtime cleanup", async () => {
     const listCommandsCalls = { count: 0 };
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-      options: {
-        modes: [{ id: "default", label: "Default" }],
-        listCommandsCalls,
-        onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
-      },
-    }));
+    const claude = createTruthClient("claude", {
+      modes: [{ id: "default", label: "Default" }],
+      listCommandsCalls,
+      onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-idle-guard-", {
-      claude: claudeClient,
+      claude: claude.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const activeSession = claudeClient.sessions[0]!;
+    const activeSession = claude.sessions[0]!;
     const candidates = manager.getRuntimeCleanupCandidates();
     const candidate = candidates.find((c) => c.agentId === created.id);
     expect(candidate).toBeDefined();
@@ -22374,20 +22282,18 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       { name: "still-here", description: "Retained", argumentHint: "" },
     ];
     let failCloseOnce = true;
-    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
-      options: {
-        modes: [{ id: "default", label: "Default" }],
-        commands,
-        onClose: async () => {
-          if (failCloseOnce) {
-            failCloseOnce = false;
-            throw new Error("reload close failed");
-          }
-        },
+    const claude = createTruthClient("claude", {
+      modes: [{ id: "default", label: "Default" }],
+      commands,
+      onClose: async () => {
+        if (failCloseOnce) {
+          failCloseOnce = false;
+          throw new Error("reload close failed");
+        }
       },
-    }));
+    });
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-reload-reject-", {
-      claude: claudeClient,
+      claude: claude.client,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {

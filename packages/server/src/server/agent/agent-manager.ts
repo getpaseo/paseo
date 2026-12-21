@@ -2424,10 +2424,6 @@ export class AgentManager {
     return agent ? { ...agent } : null;
   }
 
-  isHistorySession(agent: Pick<ManagedAgent, "session">): boolean {
-    return agent.session !== null && this.historySessions.has(agent.session);
-  }
-
   private canQuerySessionCommands(agent: ActiveManagedAgent): boolean {
     return (
       this.acceptingAgentRegistrations &&
@@ -5755,7 +5751,7 @@ export class AgentManager {
     }
   }
 
-  async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
+  private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>
