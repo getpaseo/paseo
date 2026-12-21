@@ -35,7 +35,7 @@ import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
-  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | undefined;
+  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | null | undefined;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
 }
 
@@ -150,15 +150,17 @@ class TimelineReplicaOwner implements TimelineReplica {
     }
     if (beforeTimeline.status !== "synced") {
       const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
-      if (stored) {
+      if (stored !== undefined) {
         this.completeRestoration(agentId, () =>
-          applyCachedTimeline({
-            serverId: this.serverId,
-            agentId,
-            stored,
-            beforeTimeline,
-            isTurnSettled: () => this.settledDuringPreparation.has(agentId),
-          }),
+          stored
+            ? applyCachedTimeline({
+                serverId: this.serverId,
+                agentId,
+                stored,
+                beforeTimeline,
+                isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+              })
+            : undefined,
         );
         return this.trackPreparation(agentId, () => this.prepareAgent(agentId));
       }

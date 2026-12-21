@@ -3149,6 +3149,37 @@ describe("TimelineReplica synchronous preparation", () => {
     await expect(preparation).rejects.toBe(failure);
   });
 
+  it("marks a definitive sync cache miss (null) restored without calling async readTimeline", async () => {
+    setupSession();
+    let syncReads = 0;
+    let asyncReads = 0;
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => {
+          asyncReads += 1;
+          return cachedTimeline();
+        },
+        readTimelineSync: () => {
+          syncReads += 1;
+          return null;
+        },
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    const preparation = replica.prepare(AGENT_ID);
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    expect(syncReads).toBe(1);
+    expect(asyncReads).toBe(0);
+    expect(hasRestoredCachedTimeline(session, AGENT_ID)).toBe(true);
+    expect(selectAgentTimelineState(session, AGENT_ID).status).toBe("cold");
+
+    await preparation;
+    expect(asyncReads).toBe(0);
+  });
+
   it("falls back to async readTimeline when readTimelineSync returns undefined", async () => {
     setupSession();
     let syncReads = 0;

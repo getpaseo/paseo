@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { createDeferred } from "@/test-utils/deferred";
 import { runReplicaRowStoreContract } from "./row-store.contract";
 import { createSqliteReplicaRowStore, type ReplicaSqliteDriver } from "./row-store-sqlite";
-import { createNodeSqliteDriver, wrapSqliteDriver } from "./row-store-sqlite.test-driver";
+import {
+  createNodeSqliteDriver,
+  createTransactionHoldDriver,
+  createWalNodeSqliteDriver,
+  wrapSqliteDriver,
+} from "./row-store-sqlite.test-driver";
 
 runReplicaRowStoreContract("SQLite", async () => {
   const driver = createNodeSqliteDriver();
@@ -102,7 +107,7 @@ describe("SQLite replica row store readSync", () => {
     ]);
   });
 
-  it("returns undefined while deleteHost, renameHost, or clear is in flight", async () => {
+  it("allows readSync for unaffected hosts during deleteHost and renameHost, and blocks on affected hosts and clear", async () => {
     let entered = createDeferred();
     let release = createDeferred();
     let holdWrites = false;
@@ -126,26 +131,106 @@ describe("SQLite replica row store readSync", () => {
     const store = createSqliteReplicaRowStore(driver, 1);
     await store.open();
     await store.apply({
-      upserts: [{ serverId: "server-a", kind: "timeline", id: "agent-1", payload: "v1" }],
+      upserts: [
+        { serverId: "server-a", kind: "timeline", id: "agent-1", payload: "a-v1" },
+        { serverId: "server-b", kind: "timeline", id: "agent-2", payload: "b-v1" },
+      ],
       deletes: [],
     });
 
     holdWrites = true;
-    for (const op of [
-      () => store.deleteHost("server-b"),
-      () => store.renameHost("server-b", "server-c"),
-      () => store.clear(),
+    for (const check of [
+      {
+        op: () => store.deleteHost("server-b"),
+        serverAExpected: [
+          { serverId: "server-a", kind: "timeline", id: "agent-1", payload: "a-v1" },
+        ],
+        blockedHosts: ["server-b"],
+      },
+      {
+        op: () => store.renameHost("server-b", "server-c"),
+        serverAExpected: [
+          { serverId: "server-a", kind: "timeline", id: "agent-1", payload: "a-v1" },
+        ],
+        blockedHosts: ["server-b", "server-c"],
+      },
+      {
+        op: () => store.clear(),
+        serverAExpected: undefined,
+        blockedHosts: ["server-a", "server-b"],
+      },
     ]) {
       entered = createDeferred();
       release = createDeferred();
-      const pending = op();
+      const pending = check.op();
       await entered.promise;
-      expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toBeUndefined();
+      expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toEqual(
+        check.serverAExpected,
+      );
+      for (const host of check.blockedHosts) {
+        expect(store.readSync?.(host, ["timeline"])).toBeUndefined();
+      }
       release.resolve();
       await pending;
     }
     holdWrites = false;
     expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toEqual([]);
+  });
+
+  it("reads the committed snapshot concurrently during an in-flight WAL write transaction", async () => {
+    const walDriver = createWalNodeSqliteDriver();
+    try {
+      const gate = createTransactionHoldDriver(walDriver);
+      const store = createSqliteReplicaRowStore(gate.driver, 1);
+      await store.open();
+      await store.apply({
+        upserts: [{ serverId: "server-a", kind: "timeline", id: "agent-1", payload: "v1" }],
+        deletes: [],
+      });
+
+      const hold = gate.holdNextTransaction();
+      const write = store.apply({
+        upserts: [{ serverId: "server-a", kind: "timeline", id: "agent-2", payload: "v2" }],
+        deletes: [],
+      });
+      await hold.entered;
+
+      // Reader sees committed v1 and does not see uncommitted v2 while writer holds BEGIN IMMEDIATE.
+      expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toEqual([
+        { serverId: "server-a", kind: "timeline", id: "agent-1", payload: "v1" },
+      ]);
+      expect(store.readSync?.("server-a", ["timeline"], ["agent-2"])).toEqual([]);
+
+      hold.release();
+      await write;
+
+      expect(store.readSync?.("server-a", ["timeline"], ["agent-2"])).toEqual([
+        { serverId: "server-a", kind: "timeline", id: "agent-2", payload: "v2" },
+      ]);
+      await store.close?.();
+      expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toBeUndefined();
+    } finally {
+      walDriver.dispose();
+    }
+  });
+
+  it("closes the opened connection when schema setup fails during open", async () => {
+    const base = createNodeSqliteDriver();
+    let capturedConnection: Awaited<ReturnType<typeof base.open>> | undefined;
+    const driver = wrapSqliteDriver(base, (connection) => {
+      capturedConnection = connection;
+      return {
+        ...connection,
+        async exec() {
+          throw new Error("schema init failed");
+        },
+      };
+    });
+    const store = createSqliteReplicaRowStore(driver, 1);
+
+    await expect(store.open()).rejects.toThrow("schema init failed");
+    await expect(capturedConnection!.all("SELECT 1")).rejects.toThrow();
+    expect(store.readSync?.("server-a", ["timeline"], ["agent-1"])).toBeUndefined();
   });
 
   it("returns undefined when the driver omits allSync", async () => {
