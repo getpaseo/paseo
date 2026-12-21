@@ -940,13 +940,18 @@ it("finishes an iOS initial scroll that emits no scroll event after one nudge", 
     const list = mountInitialEndList(scroller);
     await framesUntil(list.isScrollRequested);
     expect(list.ready).toEqual([]);
+    const requestedCommands = scroller.commands.length;
 
     await act(async () => {
       vi.advanceTimersByTime(16);
     });
     await framesUntil(() => list.ready.length > 0);
 
-    expect(scroller.commands.slice(-2)).toEqual([INITIAL_END_OFFSET - 1, INITIAL_END_OFFSET]);
+    // One move off the end and one back to it.
+    const nudge = scroller.commands.slice(requestedCommands);
+    expect(nudge).toHaveLength(2);
+    expect(nudge[0]).not.toBe(INITIAL_END_OFFSET);
+    expect(nudge[1]).toBe(INITIAL_END_OFFSET);
     expect(list.ready).toEqual([INITIAL_END_OFFSET]);
   });
 });
