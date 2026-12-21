@@ -1670,3 +1670,155 @@ describe("integration auth grantSchema and mint", () => {
     expect(grants).toEqual([{ connection: "acme-main", duration: "1h" }]);
   });
 });
+
+describe("cancelling a run that is already cancelled", () => {
+  const authedAgent = step.agent({
+    auth: { acme: {} },
+    prompt: "work",
+    on: { ok: terminal.done() },
+  });
+  const approval = step.gate({
+    title: "Go?",
+    choices: [{ id: "go", label: "Go" }],
+    on: { go: terminal.done() },
+  });
+
+  /** One run per subject, so a later run supersedes or queues behind the first. */
+  function createSubjectHarness(
+    work: typeof authedAgent | typeof approval = authedAgent,
+    onConflict: "cancel_previous" | "queue" = "cancel_previous",
+  ) {
+    const leases = createLeaseRecorder();
+    const clock = createFakeClock();
+    const store = createMemoryWorkflowStore();
+    const runner = createFakeAgentRunner(() => ({ status: "running" }));
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "one-per-subject",
+        on: { "manual.run": {} },
+        subject: { key: "acme/widget#1", onConflict },
+        initial: "work",
+        steps: { work },
+      }),
+    );
+    const createEngine = (workflows: readonly WorkflowIR[]) =>
+      createWorkflowEngine({
+        store,
+        runner,
+        gates: createFakeGateSink(),
+        integrations: [{ id: "acme", auth: leases.auth("acme") }],
+        clock,
+        workflows: [...workflows],
+      });
+    const engine = createEngine([workflow]);
+    const start = () => engine.start({ workflowId: workflow.id });
+    /** A host replacing the run in the store, without going through the engine. */
+    const supersede = () =>
+      store.acceptRun({
+        workflowId: workflow.id,
+        initialState: workflow.initial,
+        subjectKey: "acme/widget#1",
+        subjectData: {},
+        inputs: {},
+        onConflict: "cancel_previous",
+        now: clock.now(),
+      });
+    return { leases, clock, store, runner, engine, createEngine, start, supersede };
+  }
+
+  it("revokes the leases of a superseded run, even once its workflow is gone", async () => {
+    const { leases, clock, engine, createEngine, start, supersede } = createSubjectHarness();
+    const run = await start();
+    clock.advance(1_000);
+    await supersede();
+    const superseded = (await engine.getRun(run.id))!;
+    expect(superseded.attempts[0]?.activeLeases).toHaveLength(1);
+    clock.advance(1_000);
+
+    const redeployed = createEngine([]);
+    const cancelled = await redeployed.cancel(run.id, "cleanup");
+
+    expect(leases.active.size).toBe(0);
+    expect(cancelled.attempts[0]?.activeLeases).toEqual([]);
+    expect(cancelled.completedAt).toEqual(superseded.completedAt);
+    expect(cancelled.terminalReason).toBe("superseded_by_new_run");
+
+    const since = leases.checkpoint();
+    expect(await redeployed.cancel(run.id, "cleanup")).toEqual(cancelled);
+    expect(since().calls).toEqual([]);
+  });
+
+  it("closes the gate a superseded run left open", async () => {
+    const { store, engine, start, supersede } = createSubjectHarness(approval);
+    const run = await start();
+    await supersede();
+    expect(await store.listOpenGates({ runId: run.id })).toHaveLength(1);
+
+    await engine.cancel(run.id);
+
+    expect(await store.listOpenGates({ runId: run.id })).toEqual([]);
+  });
+
+  it("stops the agent still running without starting the next queued run", async () => {
+    const { leases, clock, store, runner, engine, start } = createSubjectHarness(
+      authedAgent,
+      "queue",
+    );
+    const run = await start();
+    const queued = await start();
+    // The status was written, and nothing else happened.
+    const stopped = await store.transitionRun({
+      runId: run.id,
+      status: "cancelled",
+      terminalReason: "host_stop",
+      now: clock.now(),
+    });
+    clock.advance(1_000);
+
+    const cancelled = await engine.cancel(run.id, "cleanup");
+
+    expect(runner.cancelled).toEqual([
+      { executionId: run.attempts[0]!.executionId, reason: "cleanup" },
+    ]);
+    expect(cancelled.attempts[0]?.status).toBe("cancelled");
+    expect(leases.active.size).toBe(0);
+    expect(cancelled.completedAt).toEqual(stopped.completedAt);
+    expect(cancelled.terminalReason).toBe("host_stop");
+    expect((await engine.getRun(queued.id))?.status).toBe("queued");
+  });
+
+  it("retries a revocation that failed during the first cancel", async () => {
+    const { leases, engine, start } = createSubjectHarness();
+    const run = await start();
+    const held = run.attempts[0]!.activeLeases;
+    leases.faults.unrevocable.add("acme");
+    await engine.cancel(run.id);
+
+    const stillHeld = await engine.cancel(run.id);
+    expect(stillHeld.attempts[0]?.activeLeases).toEqual(held);
+
+    leases.faults.unrevocable.delete("acme");
+    const released = await engine.cancel(run.id);
+    expect(released.attempts[0]?.activeLeases).toEqual([]);
+    expect(leases.active.size).toBe(0);
+  });
+
+  it.each([
+    ["done", { outcome: "ok" }],
+    ["failed", { error: "boom" }],
+  ] as const)("leaves a %s run untouched", async (status, completion) => {
+    const { leases, engine, start } = createSubjectHarness();
+    leases.faults.unrevocable.add("acme");
+    const run = await start();
+    const ended = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: run.attempts[0]!.executionId,
+      ...completion,
+    });
+    expect(ended.status).toBe(status);
+    const since = leases.checkpoint();
+
+    expect(await engine.cancel(run.id)).toEqual(ended);
+    expect(since().calls).toEqual([]);
+  });
+});

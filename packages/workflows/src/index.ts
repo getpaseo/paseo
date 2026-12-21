@@ -608,6 +608,11 @@ export interface WorkflowEngine {
   publishOutput(input: PublishOutputInput): Promise<PublishOutputResult>;
   pause(runId: string): Promise<WorkflowRunSnapshot>;
   resume(runId: string): Promise<WorkflowRunSnapshot>;
+  /**
+   * Ends the run and releases its agents, leases and gates. Repeat it on a cancelled run to release
+   * what is still held: the run keeps its end time and no queued run starts. A run that is done or
+   * failed is returned unchanged.
+   */
   cancel(runId: string, reason?: string): Promise<WorkflowRunSnapshot>;
   tick(): Promise<TickResult>;
   getRun(runId: string): Promise<WorkflowRunSnapshot | undefined>;

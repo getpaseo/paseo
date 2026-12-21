@@ -1084,7 +1084,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (run === undefined) {
       throw new Error(`run "${runId}" not found`);
     }
-    if (run.status === "done" || run.status === "failed" || run.status === "cancelled") {
+    // A cancelled run can still hold leases, gates or agents: the store may have superseded it, or
+    // a revocation may have failed. So it goes through the cleanup again.
+    if (run.status === "done" || run.status === "failed") {
       return run;
     }
 
@@ -1107,6 +1109,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
 
     await store.cancelRunGates(run.id);
+    // It already ended. Finalizing again would move its end time and dequeue another queued run.
+    if (run.status === "cancelled") {
+      return (await store.loadRun(run.id)) ?? run;
+    }
     const workflow = getWorkflowOrThrow(run.workflowId);
     return finalizeRunTerminal(workflow, run.id, "cancelled", reason);
   };
