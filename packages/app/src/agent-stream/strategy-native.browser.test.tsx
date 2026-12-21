@@ -408,26 +408,51 @@ describe("NativeStreamViewport", () => {
     expect(button()).toBeNull();
   });
 
-  it("renders paseo-initial-end-pin before placement on Android and swaps to paseo-end-pin once ready", async () => {
-    const originalOS = Platform.OS;
-    (Platform as { OS: string }).OS = "android";
-    const strategy = createNativeStreamStrategy();
-    const idTransitions: Array<{ from: string | null; to: string | null }> = [];
+  function observePinIdTransitions() {
+    const transitions: Array<{ from: string | null; to: string | null }> = [];
+    let sawInitialPin = false;
     const observer = new MutationObserver((records) => {
       for (const record of records) {
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) {
+            if (
+              node instanceof Element &&
+              (node.id === "paseo-initial-end-pin" || node.querySelector("#paseo-initial-end-pin"))
+            ) {
+              sawInitialPin = true;
+            }
+          }
+          continue;
+        }
         if (record.type !== "attributes" || record.attributeName !== "id") continue;
         const target = record.target as Element;
+        if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-initial-end-pin") {
+          sawInitialPin = true;
+        }
         if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-end-pin") {
-          idTransitions.push({ from: record.oldValue, to: target.getAttribute("id") });
+          transitions.push({ from: record.oldValue, to: target.getAttribute("id") });
         }
       }
     });
     observer.observe(host, {
+      childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ["id"],
       attributeOldValue: true,
     });
+    return {
+      transitions,
+      sawInitialPin: () => sawInitialPin,
+      disconnect: () => observer.disconnect(),
+    };
+  }
+
+  it("renders paseo-initial-end-pin before placement on Android and swaps to paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "android";
+    const strategy = createNativeStreamStrategy();
+    const pinObserver = observePinIdTransitions();
 
     try {
       await renderMountedHistory({
@@ -437,10 +462,12 @@ describe("NativeStreamViewport", () => {
       });
 
       await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
-      expect(idTransitions).toEqual([{ from: "paseo-initial-end-pin", to: "paseo-end-pin" }]);
+      expect(pinObserver.transitions).toEqual([
+        { from: "paseo-initial-end-pin", to: "paseo-end-pin" },
+      ]);
       expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
     } finally {
-      observer.disconnect();
+      pinObserver.disconnect();
       (Platform as { OS: string }).OS = originalOS;
     }
   });
@@ -449,13 +476,7 @@ describe("NativeStreamViewport", () => {
     const originalOS = Platform.OS;
     (Platform as { OS: string }).OS = "ios";
     const strategy = createNativeStreamStrategy();
-    let sawInitialPin = false;
-    const observer = new MutationObserver(() => {
-      if (host.querySelector("#paseo-initial-end-pin")) {
-        sawInitialPin = true;
-      }
-    });
-    observer.observe(host, { childList: true, subtree: true, attributes: true });
+    const pinObserver = observePinIdTransitions();
 
     try {
       await renderMountedHistory({
@@ -465,9 +486,9 @@ describe("NativeStreamViewport", () => {
       });
 
       await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
-      expect(sawInitialPin).toBe(false);
+      expect(pinObserver.sawInitialPin()).toBe(false);
     } finally {
-      observer.disconnect();
+      pinObserver.disconnect();
       (Platform as { OS: string }).OS = originalOS;
     }
   });

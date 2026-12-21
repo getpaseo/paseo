@@ -1082,18 +1082,24 @@ it("settles nativeInitialEndPin at the smaller measured offset when an estimate 
       estimatedItemSize: ESTIMATED_HEIGHT,
       restingOffset: INITIAL_END_OFFSET,
     });
+    // Record the 800px overestimate first, then wait separately for all 10 rows to measure at 40px.
+    let initialHeight = 0;
+    await framesUntil(() => {
+      const height = scroller.contentHeight();
+      if (height === INITIAL_ESTIMATED_HEIGHT) {
+        initialHeight = height;
+      }
+      return initialHeight === INITIAL_ESTIMATED_HEIGHT;
+    });
     const areAllRowsMeasured = () => {
       const sizes = listRef.current?.getState().sizes;
       return sizes !== undefined && INITIAL_END_ROWS.every((row) => sizes.has(row.id));
     };
-    // Wait until native has seen the 80px overestimate while all 10 rows have measured at 40px.
-    await framesUntil(
-      () => scroller.contentHeight() === INITIAL_ESTIMATED_HEIGHT && areAllRowsMeasured(),
-    );
+    await framesUntil(areAllRowsMeasured);
     expect(ready).toEqual([]);
 
     // Native reports the stale 800px overestimate; LegendList settles at the shrunk 400px end (300).
-    act(() => scroller.mountContent(INITIAL_ESTIMATED_HEIGHT));
+    act(() => scroller.mountContent(initialHeight));
 
     expect(ready).toEqual([INITIAL_END_OFFSET]);
     expect(scroller.commands).toEqual([]);
