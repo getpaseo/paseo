@@ -132,30 +132,6 @@ export function resolveStoredAgentUpdatedAt(record: StoredAgentRecord): string {
   return timestamps[0].raw;
 }
 
-export function extractTimestamps(record: StoredAgentRecord): {
-  createdAt: Date;
-  updatedAt: Date;
-  lastUserMessageAt: Date | null;
-  labels?: Record<string, string>;
-  metadata?: StoredAgentRecord["metadata"];
-  workspaceId?: string;
-  owner?: StoredAgentRecord["owner"];
-  background?: boolean;
-  internal?: boolean;
-} {
-  return {
-    createdAt: new Date(record.createdAt),
-    updatedAt: new Date(resolveStoredAgentUpdatedAt(record)),
-    lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-    labels: record.labels,
-    metadata: record.metadata,
-    workspaceId: record.workspaceId,
-    owner: record.owner,
-    background: record.background,
-    internal: record.internal,
-  };
-}
-
 /**
  * Unread state survives a resume. Attention is set by the agent finishing or failing and
  * cleared by the user reading the chat (`workspace.clear_attention`); reloading the runtime

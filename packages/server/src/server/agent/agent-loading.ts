@@ -20,7 +20,6 @@ export type AgentLoaderManager = Pick<
   | "ensureAgentInitialized"
   | "getAgent"
   | "getRegisteredProviderIds"
-  | "resumeAgentFromPersistence"
   | "resumeAgentFromRecord"
 > &
   Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;

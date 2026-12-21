@@ -849,6 +849,39 @@ export interface AgentResumeSessionOptions {
 }
 
 /**
+ * Resolves the effective session config for a resume. When `authoritativeConfig` is true,
+ * `overrides` is required and treated as the complete desired config (only `cwd` may fall back
+ * to persistence metadata); otherwise `overrides` is a partial patch over `metadata`.
+ */
+export function resolveResumeSessionConfig(input: {
+  provider: AgentProvider;
+  metadata: Partial<AgentSessionConfig>;
+  overrides?: Partial<AgentSessionConfig>;
+  authoritativeConfig?: boolean;
+  fallbackCwd?: string;
+}): AgentSessionConfig {
+  const cwd = input.overrides?.cwd ?? input.metadata.cwd ?? input.fallbackCwd;
+  if (input.authoritativeConfig) {
+    if (!input.overrides) {
+      throw new Error(
+        `authoritativeConfig resume for provider '${input.provider}' requires a complete config`,
+      );
+    }
+    return {
+      ...input.overrides,
+      provider: input.provider,
+      ...(cwd !== undefined ? { cwd } : {}),
+    } as AgentSessionConfig;
+  }
+  return {
+    ...input.metadata,
+    ...input.overrides,
+    provider: input.provider,
+    ...(cwd !== undefined ? { cwd } : {}),
+  } as AgentSessionConfig;
+}
+
+/**
  * Returned by respondToPermission when the permission resolution requires
  * a follow-up turn (e.g. Codex plan approval → implementation).
  */

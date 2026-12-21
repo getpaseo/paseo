@@ -13,6 +13,10 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQueryFactory } from "./query.js";
+import {
+  createQueryFactoryForTurns,
+  type QueryFactoryForTurnsOptions,
+} from "./test-utils/query-factory.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -3972,11 +3976,6 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
 describe("ClaudeAgentSession context window usage", () => {
   const logger = createTestLogger();
 
-  interface QueryFactoryForTurnsOptions {
-    getContextUsage?: ReturnType<typeof vi.fn>;
-    model?: string;
-  }
-
   async function createSessionForTest(): Promise<TestClaudeSession> {
     const client = new ClaudeAgentClient({ logger, resolveBinary: async () => "/test/claude/bin" });
     const session = await client.createSession({
@@ -4123,74 +4122,6 @@ describe("ClaudeAgentSession context window usage", () => {
       events.push(event);
     }
     return events;
-  }
-
-  function createQueryFactoryForTurns(
-    turns: Array<Array<Record<string, unknown>>>,
-    options?: QueryFactoryForTurnsOptions,
-  ) {
-    return vi.fn(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-      const queuedMessages: Array<Record<string, unknown>> = [];
-      const waiters: Array<() => void> = [];
-      let turnIndex = 0;
-      const closedRef = { value: false };
-      const getContextUsage = options?.getContextUsage ?? vi.fn(async () => undefined);
-
-      function wakeNextWaiter() {
-        const waiter = waiters.shift();
-        waiter?.();
-      }
-
-      function enqueue(message: Record<string, unknown>) {
-        queuedMessages.push(message);
-        wakeNextWaiter();
-      }
-
-      void (async () => {
-        for await (const _ of prompt) {
-          const turnMessages = turns[turnIndex] ?? [];
-          turnIndex += 1;
-          for (const message of turnMessages) {
-            enqueue(message);
-          }
-        }
-        closedRef.value = true;
-        wakeNextWaiter();
-      })();
-
-      return {
-        next: vi.fn(async () => {
-          while (queuedMessages.length === 0 && !closedRef.value) {
-            await new Promise<void>((resolve) => {
-              waiters.push(resolve);
-            });
-          }
-          if (queuedMessages.length === 0) {
-            return { done: true, value: undefined };
-          }
-          return { done: false, value: queuedMessages.shift() };
-        }),
-        interrupt: vi.fn(async () => undefined),
-        return: vi.fn(async () => {
-          closedRef.value = true;
-          wakeNextWaiter();
-          return undefined;
-        }),
-        close: vi.fn(() => {
-          closedRef.value = true;
-          wakeNextWaiter();
-        }),
-        setPermissionMode: vi.fn(async () => undefined),
-        setModel: vi.fn(async () => undefined),
-        getContextUsage,
-        supportedModels: vi.fn(async () => []),
-        supportedCommands: vi.fn(async () => []),
-        rewindFiles: vi.fn(async () => ({ canRewind: true })),
-        [Symbol.asyncIterator]() {
-          return this;
-        },
-      };
-    });
   }
 
   function createInitMessage(sessionId = "session-1"): Record<string, unknown> {

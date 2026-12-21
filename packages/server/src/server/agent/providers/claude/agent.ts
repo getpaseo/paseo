@@ -132,6 +132,7 @@ import {
   type AgentPermissionAction,
   type AgentCapabilityFlags,
   type AgentClient,
+  resolveResumeSessionConfig,
   type AgentCreateSessionOptions,
   type AgentResumeSessionOptions,
   type AgentDraftControls,
@@ -520,6 +521,13 @@ const DEFAULT_MODES: AgentMode[] = [
 ];
 
 const VALID_CLAUDE_MODES = new Set(DEFAULT_MODES.map((mode) => mode.id));
+
+function assertValidClaudeMode(modeId: string): void {
+  if (!VALID_CLAUDE_MODES.has(modeId)) {
+    const validModesList = Array.from(VALID_CLAUDE_MODES).join(", ");
+    throw new Error(`Invalid mode '${modeId}' for Claude provider. Valid modes: ${validModesList}`);
+  }
+}
 
 const REWIND_COMMAND_NAME = "rewind";
 const REWIND_COMMAND: AgentSlashCommand = {
@@ -1980,18 +1988,16 @@ export class ClaudeAgentClient implements AgentClient {
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = coerceSessionMetadata(handle.metadata);
-    const merged: Partial<AgentSessionConfig> = options?.authoritativeConfig
-      ? { ...overrides, cwd: overrides?.cwd ?? metadata.cwd }
-      : { ...metadata, ...overrides };
+    const merged = resolveResumeSessionConfig({
+      provider: "claude",
+      metadata,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+    });
     if (!merged.cwd) {
       throw new Error("Claude resume requires the original working directory in metadata");
     }
-    const mergedConfig: AgentSessionConfig = {
-      ...merged,
-      provider: "claude",
-      cwd: merged.cwd,
-    };
-    const claudeConfig = this.assertConfig(mergedConfig);
+    const claudeConfig = this.assertConfig(merged);
     const session = new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
@@ -3223,21 +3229,24 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
-    // Validate mode
-    if (!VALID_CLAUDE_MODES.has(modeId)) {
-      const validModesList = Array.from(VALID_CLAUDE_MODES).join(", ");
-      throw new Error(
-        `Invalid mode '${modeId}' for Claude provider. Valid modes: ${validModesList}`,
-      );
-    }
+    assertValidClaudeMode(modeId);
 
     const normalized = isPermissionMode(modeId) ? modeId : "default";
     const previousMode = this.currentMode;
     const previousQuery = this.query;
-    const activeQuery = await this.ensureQuery(normalized);
+    const previousInvalidModeId = this.invalidModeId;
+    this.invalidModeId = null;
+    let activeQuery: Query;
+    try {
+      activeQuery = await this.ensureQuery(normalized);
+    } catch (error) {
+      this.invalidModeId = previousInvalidModeId;
+      throw error;
+    }
     try {
       await activeQuery.setPermissionMode(normalized);
     } catch (error) {
+      this.invalidModeId = previousInvalidModeId;
       // The query was launched in the rejected mode; relaunch in the current mode next time.
       if (activeQuery !== previousQuery) this.queryRestartNeeded = true;
       throw normalizeClaudeSdkError(error);
@@ -3249,7 +3258,6 @@ class ClaudeAgentSession implements AgentSession {
     } else {
       this.planResumeMode = normalized;
     }
-    this.invalidModeId = null;
     this.currentMode = normalized;
     this.config.modeId = normalized;
     this.cachedRuntimeInfo = null;
@@ -4624,10 +4632,7 @@ class ClaudeAgentSession implements AgentSession {
     if (!this.invalidModeId) {
       return;
     }
-    const validModesList = Array.from(VALID_CLAUDE_MODES).join(", ");
-    throw new Error(
-      `Invalid mode '${this.invalidModeId}' for Claude provider. Valid modes: ${validModesList}`,
-    );
+    assertValidClaudeMode(this.invalidModeId);
   }
 
   private async buildOptions(

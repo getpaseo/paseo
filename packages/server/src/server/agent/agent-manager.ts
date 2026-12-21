@@ -55,6 +55,7 @@ import {
   type AgentClient,
   type AgentCreateSessionOptions,
   type AgentResumePurpose,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentDraftControls,
   type AgentOptionControl,
@@ -1289,17 +1290,12 @@ function resolveResumeConfigAndHandle(
   authoritativeConfig: boolean,
 ): { mergedConfig: AgentSessionConfig; resumeHandle: AgentPersistenceHandle } {
   const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-  const mergedConfig = authoritativeConfig
-    ? ({
-        ...overrides,
-        provider: handle.provider,
-        cwd: overrides?.cwd ?? metadata.cwd,
-      } as AgentSessionConfig)
-    : ({
-        ...metadata,
-        ...overrides,
-        provider: handle.provider,
-      } as AgentSessionConfig);
+  const mergedConfig = resolveResumeSessionConfig({
+    provider: handle.provider,
+    metadata,
+    overrides,
+    authoritativeConfig,
+  });
   const resumeHandle = authoritativeConfig
     ? (normalizePersistenceForConfig(handle, mergedConfig, { stripConfig: true }) ?? handle)
     : handle;
@@ -2932,6 +2928,27 @@ export class AgentManager {
       : { persistSession: options.persistSession };
   }
 
+  private resolveStoredResumeInputs(record: StoredAgentRecord): {
+    handle: AgentPersistenceHandle;
+    config: AgentSessionConfig;
+    options: ReturnType<typeof toResumeOptionsFromStored>;
+  } {
+    const validProviders = this.getRegisteredProviderIds();
+    const config = buildSessionConfig(record, { validProviders });
+    if (!config) {
+      throw new Error(`Agent ${record.id} references unavailable provider '${record.provider}'`);
+    }
+    const handle = toAgentPersistenceHandle(validProviders, record.persistence);
+    if (!handle) {
+      throw new Error(`Agent ${record.id} is missing a resumable persistence handle`);
+    }
+    return {
+      handle,
+      config,
+      options: toResumeOptionsFromStored(record),
+    };
+  }
+
   /**
    * Reconstruct an agent from its stored record, reading handle, desired config, timestamps, and
    * attention inside the lifecycle lane. Callers should explicitly hydrate timeline history.
@@ -2946,23 +2963,13 @@ export class AgentManager {
       this.runLifecycleMutation(resolvedAgentId, async () => {
         const record = await this.requireRegistry().get(resolvedAgentId);
         if (!record) throw new AgentNotFoundError(resolvedAgentId);
-        const validProviders = this.getRegisteredProviderIds();
-        const config = buildSessionConfig(record, { validProviders });
-        if (!config) {
-          throw new Error(
-            `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
-          );
-        }
-        const handle = toAgentPersistenceHandle(validProviders, record.persistence);
-        if (!handle) {
-          throw new Error(`Agent ${resolvedAgentId} is missing a resumable persistence handle`);
-        }
+        const inputs = this.resolveStoredResumeInputs(record);
         return this.resumeAgentFromPersistenceInternal(
-          handle,
-          config,
+          inputs.handle,
+          inputs.config,
           resolvedAgentId,
           {
-            ...toResumeOptionsFromStored(record),
+            ...inputs.options,
             ...(options?.caller ? { caller: options.caller } : {}),
           },
           {
@@ -3403,18 +3410,12 @@ export class AgentManager {
       await this.timeline.open(scope);
       return null;
     }
-    const handle = toPersistenceHandle(storedRecord.persistence);
-    const config = buildSessionConfig(storedRecord);
-    if (!config) {
-      throw new Error(
-        `Agent ${agentId} references unavailable provider '${storedRecord.provider}'`,
-      );
-    }
+    const inputs = this.resolveStoredResumeInputs(storedRecord);
     await this.resumeAgentFromPersistenceInternal(
-      handle,
-      config,
+      inputs.handle,
+      inputs.config,
       agentId,
-      toResumeOptionsFromStored(storedRecord),
+      inputs.options,
       { authoritativeConfig: true },
     );
     return this.requireSessionAgent(agentId);
@@ -3466,19 +3467,22 @@ export class AgentManager {
     if (!storedRecord) {
       throw new AgentNotFoundError(agentId);
     }
-    const config = buildSessionConfig(storedRecord);
+    if (storedRecord.persistence) {
+      const inputs = this.resolveStoredResumeInputs(storedRecord);
+      return await this.resumeAgentFromPersistenceInternal(
+        inputs.handle,
+        inputs.config,
+        agentId,
+        inputs.options,
+        { authoritativeConfig: true },
+      );
+    }
+    const config = buildSessionConfig(storedRecord, {
+      validProviders: this.getRegisteredProviderIds(),
+    });
     if (!config) {
       throw new Error(
         `Agent ${agentId} references unavailable provider '${storedRecord.provider}'`,
-      );
-    }
-    if (storedRecord.persistence) {
-      return await this.resumeAgentFromPersistenceInternal(
-        toPersistenceHandle(storedRecord.persistence),
-        config,
-        agentId,
-        toResumeOptionsFromStored(storedRecord),
-        { authoritativeConfig: true },
       );
     }
     return await this.createAgentInternal(

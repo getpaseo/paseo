@@ -29,6 +29,7 @@ import {
   type AgentPromptInput,
   type AgentProvider,
   type AgentResumePurpose,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentRunOptions,
   type AgentRunResult,
@@ -505,34 +506,19 @@ function buildResumeConfig(
   provider: AgentProvider,
   authoritativeConfig = false,
 ): PiResumeConfig {
-  const overrideConfig = overrides ?? {};
-  const cwd = overrideConfig.cwd ?? metadata.cwd ?? process.cwd();
-  const model = authoritativeConfig
-    ? overrideConfig.model
-    : (overrideConfig.model ?? metadata.model);
-  const thinkingOptionId = authoritativeConfig
-    ? overrideConfig.thinkingOptionId
-    : (overrideConfig.thinkingOptionId ?? metadata.thinkingOptionId);
-  const modeId = authoritativeConfig
-    ? overrideConfig.modeId
-    : (overrideConfig.modeId ?? metadata.modeId);
-  const systemPrompt = authoritativeConfig
-    ? overrideConfig.systemPrompt
-    : (overrideConfig.systemPrompt ?? metadata.systemPrompt);
+  const config = resolveResumeSessionConfig({
+    provider,
+    metadata,
+    overrides,
+    authoritativeConfig,
+    fallbackCwd: process.cwd(),
+  });
   return {
-    cwd,
-    model,
-    thinkingOptionId,
-    modeId,
-    config: {
-      ...overrideConfig,
-      provider,
-      cwd,
-      model,
-      thinkingOptionId,
-      modeId,
-      systemPrompt,
-    },
+    cwd: config.cwd,
+    model: config.model,
+    thinkingOptionId: config.thinkingOptionId,
+    modeId: config.modeId,
+    config,
   };
 }
 

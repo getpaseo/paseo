@@ -92,12 +92,15 @@ export async function applyResumeOverrides(
   overrides?: Partial<AgentSessionConfig>,
   options?: { authoritativeConfig?: boolean },
 ) {
-  if (overrides?.modeId) {
+  const targetAgent = options?.authoritativeConfig
+    ? (overrides?.modeId ?? "build")
+    : overrides?.modeId;
+  if (targetAgent && targetAgent !== info.agent) {
     await client.session.switchAgent({
       sessionID: info.id,
-      agent: overrides.modeId,
+      agent: targetAgent,
     });
-    info.agent = overrides.modeId;
+    info.agent = targetAgent;
   }
   if (options?.authoritativeConfig) {
     await applyAuthoritativeModelOverride(client, info, overrides);

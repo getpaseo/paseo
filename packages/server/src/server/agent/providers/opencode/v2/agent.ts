@@ -9,9 +9,10 @@ import { waitForLocationReady } from "./readiness.js";
 import type { SessionInfo } from "@opencode/client";
 
 import type { Logger } from "pino";
-import type {
-  AgentCapabilityFlags,
-  AgentClient,
+import {
+  resolveResumeSessionConfig,
+  type AgentCapabilityFlags,
+  type AgentClient,
   AgentCreateSessionOptions,
   AgentResumeSessionOptions,
   AgentDraftControls,
@@ -194,18 +195,12 @@ export class OpenCodeV2AgentClient implements AgentClient {
     const cwd = overrides?.cwd ?? handle.metadata?.cwd;
     if (typeof cwd !== "string")
       throw new Error("OpenCode resume requires the original working directory");
-    const config: AgentSessionConfig = authoritativeConfig
-      ? {
-          ...overrides,
-          provider: "opencode",
-          cwd,
-        }
-      : {
-          ...handle.metadata,
-          ...overrides,
-          provider: "opencode",
-          cwd,
-        };
+    const config = resolveResumeSessionConfig({
+      provider: "opencode",
+      metadata: (handle.metadata ?? {}) as Partial<AgentSessionConfig>,
+      overrides,
+      authoritativeConfig,
+    });
     const prepared = await this.prepareLaunch(config, launch, historyOnly);
     try {
       const connection = await connect();

@@ -21,6 +21,7 @@ import {
   type AgentCreateSessionOptions,
   type AgentOptionControl,
   type AgentLaunchContext,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentMode,
   type AgentModelDefinition,
@@ -425,12 +426,16 @@ function shouldPromoteThreadResponseToAutoReview(params: {
   );
 }
 
+function isValidCodexMode(modeId: string): boolean {
+  return modeId in MODE_PRESETS;
+}
+
 function resolveInitialCodexMode(modeId: string | undefined): {
   invalidModeId: string | null;
   hasWorkflowModeOverride: boolean;
   currentMode: string;
 } {
-  if (modeId !== undefined && !(modeId in MODE_PRESETS)) {
+  if (modeId !== undefined && !isValidCodexMode(modeId)) {
     return {
       invalidModeId: modeId,
       hasWorkflowModeOverride: false,
@@ -445,7 +450,7 @@ function resolveInitialCodexMode(modeId: string | undefined): {
 }
 
 function validateCodexMode(modeId: string): void {
-  if (!(modeId in MODE_PRESETS)) {
+  if (!isValidCodexMode(modeId)) {
     const validModes = Object.keys(MODE_PRESETS).join(", ");
     throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: ${validModes}`);
   }
@@ -9299,18 +9304,13 @@ export class CodexAppServerAgentClient implements AgentClient {
     readImportedSettings?: boolean;
   }): Promise<CodexAppServerAgentSession> {
     const storedConfig = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const merged: AgentSessionConfig = options?.authoritativeConfig
-      ? {
-          ...overrides,
-          provider: CODEX_PROVIDER,
-          cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),
-        }
-      : {
-          ...storedConfig,
-          ...overrides,
-          provider: CODEX_PROVIDER,
-          cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),
-        };
+    const merged = resolveResumeSessionConfig({
+      provider: CODEX_PROVIDER,
+      metadata: storedConfig,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+      fallbackCwd: process.cwd(),
+    });
     const goalsEnabled = await this.resolveGoalsEnabled();
     const autoReviewEnabled = await this.resolveAutoReviewEnabled();
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);

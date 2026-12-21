@@ -94,6 +94,7 @@ import {
   type AgentPromptInput,
   type AgentResumePurpose,
   type AgentCreateSessionOptions,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentRunOptions,
   type AgentRunResult,
@@ -1239,18 +1240,12 @@ export class ACPAgentClient implements AgentClient {
       throw new Error(`${this.provider} resume requires the original working directory`);
     }
 
-    const mergedConfig: AgentSessionConfig = options?.authoritativeConfig
-      ? {
-          ...overrides,
-          provider: this.provider,
-          cwd,
-        }
-      : {
-          ...storedConfig,
-          ...overrides,
-          provider: this.provider,
-          cwd,
-        };
+    const mergedConfig = resolveResumeSessionConfig({
+      provider: this.provider,
+      metadata: storedConfig,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+    });
     const providerOptions = ACPProviderOptionsSchema.parse(mergedConfig.providerOptions ?? {});
     const session = new ACPAgentSession(mergedConfig, {
       provider: this.provider,
