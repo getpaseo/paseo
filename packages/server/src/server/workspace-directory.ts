@@ -614,9 +614,7 @@ export class WorkspaceDirectory {
       descriptor.status = aggregation.statusHolders.get(workspaceId)?.status ?? "done";
       descriptor.statusEnteredAt = enteredAtByWorkspaceId.get(workspaceId) ?? null;
       const contributingAgents = aggregation.contributingAgentsByWorkspaceId.get(workspaceId) ?? [];
-      descriptor.hasReadAgent = contributingAgents.some((agent) =>
-        isWorkspaceUnreadCandidate(agent, aggregation.visibleAgentsById),
-      );
+      descriptor.hasReadAgent = contributingAgents.some(aggregation.isUnreadCandidate);
       descriptor.waitingOn = contributingAgents.reduce(
         (total, agent) => total + getAgentWaitingOn(agent),
         0,
@@ -637,7 +635,7 @@ export class WorkspaceDirectory {
     statusHolders: Map<string, WorkspaceStatusHolder>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: Map<string, AgentSnapshotPayload[]>;
-    visibleAgentsById: Map<string, AgentSnapshotPayload>;
+    isUnreadCandidate: (agent: AgentSnapshotPayload) => boolean;
   }> {
     const requestedIds = new Set(input.records.map((workspace) => workspace.workspaceId));
     const [agents, providerSubagentActivity, terminalContributions] = await Promise.all([
@@ -674,7 +672,7 @@ export class WorkspaceDirectory {
     return {
       statusHolders,
       activityEntriesByWorkspaceId,
-      visibleAgentsById: new Map(visibleAgents.map((agent) => [agent.id, agent])),
+      isUnreadCandidate: createWorkspaceUnreadCheck(visibleAgents),
       contributingAgentsByWorkspaceId: groupAgentsByWorkspaceId(
         activeAgents,
         input.activeWorkspaceIds,
@@ -1743,18 +1741,16 @@ export function resolveWorkspaceRootAgent(
   }
 }
 
-export function isWorkspaceUnreadCandidate(
-  agent: AgentSnapshotPayload,
-  agentsById: ReadonlyMap<string, AgentSnapshotPayload>,
-): boolean {
-  return (
+export function createWorkspaceUnreadCheck(visibleAgents: readonly AgentSnapshotPayload[]) {
+  // Background parents establish ancestry even though they cannot be marked unread.
+  const agentsById = new Map(visibleAgents.map((agent) => [agent.id, agent]));
+  return (agent: AgentSnapshotPayload) =>
     !agent.archivedAt &&
     !agent.background &&
     (agent.status === "idle" || agent.status === "closed" || agent.status === "error") &&
     agent.requiresAttention !== true &&
     (agent.pendingPermissions?.length ?? 0) === 0 &&
-    resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id
-  );
+    resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id;
 }
 
 export interface WorkspaceObservationPriorityInput {

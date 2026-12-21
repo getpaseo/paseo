@@ -465,7 +465,8 @@ describe("WorkspaceDirectory", () => {
   test("only a read foreground root makes an otherwise done workspace eligible for mark unread", async () => {
     const workspace = new WorkspaceStatus();
     expect((await workspace.workspaceDescriptor()).hasReadAgent).toBe(false);
-    workspace.hasRootAgent({ id: "background", status: "idle", background: true });
+    workspace.hasRootAgent({ id: "parent-agent", status: "idle", background: true });
+    workspace.hasDelegatedAgent({ id: "child", status: "idle" });
     expect((await workspace.workspaceDescriptor()).hasReadAgent).toBe(false);
     workspace.hasRootAgent({ id: "lead", status: "idle" });
     expect((await workspace.workspaceDescriptor()).hasReadAgent).toBe(true);

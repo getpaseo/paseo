@@ -2165,36 +2165,59 @@ test("workspace mark unread marks a read errored root agent", async () => {
   });
 });
 
-test("workspace mark unread rejects workspaces without a read root agent", async () => {
-  const emitted: SessionOutboundMessage[] = [];
-  const workspace = createPersistedWorkspaceRecord({
-    workspaceId: REPO_CWD,
-    projectId: REPO_CWD,
-    cwd: REPO_CWD,
-    kind: "directory",
-    displayName: "repo",
-    createdAt: "2026-03-30T15:00:00.000Z",
-    updatedAt: "2026-03-30T15:00:00.000Z",
-  });
-  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
-  session.workspaceRegistry.get = async (id: string) =>
-    id === workspace.workspaceId ? workspace : null;
-  session.listAgentPayloads = async () => [];
+test.each([
+  ["empty", []],
+  [
+    "background parent",
+    [
+      {
+        ...makeAgent({ id: "parent", cwd: REPO_CWD, workspaceId: REPO_CWD, status: "idle" }),
+        background: true,
+      },
+      makeAgent({
+        id: "child",
+        cwd: REPO_CWD,
+        workspaceId: REPO_CWD,
+        status: "idle",
+        labels: { "paseo.parent-agent-id": "parent" },
+      }),
+    ],
+  ],
+] as const)(
+  "workspace mark unread rejects workspaces without a read root agent (%s)",
+  async (_, agents) => {
+    const emitted: SessionOutboundMessage[] = [];
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: REPO_CWD,
+      projectId: REPO_CWD,
+      cwd: REPO_CWD,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-03-30T15:00:00.000Z",
+      updatedAt: "2026-03-30T15:00:00.000Z",
+    });
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    });
+    session.workspaceRegistry.get = async (id: string) =>
+      id === workspace.workspaceId ? workspace : null;
+    session.listAgentPayloads = async () => [...agents];
 
-  await session.handleMessage({
-    type: "workspace.mark_unread.request",
-    workspaceId: workspace.workspaceId,
-    requestId: "req-mark-unread",
-  });
+    await session.handleMessage({
+      type: "workspace.mark_unread.request",
+      workspaceId: workspace.workspaceId,
+      requestId: "req-mark-unread",
+    });
 
-  expect(findByType(emitted, "workspace.mark_unread.response").payload).toEqual({
-    requestId: "req-mark-unread",
-    workspaceId: workspace.workspaceId,
-    markedAgentId: null,
-    success: false,
-    error: `Workspace has no read agent to mark unread: ${workspace.workspaceId}`,
-  });
-});
+    expect(findByType(emitted, "workspace.mark_unread.response").payload).toEqual({
+      requestId: "req-mark-unread",
+      workspaceId: workspace.workspaceId,
+      markedAgentId: null,
+      success: false,
+      error: `Workspace has no read agent to mark unread: ${workspace.workspaceId}`,
+    });
+  },
+);
 
 test("close_items_request archives agents and kills terminals in one batch", async () => {
   const emitted: SessionOutboundMessage[] = [];

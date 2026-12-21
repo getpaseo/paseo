@@ -347,7 +347,7 @@ import type { ForgeService } from "../services/forge-service.js";
 import {
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
-  isWorkspaceUnreadCandidate,
+  createWorkspaceUnreadCheck,
   summarizeFetchWorkspacesEntries,
   workspaceIdsOnCheckout,
   WorkspaceDirectory,
@@ -10768,13 +10768,9 @@ export class Session {
           includeAncestors: true,
         })
       ).filter((agent) => this.isProviderVisibleToClient(agent.provider));
-      const agentsById = new Map(agents.map((agent) => [agent.id, agent] as const));
+      const isUnreadCandidate = createWorkspaceUnreadCheck(agents);
       const candidates = agents
-        .filter(
-          (agent) =>
-            agent.workspaceId === workspace.workspaceId &&
-            isWorkspaceUnreadCandidate(agent, agentsById),
-        )
+        .filter((agent) => agent.workspaceId === workspace.workspaceId && isUnreadCandidate(agent))
         .sort(
           (left, right) =>
             right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
