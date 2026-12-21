@@ -155,16 +155,32 @@ interface ScopedLimit {
   resetsAt: string | null;
 }
 
-// Windows that describe no particular model or surface.
+// Windows that describe no particular model or surface. `kind` is the same window's `limits[]`
+// entry, which some accounts now get instead of the top-level key.
 const UNSCOPED_WINDOWS: ReadonlyArray<{
   field: "five_hour" | "seven_day";
+  kind: string;
   id: string;
   label: string;
   shortLabel: string;
   summary: boolean;
 }> = [
-  { field: "five_hour", id: "five_hour", label: "Session", shortLabel: "5h", summary: true },
-  { field: "seven_day", id: "weekly", label: "Weekly", shortLabel: "wk", summary: true },
+  {
+    field: "five_hour",
+    kind: "session",
+    id: "five_hour",
+    label: "Session",
+    shortLabel: "5h",
+    summary: true,
+  },
+  {
+    field: "seven_day",
+    kind: "weekly_all",
+    id: "weekly",
+    label: "Weekly",
+    shortLabel: "wk",
+    summary: true,
+  },
 ];
 
 // Scoped windows from before `limits[]` existed. Declaring the dimension here is what
@@ -294,10 +310,23 @@ function legacyScopedLimits(resp: ClaudeUsageResponse): ScopedLimit[] {
   return limits;
 }
 
+/** The first `limits[]` entry of `kind` that carries a percent, as a top-level window. */
+function unscopedWindowFromLimits(
+  limits: ClaudeUsageResponse["limits"],
+  kind: string,
+): z.infer<typeof ClaudeUsageWindowSchema> | null {
+  for (const entry of limits ?? []) {
+    const parsed = ClaudeLimitSchema.safeParse(entry);
+    if (!parsed.success || parsed.data.kind !== kind || parsed.data.percent == null) continue;
+    return { utilization: parsed.data.percent, resets_at: parsed.data.resets_at ?? null };
+  }
+  return null;
+}
+
 function unscopedWindows(resp: ClaudeUsageResponse): UsageWindow[] {
   const windows: UsageWindow[] = [];
   for (const spec of UNSCOPED_WINDOWS) {
-    const window = resp[spec.field];
+    const window = resp[spec.field] ?? unscopedWindowFromLimits(resp.limits, spec.kind);
     if (!window) continue;
     windows.push(
       windowFromUsedPct({
