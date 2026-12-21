@@ -10,6 +10,7 @@ import {
   createMobilePanelMotionState,
   getMobilePanelFrame,
   getMobilePanelGesturePosition,
+  getMobilePanelSlideStart,
   shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
@@ -908,6 +909,15 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   expect(cancelledReverse.state.gesture).toBeNull();
   expect(cancelledReverse.state.motionTarget).toBe("agent-list");
   expect(cancelledReverse.state.pendingCommits).toEqual([{ revision: 3, target: "agent-list" }]);
+});
+
+describe("mobile panel slide start", () => {
+  it("slides from where the drawer is, and snaps under reduced motion", () => {
+    const slide = { position: -0.4, target: "agent-list" as const };
+
+    expect(getMobilePanelSlideStart({ ...slide, reducedMotion: false })).toBe(-0.4);
+    expect(getMobilePanelSlideStart({ ...slide, reducedMotion: true })).toBe(-1);
+  });
 });
 
 describe("mobile workspace switch", () => {

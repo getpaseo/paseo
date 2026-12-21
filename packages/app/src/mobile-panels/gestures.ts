@@ -192,8 +192,9 @@ export function useOpenAgentListGesture(enabled: boolean) {
           }
         })
         .onStart(() => {
-          startedRevision.value = beginGesture({ origin: "agent", destination: "agent-list" });
-          startPosition.value = readPosition();
+          const held = beginGesture({ origin: "agent", destination: "agent-list" });
+          startedRevision.value = held.startedRevision;
+          startPosition.value = held.startPosition;
         })
         .onUpdate((event) => {
           updateGesture(
@@ -332,11 +333,12 @@ export function useCloseAgentListGesture(enabled = true) {
           }
         })
         .onStart(() => {
-          startedRevision.value = beginGesture({
+          const held = beginGesture({
             origin: "agent-list",
             destination: "agent",
           });
-          startPosition.value = readPosition();
+          startedRevision.value = held.startedRevision;
+          startPosition.value = held.startPosition;
         })
         .onUpdate((event) => {
           updateGesture(
@@ -473,11 +475,12 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
           }
         })
         .onStart(() => {
-          startedRevision.value = beginGesture({
+          const held = beginGesture({
             origin: "agent",
             destination: "file-explorer",
           });
-          startPosition.value = readPosition();
+          startedRevision.value = held.startedRevision;
+          startPosition.value = held.startPosition;
         })
         .onUpdate((event) => {
           updateGesture(
@@ -605,11 +608,12 @@ export function useCloseFileExplorerGesture(enabled = true) {
           }
         })
         .onStart(() => {
-          startedRevision.value = beginGesture({
+          const held = beginGesture({
             origin: "file-explorer",
             destination: "agent",
           });
-          startPosition.value = readPosition();
+          startedRevision.value = held.startedRevision;
+          startPosition.value = held.startPosition;
         })
         .onUpdate((event) => {
           updateGesture(

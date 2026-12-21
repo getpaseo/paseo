@@ -6,6 +6,7 @@ import {
   PANEL_SLIDE_BEZIER,
   PANEL_SLIDE_DURATION_MS,
   type PanelPosition,
+  type PanelProjection,
 } from "./position";
 
 // Native drives the drawers with React Native's native driver. Reanimated commits its transforms
@@ -56,7 +57,7 @@ const EDGE = 0.001;
 
 export function usePanelMotionStyles(
   { value }: PanelPositionDriver,
-  { isLeft, width, docked }: { isLeft: boolean; width: number; docked: boolean },
+  { isLeft, width, docked }: PanelProjection,
 ) {
   return useMemo(() => {
     const frames = ANCHORS.map((position) => getMobilePanelFrame(position, width));

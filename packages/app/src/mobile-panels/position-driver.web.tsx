@@ -13,6 +13,7 @@ import {
   PANEL_SLIDE_BEZIER,
   PANEL_SLIDE_DURATION_MS,
   type PanelPosition,
+  type PanelProjection,
 } from "./position";
 
 export interface PanelPositionDriver {
@@ -57,16 +58,14 @@ export const PanelMotionView = Animated.View;
 
 export function usePanelMotionStyles(
   { value }: PanelPositionDriver,
-  { isLeft, width, docked }: { isLeft: boolean; width: number; docked: boolean },
+  { isLeft, width, dockedShared }: PanelProjection,
 ) {
-  // Docked and width are mirrored in a layout effect so dock <-> overlay transitions and resizes
-  // update before paint without tearing down and re-registering the style mappers.
-  const dockedShared = useSharedValue(docked);
+  // Width is mirrored in a layout effect, as the caller mirrors docking, so resizes update before
+  // paint without tearing down and re-registering the style mappers.
   const widthShared = useSharedValue(width);
   useLayoutEffect(() => {
-    dockedShared.value = docked;
     widthShared.value = width;
-  }, [docked, dockedShared, width, widthShared]);
+  }, [width, widthShared]);
 
   const panel = useAnimatedStyle(() => {
     if (dockedShared.value) return { transform: [{ translateX: 0 }] };

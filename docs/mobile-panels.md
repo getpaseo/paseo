@@ -88,6 +88,8 @@ a ShadowTree commit. What follows from that:
   the slide starts ahead of the React render the same change causes. Keep it synchronous.
 - Views that take the driver's styles are `PanelMotionView`. Anything Reanimated needs, such as
   pointer events, goes on a separate node.
+- Native `Animated` ignores the system Reduce Motion setting, so reduced motion is decided where a
+  slide is planned (`getMobilePanelSlideStart`), for both drivers.
 - A docked panel keeps constant interpolations. A view that drops its native-driven style keeps the
   last value the driver wrote.
 

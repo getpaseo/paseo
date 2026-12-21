@@ -42,8 +42,6 @@ export function MobilePanelOverlay({
   const isLeft = panel === "agent-list";
   const width = isLeft ? leftPanelWidth : windowWidth;
 
-  const motionStyles = usePanelMotionStyles(positionDriver, { isLeft, width, docked });
-
   // Pointer ownership follows the UI-thread motionTarget, so a close swipe or tap lands as soon as
   // a panel starts opening and passes through as soon as it starts closing, without waiting for
   // React settle. It lives on nodes apart from the motion views, which belong to the driver.
@@ -51,6 +49,13 @@ export function MobilePanelOverlay({
   useLayoutEffect(() => {
     dockedShared.value = docked;
   }, [docked, dockedShared]);
+
+  const motionStyles = usePanelMotionStyles(positionDriver, {
+    isLeft,
+    width,
+    docked,
+    dockedShared,
+  });
 
   // Web gates the gesture host's CSS pointer-events; native gates the overlay inside it.
   const webHostAnimatedStyle = useAnimatedStyle(() => {

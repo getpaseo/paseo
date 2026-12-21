@@ -44,7 +44,7 @@ export function getMobilePanelAnchor(panel: MobilePanelView): number {
   return 0;
 }
 
-export function isAtMobilePanelAnchor(position: number, panel: MobilePanelView): boolean {
+function isAtMobilePanelAnchor(position: number, panel: MobilePanelView): boolean {
   "worklet";
   return Math.abs(position - getMobilePanelAnchor(panel)) <= ANCHOR_EPSILON;
 }
@@ -343,6 +343,19 @@ export function isMobilePanelActive(
   panel: MobilePanelView,
 ): boolean {
   return state.settledTarget === panel;
+}
+
+/** Where a slide to `target` starts. Starting on the anchor makes it a snap. */
+export function getMobilePanelSlideStart(input: {
+  position: number;
+  target: MobilePanelView;
+  reducedMotion: boolean;
+}): number {
+  "worklet";
+  if (input.reducedMotion || isAtMobilePanelAnchor(input.position, input.target)) {
+    return getMobilePanelAnchor(input.target);
+  }
+  return input.position;
 }
 
 export function isMobilePanelOverlayInteractive(

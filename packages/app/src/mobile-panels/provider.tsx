@@ -26,7 +26,12 @@ import {
 } from "./settled-panel";
 import { AppState, Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
-import { useAnimatedReaction, useSharedValue, type SharedValue } from "react-native-reanimated";
+import {
+  useAnimatedReaction,
+  useReducedMotion,
+  useSharedValue,
+  type SharedValue,
+} from "react-native-reanimated";
 import { WorkspaceSwitchProvider } from "./switch-cover";
 import { runOnUISync, scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { isWeb } from "@/constants/platform";
@@ -40,19 +45,19 @@ import {
   canBeginMobilePanelGesture,
   createMobilePanelMotionState,
   getMobilePanelAnchor,
-  isAtMobilePanelAnchor,
+  getMobilePanelSlideStart,
   isMobilePanelGestureCurrent,
   transitionMobilePanel,
   type MobilePanelCommit,
   type MobilePanelMotionState,
   type MobilePanelTransition,
 } from "./model";
-import { samplePanelPosition, type PanelPosition } from "./position";
+import { arrivePanelPosition, samplePanelPosition, type PanelPosition } from "./position";
 import { usePanelPositionDriver, type PanelPositionDriver } from "./position-driver";
 
 interface MobilePanelsRuntime {
   abortPendingCommit: (expectedRevision: number) => void;
-  beginGesture: (input: BeginGestureInput) => number;
+  beginGesture: (input: BeginGestureInput) => HeldGesture;
   cancelGesture: (startedRevision: number) => void;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
@@ -69,6 +74,13 @@ interface MobilePanelsRuntime {
 interface BeginGestureInput {
   origin: MobilePanelView;
   destination: MobilePanelView;
+}
+
+interface HeldGesture {
+  /** -1 when the gesture was refused. */
+  startedRevision: number;
+  /** Where the drawer was caught, which the swipe moves from. */
+  startPosition: number;
 }
 
 interface FinishGestureInput {
@@ -95,6 +107,8 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   });
   const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
   const openGesturesBlocked = useSharedValue(false);
+  // Native `Animated` ignores the system setting, so the slide is planned without motion here.
+  const reducedMotion = useReducedMotion();
   const openGestureBlockersRef = useRef(new Set<symbol>());
   const leftOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
@@ -132,10 +146,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const arriveOnUI = useCallback(
     (seq: number) => {
       "worklet";
-      const current = position.value;
-      if (current.seq === seq) {
-        position.value = { ...current, from: current.to };
-      }
+      position.value = arrivePanelPosition(position.value, seq);
     },
     [position],
   );
@@ -189,14 +200,14 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (!transition.animationTarget) {
         return null;
       }
-      const anchor = getMobilePanelAnchor(transition.animationTarget);
-      const from = readPosition();
-      return moveTo(
-        isAtMobilePanelAnchor(from, transition.animationTarget) ? anchor : from,
-        anchor,
-      );
+      const from = getMobilePanelSlideStart({
+        position: readPosition(),
+        target: transition.animationTarget,
+        reducedMotion,
+      });
+      return moveTo(from, getMobilePanelAnchor(transition.animationTarget));
     },
-    [moveTo, readPosition],
+    [moveTo, readPosition, reducedMotion],
   );
 
   /**
@@ -338,27 +349,30 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   );
 
   const beginGesture = useCallback(
-    ({ origin, destination }: BeginGestureInput): number => {
+    ({ origin, destination }: BeginGestureInput): HeldGesture => {
       "worklet";
       const currentState = motionState.value;
+      const held = readPosition();
       if (
         !canBeginMobilePanelGesture({
           state: currentState,
           origin,
           destination,
-          position: readPosition(),
+          position: held,
         })
       ) {
-        return -1;
+        return { startedRevision: -1, startPosition: held };
       }
       const transition = transitionMobilePanel(currentState, {
         type: "gesture.begin",
         origin,
       });
       motionState.value = transition.state;
-      const held = readPosition();
       moveTo(held, held);
-      return transition.state.gesture?.startedRevision ?? -1;
+      return {
+        startedRevision: transition.state.gesture?.startedRevision ?? -1,
+        startPosition: held,
+      };
     },
     [motionState, moveTo, readPosition],
   );

@@ -1,4 +1,4 @@
-import { Easing } from "react-native-reanimated";
+import { Easing, type SharedValue } from "react-native-reanimated";
 
 export const PANEL_SLIDE_DURATION_MS = 220;
 export const PANEL_SLIDE_BEZIER = [0.25, 0.1, 0.25, 1] as const;
@@ -27,6 +27,21 @@ export function samplePanelPosition(position: PanelPosition, nowMs: number): num
   const ease = Easing.bezierFn(...PANEL_SLIDE_BEZIER);
   const progress = ease(Math.max(0, Math.min(1, elapsed)));
   return position.from + (position.to - position.from) * progress;
+}
+
+/** The position once the slide `seq` issued finishes. A replaced slide changes nothing. */
+export function arrivePanelPosition(position: PanelPosition, seq: number): PanelPosition {
+  "worklet";
+  return position.seq === seq ? { ...position, from: position.to } : position;
+}
+
+/** The panel a driver projects the position onto. */
+export interface PanelProjection {
+  isLeft: boolean;
+  width: number;
+  docked: boolean;
+  /** `docked` for style worklets. */
+  dockedShared: SharedValue<boolean>;
 }
 
 /** What a platform animates. Both calls replace whatever is running. */
