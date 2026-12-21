@@ -102,6 +102,7 @@ import {
   resolveAllowedExtensionUiAnswer,
 } from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
+import { reconcileResumedModel } from "../resume-model.js";
 import { revertPiConversation } from "./rewind.js";
 import {
   copyPiSessionFileWithCwd,
@@ -3095,31 +3096,14 @@ export class PiRpcAgentClient implements AgentClient {
       launchContext: AgentLaunchContext | undefined;
     },
   ): Promise<PiSessionState> {
-    const state = initialState ?? (await runtimeSession.getState());
-    let targetModel = requestedModel;
-    if (!targetModel && defaultProbe) {
-      targetModel = (await this.findDefaultModel(defaultProbe)) ?? undefined;
-    }
-    const reference = parseModelReference(targetModel ?? null);
-    if (!reference?.provider) {
-      return state;
-    }
-    const { provider, id } = reference;
-    const isRequested = (model: PiModel | null | undefined) =>
-      model?.provider === provider && model.id === id;
-    if (isRequested(state.model)) {
-      return state;
-    }
-    const availableModels = await runtimeSession.getAvailableModels();
-    if (!availableModels.some(isRequested)) {
-      this.logger.warn(
-        { requestedModel: targetModel, sessionModel: modelToId(state.model) },
-        "Pi resumed on the session's model because the requested model is unavailable",
-      );
-      return state;
-    }
-    await runtimeSession.setModel(provider, id);
-    return runtimeSession.getState();
+    return reconcileResumedModel({
+      providerLabel: "Pi",
+      runtimeSession,
+      requestedModel,
+      initialState,
+      resolveDefaultModel: defaultProbe ? () => this.findDefaultModel(defaultProbe) : undefined,
+      logger: this.logger,
+    });
   }
 
   private async findDefaultModel(input: {

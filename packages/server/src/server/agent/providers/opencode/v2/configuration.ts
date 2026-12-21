@@ -41,49 +41,42 @@ function nativePermissionAction(action: string): string {
   if (action === "task") return "subagent";
   return action;
 }
-async function applyAuthoritativeModelOverride(
+async function resolveAuthoritativeModelOverride(
   client: V2Api,
   info: SessionInfo,
-  overrides?: Partial<AgentSessionConfig>,
-) {
-  const currentId = info.model ? `${info.model.providerID}/${info.model.id}` : undefined;
-  let targetId = overrides?.model;
-  if (!targetId && info.model) {
+  overrides: Partial<AgentSessionConfig> | undefined,
+  currentId: string | undefined,
+): Promise<{ id: string; variant: string | undefined } | null> {
+  let id = overrides?.model;
+  if (!id && info.model) {
     const defaultModel = (
       await client.model.default({ location: { directory: info.location.directory } })
     ).data;
-    targetId = defaultModel ? `${defaultModel.providerID}/${defaultModel.id}` : currentId;
+    id = defaultModel ? `${defaultModel.providerID}/${defaultModel.id}` : currentId;
   }
-  if (!targetId) {
-    return;
+  if (!id) {
+    return null;
   }
-  const targetVariant =
+  const variant =
     overrides?.thinkingOptionId && overrides.thinkingOptionId !== "default"
       ? overrides.thinkingOptionId
       : undefined;
-  if (targetId === currentId && targetVariant === info.model?.variant) {
-    return;
-  }
-  const model = modelRef(targetId, targetVariant);
-  await client.session.switchModel({ sessionID: info.id, model });
-  info.model = model;
+  return id === currentId && variant === info.model?.variant ? null : { id, variant };
 }
 
-async function applyPartialModelOverride(
-  client: V2Api,
+function resolvePartialModelOverride(
   info: SessionInfo,
-  overrides?: Partial<AgentSessionConfig>,
-) {
+  overrides: Partial<AgentSessionConfig> | undefined,
+  currentId: string | undefined,
+): { id: string; variant: string | undefined } | null {
   if (!overrides?.model && overrides?.thinkingOptionId === undefined) {
-    return;
+    return null;
   }
-  const id = overrides.model ?? (info.model && `${info.model.providerID}/${info.model.id}`);
+  const id = overrides.model ?? currentId;
   if (!id) throw new Error("Select an OpenCode model before changing its variant");
   const variant =
     overrides.thinkingOptionId === undefined ? info.model?.variant : overrides.thinkingOptionId;
-  const model = modelRef(id, variant);
-  await client.session.switchModel({ sessionID: info.id, model });
-  info.model = model;
+  return { id, variant };
 }
 
 export async function applyResumeOverrides(
@@ -92,9 +85,8 @@ export async function applyResumeOverrides(
   overrides?: Partial<AgentSessionConfig>,
   options?: { authoritativeConfig?: boolean },
 ) {
-  const targetAgent = options?.authoritativeConfig
-    ? (overrides?.modeId ?? "build")
-    : overrides?.modeId;
+  const authoritativeConfig = options?.authoritativeConfig === true;
+  const targetAgent = authoritativeConfig ? (overrides?.modeId ?? "build") : overrides?.modeId;
   if (targetAgent && targetAgent !== info.agent) {
     await client.session.switchAgent({
       sessionID: info.id,
@@ -102,9 +94,14 @@ export async function applyResumeOverrides(
     });
     info.agent = targetAgent;
   }
-  if (options?.authoritativeConfig) {
-    await applyAuthoritativeModelOverride(client, info, overrides);
+  const currentId = info.model ? `${info.model.providerID}/${info.model.id}` : undefined;
+  const target = authoritativeConfig
+    ? await resolveAuthoritativeModelOverride(client, info, overrides, currentId)
+    : resolvePartialModelOverride(info, overrides, currentId);
+  if (!target) {
     return;
   }
-  await applyPartialModelOverride(client, info, overrides);
+  const model = modelRef(target.id, target.variant);
+  await client.session.switchModel({ sessionID: info.id, model });
+  info.model = model;
 }

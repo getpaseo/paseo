@@ -20,7 +20,7 @@ import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js
 import { createFakeCodexAppServer } from "./providers/codex/test-utils/fake-app-server.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import type { PiModel } from "./providers/pi/rpc-types.js";
-import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
+import { FakePi, type FakePiSession } from "./providers/pi/test-utils/fake-pi.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
 import { FakeOmp, type FakeOmpSession } from "./providers/omp/test-utils/fake-omp.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
@@ -113,6 +113,7 @@ async function runStoredClearResumeJourney(input: {
     root: string;
     logger: ReturnType<typeof createTestLogger>;
     client: AgentClient;
+    manager: AgentManager;
     resumed: Awaited<ReturnType<AgentManager["resumeAgentFromRecord"]>>;
   }) => Promise<void>;
 }) {
@@ -151,7 +152,7 @@ async function runStoredClearResumeJourney(input: {
         logger,
       });
       const resumed = await reloadedManager.resumeAgentFromRecord(input.agentId);
-      await input.verify({ root, logger, client, resumed });
+      await input.verify({ root, logger, client, manager: reloadedManager, resumed });
       await reloadedManager.closeAgent(input.agentId);
     },
   );
@@ -248,7 +249,8 @@ function setupPiConformanceSessions(
   root: string,
   defaultModel: PiModel,
   oldModel: PiModel,
-) {
+): () => FakePiSession {
+  let resumedSession!: FakePiSession;
   pi.queueSessionSetup((session) => {
     session.state = {
       ...session.state,
@@ -260,6 +262,7 @@ function setupPiConformanceSessions(
     session.models = [defaultModel, oldModel];
   });
   pi.queueSessionSetup((session) => {
+    resumedSession = session;
     session.state = {
       ...session.state,
       sessionId: "pi-1",
@@ -273,6 +276,7 @@ function setupPiConformanceSessions(
   pi.queueSessionSetup((session) => {
     session.state = { ...session.state, model: defaultModel };
   });
+  return () => resumedSession;
 }
 
 function setupOmpConformanceSessions(
@@ -461,8 +465,13 @@ describe("AgentManager.resumeAgentFromRecord", () => {
           gateEntered = resolve;
         });
         let holdNextGet = true;
+        let gateReleased = false;
+        let readsWhileHeld = 0;
         const gatedRegistry = Object.create(freshStorage) as AgentStorage;
         gatedRegistry.get = async (id: string) => {
+          if (!gateReleased) {
+            readsWhileHeld += 1;
+          }
           if (holdNextGet) {
             holdNextGet = false;
             gateEntered();
@@ -479,19 +488,25 @@ describe("AgentManager.resumeAgentFromRecord", () => {
           logger,
         });
 
-        const updatedAt = "2026-02-02T03:04:05.000Z";
+        const updatedAt = "2099-02-02T03:04:05.000Z";
         const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
         await entered;
 
         // Queue resume while the stale record is still on disk so an eager read outside the lane fails.
         const resuming = manager.resumeAgentFromRecord(agentId);
         await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(readsWhileHeld).toBe(1);
 
-        // Mutate the stored record before releasing the lane-held operation ahead of resume.
+        // Mutate the stored record (including handle, config, timestamps, and attention) before releasing.
         const stored = await freshStorage.get(agentId);
         if (!stored) throw new Error("Expected stored record");
         await freshStorage.upsert({
           ...stored,
+          persistence: {
+            ...stored.persistence!,
+            sessionId: "native-updated",
+            nativeHandle: "/tmp/native-updated.jsonl",
+          },
           lastModeId: null,
           config: {},
           updatedAt,
@@ -502,12 +517,15 @@ describe("AgentManager.resumeAgentFromRecord", () => {
         });
         await freshStorage.flush();
 
+        gateReleased = true;
         releaseGate();
         await queuedMeta;
         const resumed = await resuming;
 
         const last = received.at(-1)!;
         expect(last.options).toMatchObject({ authoritativeConfig: true });
+        expect(last.handle.sessionId).toBe("native-updated");
+        expect(last.handle.nativeHandle).toBe("/tmp/native-updated.jsonl");
         expect(last.handle.metadata).toEqual({
           cwd: root,
           claudePromptSnapshot: { sessionId: "native-1", hash: "keep-me" },
@@ -517,8 +535,13 @@ describe("AgentManager.resumeAgentFromRecord", () => {
         expect(last.overrides?.thinkingOptionId).toBeUndefined();
         expect(last.overrides?.modeId).toBeUndefined();
         expect(last.overrides?.systemPrompt).toBeUndefined();
-        expect(resumed.attention.requiresAttention).toBe(true);
-        expect(resumed.updatedAt.getTime()).toBeGreaterThanOrEqual(Date.parse(updatedAt));
+        expect(resumed.attention).toEqual({
+          requiresAttention: true,
+          attentionReason: "finished",
+          attentionTimestamp: new Date(updatedAt),
+        });
+        // nextStoredUpdatedAt bumps the persisted record timestamp monotonically by +1ms on wake.
+        expect(resumed.updatedAt.toISOString()).toBe("2099-02-02T03:04:05.001Z");
         await manager.closeAgent(agentId);
         await freshStorage.flush();
       },
@@ -667,9 +690,9 @@ describe("Provider disk round-trip resume conformance", () => {
         await recoveryManager.resumeAgentFromRecord(agentId);
         const thinkingEvents = collectAgentStreamEvents(recoveryManager, agentId);
         try {
-          await recoveryManager.runAgent(agentId, "trigger thinking error");
-        } catch {
-          // Error may reject or emit turn_failed.
+          await expect(recoveryManager.runAgent(agentId, "trigger thinking error")).rejects.toThrow(
+            "Thinking option 'off' is not available for model 'claude-fable-5'",
+          );
         } finally {
           thinkingEvents.unsubscribe();
         }
@@ -704,9 +727,9 @@ describe("Provider disk round-trip resume conformance", () => {
         await modeRecoveryManager.resumeAgentFromRecord(agentId);
         const modeEvents = collectAgentStreamEvents(modeRecoveryManager, agentId);
         try {
-          await modeRecoveryManager.runAgent(agentId, "trigger mode error");
-        } catch {
-          // Error may reject or emit turn_failed.
+          await expect(modeRecoveryManager.runAgent(agentId, "trigger mode error")).rejects.toThrow(
+            "Invalid mode 'obsolete-mode' for Claude provider",
+          );
         } finally {
           modeEvents.unsubscribe();
         }
@@ -878,6 +901,7 @@ describe("Provider disk round-trip resume conformance", () => {
       maxTokens: 8_192,
     };
     const oldModel: PiModel = { ...defaultModel, id: "old-model", name: "Old" };
+    let getResumedSession!: () => FakePiSession;
 
     await runStoredClearResumeJourney({
       prefix: "resume-conformance-pi-",
@@ -889,7 +913,7 @@ describe("Provider disk round-trip resume conformance", () => {
         modeId: "stale-mode",
       },
       createClient: ({ root, logger }) => {
-        setupPiConformanceSessions(pi, root, defaultModel, oldModel);
+        getResumedSession = setupPiConformanceSessions(pi, root, defaultModel, oldModel);
         return withAvailableClient(new PiRpcAgentClient({ logger, runtime: pi }));
       },
       clearOptions: { clearModeId: true },
@@ -918,6 +942,9 @@ describe("Provider disk round-trip resume conformance", () => {
         expect(resumed.config.modeId).toBeUndefined();
         expect(resumed.runtimeInfo?.modeId).toBeNull();
         expect(resumed.runtimeInfo?.model).toBe("openrouter/default-model");
+        expect(getResumedSession().setModelRequests).toEqual([
+          { provider: "openrouter", modelId: "default-model" },
+        ]);
       },
     });
   });
@@ -948,19 +975,25 @@ describe("Provider disk round-trip resume conformance", () => {
         expect(resumeLaunch.thinkingOptionId).toBe("medium");
         expect(resumeLaunch.modeId).toBe("full");
         expect(resumed.runtimeInfo?.model).toBe("openrouter/default-model");
+        expect(getResumedSession().setModelRequests).toEqual([
+          { provider: "openrouter", modelId: "default-model" },
+        ]);
         expect(getResumedSession().setFastModeRequests).toContain(false);
       },
     });
   });
 
-  test("OpenCode v1: resets cleared rules on interactive resume, leaves history reads untouched, and surfaces failed session or agent lookups", async () => {
+  test("OpenCode v1: resets cleared rules on interactive resume and re-aligns Build <-> Plan permissions on live mode switch", async () => {
     const runtime = new TestOpenCodeHarness();
-    const defaultRules = [
+    const buildRules = [
       { permission: "*", pattern: "*", action: "allow" },
       { permission: "doom_loop", pattern: "*", action: "ask" },
     ];
+    const planRules = [
+      { permission: "*", pattern: "*", action: "allow" },
+      { permission: "edit", pattern: "*", action: "deny" },
+    ];
     let resumeClient!: TestOpenCodeClient;
-    let historyClient!: TestOpenCodeClient;
 
     await runStoredClearResumeJourney({
       prefix: "resume-conformance-opencode-v1-",
@@ -987,25 +1020,14 @@ describe("Provider disk round-trip resume conformance", () => {
           },
         };
         resumeClient.appAgentsResponse = {
-          data: [{ name: "build", permission: defaultRules }],
+          data: [
+            { name: "build", permission: buildRules },
+            { name: "plan", permission: planRules },
+          ],
         };
-        historyClient = new TestOpenCodeClient();
-        historyClient.sessionGetResponse = resumeClient.sessionGetResponse;
-        historyClient.appAgentsResponse = resumeClient.appAgentsResponse;
-        const failingSessionGetClient = new TestOpenCodeClient();
-        failingSessionGetClient.sessionGetResponse = {
-          error: { message: "session read failed" },
-        };
-        failingSessionGetClient.appAgentsResponse = resumeClient.appAgentsResponse;
-        const failingAgentsClient = new TestOpenCodeClient();
-        failingAgentsClient.sessionGetResponse = resumeClient.sessionGetResponse;
-        failingAgentsClient.appAgentsResponse = { error: { message: "agents unavailable" } };
 
         runtime.enqueueClient(createClient);
         runtime.enqueueClient(resumeClient);
-        runtime.enqueueClient(historyClient);
-        runtime.enqueueClient(failingSessionGetClient);
-        runtime.enqueueClient(failingAgentsClient);
 
         return new OpenCodeAgentClient(logger, undefined, {
           serverManager: runtime,
@@ -1013,38 +1035,127 @@ describe("Provider disk round-trip resume conformance", () => {
         });
       },
       clearOptions: { clearModeId: true },
-      verify: async ({ root, client, resumed }) => {
+      verify: async ({ manager, resumed }) => {
         expect(resumed.config.model).toBeUndefined();
         expect(resumed.config.thinkingOptionId).toBeUndefined();
         expect(resumed.config.modeId).toBeUndefined();
         expect(resumeClient.calls.sessionUpdate).toEqual([
           expect.objectContaining({
             sessionID: "ses_oc1",
-            permission: defaultRules,
+            permission: buildRules,
           }),
         ]);
 
-        // History reads must NOT overwrite existing native session permissions.
-        const historySession = await client.resumeSession(
+        // Reflect OpenCode 1.19.5 append-only session rules across live mode switches.
+        const currentRules = [{ permission: "bash", pattern: "*", action: "deny" }, ...buildRules];
+        resumeClient.sessionGetResponse = {
+          data: { id: "ses_oc1", directory: resumed.cwd, title: null, permission: currentRules },
+        };
+
+        // Build -> Plan must append Plan's rules last so edit denies win over Build's allow.
+        await manager.setAgentMode(resumed.id, "plan");
+        expect(resumeClient.calls.sessionUpdate.at(-1)).toMatchObject({
+          sessionID: "ses_oc1",
+          permission: planRules,
+        });
+
+        resumeClient.sessionGetResponse = {
+          data: {
+            id: "ses_oc1",
+            directory: resumed.cwd,
+            title: null,
+            permission: [...currentRules, ...planRules],
+          },
+        };
+
+        // Plan -> Build must append Build's rules last so Plan's denies do not stick in Build.
+        await manager.setAgentMode(resumed.id, "build");
+        expect(resumeClient.calls.sessionUpdate.at(-1)).toMatchObject({
+          sessionID: "ses_oc1",
+          permission: buildRules,
+        });
+      },
+    });
+  });
+
+  test("OpenCode v1: history reads leave existing native session permissions untouched", async () => {
+    await withTempStorage("resume-conformance-opencode-v1-history-", async ({ root, logger }) => {
+      const runtime = new TestOpenCodeHarness();
+      const ocClient = new TestOpenCodeClient();
+      ocClient.sessionGetResponse = {
+        data: {
+          id: "ses_oc1",
+          directory: root,
+          title: null,
+          permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+        },
+      };
+      ocClient.appAgentsResponse = {
+        data: [{ name: "build", permission: [{ permission: "*", pattern: "*", action: "allow" }] }],
+      };
+      runtime.enqueueClient(ocClient);
+
+      const client = new OpenCodeAgentClient(logger, undefined, {
+        serverManager: runtime,
+        createClient: runtime.createClient,
+      });
+      const historySession = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
+        { provider: "opencode", cwd: root },
+        undefined,
+        { purpose: "history", authoritativeConfig: true },
+      );
+      expect(ocClient.calls.sessionUpdate).toEqual([]);
+      await historySession.close();
+    });
+  });
+
+  test("OpenCode v1: failed session lookup rejects instead of treating missing permissions as empty", async () => {
+    await withTempStorage("resume-conformance-opencode-v1-get-err-", async ({ root, logger }) => {
+      const runtime = new TestOpenCodeHarness();
+      const ocClient = new TestOpenCodeClient();
+      ocClient.sessionGetResponse = { error: { message: "session read failed" } };
+      ocClient.appAgentsResponse = {
+        data: [{ name: "build", permission: [{ permission: "*", pattern: "*", action: "allow" }] }],
+      };
+      runtime.enqueueClient(ocClient);
+
+      const client = new OpenCodeAgentClient(logger, undefined, {
+        serverManager: runtime,
+        createClient: runtime.createClient,
+      });
+      await expect(
+        client.resumeSession(
           { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
           { provider: "opencode", cwd: root },
           undefined,
-          { purpose: "history", authoritativeConfig: true },
-        );
-        expect(historyClient.calls.sessionUpdate).toEqual([]);
-        await historySession.close();
+          { purpose: "interactive", authoritativeConfig: true },
+        ),
+      ).rejects.toThrow("Failed to read OpenCode session permissions");
+    });
+  });
 
-        // Failed session lookup must fail instead of treating missing permissions as empty.
-        await expect(
-          client.resumeSession(
-            { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
-            { provider: "opencode", cwd: root },
-            undefined,
-            { purpose: "interactive", authoritativeConfig: true },
-          ),
-        ).rejects.toThrow("Failed to read OpenCode session permissions");
+  test("OpenCode v1: failed default-agent lookup rejects instead of silently keeping stale rules", async () => {
+    await withTempStorage(
+      "resume-conformance-opencode-v1-agents-err-",
+      async ({ root, logger }) => {
+        const runtime = new TestOpenCodeHarness();
+        const ocClient = new TestOpenCodeClient();
+        ocClient.sessionGetResponse = {
+          data: {
+            id: "ses_oc1",
+            directory: root,
+            title: null,
+            permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+          },
+        };
+        ocClient.appAgentsResponse = { error: { message: "agents unavailable" } };
+        runtime.enqueueClient(ocClient);
 
-        // Failed default-agent lookup must fail the resume instead of silently keeping stale rules.
+        const client = new OpenCodeAgentClient(logger, undefined, {
+          serverManager: runtime,
+          createClient: runtime.createClient,
+        });
         await expect(
           client.resumeSession(
             { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
@@ -1054,7 +1165,7 @@ describe("Provider disk round-trip resume conformance", () => {
           ),
         ).rejects.toThrow("Failed to read OpenCode default agent permissions");
       },
-    });
+    );
   });
 
   test("OpenCode v2: set -> close -> clear -> reload storage -> resume replaces permissions with [], resets agent to build, resets model to default, and clears variant", async () => {

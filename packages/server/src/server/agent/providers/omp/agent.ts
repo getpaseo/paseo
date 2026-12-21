@@ -1,4 +1,5 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
+import { reconcileResumedModel } from "../resume-model.js";
 import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
@@ -3119,36 +3120,20 @@ export class OmpAgentClient implements AgentClient {
     requestedModel: string | undefined,
     defaultProbe?: { runtime: OmpRuntime; startInput: OmpStartSessionInput },
   ): Promise<OmpSessionState> {
-    const state = await runtimeSession.getState();
-    let targetModel = requestedModel;
-    if (!targetModel && defaultProbe) {
-      targetModel =
-        (await this.findResumeFallbackModel({
-          runtime: defaultProbe.runtime,
-          startInput: defaultProbe.startInput,
-          requestedModel: undefined,
-        })) ?? undefined;
-    }
-    const reference = parseModelReference(targetModel ?? null);
-    if (!reference?.provider) {
-      return state;
-    }
-    const { provider, id } = reference;
-    const isRequested = (model: OmpModel | null | undefined) =>
-      model?.provider === provider && model.id === id;
-    if (isRequested(state.model)) {
-      return state;
-    }
-    const availableModels = await runtimeSession.getAvailableModels();
-    if (!availableModels.some(isRequested)) {
-      this.logger.warn(
-        { requestedModel: targetModel, sessionModel: modelToId(state.model) },
-        "OMP resumed on the session's model because the requested model is unavailable",
-      );
-      return state;
-    }
-    await runtimeSession.setModel(provider, id);
-    return runtimeSession.getState();
+    return reconcileResumedModel({
+      providerLabel: "OMP",
+      runtimeSession,
+      requestedModel,
+      resolveDefaultModel: defaultProbe
+        ? () =>
+            this.findResumeFallbackModel({
+              runtime: defaultProbe.runtime,
+              startInput: defaultProbe.startInput,
+              requestedModel: undefined,
+            })
+        : undefined,
+      logger: this.logger,
+    });
   }
 
   private buildRestartRuntime(

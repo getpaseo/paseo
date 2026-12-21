@@ -1592,7 +1592,10 @@ export class OpenCodeAgentClient implements AgentClient {
 
     try {
       if (options?.purpose !== "history") {
-        await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId, {
+        await syncOpenCodeSessionPermissions({
+          client,
+          sessionId: handle.sessionId,
+          config: openCodeConfig,
           authoritativeConfig,
         });
       }
@@ -1620,103 +1623,6 @@ export class OpenCodeAgentClient implements AgentClient {
       await connection.release();
       throw error;
     }
-  }
-
-  private async readCurrentSessionPermissions(
-    client: OpencodeClient,
-    sessionId: string,
-    cwd: string,
-  ): Promise<unknown> {
-    const current = readOpenCodeRecord(
-      await client.session.get({ sessionID: sessionId, directory: cwd }),
-    );
-    if (current?.error) {
-      throw new Error(
-        `Failed to read OpenCode session permissions: ${toDiagnosticErrorMessage(current.error)}`,
-      );
-    }
-    return readOpenCodeRecord(current?.data)?.permission;
-  }
-
-  private async applySessionPermissionRules(
-    client: OpencodeClient,
-    config: OpenCodeAgentConfig,
-    sessionId: string,
-    options?: { authoritativeConfig?: boolean },
-  ): Promise<void> {
-    const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
-    if (!permission) {
-      if (!options?.authoritativeConfig) return;
-      // OpenCode v1 PATCH /session/{id} is append-only; `permission: []` and `permission: null`
-      // are no-ops (verified live against OpenCode 1.19.5). To clear prior session rules without
-      // overriding OpenCode's default allow rules, append the active agent's default ruleset.
-      const existing = await this.readCurrentSessionPermissions(client, sessionId, config.cwd);
-      if (!Array.isArray(existing) || existing.length === 0) return;
-      const defaultRules = await this.readDefaultAgentPermissionRules(client, config);
-      if (endsWithPermissionRules(existing, defaultRules)) return;
-      const response = readOpenCodeRecord(
-        await client.session.update({
-          sessionID: sessionId,
-          directory: config.cwd,
-          permission: defaultRules,
-        }),
-      );
-      if (response?.error) {
-        throw new Error(
-          `Failed to reset OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
-        );
-      }
-      return;
-    }
-    // OpenCode appends updated rules to the session's list and applies the last matching rule,
-    // so a session whose list already ends with these rules is already governed by them.
-    const existing = await this.readCurrentSessionPermissions(client, sessionId, config.cwd);
-    if (endsWithPermissionRules(existing, permission)) return;
-    const response = readOpenCodeRecord(
-      await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),
-    );
-    if (response?.error) {
-      throw new Error(
-        `Failed to apply OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
-      );
-    }
-  }
-
-  private async readDefaultAgentPermissionRules(
-    client: OpencodeClient,
-    config: OpenCodeAgentConfig,
-  ): Promise<OpenCodePermissionRule[]> {
-    const response = await client.app.agents({ directory: config.cwd });
-    if (response.error || !Array.isArray(response.data)) {
-      throw new Error(
-        `Failed to read OpenCode default agent permissions to clear session rules: ${
-          response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
-        }`,
-      );
-    }
-    const targetName = normalizeOpenCodeModeId(config.modeId) ?? OPENCODE_BUILD_MODE_ID;
-    const agent =
-      response.data.find((entry) => entry.name === targetName) ??
-      response.data.find((entry) => entry.name === OPENCODE_BUILD_MODE_ID);
-    const rawRules = readOpenCodeRecord(agent)?.permission;
-    const rules = Array.isArray(rawRules)
-      ? rawRules.flatMap((entry): OpenCodePermissionRule[] => {
-          const rule = readOpenCodeRecord(entry);
-          const permission = typeof rule?.permission === "string" ? rule.permission : null;
-          const pattern = typeof rule?.pattern === "string" ? rule.pattern : null;
-          const action =
-            rule?.action === "ask" || rule?.action === "allow" || rule?.action === "deny"
-              ? rule.action
-              : null;
-          return permission && pattern && action ? [{ permission, pattern, action }] : [];
-        })
-      : [];
-    if (rules.length === 0) {
-      throw new Error(
-        `OpenCode agent '${targetName}' did not report default permission rules needed to clear session rules`,
-      );
-    }
-    return rules;
   }
 
   private async connectServer(
@@ -2255,6 +2161,99 @@ function endsWithPermissionRules(current: unknown, rules: OpenCodePermissionRule
       existing.action === rule.action
     );
   });
+}
+
+async function readOpenCodeSessionPermissions(
+  client: OpencodeClient,
+  sessionId: string,
+  cwd: string,
+): Promise<unknown> {
+  const current = readOpenCodeRecord(
+    await client.session.get({ sessionID: sessionId, directory: cwd }),
+  );
+  if (current?.error) {
+    throw new Error(
+      `Failed to read OpenCode session permissions: ${toDiagnosticErrorMessage(current.error)}`,
+    );
+  }
+  return readOpenCodeRecord(current?.data)?.permission;
+}
+
+async function readOpenCodeDefaultAgentPermissionRules(
+  client: OpencodeClient,
+  cwd: string,
+  modeId: string | undefined,
+): Promise<OpenCodePermissionRule[]> {
+  const response = await client.app.agents({ directory: cwd });
+  if (response.error || !Array.isArray(response.data)) {
+    throw new Error(
+      `Failed to read OpenCode default agent permissions to clear session rules: ${
+        response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+      }`,
+    );
+  }
+  const targetName = normalizeOpenCodeModeId(modeId) ?? OPENCODE_BUILD_MODE_ID;
+  const agent =
+    response.data.find((entry) => entry.name === targetName) ??
+    response.data.find((entry) => entry.name === OPENCODE_BUILD_MODE_ID);
+  const rawRules = readOpenCodeRecord(agent)?.permission;
+  const rules = Array.isArray(rawRules)
+    ? rawRules.flatMap((entry): OpenCodePermissionRule[] => {
+        const rule = readOpenCodeRecord(entry);
+        const permission = typeof rule?.permission === "string" ? rule.permission : null;
+        const pattern = typeof rule?.pattern === "string" ? rule.pattern : null;
+        const action =
+          rule?.action === "ask" || rule?.action === "allow" || rule?.action === "deny"
+            ? rule.action
+            : null;
+        return permission && pattern && action ? [{ permission, pattern, action }] : [];
+      })
+    : [];
+  if (rules.length === 0) {
+    throw new Error(
+      `OpenCode agent '${targetName}' did not report default permission rules needed to clear session rules`,
+    );
+  }
+  return rules;
+}
+
+// OpenCode v1 PATCH /session/{id} is append-only; `permission: []` and `permission: null`
+// are no-ops (verified live against OpenCode 1.19.5), and session rules are merged after
+// agent rules with last match winning. Clearing on wake or switching modes with stored
+// rules therefore appends the target agent's defaults (followed by any explicit rules).
+async function syncOpenCodeSessionPermissions(input: {
+  client: OpencodeClient;
+  sessionId: string;
+  config: OpenCodeAgentConfig;
+  authoritativeConfig?: boolean;
+  includeAgentDefaults?: boolean;
+}): Promise<void> {
+  const { client, sessionId, config } = input;
+  const explicitRules = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
+  if (!explicitRules && !input.authoritativeConfig && !input.includeAgentDefaults) return;
+  const existing = await readOpenCodeSessionPermissions(client, sessionId, config.cwd);
+  const hasStoredRules = Array.isArray(existing) && existing.length > 0;
+  if (!explicitRules && !hasStoredRules) return;
+  const needAgentDefaults =
+    !explicitRules || (input.includeAgentDefaults === true && hasStoredRules);
+  const agentDefaults = needAgentDefaults
+    ? await readOpenCodeDefaultAgentPermissionRules(client, config.cwd, config.modeId)
+    : [];
+  const targetRules = explicitRules ? [...agentDefaults, ...explicitRules] : agentDefaults;
+  if (targetRules.length === 0 || endsWithPermissionRules(existing, targetRules)) return;
+  const response = readOpenCodeRecord(
+    await client.session.update({
+      sessionID: sessionId,
+      directory: config.cwd,
+      permission: targetRules,
+    }),
+  );
+  if (response?.error) {
+    const action = explicitRules ? "apply" : "reset";
+    throw new Error(
+      `Failed to ${action} OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
+    );
+  }
 }
 
 function readOpenCodeRecord(value: unknown): Record<string, unknown> | null {
@@ -5167,8 +5166,24 @@ class OpenCodeAgentSession implements AgentSession {
 
   async setMode(modeId: string): Promise<void> {
     const normalizedModeId = normalizeOpenCodeModeId(modeId);
-    if (normalizedModeId === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID) {
-      this.currentMode = OPENCODE_BUILD_MODE_ID;
+    const isLegacyFullAccess = normalizedModeId === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID;
+    const nextModeId = isLegacyFullAccess ? OPENCODE_BUILD_MODE_ID : normalizedModeId;
+    const nextConfig: OpenCodeAgentConfig = {
+      ...this.config,
+      modeId: nextModeId ?? undefined,
+      providerOptions: isLegacyFullAccess
+        ? withOpenCodeAutoAccept(this.config.providerOptions, true)
+        : this.config.providerOptions,
+    };
+    await syncOpenCodeSessionPermissions({
+      client: this.client,
+      sessionId: this.sessionId,
+      config: nextConfig,
+      includeAgentDefaults: true,
+    });
+    this.currentMode = nextModeId;
+    this.config.modeId = nextModeId ?? undefined;
+    if (isLegacyFullAccess) {
       this.setAutoAccept(true);
       this.notifySubscribers(
         {
@@ -5178,11 +5193,7 @@ class OpenCodeAgentSession implements AgentSession {
         },
         null,
       );
-      return;
     }
-
-    this.currentMode = normalizedModeId;
-    this.config.modeId = normalizedModeId ?? undefined;
   }
 
   async applyOptions(options: ProviderOptions): Promise<void> {
