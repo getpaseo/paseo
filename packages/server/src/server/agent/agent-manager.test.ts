@@ -38,7 +38,8 @@ import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
+import { toAgentPayload } from "./agent-projections.js";
+import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { createChangeRequestWatches } from "./change-request-watches/index.js";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import type { ChangeRequestRouter } from "../../services/change-request-router.js";
@@ -8255,11 +8256,15 @@ test("archiveSnapshot dispatches archived state for stored-only agents", async (
   );
   await manager.closeAgent(created.id);
 
-  const events: ManagedAgent[] = [];
+  const storedUpdates: StoredAgentRecord[] = [];
+  const syntheticStates: ManagedAgent[] = [];
   manager.subscribe(
     (event) => {
+      if (event.type === "stored_agent_updated" && event.record.id === created.id) {
+        storedUpdates.push(event.record);
+      }
       if (event.type === "agent_state" && event.agent.id === created.id) {
-        events.push(event.agent);
+        syntheticStates.push(event.agent);
       }
     },
     { agentId: created.id, replayState: false },
@@ -8267,10 +8272,12 @@ test("archiveSnapshot dispatches archived state for stored-only agents", async (
 
   await manager.archiveSnapshot(created.id, new Date().toISOString());
 
-  expect(events.length).toBeGreaterThanOrEqual(1);
-  const last = events[events.length - 1];
+  expect(syntheticStates).toHaveLength(0);
+  expect(storedUpdates.length).toBeGreaterThanOrEqual(1);
+  const last = storedUpdates[storedUpdates.length - 1];
   expect(last.id).toBe(created.id);
-  expect(last.lifecycle).toBe("closed");
+  expect(last.archivedAt).toEqual(expect.any(String));
+  expect(last.lastStatus).toBe("closed");
 });
 
 test("archiveSnapshot moves a stored-only agent's updatedAt to its archive time, as a live archive does", async () => {
@@ -8321,11 +8328,11 @@ test("archiveSnapshot restoring an earlier archive time keeps updatedAt at the u
   await manager.unarchiveSnapshot(created.id);
   const unarchivedAt = (await storage.get(created.id))!.updatedAt;
 
-  const events: ManagedAgent[] = [];
+  const events: StoredAgentRecord[] = [];
   manager.subscribe(
     (event) => {
-      if (event.type === "agent_state" && event.agent.id === created.id) {
-        events.push(event.agent);
+      if (event.type === "stored_agent_updated" && event.record.id === created.id) {
+        events.push(event.record);
       }
     },
     { agentId: created.id, replayState: false },
@@ -8338,7 +8345,7 @@ test("archiveSnapshot restoring an earlier archive time keeps updatedAt at the u
   const stored = await storage.get(created.id);
   expect(stored?.archivedAt).toBe(originalArchivedAt);
   expect(stored?.updatedAt).toBe(unarchivedAt);
-  expect(events.at(-1)?.updatedAt.toISOString()).toBe(unarchivedAt);
+  expect(events.at(-1)?.updatedAt).toBe(unarchivedAt);
 });
 
 test("archiveSnapshot restoring an earlier archive time on a loaded agent keeps updatedAt at the unarchive", async () => {
@@ -8643,13 +8650,13 @@ test("markAgentUnread dispatches stored attention to every subscriber", async ()
   );
   await manager.closeAgent(created.id);
 
-  const firstClientEvents: ManagedAgent[] = [];
-  const secondClientEvents: ManagedAgent[] = [];
+  const firstClientEvents: StoredAgentRecord[] = [];
+  const secondClientEvents: StoredAgentRecord[] = [];
   for (const events of [firstClientEvents, secondClientEvents]) {
     manager.subscribe(
       (event) => {
-        if (event.type === "agent_state" && event.agent.id === created.id) {
-          events.push(event.agent);
+        if (event.type === "stored_agent_updated" && event.record.id === created.id) {
+          events.push(event.record);
         }
       },
       { replayState: false },
@@ -8662,13 +8669,11 @@ test("markAgentUnread dispatches stored attention to every subscriber", async ()
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       id: created.id,
-      lifecycle: "closed",
+      lastStatus: "closed",
       workspaceId: "workspace-1",
-      attention: {
-        requiresAttention: true,
-        attentionReason: "finished",
-        attentionTimestamp: expect.any(Date),
-      },
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: expect.any(String),
     });
   }
   expect(await storage.get(created.id)).toMatchObject({
@@ -12912,7 +12917,7 @@ test("unarchiveSnapshot suppresses intermediate archived close state unless nati
   await manager.archiveAgent(agent.id);
   await ensureAgentLoaded(agent.id, { agentManager: manager, agentStorage: storage, logger });
 
-  const emittedOnSuccess: Array<{ lifecycle: string }> = [];
+  const emittedOnSuccess: Array<{ kind: string; archivedAt?: string | null }> = [];
   let emittedDuringNativeUnarchive = -1;
   client.readArchivedAtDuringUnarchive = async () => {
     emittedDuringNativeUnarchive = emittedOnSuccess.length;
@@ -12921,7 +12926,13 @@ test("unarchiveSnapshot suppresses intermediate archived close state unless nati
   const unsubSuccess = manager.subscribe(
     (event) => {
       if (event.type === "agent_state" && event.agent.id === agent.id) {
-        emittedOnSuccess.push({ lifecycle: event.agent.lifecycle });
+        emittedOnSuccess.push({ kind: "agent_state" });
+      }
+      if (event.type === "stored_agent_updated" && event.record.id === agent.id) {
+        emittedOnSuccess.push({
+          kind: "stored_agent_updated",
+          archivedAt: event.record.archivedAt,
+        });
       }
     },
     { replayState: false },
@@ -12933,7 +12944,7 @@ test("unarchiveSnapshot suppresses intermediate archived close state unless nati
   }
 
   expect(emittedDuringNativeUnarchive).toBe(0);
-  expect(emittedOnSuccess).toEqual([{ lifecycle: "closed" }]);
+  expect(emittedOnSuccess).toEqual([{ kind: "stored_agent_updated", archivedAt: null }]);
   expect((await storage.get(agent.id))?.archivedAt).toBeNull();
 
   // Re-archive and load history again, then verify failure re-emits the closed archived state.
@@ -13119,8 +13130,8 @@ test.each([
     const emittedLabels: Array<Record<string, string>> = [];
     const unsubscribe = manager.subscribe(
       (event) => {
-        if (event.type === "agent_state" && event.agent.id === child.id) {
-          emittedLabels.push(event.agent.labels);
+        if (event.type === "stored_agent_updated" && event.record.id === child.id) {
+          emittedLabels.push(event.record.labels ?? {});
         }
       },
       { replayState: false },
@@ -13423,11 +13434,16 @@ test("archiveAgent cascade notifies subscribers for in-memory and off-memory chi
   const cascadedChildEvents: string[] = [];
   const unsubscribe = manager.subscribe(
     (event) => {
-      if (event.type !== "agent_state") {
+      if (event.type === "agent_state") {
+        if (event.agent.id === inMemoryChild.id || event.agent.id === offMemoryChild.id) {
+          cascadedChildEvents.push(event.agent.id);
+        }
         return;
       }
-      if (event.agent.id === inMemoryChild.id || event.agent.id === offMemoryChild.id) {
-        cascadedChildEvents.push(event.agent.id);
+      if (event.type === "stored_agent_updated") {
+        if (event.record.id === inMemoryChild.id || event.record.id === offMemoryChild.id) {
+          cascadedChildEvents.push(event.record.id);
+        }
       }
     },
     { replayState: false },
@@ -17878,9 +17894,10 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-1" },
     });
 
-    const payload = buildStoredAgentPayload(record, ["codex"], (provider, own) =>
-      manager.effectiveOptionsFor(provider, own),
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+      effectiveOptionsFor: (provider, own) => manager.effectiveOptionsFor(provider, own),
+    });
 
     expect(payload.options).toEqual({ service_tier: "fast" });
     expect(payload.features).toEqual([
@@ -17902,11 +17919,48 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-2" },
     });
 
-    const payload = buildStoredAgentPayload(record, ["codex"], (provider, own) =>
-      manager.effectiveOptionsFor(provider, own),
-    );
+    const payload = projectTestStoredAgent(record, {
+      validProviders: ["codex"],
+      effectiveOptionsFor: (provider, own) => manager.effectiveOptionsFor(provider, own),
+    });
 
     expect(payload.options).toEqual({ service_tier: "default", fast_mode: "false" });
+  });
+
+  test("stored capabilities reuse effectiveOptionsFor so overrides and defaults match", async () => {
+    const client = new OptionsClient();
+    const seenOptions: Array<ProviderOptions | undefined> = [];
+    client.effectiveOptions = (own) => ({
+      service_tier: "default",
+      supports_rewind: false,
+      ...own,
+    });
+    client.resolveCapabilities = (opts) => {
+      seenOptions.push(opts);
+      return {
+        ...client.capabilities,
+        supportsRewindConversation: opts?.supports_rewind === true,
+      };
+    };
+    const manager = new AgentManager({ clients: { codex: client }, logger });
+    const record = parseStoredAgentRecord({
+      id: "agent-cap-override",
+      provider: "codex",
+      cwd: "/repo",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      lastStatus: "closed",
+      config: { providerOptions: { supports_rewind: true } },
+      persistence: { provider: "codex", sessionId: "thread-3" },
+    });
+
+    const effectiveOptions = manager.effectiveOptionsFor(
+      record.provider,
+      record.config?.providerOptions ?? undefined,
+    );
+    const resolved = manager.resolveCapabilitiesFor(record.provider, effectiveOptions);
+    expect(resolved?.supportsRewindConversation).toBe(true);
+    expect(seenOptions).toEqual([{ service_tier: "default", supports_rewind: true }]);
   });
 
   test("setAgentOptions hands the provider only the keys the patch sets", async () => {
@@ -18138,17 +18192,28 @@ describe("agent options", () => {
   test("a stored agent that is not loaded still reports its effective options", async () => {
     const { manager, agentId } = await createOptionsAgent({ web_search: true });
     await manager.closeAgent(agentId);
-    const states: ManagedAgent[] = [];
+    const updates: StoredAgentRecord[] = [];
+    const syntheticStates: ManagedAgent[] = [];
     manager.subscribe(
       (event) => {
-        if (event.type === "agent_state" && event.agent.id === agentId) states.push(event.agent);
+        if (event.type === "stored_agent_updated" && event.record.id === agentId) {
+          updates.push(event.record);
+        }
+        if (event.type === "agent_state" && event.agent.id === agentId) {
+          syntheticStates.push(event.agent);
+        }
       },
       { replayState: false },
     );
 
     await manager.markAgentUnread(agentId);
 
-    expect(states.at(-1)?.effectiveOptions).toEqual({ service_tier: "default", web_search: true });
+    expect(syntheticStates).toHaveLength(0);
+    const record = updates.at(-1);
+    expect(record).toBeDefined();
+    expect(
+      manager.effectiveOptionsFor(record!.provider, record!.config?.providerOptions ?? undefined),
+    ).toEqual({ service_tier: "default", web_search: true });
   });
 
   test("editing a provider default does not change the options of a loaded agent", async () => {
@@ -18591,13 +18656,11 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     expect(manager.getAgent(created.id)).toBeNull();
     const stored = await storage.get(created.id);
     expect(stored).not.toBeNull();
-    const storedPayload = buildStoredAgentPayload(
-      stored!,
-      ["codex"],
-      (_provider, own) => own ?? {},
-      manager.getAgentBackgroundWorkSummary(created.id),
-      manager.getAgentWaitingOn(created.id),
-    );
+    const storedPayload = projectTestStoredAgent(stored!, {
+      validProviders: ["codex"],
+      backgroundWork: manager.getAgentBackgroundWorkSummary(created.id),
+      waitingOn: manager.getAgentWaitingOn(created.id),
+    });
     expect(storedPayload.waitingOn).toBe(1);
     expect(
       deriveAgentStateBucket({

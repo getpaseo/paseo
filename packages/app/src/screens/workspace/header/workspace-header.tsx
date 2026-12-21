@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { Fragment, memo, useMemo, type ReactNode } from "react";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { WorkspaceActions as WorkspaceGitActions } from "@/git/workspace-actions";
@@ -56,12 +56,15 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const subtitle = useHeaderProjectRow(fields);
   const menu = useMemo(
     () =>
-      actionsInBar ? null : <WorkspaceHeaderMenuDesktop workspace={workspace} {...menuActions} />,
+      actionsInBar ? null : (
+        <WorkspaceHeaderMenuDesktop key={workspace.key} workspace={workspace} {...menuActions} />
+      ),
     [actionsInBar, workspace, menuActions],
   );
   const trailing = useMemo(
     () => (
-      <>
+      // Its menus and pending actions belong to the workspace they were opened from.
+      <Fragment key={workspace.key}>
         {actionsInBar ? null : <HostRefusalHeaderButton serverId={serverId} />}
         <PluginHeaderButtons serverId={serverId} workspaceId={workspaceId} />
         {scripts.scripts.length > 0 ? <WorkspaceScriptsButton {...scripts} hideLabels /> : null}
@@ -82,9 +85,10 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
             {actionsInBar ? null : explorerAction}
           </>
         ) : null}
-      </>
+      </Fragment>
     ),
     [
+      workspace.key,
       actionsInBar,
       serverId,
       workspaceId,

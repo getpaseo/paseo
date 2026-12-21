@@ -1,6 +1,6 @@
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test, vi } from "vitest";
-import { buildStoredAgentPayload } from "../../agent-projections.js";
+import { projectTestStoredAgent } from "../../test-utils/agent-projector.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import {
   createHostObservationResolver,
@@ -35,19 +35,15 @@ class Host implements HostObservation {
   }
   emit(status: "idle" | "running", event?: AgentStreamEvent) {
     this.handler!(
-      buildStoredAgentPayload(
-        {
-          id: "child",
-          cwd: "/tmp",
-          provider: "codex",
-          labels: {},
-          lastStatus: status,
-          createdAt: "2026-01-01",
-          updatedAt: "2026-01-01",
-        },
-        ["codex"],
-        (_provider, own) => own ?? {},
-      ),
+      projectTestStoredAgent({
+        id: "child",
+        cwd: "/tmp",
+        provider: "codex",
+        labels: {},
+        lastStatus: status,
+        createdAt: "2026-01-01",
+        updatedAt: "2026-01-01",
+      }),
       event,
       "Last response",
     );
@@ -155,19 +151,15 @@ test("late initial permission snapshot cannot resurrect an already resolved requ
     host.emit("running", requestEvent);
     await observation.next();
     host.emit("idle", { type: "permission_resolved", provider: "codex", requestId: "resolved" });
-    const final = buildStoredAgentPayload(
-      {
-        id: "child",
-        cwd: "/tmp",
-        provider: "codex",
-        labels: {},
-        lastStatus: "running",
-        createdAt: "2026-01-01",
-        updatedAt: "2026-01-01",
-      },
-      ["codex"],
-      (_provider, own) => own ?? {},
-    );
+    const final = projectTestStoredAgent({
+      id: "child",
+      cwd: "/tmp",
+      provider: "codex",
+      labels: {},
+      lastStatus: "running",
+      createdAt: "2026-01-01",
+      updatedAt: "2026-01-01",
+    });
     if (requestEvent.type !== "permission_requested") throw new Error("Expected permission");
     final.pendingPermissions = [requestEvent.request];
     host.baseline.resolve({ status: "permission", final, lastMessage: null, error: null });

@@ -2510,6 +2510,7 @@ export const fr: TranslationResources = {
       pairLink: "Coller le lien d'invitation",
       scanQr: "Scanner le code QR",
       checkForUpdates: "Rechercher des mises à jour",
+      openSignIn: "Se connecter",
     },
     passwordSheet: {
       title: "Mot de passe pour {{hostName}}",

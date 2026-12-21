@@ -35,7 +35,59 @@ import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
+  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | undefined;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
+}
+
+function applyCachedTimeline(input: {
+  serverId: string;
+  agentId: string;
+  stored: CachedTimeline;
+  beforeTimeline: AgentTimelineState;
+  isTurnSettled: () => boolean;
+}): CachedTimeline | undefined {
+  const session = useSessionStore.getState().sessions[input.serverId];
+  const currentTimeline = selectAgentTimelineState(session, input.agentId);
+  const currentHead = session?.agentStreamHead.get(input.agentId);
+  if (currentTimeline.status === "synced") return undefined;
+  if (!input.stored.range) {
+    if (input.beforeTimeline.status === "painted") {
+      return currentTimeline.status === "painted" &&
+        currentTimeline.items === input.beforeTimeline.items
+        ? input.stored
+        : undefined;
+    }
+    if (currentTimeline.status !== "cold") return undefined;
+  }
+  const liveItems =
+    currentTimeline.status === "painted"
+      ? [...currentTimeline.items, ...(currentHead ?? [])]
+      : (currentHead ?? []);
+  const replacement = replaceWithCanonicalStream({
+    canonical: input.stored.items,
+    previousTail: [],
+    previousHead: liveItems,
+    sendingClientMessageIds: getSendingClientMessageIds(
+      session?.messageSubmissions.get(input.agentId),
+    ),
+    preserveContinuity: true,
+    // Display-only rows claim no coverage over the live head.
+    canonicalCoverage: input.stored.range ?? {
+      epoch: liveItems.find((item) => item.timelineCursor)?.timelineCursor?.epoch ?? "",
+      endSeq: null,
+    },
+  });
+  useSessionStore.getState().applyAgentTimelineResponseState(input.serverId, input.agentId, {
+    items: replacement.tail,
+    head: replacement.head,
+    range: input.stored.range,
+    older: input.stored.hasOlder ? "available" : "none",
+    newer: false,
+    synchronized: false,
+    acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
+    unsettledTurn: input.isTurnSettled() ? undefined : input.stored.unsettledTurn,
+  });
+  return input.stored;
 }
 
 async function prepareCachedTimeline(input: {
@@ -53,47 +105,13 @@ async function prepareCachedTimeline(input: {
     input.prepareAgent(input.agentId),
   ]);
   if (!stored) return undefined;
-  const session = useSessionStore.getState().sessions[input.serverId];
-  const currentTimeline = selectAgentTimelineState(session, input.agentId);
-  const currentHead = session?.agentStreamHead.get(input.agentId);
-  if (currentTimeline.status === "synced") return undefined;
-  if (!stored.range) {
-    if (beforeTimeline.status === "painted") {
-      return currentTimeline.status === "painted" && currentTimeline.items === beforeTimeline.items
-        ? stored
-        : undefined;
-    }
-    if (currentTimeline.status !== "cold") return undefined;
-  }
-  const liveItems =
-    currentTimeline.status === "painted"
-      ? [...currentTimeline.items, ...(currentHead ?? [])]
-      : (currentHead ?? []);
-  const replacement = replaceWithCanonicalStream({
-    canonical: stored.items,
-    previousTail: [],
-    previousHead: liveItems,
-    sendingClientMessageIds: getSendingClientMessageIds(
-      session?.messageSubmissions.get(input.agentId),
-    ),
-    preserveContinuity: true,
-    // Display-only rows claim no coverage over the live head.
-    canonicalCoverage: stored.range ?? {
-      epoch: liveItems.find((item) => item.timelineCursor)?.timelineCursor?.epoch ?? "",
-      endSeq: null,
-    },
+  return applyCachedTimeline({
+    serverId: input.serverId,
+    agentId: input.agentId,
+    stored,
+    beforeTimeline,
+    isTurnSettled: input.isTurnSettled,
   });
-  useSessionStore.getState().applyAgentTimelineResponseState(input.serverId, input.agentId, {
-    items: replacement.tail,
-    head: replacement.head,
-    range: stored.range,
-    older: stored.hasOlder ? "available" : "none",
-    newer: false,
-    synchronized: false,
-    acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
-    unsettledTurn: input.isTurnSettled() ? undefined : stored.unsettledTurn,
-  });
-  return stored;
 }
 
 export interface TimelineReplica {
@@ -120,19 +138,54 @@ class TimelineReplicaOwner implements TimelineReplica {
     private readonly prepareAgent: (agentId: string) => Promise<void>,
   ) {}
 
-  async prepare(agentId: string): Promise<void> {
+  prepare(agentId: string): Promise<void> {
     const existing = this.preparations.get(agentId);
     if (existing) return existing;
-    const timeline = selectAgentTimelineState(
-      useSessionStore.getState().sessions[this.serverId],
-      agentId,
-    );
+    const before = useSessionStore.getState().sessions[this.serverId];
+    const beforeTimeline = selectAgentTimelineState(before, agentId);
     // A route and the visible-chat owner can both prepare before catch-up finishes.
     // Repainting that same cache would treat its history as a live head.
-    if (timeline.status !== "cold" && this.cachedRanges.has(agentId)) {
-      return;
+    if (beforeTimeline.status !== "cold" && this.cachedRanges.has(agentId)) {
+      return Promise.resolve();
     }
-    const preparation = this.load(agentId).finally(() => {
+    if (beforeTimeline.status !== "synced") {
+      const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
+      if (stored) {
+        this.completeRestoration(agentId, () =>
+          applyCachedTimeline({
+            serverId: this.serverId,
+            agentId,
+            stored,
+            beforeTimeline,
+            isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+          }),
+        );
+        return this.trackPreparation(agentId, () => this.prepareAgent(agentId));
+      }
+    }
+    return this.trackPreparation(agentId, () => this.load(agentId));
+  }
+
+  private publishRestoredRange(agentId: string, stored: CachedTimeline | undefined): void {
+    if (stored?.range) {
+      this.cachedRanges.set(agentId, stored.range);
+    }
+  }
+
+  private completeRestoration(agentId: string, apply: () => CachedTimeline | undefined): void {
+    let applied: CachedTimeline | undefined;
+    try {
+      applied = apply();
+    } finally {
+      useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
+    }
+    this.publishRestoredRange(agentId, applied);
+  }
+
+  private trackPreparation(agentId: string, work: () => Promise<void>): Promise<void> {
+    const preparation = (async () => {
+      await work();
+    })().finally(() => {
       if (this.preparations.get(agentId) === preparation) {
         this.preparations.delete(agentId);
         this.settledDuringPreparation.delete(agentId);
@@ -150,10 +203,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       prepareAgent: this.prepareAgent,
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
     }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
-    if (!stored) return;
-    if (stored.range) {
-      this.cachedRanges.set(agentId, stored.range);
-    }
+    this.publishRestoredRange(agentId, stored);
   }
 
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined {

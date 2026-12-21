@@ -245,6 +245,7 @@ describe("AccessService", () => {
       kind: "rejected",
       reason: "invalid_invite",
       message: expect.any(String),
+      authMethod: "invite",
     });
   });
 
@@ -1443,6 +1444,12 @@ describe("AccessService", () => {
         accountId: alice.accountId,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: ownerCaller.accountId,
+          provenDevice: undefined,
+          transport: ownerCaller.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1718,7 +1725,19 @@ describe("AccessService", () => {
     });
     expect(created.created).toBe(true);
     expect(created.account.metadata).toEqual({ team: "core" });
-    expect(events).toEqual([{ kind: "accounts_changed" }]);
+    expect(events).toEqual([
+      {
+        kind: "account_created",
+        accountId: created.account.id,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
     events.length = 0;
 
     const updated = service.upsertExternalAccount(LOCAL_OWNER, {
@@ -1739,6 +1758,12 @@ describe("AccessService", () => {
         accountId: created.account.id,
         labelChanged: true,
         permissionsChanged: true,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1764,6 +1789,12 @@ describe("AccessService", () => {
         accountId: created.account.id,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
       {
@@ -1771,6 +1802,12 @@ describe("AccessService", () => {
         accountId: created.account.id,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1854,5 +1891,83 @@ describe("AccessService", () => {
     expect(reactivated.account.id).toBe(created.account.id);
     expect(reactivated.account.label).toBe("Ada Back");
     expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
+  });
+
+  test("resolveAccount strictly intersects live DB permissions with the session ceiling and respects revocation", async () => {
+    const { service } = await createHarness();
+    expect(service.resolveAccount("missing")).toBeNull();
+
+    const { account } = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "ceiling-user",
+      label: "Alice",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "ops" },
+    });
+
+    // Ceiling narrows permissions without widening them.
+    expect(service.resolveAccount(account.id, ["workspace.read", "daemon.manage"])).toMatchObject({
+      id: account.id,
+      service: false,
+      label: "Alice",
+      permissions: ["workspace.read"],
+      metadata: { team: "ops" },
+    });
+
+    // Live narrowing takes effect even when ceiling still contains the removed permission.
+    service.updateAccount(LOCAL_OWNER, {
+      accountId: account.id,
+      permissions: ["workspace.read"],
+    });
+    expect(
+      service.resolveAccount(account.id, ["workspace.read", "workspace.write"])?.permissions,
+    ).toEqual(["workspace.read"]);
+
+    // Revocation clears effective permissions even when a ceiling is supplied.
+    await service.revokeAccount(LOCAL_OWNER, account.id);
+    const revoked = service.resolveAccount(account.id, ["workspace.read", "workspace.write"]);
+    expect(revoked?.revokedAt).not.toBeNull();
+    expect(revoked?.permissions).toEqual([]);
+  });
+
+  test("AccessSession.promptAuthor skips service accounts", async () => {
+    const { service } = await createHarness();
+    const { AccessSession } = await import("./session.js");
+    const { SessionDelivery } = await import("../session/owned-subscriptions/index.js");
+
+    service.ensureServiceAccount({
+      id: "plugin:helper",
+      label: "helper",
+      permissions: OWNER_PERMISSIONS,
+      metadata: { pluginId: "helper" },
+    });
+    // Even after creating an invitation, a service account is not a human chat author.
+    service.createInvitation(
+      { accountId: "plugin:helper", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
+      {
+        targetKind: "new_account",
+        targetLabel: "Guest",
+        targetPermissions: ["workspace.read"],
+      },
+    );
+
+    const delivery = new SessionDelivery(() => {});
+    const serviceSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "plugin:helper", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(serviceSession.promptAuthor()).toBeUndefined();
+
+    const ownerSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "owner", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(ownerSession.promptAuthor()).toMatchObject({ accountId: "owner", label: "Owner" });
   });
 });

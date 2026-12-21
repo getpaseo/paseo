@@ -68,6 +68,7 @@ export type AccountPatch = Omit<AccessAccountUpdateRequest, "type" | "requestId"
 
 export interface ResolvedAccountRecord extends AccessAccountSummary {
   permissions: DaemonPermission[];
+  metadata: Record<string, JsonValue>;
   createdAt: string;
   revokedAt: string | null;
 }
@@ -80,6 +81,8 @@ export interface ResolvedDeviceCredential {
 export type InviteRedemptionResult =
   | {
       kind: "redeemed";
+      invitationId: string;
+      createdAccount: boolean;
       account: ResolvedAccountRecord;
       credential: AccessCredentialSummary;
     }
@@ -133,6 +136,7 @@ function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
   return {
     ...toAccountSummary(row),
     permissions: resolveAccountPermissions(row),
+    metadata: parseMetadataJson(row.metadata_json),
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
   };
@@ -243,6 +247,37 @@ class InviteRollbackError extends Error {
   }
 }
 
+export function resolveNextAccessPolicy(
+  previousPolicy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">,
+  input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+): { mode: AccessMode; relayRequiresAuth: boolean } {
+  const mode = input.mode ?? previousPolicy.mode;
+  // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
+  const relayRequiresAuth =
+    previousPolicy.relayRequiresAuth || mode === "protected" || input.relayRequiresAuth === true;
+  return { mode, relayRequiresAuth };
+}
+
+function checkInvitationEligibility<Row extends { consumed_at: string | null; expires_at: string }>(
+  row: Row | undefined,
+  nowMs: number,
+):
+  | { ok: true; row: Row }
+  | { ok: false; reason: "invalid_invite" | "invite_expired"; message: string } {
+  if (!row || row.consumed_at !== null) {
+    return {
+      ok: false,
+      reason: "invalid_invite",
+      message: "Invitation is invalid or already used",
+    };
+  }
+  const expiresAtMs = Date.parse(row.expires_at);
+  if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
+    return { ok: false, reason: "invite_expired", message: "Invitation has expired" };
+  }
+  return { ok: true, row };
+}
+
 export class AccessStore {
   constructor(
     private readonly database: DaemonDatabase,
@@ -296,6 +331,31 @@ export class AccessStore {
     });
   }
 
+  ensureServiceAccount(input: {
+    id: string;
+    label: string;
+    permissions: readonly DaemonPermission[];
+    metadata: Record<string, JsonValue>;
+  }): ResolvedAccountRecord {
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => {
+      sql.run(
+        "INSERT OR IGNORE INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at) " +
+          "VALUES (?, 1, ?, NULL, ?, ?, ?, NULL)",
+        input.id,
+        input.label,
+        JSON.stringify([...new Set(input.permissions)]),
+        JSON.stringify(input.metadata),
+        nowIso,
+      );
+      const row = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, input.id);
+      if (!row) {
+        throw new Error(`Failed to ensure service account: ${input.id}`);
+      }
+      return toResolvedAccount(row);
+    });
+  }
+
   setPolicy(input: {
     mode?: AccessMode;
     relayRequiresAuth?: boolean;
@@ -318,12 +378,10 @@ export class AccessStore {
       const previousPolicy = currentRow
         ? toPolicy(currentRow)
         : { mode: "open" as const, relayRequiresAuth: false, updatedAt: nowIso };
-      const nextMode = input.mode ?? previousPolicy.mode;
-      // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
-      const nextRelayRequiresAuth =
-        previousPolicy.relayRequiresAuth ||
-        nextMode === "protected" ||
-        input.relayRequiresAuth === true;
+      const { mode: nextMode, relayRequiresAuth: nextRelayRequiresAuth } = resolveNextAccessPolicy(
+        previousPolicy,
+        input,
+      );
 
       sql.run(
         "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at) VALUES (1, ?, ?, ?) " +
@@ -677,7 +735,7 @@ export class AccessStore {
   revokeInvitation(
     invitationId: string,
     authorizeExistingAccountTarget: (accountId: string) => void,
-  ): boolean {
+  ): { revoked: boolean; targetAccountId: string | null } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const row = sql.get<{
@@ -688,7 +746,7 @@ export class AccessStore {
         invitationId,
       );
       if (!row) {
-        return false;
+        return { revoked: false, targetAccountId: null };
       }
       if (row.target_kind === "existing_account") {
         if (!row.target_account_id) {
@@ -701,7 +759,10 @@ export class AccessStore {
         nowIso,
         invitationId,
       );
-      return result.changes > 0;
+      return {
+        revoked: result.changes > 0,
+        targetAccountId: result.changes > 0 ? row.target_account_id : null,
+      };
     });
   }
 
@@ -854,6 +915,52 @@ export class AccessStore {
     });
   }
 
+  getAccountByExternalIdentity(provider: string, subject: string): ResolvedAccountRecord | null {
+    const row = this.database.read((sql) =>
+      sql.get<AccountRow>(
+        `${SELECT_ACCOUNTS} WHERE external_provider = ? AND external_subject = ?`,
+        provider.trim(),
+        subject.trim(),
+      ),
+    );
+    return row ? toResolvedAccount(row) : null;
+  }
+
+  isCredentialActive(credentialId: string): boolean {
+    const row = this.database.read((sql) =>
+      sql.get<{ revoked_at: string | null }>(
+        "SELECT revoked_at FROM device_credentials WHERE id = ?",
+        credentialId,
+      ),
+    );
+    return row !== undefined && row.revoked_at === null;
+  }
+
+  peekInvitationByToken(token: string): {
+    targetKind: AccessInvitationTargetKind;
+    targetAccountId: string | null;
+  } | null {
+    const tokenHash = sha256Hex(token);
+    const nowMs = this.now().getTime();
+    const row = this.database.read((sql) =>
+      sql.get<{
+        target_kind: AccessInvitationTargetKind;
+        target_account_id: string | null;
+        consumed_at: string | null;
+        expires_at: string;
+      }>(
+        "SELECT target_kind, target_account_id, consumed_at, expires_at FROM pairing_invitations WHERE token_hash = ?",
+        tokenHash,
+      ),
+    );
+    const eligibility = checkInvitationEligibility(row, nowMs);
+    if (!eligibility.ok) return null;
+    return {
+      targetKind: eligibility.row.target_kind,
+      targetAccountId: eligibility.row.target_account_id,
+    };
+  }
+
   redeemInvitation(input: {
     token: string;
     alg: "ed25519";
@@ -868,18 +975,16 @@ export class AccessStore {
 
     try {
       return this.database.write((sql) => {
-        const invitation = sql.get<InvitationRow>(
+        const invitationRow = sql.get<InvitationRow>(
           "SELECT id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at " +
             "FROM pairing_invitations WHERE token_hash = ?",
           tokenHash,
         );
-        if (!invitation || invitation.consumed_at !== null) {
-          throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
+        const eligibility = checkInvitationEligibility(invitationRow, nowMs);
+        if (!eligibility.ok) {
+          throw new InviteRollbackError(eligibility.reason, eligibility.message);
         }
-        const expiresAtMs = Date.parse(invitation.expires_at);
-        if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
-          throw new InviteRollbackError("invite_expired", "Invitation has expired");
-        }
+        const invitation = eligibility.row;
 
         const consumed = sql.run(
           "UPDATE pairing_invitations SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at > ?",
@@ -897,6 +1002,7 @@ export class AccessStore {
         );
 
         let accountRow: AccountRow | undefined;
+        let createdAccount = false;
         if (invitation.target_kind === "existing_account") {
           if (!invitation.target_account_id) {
             throw new InviteRollbackError("invalid_invite", "Invitation target account is missing");
@@ -926,6 +1032,7 @@ export class AccessStore {
             metadata: {},
             nowIso,
           });
+          createdAccount = true;
         }
 
         const credential = this.upsertDeviceCredentialInTx(sql, {
@@ -940,6 +1047,8 @@ export class AccessStore {
 
         return {
           kind: "redeemed",
+          invitationId: invitation.id,
+          createdAccount,
           account: toResolvedAccount(accountRow),
           credential,
         };
