@@ -213,6 +213,7 @@ import {
 } from "./agent/lifecycle-command.js";
 import {
   AgentProjector,
+  dedupeSlashCommands,
   projectStoredAttention,
   toAgentPayload,
 } from "./agent/agent-projections.js";
@@ -7155,6 +7156,31 @@ export class Session {
     this.sessionLogger.info("Registered push token");
   }
 
+  private async emitLiveAgentCommands(agentId: string, requestId: string): Promise<void> {
+    const commands = await this.agentManager.listAgentCommands(agentId);
+    if (commands === null) {
+      this.emit({
+        type: "list_commands_response",
+        payload: {
+          agentId,
+          commands: [],
+          error: "Agent does not support listing commands",
+          requestId,
+        },
+      });
+      return;
+    }
+    this.emit({
+      type: "list_commands_response",
+      payload: {
+        agentId,
+        commands: dedupeSlashCommands(commands),
+        error: null,
+        requestId,
+      },
+    });
+  }
+
   /**
    * Handle list commands request for an agent
    */
@@ -7172,22 +7198,30 @@ export class Session {
       // Check the record even when loaded: a timeline read loads an archived agent for history,
       // and listing its commands would start the provider process.
       const stored = await this.agentStorage.get(agentId);
-      const agent =
-        !stored?.archivedAt && (existing || stored)
-          ? await ensureAgentLoaded(agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.sessionLogger,
-            })
-          : null;
-
-      if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
+      if (stored?.archivedAt) {
         this.emit({
           type: "list_commands_response",
           payload: {
             agentId,
-            commands,
+            commands: [],
+            error: `Agent not found: ${agentId}`,
+            requestId,
+          },
+        });
+        return;
+      }
+
+      if (existing && !this.agentManager.isHistorySession(existing)) {
+        await this.emitLiveAgentCommands(agentId, requestId);
+        return;
+      }
+
+      if (stored && stored.lastCommands !== undefined) {
+        this.emit({
+          type: "list_commands_response",
+          payload: {
+            agentId,
+            commands: stored.lastCommands ? dedupeSlashCommands(stored.lastCommands) : [],
             error: null,
             requestId,
           },
@@ -7195,7 +7229,20 @@ export class Session {
         return;
       }
 
-      if (!agent && draftConfig) {
+      if (existing || stored) {
+        let agent = await ensureAgentLoaded(agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        });
+        if (this.agentManager.isHistorySession(agent)) {
+          agent = await this.agentManager.ensureInteractiveSession(agentId);
+        }
+        await this.emitLiveAgentCommands(agent.id, requestId);
+        return;
+      }
+
+      if (draftConfig) {
         const sessionConfig: AgentSessionConfig = {
           provider: draftConfig.provider,
           cwd: expandTilde(draftConfig.cwd),
@@ -7226,7 +7273,7 @@ export class Session {
         payload: {
           agentId,
           commands: [],
-          error: agent ? `Agent does not support listing commands` : `Agent not found: ${agentId}`,
+          error: `Agent not found: ${agentId}`,
           requestId,
         },
       });
@@ -12980,15 +13027,4 @@ function assertNoExternalRequiredPluginMutation(
       );
     }
   }
-}
-
-function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[]): T[] {
-  const seen = new Set<string>();
-  const unique: T[] = [];
-  for (const command of commands) {
-    if (seen.has(command.name)) continue;
-    seen.add(command.name);
-    unique.push(command);
-  }
-  return unique;
 }

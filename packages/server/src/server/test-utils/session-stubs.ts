@@ -60,6 +60,17 @@ export function asAgentManager(stub: {
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
+    isHistorySession: () => false,
+    ensureInteractiveSession: async (agentId: string) => {
+      const agent = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
+      if (!agent) throw new Error(`Agent not found: ${agentId}`);
+      return agent;
+    },
+    listAgentCommands: async (agentId: string) => {
+      const agent = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
+      if (!agent?.session?.listCommands) return null;
+      return await agent.session.listCommands();
+    },
     ...stub,
   });
 }

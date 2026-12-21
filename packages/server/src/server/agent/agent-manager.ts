@@ -96,7 +96,7 @@ import type {
   UploadedImage,
   UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { dedupeSlashCommands, toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -112,6 +112,7 @@ import { answerFromToolPolicy, inheritToolPolicy, preapprovedMcpTools } from "./
 import { startAgentRun } from "./agent-prompt.js";
 import {
   appendUniquePreviousSession,
+  clearPersistedSessionTruth,
   type SerializableAgentConfig,
   type StoredAgentRecord,
   type AgentStorage,
@@ -819,6 +820,8 @@ interface ManagedAgentBase {
   workspaceId?: string;
   owner?: AgentOwner;
   capabilities: AgentCapabilityFlags;
+  /** Whether `capabilities` was read from an interactive session (never true for history-only sessions). */
+  capabilitiesLoaded?: boolean;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
   launchEnv?: Record<string, string>;
@@ -826,6 +829,13 @@ interface ManagedAgentBase {
   createdAt: Date;
   updatedAt: Date;
   availableModes: AgentMode[];
+  /** Whether `availableModes` was loaded from an interactive session (or received via `mode_changed`). */
+  availableModesLoaded?: boolean;
+  /**
+   * Last-known slash commands for the current interactive session:
+   * `undefined` = never fetched yet, `null` = provider does not support `listCommands`, array = known commands.
+   */
+  commands?: AgentSlashCommand[] | null;
   controls?: AgentOptionControl[];
   /** `config.json` defaults deep-merged with `config.providerOptions`; refreshed on every state emit. */
   effectiveOptions?: ProviderOptions;
@@ -1417,6 +1427,12 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  private readonly closingSessions = new WeakSet<AgentSession>();
+  private readonly commandsPopulationAttempted = new WeakSet<AgentSession>();
+  private readonly commandsFetchInFlight = new WeakMap<
+    AgentSession,
+    Promise<AgentSlashCommand[] | null>
+  >();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
@@ -2403,6 +2419,82 @@ export class AgentManager {
     return agent ? { ...agent } : null;
   }
 
+  isHistorySession(agent: Pick<ManagedAgent, "session">): boolean {
+    return agent.session !== null && this.historySessions.has(agent.session);
+  }
+
+  private canQuerySessionCommands(agent: ActiveManagedAgent): boolean {
+    return (
+      this.acceptingAgentRegistrations &&
+      this.agents.get(agent.id) === agent &&
+      !this.historySessions.has(agent.session) &&
+      !this.inFlightAgentCloses.has(agent.id) &&
+      !this.collectingRuntimes.has(agent.id) &&
+      !this.closingSessions.has(agent.session)
+    );
+  }
+
+  /**
+   * Fetches and persists slash commands for a live interactive session.
+   * Returns `null` when the provider does not implement `listCommands` (and persists `lastCommands: null`).
+   */
+  async listAgentCommands(agentId: string): Promise<AgentSlashCommand[] | null> {
+    const agent = this.agents.get(agentId);
+    if (!agent || !this.canQuerySessionCommands(agent)) {
+      throw new Error(`Agent is not active: ${agentId}`);
+    }
+    this.commandsPopulationAttempted.add(agent.session);
+    return this.fetchAndPersistSessionCommands(agent);
+  }
+
+  private populateSessionCommandsOnce(agent: ActiveManagedAgent): void {
+    if (agent.commands !== undefined) return;
+    if (this.commandsPopulationAttempted.has(agent.session)) return;
+    if (!this.canQuerySessionCommands(agent)) return;
+    this.commandsPopulationAttempted.add(agent.session);
+    void this.fetchAndPersistSessionCommands(agent).catch((error) => {
+      this.logger.debug(
+        { err: error, agentId: agent.id, provider: agent.provider },
+        "Failed to populate session slash commands",
+      );
+    });
+  }
+
+  private fetchAndPersistSessionCommands(
+    agent: ActiveManagedAgent,
+  ): Promise<AgentSlashCommand[] | null> {
+    const session = agent.session;
+    const existing = this.commandsFetchInFlight.get(session);
+    if (existing) {
+      return existing;
+    }
+
+    const pending = (async (): Promise<AgentSlashCommand[] | null> => {
+      if (!this.canQuerySessionCommands(agent) || agent.session !== session) {
+        return null;
+      }
+      if (!session.listCommands) {
+        agent.commands = null;
+        await this.persistSnapshot(agent);
+        return null;
+      }
+      const raw = await session.listCommands();
+      const commands = dedupeSlashCommands(raw);
+      if (this.canQuerySessionCommands(agent) && agent.session === session) {
+        agent.commands = commands;
+        await this.persistSnapshot(agent);
+      }
+      return commands;
+    })().finally(() => {
+      if (this.commandsFetchInFlight.get(session) === pending) {
+        this.commandsFetchInFlight.delete(session);
+      }
+    });
+
+    this.commandsFetchInFlight.set(session, pending);
+    return pending;
+  }
+
   async waitForAgentClose(agentId: string): Promise<void> {
     // Loading during reload must wait for the replacement, not resume another writer.
     await this.lifecycleMutationTails.get(agentId)?.settled;
@@ -3076,7 +3168,7 @@ export class AgentManager {
           intent.fromPersistence,
         );
         const repaired: StoredAgentRecord = {
-          ...record,
+          ...clearPersistedSessionTruth(record),
           provider: intent.toProvider,
           config: intent.toConfig ?? null,
           lastModeId: intent.toConfig?.modeId ?? null,
@@ -3244,6 +3336,7 @@ export class AgentManager {
     agentId: string,
   ): Promise<void> {
     if (!existingLive) return;
+    this.closingSessions.add(existingLive.session);
     await this.closeReloadedSession(existingLive.session, agentId);
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
@@ -3542,6 +3635,7 @@ export class AgentManager {
         targetPersistence,
       );
       committed = true;
+      await this.clearSessionTruthAfterSwitchCommit(agentId);
 
       const previousSessions = appendUniquePreviousSession(
         storedRecord?.previousSessions,
@@ -3593,6 +3687,14 @@ export class AgentManager {
           targetSession,
         });
       }
+    }
+  }
+
+  private async clearSessionTruthAfterSwitchCommit(agentId: string): Promise<void> {
+    if (!this.registry) return;
+    const current = await this.registry.get(agentId);
+    if (current) {
+      await this.registry.upsert(clearPersistedSessionTruth(current));
     }
   }
 
@@ -3729,6 +3831,7 @@ export class AgentManager {
     let handedToRegistration = false;
     try {
       // A persisted thread can have only one writer, even when its turn is idle.
+      this.closingSessions.add(existing.session);
       await this.closeReloadedSession(existing.session, agentId);
       await this.drainSessionEvents(agentId);
       await this.cancelRunningProviderSubagents(agentId);
@@ -4072,6 +4175,7 @@ export class AgentManager {
     );
     await this.drainSessionEvents(agentId);
     if (canClose && !canClose()) return null;
+    this.closingSessions.add(agent.session);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
     await agent.session.close();
@@ -5622,7 +5726,7 @@ export class AgentManager {
     }
   }
 
-  private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
+  async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>
@@ -7792,6 +7896,7 @@ export class AgentManager {
       launchEnv: options.launchEnv,
       session,
       capabilities: { ...session.capabilities },
+      capabilitiesLoaded: false,
       config,
       // What the session opened with. Provider defaults edited later reach it when it next opens.
       effectiveOptions,
@@ -7800,6 +7905,8 @@ export class AgentManager {
       createdAt: options.createdAt ?? now,
       updatedAt: options.updatedAt ?? now,
       availableModes: [],
+      availableModesLoaded: false,
+      commands: undefined,
       currentModeId: null,
       pendingPermissions: new Map<string, AgentPermissionRequest>(),
       bufferedPermissionResolutions: new Map(),
@@ -8219,11 +8326,20 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     options?: { emit?: boolean },
   ): Promise<void> {
+    const isHistorySession = this.historySessions.has(agent.session);
+    if (!isHistorySession) {
+      agent.capabilities = { ...agent.session.capabilities };
+      agent.capabilitiesLoaded = true;
+    }
+
     try {
       const modes = await agent.session.getAvailableModes();
       agent.availableModes = modes;
+      if (!isHistorySession) {
+        agent.availableModesLoaded = true;
+      }
     } catch {
-      agent.availableModes = [];
+      // Keep existing availableModes and loaded state on transient refresh errors.
     }
 
     try {
@@ -8345,6 +8461,13 @@ export class AgentManager {
     }
 
     const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
+    const shouldPopulateCommands = this.shouldPopulateCommandsForStreamEvent({
+      agent,
+      event,
+      fromHistory: options?.fromHistory === true,
+      isForegroundEvent,
+      terminalDisposition,
+    });
 
     event = await this.recordStreamEvent({
       agent,
@@ -8356,6 +8479,40 @@ export class AgentManager {
       flags,
     });
 
+    this.finishStreamEvent({
+      agent,
+      event,
+      options,
+      isForegroundEvent,
+      eventTurnId,
+      terminalDisposition,
+      flags,
+      streamCaller,
+      shouldPopulateCommands,
+    });
+
+    this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
+
+    return flags.shouldNotifyWaiters;
+  }
+
+  private finishStreamEvent(
+    params: StreamEventDispatch & {
+      streamCaller: DaemonCaller | undefined;
+      shouldPopulateCommands: boolean;
+    },
+  ): void {
+    const {
+      agent,
+      event,
+      options,
+      isForegroundEvent,
+      eventTurnId,
+      terminalDisposition,
+      flags,
+      streamCaller,
+      shouldPopulateCommands,
+    } = params;
     let wakeQueuedFollowUp = false;
     if (isTurnTerminalEvent(event)) {
       wakeQueuedFollowUp = this.finalizeStreamTurn({
@@ -8367,6 +8524,9 @@ export class AgentManager {
         terminalDisposition,
       });
     }
+    if (shouldPopulateCommands) {
+      this.populateSessionCommandsOnce(agent);
+    }
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
       this.dispatchStream(agent.id, this.withNextTurnPending(agent, event), {
         timestamp: new Date().toISOString(),
@@ -8376,10 +8536,6 @@ export class AgentManager {
     if (wakeQueuedFollowUp) {
       this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
     }
-
-    this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
-
-    return flags.shouldNotifyWaiters;
   }
 
   private withNextTurnPending(
@@ -8487,6 +8643,43 @@ export class AgentManager {
     );
   }
 
+  private shouldPopulateCommandsForStreamEvent(params: {
+    agent: ActiveManagedAgent;
+    event: AgentStreamEvent;
+    fromHistory: boolean;
+    isForegroundEvent: boolean;
+    terminalDisposition: ActiveTurnTerminalDisposition;
+  }): boolean {
+    const { agent, event, fromHistory, isForegroundEvent, terminalDisposition } = params;
+    if (fromHistory || terminalDisposition === "stale") return false;
+    if (event.type === "turn_completed") return true;
+    if (event.type !== "turn_failed") return false;
+    return (
+      isForegroundEvent ||
+      agent.activeForegroundTurnId !== null ||
+      agent.lifecycle === "running" ||
+      agent.lifecycle === "idle"
+    );
+  }
+
+  private onStreamModeChanged(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "mode_changed" }>,
+    flags: StreamEventFlags,
+  ): void {
+    this.applyObservedMode(agent, event.currentModeId);
+    agent.availableModes = event.availableModes;
+    if (!this.historySessions.has(agent.session)) {
+      agent.availableModesLoaded = true;
+    }
+    if (agent.runtimeInfo) {
+      agent.runtimeInfo = { ...agent.runtimeInfo, modeId: event.currentModeId };
+    }
+    this.refreshSessionPersistence(agent);
+    flags.shouldDispatchEvent = false;
+    this.emitState(agent);
+  }
+
   private onStreamOptionsChanged(params: {
     agent: ActiveManagedAgent;
     patch: ProviderOptionsPatch;
@@ -8559,14 +8752,7 @@ export class AgentManager {
         this.emitState(agent);
         return undefined;
       case "mode_changed":
-        this.applyObservedMode(agent, event.currentModeId);
-        agent.availableModes = event.availableModes;
-        if (agent.runtimeInfo) {
-          agent.runtimeInfo = { ...agent.runtimeInfo, modeId: event.currentModeId };
-        }
-        this.refreshSessionPersistence(agent);
-        flags.shouldDispatchEvent = false;
-        this.emitState(agent);
+        this.onStreamModeChanged(agent, event, flags);
         return undefined;
       case "model_changed":
         agent.runtimeInfo = event.runtimeInfo;

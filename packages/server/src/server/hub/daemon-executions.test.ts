@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SessionOutboundMessage } from "../messages.js";
-import type { AgentClient } from "../agent/agent-sdk-types.js";
+import type { AgentClient, AgentSession } from "../agent/agent-sdk-types.js";
 import { validateProviderOptions } from "../agent/provider-options.js";
 import { CodexProviderOptionsSchema } from "../agent/providers/codex/options.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -487,16 +487,27 @@ test("DaemonExecutions updates owned execution snapshots on stored_agent_updated
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
   const codexBase = createTestAgentClients().codex!;
+  const sessionCapabilities = {
+    ...codexBase.capabilities,
+    supportsRewindConversation: true,
+    supportsRewindBoth: true,
+  };
+  const sessionModes = [{ id: "plan", label: "Plan" }];
+  const wrapSession = (session: AgentSession): AgentSession => {
+    Object.defineProperty(session, "capabilities", {
+      value: sessionCapabilities,
+      configurable: true,
+    });
+    session.getAvailableModes = async () => sessionModes;
+    return session;
+  };
   const codexClient: AgentClient = {
     provider: codexBase.provider,
-    capabilities: {
-      ...codexBase.capabilities,
-      supportsRewindConversation: true,
-      supportsRewindBoth: true,
-    },
-    createSession: (config, context) => codexBase.createSession(config, context),
-    resumeSession: (handle, overrides, context, options) =>
-      codexBase.resumeSession(handle, overrides, context, options),
+    capabilities: sessionCapabilities,
+    createSession: async (config, context) =>
+      wrapSession(await codexBase.createSession(config, context)),
+    resumeSession: async (handle, overrides, context, options) =>
+      wrapSession(await codexBase.resumeSession(handle, overrides, context, options)),
     fetchCatalog: (options) => codexBase.fetchCatalog(options),
     isAvailable: () => codexBase.isAvailable(),
   };

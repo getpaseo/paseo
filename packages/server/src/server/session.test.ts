@@ -1741,6 +1741,9 @@ function createStoredAgentRecord(
     config: overrides.config ?? null,
     runtimeInfo: overrides.runtimeInfo,
     features: overrides.features,
+    lastCapabilities: overrides.lastCapabilities,
+    lastAvailableModes: overrides.lastAvailableModes,
+    lastCommands: overrides.lastCommands,
     persistence: overrides.persistence ?? null,
     lastError: overrides.lastError,
     lastSettledTurnId: overrides.lastSettledTurnId,
@@ -7132,17 +7135,23 @@ test("resumes an unloaded unarchived stored agent to list commands instead of us
     config: { model: "test-model", modeId: "build" },
     persistence: { provider: "opencode", sessionId: "session-idle" },
   });
-  const resumeAgentFromPersistence = vi.fn(async () => ({
-    id: "idle-commands-agent",
-    session: { listCommands: async () => commands },
-  }));
+  let loadedAgent:
+    | { id: string; session: { listCommands: () => Promise<typeof commands> } }
+    | undefined;
+  const resumeAgentFromPersistence = vi.fn(async () => {
+    loadedAgent = {
+      id: "idle-commands-agent",
+      session: { listCommands: async () => commands },
+    };
+    return loadedAgent;
+  });
   const listDraftCommands = vi.fn(async () => []);
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
     messages,
     agentManager: {
       waitForAgentClose: async () => undefined,
-      getAgent: () => undefined,
+      getAgent: () => loadedAgent,
       getRegisteredProviderIds: () => ["opencode"],
       reconcilePendingProviderSwitch: async () => undefined,
       resumeAgentFromPersistence,
@@ -7167,6 +7176,317 @@ test("resumes an unloaded unarchived stored agent to list commands instead of us
   });
   expect(resumeAgentFromPersistence).toHaveBeenCalledTimes(1);
   expect(listDraftCommands).not.toHaveBeenCalled();
+});
+
+test("serves asleep list_commands_request from persisted lastCommands without waking", async () => {
+  const persistedCommands = [
+    { name: "plan", description: "Plan carefully", argumentHint: "", kind: "command" as const },
+    { name: "plan", description: "Duplicate", argumentHint: "", kind: "command" as const },
+  ];
+  const record = createStoredAgentRecord({
+    id: "asleep-commands-agent",
+    cwd: "/tmp/repo",
+    provider: "opencode",
+    persistence: { provider: "opencode", sessionId: "session-asleep" },
+    lastCommands: persistedCommands,
+  });
+  const resumeAgentFromPersistence = vi.fn();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () => undefined,
+      getRegisteredProviderIds: () => ["opencode"],
+      resumeAgentFromPersistence,
+    },
+    agentStorage: { get: async () => record },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "asleep-commands-agent",
+    requestId: "req-asleep",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "asleep-commands-agent",
+      requestId: "req-asleep",
+      error: null,
+      commands: [persistedCommands[0]],
+    },
+  });
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+});
+
+test("serves asleep unsupported provider (lastCommands: null) with empty list and zero wake", async () => {
+  const record = createStoredAgentRecord({
+    id: "unsupported-asleep-agent",
+    cwd: "/tmp/repo",
+    provider: "codex",
+    persistence: { provider: "codex", sessionId: "session-unsupported" },
+    lastCommands: null,
+  });
+  const resumeAgentFromPersistence = vi.fn();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () => undefined,
+      getRegisteredProviderIds: () => ["codex"],
+      resumeAgentFromPersistence,
+    },
+    agentStorage: { get: async () => record },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "unsupported-asleep-agent",
+    requestId: "req-unsupported",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "unsupported-asleep-agent",
+      requestId: "req-unsupported",
+      error: null,
+      commands: [],
+    },
+  });
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+});
+
+test("treats resident history-only session as asleep for list_commands_request", async () => {
+  const persistedCommands = [
+    { name: "review", description: "Review", argumentHint: "", kind: "command" as const },
+  ];
+  const record = createStoredAgentRecord({
+    id: "history-only-agent",
+    cwd: "/tmp/repo",
+    provider: "claude",
+    persistence: { provider: "claude", sessionId: "session-history" },
+    lastCommands: persistedCommands,
+  });
+  const sessionListCommands = vi.fn(async () => []);
+  const resumeAgentFromPersistence = vi.fn();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () =>
+        ({
+          id: "history-only-agent",
+          session: { listCommands: sessionListCommands },
+        }) as never,
+      isHistorySession: () => true,
+      getRegisteredProviderIds: () => ["claude"],
+      resumeAgentFromPersistence,
+    },
+    agentStorage: { get: async () => record },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "history-only-agent",
+    requestId: "req-history",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "history-only-agent",
+      requestId: "req-history",
+      error: null,
+      commands: persistedCommands,
+    },
+  });
+  expect(sessionListCommands).not.toHaveBeenCalled();
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+});
+
+test("legacy pre-upgrade record with undefined lastCommands wakes once, persists, and does not wake on subsequent request", async () => {
+  const commands = [
+    { name: "plan", description: "Plan", argumentHint: "", kind: "command" as const },
+  ];
+  let stored = createStoredAgentRecord({
+    id: "legacy-wake-once",
+    cwd: "/tmp/repo",
+    provider: "opencode",
+    persistence: { provider: "opencode", sessionId: "session-legacy" },
+  });
+  const resumeAgentFromPersistence = vi.fn(async () => ({
+    id: "legacy-wake-once",
+    session: { listCommands: async () => commands },
+  }));
+  const listAgentCommands = vi.fn(async () => {
+    stored = { ...stored, lastCommands: commands };
+    return commands;
+  });
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: () => undefined,
+      getRegisteredProviderIds: () => ["opencode"],
+      reconcilePendingProviderSwitch: async () => undefined,
+      resumeAgentFromPersistence,
+      listAgentCommands,
+    },
+    agentStorage: { get: async () => stored },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "legacy-wake-once",
+    requestId: "req-legacy-1",
+  });
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "legacy-wake-once",
+    requestId: "req-legacy-2",
+  });
+
+  const responses = messages.filter((m) => m.type === "list_commands_response");
+  expect(responses).toHaveLength(2);
+  expect(responses[0]?.payload).toMatchObject({
+    requestId: "req-legacy-1",
+    error: null,
+    commands,
+  });
+  expect(responses[1]?.payload).toMatchObject({
+    requestId: "req-legacy-2",
+    error: null,
+    commands,
+  });
+  expect(resumeAgentFromPersistence).toHaveBeenCalledTimes(1);
+});
+
+test("archived agent returns empty commands with zero wake even with lastCommands undefined", async () => {
+  const record = createStoredAgentRecord({
+    id: "archived-commands-agent",
+    cwd: "/tmp/repo",
+    provider: "claude",
+    archivedAt: "2026-01-01T00:00:00.000Z",
+    persistence: { provider: "claude", sessionId: "session-archived" },
+  });
+  const resumeAgentFromPersistence = vi.fn();
+  const sessionListCommands = vi.fn(async () => []);
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () =>
+        ({
+          id: "archived-commands-agent",
+          session: { listCommands: sessionListCommands },
+        }) as never,
+      getRegisteredProviderIds: () => ["claude"],
+      resumeAgentFromPersistence,
+    },
+    agentStorage: { get: async () => record },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "archived-commands-agent",
+    requestId: "req-archived",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "archived-commands-agent",
+      requestId: "req-archived",
+      commands: [],
+    },
+  });
+  expect(sessionListCommands).not.toHaveBeenCalled();
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+});
+
+test("list_commands_request on unsupported live interactive session persists null and returns error", async () => {
+  const listAgentCommands = vi.fn(async () => null);
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () => ({ id: "live-no-cmd", session: {} }) as never,
+      listAgentCommands,
+    },
+    agentStorage: { get: async () => null },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "live-no-cmd",
+    requestId: "req-no-cmd",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "live-no-cmd",
+      requestId: "req-no-cmd",
+      commands: [],
+      error: "Agent does not support listing commands",
+    },
+  });
+  expect(listAgentCommands).toHaveBeenCalledWith("live-no-cmd");
+});
+
+test("legacy resident history-only session with undefined lastCommands upgrades to interactive before listing commands", async () => {
+  const commands = [
+    { name: "upgraded", description: "Upgraded", argumentHint: "", kind: "command" as const },
+  ];
+  const stored = createStoredAgentRecord({
+    id: "history-legacy-upgrade",
+    cwd: "/tmp/repo",
+    provider: "claude",
+    persistence: { provider: "claude", sessionId: "session-history-legacy" },
+  });
+  let isHistory = true;
+  const historyListCommands = vi.fn(async () => []);
+  const interactiveListCommands = vi.fn(async () => commands);
+  const ensureInteractiveSession = vi.fn(async () => {
+    isHistory = false;
+    return {
+      id: "history-legacy-upgrade",
+      session: { listCommands: interactiveListCommands },
+    };
+  });
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: () =>
+        ({
+          id: "history-legacy-upgrade",
+          session: {
+            listCommands: isHistory ? historyListCommands : interactiveListCommands,
+          },
+        }) as never,
+      isHistorySession: () => isHistory,
+      ensureInteractiveSession,
+      getRegisteredProviderIds: () => ["claude"],
+    },
+    agentStorage: { get: async () => stored },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "history-legacy-upgrade",
+    requestId: "req-upgrade",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "history-legacy-upgrade",
+      requestId: "req-upgrade",
+      error: null,
+      commands,
+    },
+  });
+  expect(ensureInteractiveSession).toHaveBeenCalledWith("history-legacy-upgrade");
+  expect(historyListCommands).not.toHaveBeenCalled();
+  expect(interactiveListCommands).toHaveBeenCalledTimes(1);
 });
 
 describe("non-agent activeTurnBehavior queue in Session", () => {
