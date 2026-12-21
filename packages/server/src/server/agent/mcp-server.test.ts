@@ -1783,6 +1783,9 @@ describe("create_agent MCP tool", () => {
       });
       expect(createAgent?.description).not.toContain("gpt-5.4");
       expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
+        "list_models",
+      );
+      expect(JSON.stringify(createAgent?.inputSchema.properties?.provider)).not.toContain(
         "gpt-5.4",
       );
 
