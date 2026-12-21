@@ -602,19 +602,25 @@ it("keeps detached scroll anchored when projectWindowToEnd is false and data gro
   expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
 });
 
-let onNativeReadyCapture: (() => void) | null = null;
-function handleNativeReady() {
-  onNativeReadyCapture?.();
+let mismatchedReadyCapture: (() => void) | null = null;
+let footerReadyCapture: (() => void) | null = null;
+let initialFooterLayoutCapture: ((height: number) => void) | null = null;
+function handleMismatchedReady() {
+  mismatchedReadyCapture?.();
+}
+function handleFooterReady() {
+  footerReadyCapture?.();
+}
+function handleInitialFooterLayout(event: { nativeEvent: { layout: { height: number } } }) {
+  initialFooterLayoutCapture?.(event.nativeEvent.layout.height);
 }
 
-function makeNativeFooter(height: number) {
-  return function NativeFooter() {
-    return <View testID="async-footer" style={rowStyle(height)} />;
-  };
+function NativeFooterInitial() {
+  return <View testID="async-footer" style={rowStyle(0)} onLayout={handleInitialFooterLayout} />;
 }
-
-const NativeFooterInitial = makeNativeFooter(0);
-const NativeFooterGrown = makeNativeFooter(120);
+function NativeFooterGrown() {
+  return <View testID="async-footer" style={rowStyle(120)} />;
+}
 
 function readScrollTop(listRef: React.RefObject<LegendListRef | null>): number {
   const scroller = listRef.current?.getScrollableNode() as HTMLElement | null;
@@ -634,7 +640,7 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
     }));
     const listRef = React.createRef<LegendListRef>();
     let scrollTopAtReady: number | null = null;
-    onNativeReadyCapture = () => {
+    mismatchedReadyCapture = () => {
       scrollTopAtReady = readScrollTop(listRef);
     };
 
@@ -651,7 +657,7 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
           estimatedItemSize={40}
           alignItemsAtEnd
           initialScrollAtEnd
-          onReady={handleNativeReady}
+          onReady={handleMismatchedReady}
           style={LIST_STYLE}
         />,
       );
@@ -664,8 +670,8 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
     const expectedRowEnd = rows.length * 40 - VIEWPORT_HEIGHT;
     expect(Math.abs((scrollTopAtReady ?? -1) - expectedRowEnd)).toBeLessThanOrEqual(1);
 
-    // 2. Footer growing after initial layout changes the target offset: check the actual DOM
-    // scrollTop at reveal (inside onReady), not after post-reveal polling.
+    // 2. Footer growing after an observed 0 px layout changes the target offset: check the actual
+    // DOM scrollTop at reveal (inside onReady), not after post-reveal polling.
     const footerRows: Row[] = Array.from({ length: 10 }, (_, index) => ({
       id: `footer-native-${index}`,
       height: 40,
@@ -675,38 +681,43 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
     footerHost.style.cssText = `display:flex;flex-direction:column;width:300px;height:${VIEWPORT_HEIGHT}px`;
     document.body.appendChild(footerHost);
     const footerRoot = createRoot(footerHost);
+    let initialFooterHeight: number | null = null;
+    let footerScrollAtZeroLayout: number | null = null;
     let footerScrollTopAtReady: number | null = null;
-    onNativeReadyCapture = () => {
+    const renderWithFooter = (Footer: React.ComponentType) => {
+      act(() => {
+        footerRoot.render(
+          <LegendList
+            ref={footerListRef}
+            data={footerRows}
+            renderItem={renderRow}
+            keyExtractor={keyExtractor}
+            estimatedListSize={ESTIMATED_LIST_SIZE}
+            estimatedItemSize={40}
+            alignItemsAtEnd
+            initialScrollAtEnd
+            ListFooterComponent={Footer}
+            onReady={handleFooterReady}
+            style={LIST_STYLE}
+          />,
+        );
+      });
+    };
+    initialFooterLayoutCapture = (height) => {
+      if (height === 0 && initialFooterHeight === null) {
+        initialFooterHeight = height;
+        footerScrollAtZeroLayout = footerScrollTopAtReady;
+        queueMicrotask(() => renderWithFooter(NativeFooterGrown));
+      }
+    };
+    footerReadyCapture = () => {
       footerScrollTopAtReady = readScrollTop(footerListRef);
     };
     try {
-      const renderWithFooter = (Footer: React.ComponentType) => {
-        act(() => {
-          footerRoot.render(
-            <LegendList
-              ref={footerListRef}
-              data={footerRows}
-              renderItem={renderRow}
-              keyExtractor={keyExtractor}
-              estimatedListSize={ESTIMATED_LIST_SIZE}
-              estimatedItemSize={40}
-              alignItemsAtEnd
-              initialScrollAtEnd
-              ListFooterComponent={Footer}
-              onReady={handleNativeReady}
-              style={LIST_STYLE}
-            />,
-          );
-        });
-      };
-
       renderWithFooter(NativeFooterInitial);
-      await expect
-        .poll(() => footerHost.querySelector('[data-testid="async-footer"]'))
-        .not.toBeNull();
-      expect(footerScrollTopAtReady).toBeNull();
+      await expect.poll(() => initialFooterHeight).toBe(0);
+      expect(footerScrollAtZeroLayout).toBeNull();
 
-      renderWithFooter(NativeFooterGrown);
       await expect.poll(() => footerScrollTopAtReady).not.toBeNull();
       const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
       expect(Math.abs((footerScrollTopAtReady ?? -1) - expectedFooterEnd)).toBeLessThanOrEqual(1);
@@ -715,7 +726,9 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
       footerHost.remove();
     }
   } finally {
-    onNativeReadyCapture = null;
+    mismatchedReadyCapture = null;
+    footerReadyCapture = null;
+    initialFooterLayoutCapture = null;
     (Platform as { OS: string }).OS = originalOS;
   }
 });
