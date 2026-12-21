@@ -22,6 +22,7 @@ provider icon map. You do not need a core manifest entry or provider factory.
 | Antigravity  | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/providers/antigravity.md)   |
 | Mistral Vibe | ACP over the installed `vibe-acp` command  | [Mistral Vibe](../public-docs/providers/mistral-vibe.md) |
 | Muse Code    | MSP over one `muse serve` host per session | [Muse Code](../public-docs/providers/muse-code.md)       |
+| Throng       | ACP over the bundled `throng acp` binary   | [Throng](../public-docs/providers/throng.md)             |
 
 ## Provider-native session options
 

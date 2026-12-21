@@ -621,6 +621,7 @@ interface ActivePrompt {
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
   lastAssistantMessage?: string;
+  lastPromptMeta?: unknown;
 }
 
 const DEFAULT_DEFERRED_SETTLE_DELAY_MS = 500;
@@ -1197,6 +1198,7 @@ class AcpRuntime {
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
         if (response.usage) this.recordTurnUsage(turnId, response.usage);
+        activePrompt.lastPromptMeta = response._meta;
         const state = response.stopReason === "cancelled" ? "canceled" : "completed";
         if (state === "completed") {
           const turnFailure = this.evaluateTurnEnd(activePrompt, response.stopReason);
@@ -2732,6 +2734,7 @@ class AcpRuntime {
         await this.drainNotifications();
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
         if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
+        active.lastPromptMeta = response._meta;
         this.settleSteerResponse(active, input.prompt.clientMessageId, response.stopReason);
       } catch (error) {
         await this.drainNotifications();
@@ -2968,6 +2971,7 @@ class AcpRuntime {
     const context: AcpTurnEndContext = {
       sessionId: this.options.boundarySessionId,
       stopReason,
+      responseMeta: active.lastPromptMeta,
       lastAssistantMessage: active.lastAssistantMessage,
     };
     for (const transformer of this.transformers) {

@@ -94,6 +94,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
+    "@mattbusel/throng-acp-host": "https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c",
     "i18next": "26.3.0",
     "use-sync-external-store": "1.6.0"
   },
