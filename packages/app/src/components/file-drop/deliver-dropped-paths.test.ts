@@ -107,19 +107,22 @@ describe("deliverDroppedPaths", () => {
 
   it("reports persistence errors without rejecting the caller", async () => {
     const onError = vi.fn();
+    const onFiles = vi.fn();
+    const diskFull = new Error("disk full");
 
     await deliverDroppedPaths({
       items: [{ kind: "desktop-path", path: "/Users/mo/Desktop/shot.png" }],
       sink: {
-        onFiles: vi.fn(),
+        onFiles,
       },
       persistImage: async () => {
-        throw new Error("disk full");
+        throw diskFull;
       },
       onError,
     });
 
+    expect(onFiles).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    expect(onError).toHaveBeenCalledWith(diskFull);
   });
 });

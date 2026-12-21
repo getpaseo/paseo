@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { FILE_UPLOAD_MAX_BYTES, FileUploadTooLargeError } from "@/attachments/upload-limit";
 import { readDesktopFileBytes } from "./read-desktop-file-bytes.gpui";
 
 describe("readDesktopFileBytes (GPUI)", () => {
@@ -46,7 +46,7 @@ describe("readDesktopFileBytes (GPUI)", () => {
     };
 
     await expect(readDesktopFileBytes("/Users/mo/Desktop/huge.bin", oversizedFs)).rejects.toThrow(
-      /50MB/i,
+      FileUploadTooLargeError,
     );
     expect(didReadBytes).toBe(false);
   });

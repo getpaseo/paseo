@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { FILE_UPLOAD_MAX_BYTES, formatFileTooLargeMessage } from "@/attachments/upload-limit";
 import { TerminalFilePasteQueue, type TerminalFile, type TerminalFilePasteTarget } from "./index";
 
 function deferred<T>() {
@@ -135,7 +135,7 @@ describe("terminal file paste queue", () => {
     queue.add(Promise.resolve(oversized), host);
     await settle();
 
-    expect(events.failures).toEqual(["unreadable", "big.png exceeds the upload limit"]);
+    expect(events.failures).toEqual(["unreadable", formatFileTooLargeMessage("big.png")]);
     expect(host.uploads).toEqual([]);
   });
 

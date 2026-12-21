@@ -50,13 +50,12 @@ import {
 import { encodeTerminalPaste, pasteTerminalClipboard } from "@/terminal/runtime/terminal-paste";
 import {
   TerminalFilePasteQueue,
-  TerminalFileTooLargeError,
   terminalFileFromBase64,
   type TerminalFile,
 } from "@/terminal/file-paste";
 import { useToast } from "@/contexts/toast-context";
 import type { DismissToast } from "@/components/toast-host";
-import { FILE_UPLOAD_MAX_LABEL } from "@/attachments/upload-limit";
+import { FileUploadTooLargeError, formatFileTooLargeMessage } from "@/attachments/upload-limit";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
@@ -382,11 +381,8 @@ export function TerminalPane({
   });
   const reportFilePasteFailure = useStableEvent((error: unknown) => {
     const reason =
-      error instanceof TerminalFileTooLargeError
-        ? t("composer.errors.fileTooLarge", {
-            size: FILE_UPLOAD_MAX_LABEL,
-            fileName: error.fileName,
-          })
+      error instanceof FileUploadTooLargeError
+        ? formatFileTooLargeMessage(error.fileName)
         : toErrorMessage(error);
     toast.error(t("workspace.terminal.pasteFileFailed", { reason }));
   });

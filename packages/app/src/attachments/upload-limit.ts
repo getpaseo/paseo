@@ -7,8 +7,17 @@ export const FILE_UPLOAD_MAX_BYTES = FILE_UPLOAD_MAX_MEGABYTES * 1024 * 1024;
 
 export const FILE_UPLOAD_MAX_LABEL = `${FILE_UPLOAD_MAX_MEGABYTES}MB`;
 
-export function createFileTooLargeError(fileName: string): Error {
-  return new Error(
-    i18n.t("composer.errors.fileTooLarge", { size: FILE_UPLOAD_MAX_LABEL, fileName }),
-  );
+export function formatFileTooLargeMessage(fileName: string): string {
+  return i18n.t("composer.errors.fileTooLarge", { size: FILE_UPLOAD_MAX_LABEL, fileName });
+}
+
+export class FileUploadTooLargeError extends Error {
+  constructor(readonly fileName: string) {
+    super(formatFileTooLargeMessage(fileName));
+    this.name = "FileUploadTooLargeError";
+  }
+}
+
+export function createFileTooLargeError(fileName: string): FileUploadTooLargeError {
+  return new FileUploadTooLargeError(fileName);
 }
