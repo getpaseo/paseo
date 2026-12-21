@@ -307,6 +307,7 @@ function createBrowserToolsBrokerFixture(
 function createConformanceDeps(options?: {
   archiveBlocked?: boolean;
   browser?: BrowserBrokerFixtureOptions;
+  scheduleRuns?: StoredSchedule["runs"];
 }): PaseoToolHostDependencies {
   const callerAgent = createAgent(CALLER_AGENT_ID);
   const targetAgent = createAgent(TARGET_AGENT_ID, {
@@ -333,7 +334,9 @@ function createConformanceDeps(options?: {
   ]);
   const workspace = createWorkspaceRecord();
   const workspaces = new Map<string, PersistedWorkspaceRecord>([[WORKSPACE_ID, workspace]]);
-  const schedule = createStoredSchedule();
+  const schedule = createStoredSchedule(
+    options?.scheduleRuns ? { runs: options.scheduleRuns } : {},
+  );
   const heartbeat = createStoredSchedule({
     id: "hb-1",
     name: "Check-in",
@@ -1177,4 +1180,62 @@ describe("Paseo built-in tool output schema conformance", () => {
       }
     },
   );
+});
+
+describe("schedule tool responses stay bounded as run history grows (#13660)", () => {
+  const longRuns: StoredSchedule["runs"] = Array.from({ length: 150 }, (_, index) => ({
+    id: `run-${index + 1}`,
+    scheduledFor: NOW_ISO,
+    startedAt: NOW_ISO,
+    endedAt: NOW_ISO,
+    status: "succeeded" as const,
+    agentId: TARGET_AGENT_ID,
+    output: "x".repeat(2000),
+    error: null,
+  }));
+
+  test.each(["inspect_schedule", "update_schedule", "run_schedule_once"])(
+    "%s does not return the stored run history",
+    async (name) => {
+      const catalog = createPaseoToolCatalog(createConformanceDeps({ scheduleRuns: longRuns }));
+      const result = await catalog.executeTool(name, TOOL_INPUTS[name]);
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).not.toHaveProperty("runs");
+    },
+  );
+
+  test("schedule_logs returns only the most recent runs by default and reports the total", async () => {
+    const catalog = createPaseoToolCatalog(createConformanceDeps({ scheduleRuns: longRuns }));
+    const result = await catalog.executeTool("schedule_logs", { id: "sch-1" });
+    expect(result.isError).not.toBe(true);
+    const payload = result.structuredContent as {
+      runs: Array<{ id: string }>;
+      totalCount: number;
+      hasMore: boolean;
+    };
+    expect(payload.totalCount).toBe(150);
+    expect(payload.hasMore).toBe(true);
+    expect(payload.runs).toHaveLength(20);
+    expect(payload.runs.at(-1)?.id).toBe("run-150");
+  });
+
+  test("schedule_logs honors an explicit limit", async () => {
+    const catalog = createPaseoToolCatalog(createConformanceDeps({ scheduleRuns: longRuns }));
+    const result = await catalog.executeTool("schedule_logs", { id: "sch-1", limit: 5 });
+    expect(result.isError).not.toBe(true);
+    const payload = result.structuredContent as {
+      runs: Array<{ id: string }>;
+      totalCount: number;
+      hasMore: boolean;
+    };
+    expect(payload.runs.map((run) => run.id)).toEqual([
+      "run-146",
+      "run-147",
+      "run-148",
+      "run-149",
+      "run-150",
+    ]);
+    expect(payload.totalCount).toBe(150);
+    expect(payload.hasMore).toBe(true);
+  });
 });
