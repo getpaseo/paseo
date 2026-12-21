@@ -1,3 +1,5 @@
+import { CompactSidebarTopChrome } from "./compact-sidebar-top-chrome";
+import { createSettledPanelStore, SettledPanelContext } from "@/mobile-panels/settled-panel";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Text } from "react-native";
@@ -151,4 +153,36 @@ describe("window chrome seam", () => {
     await electron.emitResize({ isFullscreen: true });
     expect(container.querySelector('[data-testid="desktop-window-controls"]')).toBeNull();
   });
+});
+
+it("moves the drag region and resize edge to the compact drawer and back", () => {
+  installElectronDesktop("custom-windows");
+  const settled = createSettledPanelStore({ target: "agent", revision: 0 });
+  act(() =>
+    root.render(
+      <SettledPanelContext.Provider value={settled}>
+        <TitlebarDragSurface testID="center">
+          <Text>New workspace</Text>
+        </TitlebarDragSurface>
+        <div data-testid="drawer">
+          <CompactSidebarTopChrome />
+        </div>
+      </SettledPanelContext.Provider>,
+    ),
+  );
+
+  function expectChrome(owner: "center" | "drawer") {
+    const regions = container.querySelectorAll("[data-window-drag-region]");
+    expect(regions).toHaveLength(1);
+    expect(regions[0].closest("[data-testid]")?.getAttribute("data-testid")).toBe(owner);
+    const edge = regions[0].nextElementSibling!;
+    expect(getComputedStyle(edge).height).toBe("4px");
+    expect(getComputedStyle(edge).getPropertyValue("-webkit-app-region")).toBe("no-drag");
+  }
+
+  expectChrome("center");
+  act(() => settled.setState({ target: "agent-list", revision: 1 }));
+  expectChrome("drawer");
+  act(() => settled.setState({ target: "agent", revision: 2 }));
+  expectChrome("center");
 });
