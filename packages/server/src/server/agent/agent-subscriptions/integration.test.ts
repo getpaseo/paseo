@@ -1088,22 +1088,16 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
         // from the stored_agent_updated with lastStatus: "error".
         await daemon.sendHumanPrompt(target.id, "Follow-up", "queue");
 
-        const nextEvents = [];
-        let sawOutcome = false;
-        while (!sawOutcome) {
+        let finalOutcome;
+        while (!finalOutcome) {
           const ev = await observation.next();
-          nextEvents.push(ev);
-          if (ev.kind === "outcome") sawOutcome = true;
+          if (ev.kind === "outcome") finalOutcome = ev;
         }
-        const finalOutcome = nextEvents.at(-1);
         expect(finalOutcome).toMatchObject({
           kind: "outcome",
           status: "idle",
           lastMessage: "Recovered cleanly",
         });
-        expect(nextEvents.filter((ev) => ev.kind === "outcome" && ev.status === "error")).toEqual(
-          [],
-        );
       } finally {
         controller.abort();
         await observation.close();

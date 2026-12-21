@@ -675,34 +675,21 @@ test("two AgentManager instances loading the same agentId concurrently do not sh
     startedA = resolve;
   });
 
-  const makeClient = (label: string, onStart?: () => void, gate?: Promise<void>): AgentClient => {
-    const base = createTestAgentClient("codex");
-    return {
-      provider: base.provider,
-      capabilities: base.capabilities,
-      createSession: (config, context) => base.createSession(config, context),
-      resumeSession: async (handle, overrides, context) => {
-        onStart?.();
-        if (gate) await gate;
-        const session = await base.resumeSession(handle, overrides, context);
-        session.describePersistence = () => ({
-          ...handle,
-          metadata: { instanceLabel: label },
-        });
-        return session;
-      },
-      fetchCatalog: (options) => base.fetchCatalog(options),
-      isAvailable: () => base.isAvailable(),
-    };
-  };
+  const clientA = createTestAgentClient("codex", {
+    beforeResumeSession: async () => {
+      startedA();
+      await releaseAPromise;
+    },
+  });
+  const clientB = createTestAgentClient("codex");
 
   const managerA = new AgentManager({
-    clients: { codex: makeClient("A", startedA, releaseAPromise) },
+    clients: { codex: clientA },
     registry: storageA,
     logger,
   });
   const managerB = new AgentManager({
-    clients: { codex: makeClient("B") },
+    clients: { codex: clientB },
     registry: storageB,
     logger,
   });

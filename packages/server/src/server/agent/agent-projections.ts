@@ -19,7 +19,7 @@ import type {
   ImportableProviderSession,
 } from "./agent-sdk-types.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
-import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import type { AgentManager, AttentionState, ManagedAgent } from "./agent-manager.js";
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import type { JsonValue } from "../json-utils.js";
@@ -207,14 +207,7 @@ export function toAgentPayload(
   }
 
   // Handle attention state
-  payload.requiresAttention = agent.attention.requiresAttention;
-  if (agent.attention.requiresAttention) {
-    payload.attentionReason = agent.attention.attentionReason;
-    payload.attentionTimestamp = agent.attention.attentionTimestamp.toISOString();
-  } else {
-    payload.attentionReason = null;
-    payload.attentionTimestamp = null;
-  }
+  Object.assign(payload, serializeAttention(agent.attention));
 
   return payload;
 }
@@ -348,10 +341,9 @@ export class AgentProjector {
   }
 }
 
-function buildStoredAttention(
-  record: StoredAgentRecord,
+function serializeAttention(
+  attention: AttentionState,
 ): Pick<AgentSnapshotPayload, "requiresAttention" | "attentionReason" | "attentionTimestamp"> {
-  const attention = extractAttention(record);
   if (!attention.requiresAttention) {
     return {
       requiresAttention: false,
@@ -413,7 +405,7 @@ function buildStoredAgentPayload(
     pendingPermissions: [],
     persistence,
     title: record.title ?? null,
-    ...buildStoredAttention(record),
+    ...serializeAttention(extractAttention(record)),
     archivedAt: record.archivedAt ?? null,
     ...visibilityFlags(record),
     labels: normalizeLabels(record.labels),
