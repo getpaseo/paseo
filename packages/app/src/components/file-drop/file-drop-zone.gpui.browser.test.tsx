@@ -1,4 +1,4 @@
-import React, { act, type ReactNode, useState } from "react";
+import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,17 +7,15 @@ import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type { ImageAttachment } from "@/composer/types";
 import { i18n } from "@/i18n/i18next";
-import { FileDropContext } from "./context";
-import { FileDropBackdrop } from "./file-drop-backdrop";
 import {
+  createGpuiFileDropZone,
   FileDropZone,
   type GpuiDragEvent,
+  type GpuiDropSurfaceComponent,
   type GpuiDropViewProps,
-  useGpuiFileDropProps,
 } from "./file-drop-zone.gpui";
 import type { DroppedItem } from "./types";
 import { useFileDrop } from "./use-file-drop";
-import { useFileDropZoneController } from "./use-file-drop-zone-controller";
 
 function makeDropEvent(
   files: Array<{
@@ -49,28 +47,12 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let latestDropProps: GpuiDropViewProps | null = null;
 
-const DROP_ZONE_STYLE = { position: "relative" } as const;
-
-function TypedGpuiDropZone({
-  children,
-  disabled = false,
-}: {
-  children: ReactNode;
-  disabled?: boolean;
-}) {
-  const controller = useFileDropZoneController({ disabled });
-  const dropProps = useGpuiFileDropProps(controller, disabled);
+const CapturingGpuiDropSurface: GpuiDropSurfaceComponent = ({ style, dropProps, children }) => {
   latestDropProps = dropProps;
+  return <View style={style}>{children}</View>;
+};
 
-  return (
-    <FileDropContext.Provider value={controller.ctx}>
-      <View style={DROP_ZONE_STYLE}>
-        {children}
-        <FileDropBackdrop />
-      </View>
-    </FileDropContext.Provider>
-  );
-}
+const TestFileDropZone = createGpuiFileDropZone(CapturingGpuiDropSurface);
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
@@ -96,7 +78,7 @@ afterEach(() => {
 
 function dropTarget(): GpuiDropViewProps {
   if (!latestDropProps) {
-    throw new Error("Expected TypedGpuiDropZone to be mounted");
+    throw new Error("Expected TestFileDropZone to be mounted");
   }
   return latestDropProps;
 }
@@ -125,9 +107,9 @@ describe("FileDropZone (GPUI)", () => {
   it("shows the drop backdrop on OS drag enter and hides it on drag leave and disable", async () => {
     function Harness({ zoneDisabled = false }: { zoneDisabled?: boolean }) {
       return (
-        <TypedGpuiDropZone disabled={zoneDisabled}>
+        <TestFileDropZone disabled={zoneDisabled}>
           <DropSink />
-        </TypedGpuiDropZone>
+        </TestFileDropZone>
       );
     }
 
@@ -179,9 +161,9 @@ describe("FileDropZone (GPUI)", () => {
     // True sinkless zone (e.g. archived agent with no useFileDrop consumer mounted).
     act(() => {
       root?.render(
-        <TypedGpuiDropZone>
+        <TestFileDropZone>
           <Text>Archived agent</Text>
-        </TypedGpuiDropZone>,
+        </TestFileDropZone>,
       );
     });
 
@@ -200,9 +182,9 @@ describe("FileDropZone (GPUI)", () => {
 
     function SuppressedHarness({ suppressed }: { suppressed: boolean }) {
       return (
-        <TypedGpuiDropZone>
+        <TestFileDropZone>
           <Sink suppressed={suppressed} />
-        </TypedGpuiDropZone>
+        </TestFileDropZone>
       );
     }
 
@@ -307,13 +289,7 @@ describe("FileDropZone (GPUI)", () => {
     }
 
     function SwitchableHarness({ active }: { active: "a" | "b" }) {
-      const [count] = useState(0);
-      return (
-        <TypedGpuiDropZone>
-          {active === "a" ? <SinkA /> : <SinkB />}
-          <Text>{count}</Text>
-        </TypedGpuiDropZone>
-      );
+      return <TestFileDropZone>{active === "a" ? <SinkA /> : <SinkB />}</TestFileDropZone>;
     }
 
     act(() => {

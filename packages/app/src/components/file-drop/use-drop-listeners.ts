@@ -35,36 +35,33 @@ async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
   });
 }
 
+function acceptsDomTransfer(types: ReadonlySet<string>, sink: FileDropSink): boolean {
+  return (
+    types.has("Files") || (types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(sink.onWorkspaceFile))
+  );
+}
+
 interface UseDropListenersOptions {
   isDragging: SharedValue<boolean>;
-  /** Active sink can't accept right now: reject drops without showing acceptance. */
-  suppressed: SharedValue<boolean>;
-  /** Whether a consumer is mounted: with none, don't advertise or accept drops. */
-  hasSink: SharedValue<boolean>;
-  /** Stable getter for the currently registered sink. */
-  getSink: () => FileDropSink | null;
+  /** Returns the currently eligible sink, or null when disabled, suppressed, or sinkless. */
+  getEligibleSink: () => FileDropSink | null;
   disabled: boolean;
-  /** Shared ref owned by `useFileDropZoneController` so all platforms read one disabled flag. */
-  disabledRef: RefObject<boolean>;
 }
 
 /**
  * Attaches web/desktop drag-and-drop listeners to the returned element ref. Drag state is
- * written to a shared value (no React renders); dropped files are routed to the active sink.
+ * written to a shared value (no React renders); dropped files are routed to the eligible sink.
  */
 export function useDropListeners({
   isDragging,
-  suppressed,
-  hasSink,
-  getSink,
+  getEligibleSink,
   disabled,
-  disabledRef,
 }: UseDropListenersOptions): RefObject<HTMLElement | null> {
   const containerRef = useRef<HTMLElement | null>(null);
   const dragCounter = useRef(0);
 
   // Reset the DOM nested-enter counter when the zone becomes disabled (the shared controller
-  // owns resetting `isDragging`).
+  // owns resetting `isDragging` and checking eligibility).
   useEffect(() => {
     if (disabled) {
       dragCounter.current = 0;
@@ -115,7 +112,7 @@ export function useDropListeners({
           }
 
           if (payload.type === "enter" || payload.type === "over") {
-            if (!disabledRef.current) {
+            if (getEligibleSink()) {
               isDragging.value = true;
             }
             return;
@@ -124,9 +121,7 @@ export function useDropListeners({
           // Drop always ends the current drag operation.
           isDragging.value = false;
 
-          if (disabledRef.current || suppressed.value) return;
-
-          const sink = getSink();
+          const sink = getEligibleSink();
           if (!sink) return;
 
           const items = normalizeDroppedPaths(payload.paths.map((path) => ({ path })));
@@ -162,14 +157,12 @@ export function useDropListeners({
         e.preventDefault();
         e.stopPropagation();
 
-        if (disabledRef.current) return;
+        const sink = getEligibleSink();
+        if (!sink) return;
 
         dragCounter.current++;
-        if (suppressed.value || !hasSink.value) return;
         const types = new Set(e.dataTransfer?.types ?? []);
-        const acceptsWorkspaceFile =
-          types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(getSink()?.onWorkspaceFile);
-        if (types.has("Files") || acceptsWorkspaceFile) {
+        if (acceptsDomTransfer(types, sink)) {
           isDragging.value = true;
         }
       }
@@ -181,11 +174,9 @@ export function useDropListeners({
         if (!e.dataTransfer) return;
         // Only advertise "copy" when the drop would actually be accepted, so the cursor doesn't
         // promise a drop that the handler then discards (suppressed/archived/no consumer mounted).
+        const sink = getEligibleSink();
         const types = new Set(e.dataTransfer.types);
-        const acceptsWorkspaceFile =
-          types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(getSink()?.onWorkspaceFile);
-        const acceptsDrop = types.has("Files") || acceptsWorkspaceFile;
-        const canAccept = acceptsDrop && !disabledRef.current && !suppressed.value && hasSink.value;
+        const canAccept = sink !== null && acceptsDomTransfer(types, sink);
         e.dataTransfer.dropEffect = canAccept ? "copy" : "none";
       }
 
@@ -193,7 +184,7 @@ export function useDropListeners({
         e.preventDefault();
         e.stopPropagation();
 
-        if (disabledRef.current) return;
+        if (dragCounter.current === 0) return;
 
         dragCounter.current--;
         if (dragCounter.current === 0) {
@@ -208,9 +199,7 @@ export function useDropListeners({
         isDragging.value = false;
         dragCounter.current = 0;
 
-        if (disabledRef.current || suppressed.value) return;
-
-        const sink = getSink();
+        const sink = getEligibleSink();
         if (!sink) return;
 
         const serializedWorkspaceFile = e.dataTransfer?.getData(WORKSPACE_FILE_DRAG_MIME);
@@ -272,7 +261,7 @@ export function useDropListeners({
       disposed = true;
       runCleanup();
     };
-  }, [isDragging, suppressed, hasSink, getSink, disabledRef]);
+  }, [isDragging, getEligibleSink]);
 
   return containerRef;
 }

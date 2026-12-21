@@ -1,5 +1,5 @@
-import { useCallback, useMemo } from "react";
-import { View, type ViewProps } from "react-native";
+import { type ComponentType, type ReactNode, useCallback, useMemo } from "react";
+import { type StyleProp, View, type ViewProps, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { FileDropContext } from "./context";
 import { deliverDroppedPaths, normalizeDroppedPaths } from "./deliver-dropped-paths";
@@ -31,6 +31,12 @@ export interface GpuiDropViewProps {
   onDrop: (event: GpuiDragEvent) => void;
 }
 
+export type GpuiDropSurfaceComponent = ComponentType<{
+  style: StyleProp<ViewStyle>;
+  dropProps: GpuiDropViewProps;
+  children: ReactNode;
+}>;
+
 function isInAppDragEvent(event: GpuiDragEvent | undefined): boolean {
   return event?.nativeEvent?.source !== undefined;
 }
@@ -47,70 +53,87 @@ function extractExternalFileItems(event: GpuiDragEvent | undefined): DroppedPath
   return items.length > 0 ? items : null;
 }
 
-export function useGpuiFileDropProps(
-  controller: ReturnType<typeof useFileDropZoneController>,
-  disabled: boolean,
-): GpuiDropViewProps {
-  const { isDragging, suppressed, hasSink, getSink, disabledRef } = controller;
+const DefaultGpuiDropSurface: GpuiDropSurfaceComponent = ({ style, dropProps, children }) => (
+  <View style={style} {...(dropProps as ViewProps)}>
+    {children}
+  </View>
+);
 
-  const handleDragEnter = useCallback(
-    (event: GpuiDragEvent) => {
-      const items = extractExternalFileItems(event);
-      if (!items) {
-        return;
-      }
-      event.stopPropagation?.();
-      if (disabledRef.current || suppressed.value || !hasSink.value) {
-        return;
-      }
-      isDragging.value = true;
-    },
-    [disabledRef, hasSink, isDragging, suppressed],
-  );
+/**
+ * Builds the GPUI FileDropZone around a typed drop surface so the production `<View>` and
+ * tests execute the exact same zone component, controller, context provider, and backdrop.
+ */
+export function createGpuiFileDropZone(Surface: GpuiDropSurfaceComponent) {
+  return function GpuiFileDropZone({ children, disabled = false, style }: FileDropZoneProps) {
+    const { isDragging, getEligibleSink, ctx } = useFileDropZoneController({ disabled });
 
-  const handleDragLeave = useCallback(
-    (event: GpuiDragEvent) => {
-      if (isInAppDragEvent(event)) {
-        return;
-      }
-      event.stopPropagation?.();
-      isDragging.value = false;
-    },
-    [isDragging],
-  );
+    const handleDragEnter = useCallback(
+      (event: GpuiDragEvent) => {
+        const items = extractExternalFileItems(event);
+        if (!items) {
+          return;
+        }
+        event.stopPropagation?.();
+        if (!getEligibleSink()) {
+          return;
+        }
+        isDragging.value = true;
+      },
+      [getEligibleSink, isDragging],
+    );
 
-  const handleDrop = useCallback(
-    (event: GpuiDragEvent) => {
-      const items = extractExternalFileItems(event);
-      if (!items) {
-        return;
-      }
-      event.stopPropagation?.();
-      // GPUI delivers `onDrop` with no trailing `onDragLeave`.
-      isDragging.value = false;
+    const handleDragLeave = useCallback(
+      (event: GpuiDragEvent) => {
+        if (isInAppDragEvent(event)) {
+          return;
+        }
+        event.stopPropagation?.();
+        isDragging.value = false;
+      },
+      [isDragging],
+    );
 
-      if (disabledRef.current || suppressed.value) {
-        return;
-      }
-      const sink = getSink();
-      if (!sink) {
-        return;
-      }
+    const handleDrop = useCallback(
+      (event: GpuiDragEvent) => {
+        const items = extractExternalFileItems(event);
+        if (!items) {
+          return;
+        }
+        event.stopPropagation?.();
+        // GPUI delivers `onDrop` with no trailing `onDragLeave`.
+        isDragging.value = false;
 
-      void deliverDroppedPaths({ items, sink });
-    },
-    [disabledRef, getSink, isDragging, suppressed],
-  );
+        const sink = getEligibleSink();
+        if (!sink) {
+          return;
+        }
 
-  return useMemo<GpuiDropViewProps>(
-    () => ({
-      acceptsFiles: !disabled,
-      onDragEnter: handleDragEnter,
-      onDragLeave: handleDragLeave,
-      onDrop: handleDrop,
-    }),
-    [disabled, handleDragEnter, handleDragLeave, handleDrop],
-  );
+        void deliverDroppedPaths({ items, sink });
+      },
+      [getEligibleSink, isDragging],
+    );
+
+    const dropProps = useMemo<GpuiDropViewProps>(
+      () => ({
+        acceptsFiles: !disabled,
+        onDragEnter: handleDragEnter,
+        onDragLeave: handleDragLeave,
+        onDrop: handleDrop,
+      }),
+      [disabled, handleDragEnter, handleDragLeave, handleDrop],
+    );
+
+    const targetStyle = useMemo(() => [styles.target, style], [style]);
+
+    return (
+      <FileDropContext.Provider value={ctx}>
+        <Surface style={targetStyle} dropProps={dropProps}>
+          {children}
+          <FileDropBackdrop />
+        </Surface>
+      </FileDropContext.Provider>
+    );
+  };
 }
 
 /**
@@ -118,20 +141,7 @@ export function useGpuiFileDropProps(
  * and bubbling drag events (`onDragEnter`, `onDragLeave`, `onDrop`) while filtering out
  * in-app `draggable`/`droppable` view drags (which carry `source` and empty `files`).
  */
-export function FileDropZone({ children, disabled = false, style }: FileDropZoneProps) {
-  const controller = useFileDropZoneController({ disabled });
-  const gpuiDropProps = useGpuiFileDropProps(controller, disabled);
-  const targetStyle = useMemo(() => [styles.target, style], [style]);
-
-  return (
-    <FileDropContext.Provider value={controller.ctx}>
-      <View style={targetStyle} {...(gpuiDropProps as ViewProps)}>
-        {children}
-        <FileDropBackdrop />
-      </View>
-    </FileDropContext.Provider>
-  );
-}
+export const FileDropZone = createGpuiFileDropZone(DefaultGpuiDropSurface);
 
 const styles = StyleSheet.create({
   target: {

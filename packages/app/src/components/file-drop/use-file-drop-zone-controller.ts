@@ -5,7 +5,8 @@ import type { FileDropSink } from "./types";
 
 /**
  * Shared drop-zone state controller across platforms: owns sink registration, UI-thread
- * drag/suppression flags, and resetting active drag state when the zone becomes disabled.
+ * drag/suppression flags, resetting active drag state when disabled, and the single
+ * eligibility check that decides whether a zone can accept or deliver a drop.
  */
 export function useFileDropZoneController({ disabled }: { disabled: boolean }) {
   const isDragging = useSharedValue(false);
@@ -35,7 +36,12 @@ export function useFileDropZoneController({ disabled }: { disabled: boolean }) {
     [hasSink],
   );
 
-  const getSink = useCallback(() => activeGetSink.current?.() ?? null, []);
+  const getEligibleSink = useCallback((): FileDropSink | null => {
+    if (disabledRef.current || suppressed.value || !hasSink.value) {
+      return null;
+    }
+    return activeGetSink.current?.() ?? null;
+  }, [hasSink, suppressed]);
 
   const ctx = useMemo<FileDropContextValue>(
     () => ({ isDragging, suppressed, hasSink, registerSink }),
@@ -44,10 +50,7 @@ export function useFileDropZoneController({ disabled }: { disabled: boolean }) {
 
   return {
     isDragging,
-    suppressed,
-    hasSink,
-    getSink,
+    getEligibleSink,
     ctx,
-    disabledRef,
   };
 }

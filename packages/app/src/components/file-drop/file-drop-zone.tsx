@@ -15,18 +15,9 @@ import type { FileDropZoneProps } from "./types";
  * decoupled, so a consumer's layout can never collapse the backdrop.
  */
 export function FileDropZone({ children, disabled = false, style }: FileDropZoneProps) {
-  const { isDragging, suppressed, hasSink, getSink, ctx, disabledRef } = useFileDropZoneController({
-    disabled,
-  });
+  const { isDragging, getEligibleSink, ctx } = useFileDropZoneController({ disabled });
 
-  const containerRef = useDropListeners({
-    isDragging,
-    suppressed,
-    hasSink,
-    getSink,
-    disabled,
-    disabledRef,
-  });
+  const containerRef = useDropListeners({ isDragging, getEligibleSink, disabled });
 
   const targetStyle = useMemo(() => [styles.target, style], [style]);
 
