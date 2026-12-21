@@ -1,0 +1,30 @@
+diff --git a/node_modules/@replit/codemirror-vim-core/vim.js b/node_modules/@replit/codemirror-vim-core/vim.js
+index 3cafa6b..8c0316f 100644
+--- a/node_modules/@replit/codemirror-vim-core/vim.js
++++ b/node_modules/@replit/codemirror-vim-core/vim.js
+@@ -2761,18 +2761,14 @@ export function initVim(CM) {
+       if (!vim.visualBlock) {
+         var anchor = ranges[0].anchor,
+             head = ranges[0].head;
+-        if (args.linewise &&
+-            head.line != cm.firstLine() &&
+-            anchor.line == cm.lastLine() &&
+-            anchor.line == head.line - 1) {
+-          // Special case for dd on last line (and first line).
+-          if (anchor.line == cm.firstLine()) {
+-            anchor.ch = 0;
+-          } else {
+-            anchor = new Pos(anchor.line - 1, lineLength(cm, anchor.line - 1));
+-          }
+-        }
++        // The register keeps the lines as they read, whatever line break goes with the deletion.
+         text = cm.getRange(anchor, head);
++        if (args.linewise && anchor.ch === 0 && anchor.line > cm.firstLine() &&
++            head.line > cm.lastLine() && text.charAt(text.length - 1) != '\n') {
++          // The last line of the text is whole in the range and has no line break after it, so
++          // the one before the first line goes instead, and no empty line is left at the end.
++          anchor = new Pos(anchor.line - 1, lineLength(cm, anchor.line - 1));
++        }
+         cm.replaceRange('', anchor, head);
+         finalHead = anchor;
+         if (args.linewise) {
