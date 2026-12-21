@@ -452,6 +452,136 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     expect(result).toEqual({ attempted: true, renamed: false, branchName: null });
     expect(renameCurrentBranch).not.toHaveBeenCalled();
   });
+
+  test("Automatic mode skips workspace-disabled (403) default models on subsequent runs while Manual mode still tries configured models", async () => {
+    const logger = createLogger();
+    const attemptedModels: Array<{ provider: string; model?: string }> = [];
+    const activeAgents = new Map<string, { provider: string; model?: string }>();
+    let nextId = 1;
+
+    const agentManager = {
+      getProviderAvailability: vi.fn(async (provider: string) => ({
+        provider,
+        available: true,
+        error: null,
+      })),
+      createAgent: vi.fn(async (config: { provider: string; model?: string }) => {
+        const id = `internal-${nextId++}`;
+        activeAgents.set(id, { provider: config.provider, model: config.model });
+        return { id };
+      }),
+      runAgent: vi.fn(async (id: string) => {
+        const entry = activeAgents.get(id)!;
+        attemptedModels.push({ provider: entry.provider, model: entry.model });
+        if (
+          entry.provider === "opencode" &&
+          (entry.model === "opencode-go/claude-haiku-5-5" ||
+            entry.model === "opencode-go/minimax-m3.1-flash")
+        ) {
+          throw new Error(
+            `Model access is disabled for ${entry.model.split("/")[1]} in this workspace.\n\ncode: 403`,
+          );
+        }
+        return {
+          finalText: JSON.stringify({ title: "Fix login flow", branch: "fix/login-flow" }),
+          timeline: [],
+        };
+      }),
+      closeAgent: vi.fn(async (id: string) => {
+        activeAgents.delete(id);
+      }),
+      deleteAgentState: vi.fn(async () => undefined),
+    } as unknown as AgentManager;
+
+    const providerSnapshotManager = {
+      listProviders: vi.fn(async () => [
+        {
+          provider: "opencode",
+          status: "ready" as const,
+          enabled: true,
+          models: [
+            {
+              provider: "opencode",
+              id: "opencode-go/claude-haiku-5-5",
+              label: "Claude Haiku 5.5",
+            },
+            {
+              provider: "opencode",
+              id: "opencode-go/minimax-m3.1-flash",
+              label: "MiniMax M3.1 Flash",
+            },
+          ],
+        },
+        {
+          provider: "antigravity",
+          status: "ready" as const,
+          enabled: true,
+          models: [
+            {
+              provider: "antigravity",
+              id: "gemini-4-neon",
+              label: "Gemini 4 Neon",
+              isDefault: true,
+            },
+          ],
+        },
+      ]),
+    };
+
+    const first = await generateBranchNameFromFirstAgentContext({
+      agentManager,
+      cwd: "/tmp/repo",
+      projectConfigStore: createTestProjectConfigStore(),
+      providerSnapshotManager,
+      currentSelection: { provider: "antigravity", model: "gemini-4-neon" },
+      firstAgentContext: { prompt: "Fix the login flow" },
+      logger,
+    });
+    expect(first).toEqual({ title: "Fix login flow", branch: "fix/login-flow" });
+    expect(attemptedModels).toEqual([
+      { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+      { provider: "opencode", model: "opencode-go/minimax-m3.1-flash" },
+      { provider: "antigravity", model: "gemini-4-neon" },
+    ]);
+
+    attemptedModels.length = 0;
+    logger.warn.mockClear();
+
+    const second = await generateBranchNameFromFirstAgentContext({
+      agentManager,
+      cwd: "/tmp/repo",
+      projectConfigStore: createTestProjectConfigStore(),
+      providerSnapshotManager,
+      currentSelection: { provider: "antigravity", model: "gemini-4-neon" },
+      firstAgentContext: { prompt: "Fix the login flow again" },
+      logger,
+    });
+    expect(second).toEqual({ title: "Fix login flow", branch: "fix/login-flow" });
+    expect(attemptedModels).toEqual([{ provider: "antigravity", model: "gemini-4-neon" }]);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    attemptedModels.length = 0;
+
+    // Manual mode must still honor the user's explicitly configured model list.
+    const manual = await generateBranchNameFromFirstAgentContext({
+      agentManager,
+      cwd: "/tmp/repo",
+      projectConfigStore: createTestProjectConfigStore(),
+      providerSnapshotManager,
+      daemonConfig: {
+        metadataGeneration: {
+          providers: [{ provider: "opencode", model: "opencode-go/claude-haiku-5-5" }],
+        },
+      },
+      currentSelection: { provider: "antigravity", model: "gemini-4-neon" },
+      firstAgentContext: { prompt: "Manual override check" },
+      logger,
+    });
+    expect(manual).toBeNull();
+    expect(attemptedModels).toEqual([
+      { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+    ]);
+  });
 });
 
 async function generateBranchPromptWithConfig(

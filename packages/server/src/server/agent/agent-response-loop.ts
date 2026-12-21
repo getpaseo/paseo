@@ -47,6 +47,194 @@ export interface StructuredGenerationAttempt {
 // patches) still complete while bounding any hang.
 export const DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS = 300_000;
 
+// Cooldown for Automatic-mode candidates rejected by provider access/policy
+// errors (for example HTTP 403 "Model access is disabled"). Prevents repeated
+// workspace auto-naming from opening doomed sessions on every run while still
+// retrying automatically after the cooldown window if access is later enabled.
+export const DEFAULT_STRUCTURED_GENERATION_MODEL_REJECTION_TTL_MS = 15 * 60_000;
+
+interface RejectedStructuredCandidate {
+  provider: AgentProvider;
+  expiresAt: number;
+}
+
+interface RejectedCandidateStore {
+  entries: Map<string, RejectedStructuredCandidate>;
+  providerGeneration: Map<AgentProvider, number>;
+  allGeneration: number;
+}
+
+const rejectedCandidatesByManager = new WeakMap<object, RejectedCandidateStore>();
+
+function getRejectedCandidateStore(manager: object): RejectedCandidateStore {
+  let store = rejectedCandidatesByManager.get(manager);
+  if (!store) {
+    store = {
+      entries: new Map(),
+      providerGeneration: new Map(),
+      allGeneration: 0,
+    };
+    rejectedCandidatesByManager.set(manager, store);
+  }
+  return store;
+}
+
+function readProviderGeneration(
+  store: RejectedCandidateStore | null,
+  provider: AgentProvider,
+): number {
+  if (!store) {
+    return 0;
+  }
+  return store.allGeneration + (store.providerGeneration.get(provider) ?? 0);
+}
+
+export function clearRejectedStructuredGenerationModels(
+  manager: object,
+  provider?: AgentProvider,
+): void {
+  const store = getRejectedCandidateStore(manager);
+  if (provider === undefined) {
+    store.entries.clear();
+    store.allGeneration += 1;
+    return;
+  }
+  for (const [key, entry] of store.entries.entries()) {
+    if (entry.provider === provider) {
+      store.entries.delete(key);
+    }
+  }
+  store.providerGeneration.set(provider, (store.providerGeneration.get(provider) ?? 0) + 1);
+}
+
+export function isStructuredGenerationModelRejected(
+  manager: object,
+  candidate: StructuredGenerationProvider,
+  nowMs = Date.now(),
+): boolean {
+  const store = rejectedCandidatesByManager.get(manager) ?? null;
+  return hasActiveModelRejection(store, candidate, nowMs);
+}
+
+function rejectedCandidateKey(candidate: StructuredGenerationProvider): string | null {
+  const model = candidate.model?.trim();
+  if (!model) {
+    return null;
+  }
+  const thinking = candidate.thinkingOptionId?.trim() ?? "";
+  return `${candidate.provider}\0${model}\0${thinking}`;
+}
+
+const TRANSIENT_OR_AUTH_ERROR_PATTERNS: readonly RegExp[] = [
+  /\b(?:code|status(?:\s+code)?)\s*[:=]\s*(?:401|408|429|5\d\d)\b/i,
+  /\b(?:HTTP|status)\s+(?:401|408|429|5\d\d)\b/i,
+  /\b(?:retry\s+later|temporaril(?:y)?|rate\s*limit(?:ed)?|too\s+many\s+requests|overloaded|timed?\s*out)\b/i,
+];
+
+const NON_TRANSIENT_MODEL_REJECTION_PATTERNS: readonly RegExp[] = [
+  /\bmodel access is disabled\b/i,
+  /\baccess (?:to )?(?:this )?model is (?:disabled|denied|forbidden)\b/i,
+  /\bdoes not have access to (?:the )?model\b/i,
+  /\bmodel[_ ]not[_ ]found\b/i,
+  /\bmodel\s+["'`]?[^\s"'`]+["'`]?\s+not\s+found\b/i,
+  /\bmodel is not (?:supported|enabled)\b/i,
+  /\bmodel\b[^.\n]*\bnot (?:allowed|enabled) (?:for|in) this (?:workspace|account|organization)\b/i,
+  /\b(?:code|status(?:\s+code)?)\s*[:=]\s*403\b/i,
+  /\b(?:HTTP|status)\s+403\b/i,
+];
+
+function stripPartialResponseDiagnostic(message: string): string {
+  return message
+    .replace(/(?:,\s*|\(\s*)partial="[^"\\]*(?:\\.[^"\\]*)*"\)?/gi, "")
+    .replace(/\s*\(partial=[\s\S]*$/i, "")
+    .replace(/\npartial\s*:[\s\S]*$/i, "");
+}
+
+function isNonTransientModelRejectionError(error: unknown): boolean {
+  if (
+    error instanceof StructuredAgentTimeoutError ||
+    error instanceof StructuredAgentResponseError
+  ) {
+    return false;
+  }
+  const message = stripPartialResponseDiagnostic(errorMessage(error));
+  if (TRANSIENT_OR_AUTH_ERROR_PATTERNS.some((pattern) => pattern.test(message))) {
+    return false;
+  }
+  return NON_TRANSIENT_MODEL_REJECTION_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+function pruneExpiredModelRejections(store: RejectedCandidateStore, nowMs: number): void {
+  for (const [key, entry] of store.entries.entries()) {
+    if (entry.expiresAt <= nowMs) {
+      store.entries.delete(key);
+    }
+  }
+}
+
+function hasActiveModelRejection(
+  store: RejectedCandidateStore | null,
+  candidate: StructuredGenerationProvider,
+  nowMs: number,
+): boolean {
+  if (!store) {
+    return false;
+  }
+  pruneExpiredModelRejections(store, nowMs);
+  const key = rejectedCandidateKey(candidate);
+  if (!key) {
+    return false;
+  }
+  const entry = store.entries.get(key);
+  return entry !== undefined && entry.expiresAt > nowMs;
+}
+
+function clearActiveModelRejection(
+  store: RejectedCandidateStore | null,
+  candidate: StructuredGenerationProvider,
+  generationAtStart: number,
+): void {
+  if (!store || readProviderGeneration(store, candidate.provider) !== generationAtStart) {
+    return;
+  }
+  const key = rejectedCandidateKey(candidate);
+  if (key) {
+    store.entries.delete(key);
+  }
+}
+
+function recordModelRejectionIfApplicable(
+  store: RejectedCandidateStore | null,
+  candidate: StructuredGenerationProvider,
+  error: unknown,
+  nowMs: number,
+  expiresAt: number,
+  generationAtStart: number,
+): void {
+  if (!store || readProviderGeneration(store, candidate.provider) !== generationAtStart) {
+    return;
+  }
+  pruneExpiredModelRejections(store, nowMs);
+  const key = rejectedCandidateKey(candidate);
+  if (key && isNonTransientModelRejectionError(error)) {
+    store.entries.set(key, { provider: candidate.provider, expiresAt });
+  }
+}
+
+function buildStructuredCandidateConfig(
+  cwd: string,
+  candidate: StructuredGenerationProvider,
+  overrides: StructuredAgentGenerationWithFallbackOptions<unknown>["agentConfigOverrides"],
+): AgentSessionConfig {
+  return {
+    ...overrides,
+    provider: candidate.provider,
+    cwd,
+    ...(candidate.model ? { model: candidate.model } : {}),
+    ...(candidate.thinkingOptionId ? { thinkingOptionId: candidate.thinkingOptionId } : {}),
+  };
+}
+
 export class StructuredAgentTimeoutError extends Error {
   readonly timeoutMs: number;
 
@@ -118,6 +306,9 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   maxRetries?: number;
   schemaName?: string;
   timeoutMs?: number;
+  rememberRejectedModels?: boolean;
+  rejectedModelCooldownMs?: number;
+  now?: () => number;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
 }
@@ -437,121 +628,195 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+function resolveRejectedCandidateCache(
+  manager: object,
+  rememberRejectedModels: boolean,
+  rejectedModelCooldownMs: number,
+): RejectedCandidateStore | null {
+  return rememberRejectedModels && rejectedModelCooldownMs > 0
+    ? getRejectedCandidateStore(manager)
+    : null;
+}
+
+interface CandidateExecutionContext<T> {
+  manager: AgentManager;
+  cwd: string;
+  prompt: string;
+  schema: z.ZodType<T> | JsonSchema;
+  agentConfigOverrides: StructuredAgentGenerationWithFallbackOptions<T>["agentConfigOverrides"];
+  persistSession?: boolean;
+  maxRetries?: number;
+  schemaName?: string;
+  deadline: number;
+  getNow: () => number;
+  rejectedCache: RejectedCandidateStore | null;
+  rejectedModelCooldownMs: number;
+  logger?: StructuredGenerationLogger;
+  runStructured: (input: StructuredAgentGenerationOptions<T>) => Promise<T>;
+  attempts: StructuredGenerationAttempt[];
+}
+
+function recordDeadlineSkip<T>(
+  ctx: CandidateExecutionContext<T>,
+  candidate: StructuredGenerationProvider,
+  available: boolean,
+): void {
+  ctx.attempts.push({
+    provider: candidate.provider,
+    model: candidate.model ?? null,
+    available,
+    error: "structured generation deadline exceeded",
+    skipped: true,
+  });
+  ctx.logger?.warn(
+    { provider: candidate.provider, model: candidate.model, schemaName: ctx.schemaName },
+    "Structured generation: deadline spent, skipping remaining provider",
+  );
+}
+
+async function tryStructuredCandidate<T>(
+  ctx: CandidateExecutionContext<T>,
+  candidate: StructuredGenerationProvider,
+): Promise<{ ok: true; value: T } | { ok: false }> {
+  if (hasActiveModelRejection(ctx.rejectedCache, candidate, ctx.getNow())) {
+    ctx.attempts.push({
+      provider: candidate.provider,
+      model: candidate.model ?? null,
+      available: true,
+      error: "Skipped recently rejected model (cooldown active)",
+      skipped: true,
+    });
+    return { ok: false };
+  }
+
+  if (ctx.deadline - ctx.getNow() <= 0) {
+    recordDeadlineSkip(ctx, candidate, false);
+    return { ok: false };
+  }
+
+  const availabilityEntry = await ctx.manager.getProviderAvailability(candidate.provider);
+  if (!availabilityEntry.available) {
+    ctx.attempts.push({
+      provider: candidate.provider,
+      model: candidate.model ?? null,
+      available: false,
+      error: availabilityEntry.error ?? null,
+    });
+    ctx.logger?.warn(
+      {
+        provider: candidate.provider,
+        model: candidate.model,
+        schemaName: ctx.schemaName,
+        reason: availabilityEntry.error ?? "unavailable",
+      },
+      "Structured generation: skipping unavailable provider",
+    );
+    return { ok: false };
+  }
+
+  const remainingMs = ctx.deadline - ctx.getNow();
+  if (remainingMs <= 0) {
+    recordDeadlineSkip(ctx, candidate, true);
+    return { ok: false };
+  }
+
+  const generationAtStart = readProviderGeneration(ctx.rejectedCache, candidate.provider);
+  try {
+    const value = await ctx.runStructured({
+      manager: ctx.manager,
+      prompt: ctx.prompt,
+      schema: ctx.schema,
+      maxRetries: ctx.maxRetries,
+      schemaName: ctx.schemaName,
+      persistSession: ctx.persistSession,
+      timeoutMs: remainingMs,
+      agentConfig: buildStructuredCandidateConfig(ctx.cwd, candidate, ctx.agentConfigOverrides),
+    });
+    clearActiveModelRejection(ctx.rejectedCache, candidate, generationAtStart);
+    if (ctx.attempts.some((attempt) => !attempt.skipped)) {
+      ctx.logger?.info(
+        {
+          provider: candidate.provider,
+          model: candidate.model,
+          schemaName: ctx.schemaName,
+          priorAttempts: ctx.attempts,
+        },
+        "Structured generation: succeeded after fallback",
+      );
+    }
+    return { ok: true, value };
+  } catch (error) {
+    const message = errorMessage(error);
+    const nowMs = ctx.getNow();
+    recordModelRejectionIfApplicable(
+      ctx.rejectedCache,
+      candidate,
+      error,
+      nowMs,
+      nowMs + ctx.rejectedModelCooldownMs,
+      generationAtStart,
+    );
+    ctx.attempts.push({
+      provider: candidate.provider,
+      model: candidate.model ?? null,
+      available: true,
+      error: message,
+    });
+    ctx.logger?.warn(
+      {
+        err: error,
+        provider: candidate.provider,
+        model: candidate.model,
+        schemaName: ctx.schemaName,
+      },
+      "Structured generation: provider failed",
+    );
+    return { ok: false };
+  }
+}
+
 export async function generateStructuredAgentResponseWithFallback<T>(
   options: StructuredAgentGenerationWithFallbackOptions<T>,
 ): Promise<T> {
-  const {
-    manager,
-    cwd,
-    prompt,
-    schema,
-    providers,
-    agentConfigOverrides,
-    persistSession,
-    maxRetries,
-    schemaName,
-    timeoutMs,
-    logger,
-    runner,
-  } = options;
-
-  if (providers.length === 0) {
+  if (options.providers.length === 0) {
     throw new StructuredAgentFallbackError([]);
   }
 
-  // One shared deadline across the whole waterfall so an outage or hang does
-  // not multiply the wait across every fallback candidate.
-  const deadline = Date.now() + (timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS);
-
-  const runStructured =
-    runner ??
-    ((input: StructuredAgentGenerationOptions<T>) => generateStructuredAgentResponse<T>(input));
-  const attempts: StructuredGenerationAttempt[] = [];
-
-  const recordDeadlineSkip = (candidate: StructuredGenerationProvider, available: boolean) => {
-    attempts.push({
-      provider: candidate.provider,
-      model: candidate.model ?? null,
-      available,
-      error: "structured generation deadline exceeded",
-      skipped: true,
-    });
-    logger?.warn(
-      { provider: candidate.provider, model: candidate.model, schemaName },
-      "Structured generation: deadline spent, skipping remaining provider",
-    );
+  const getNow = options.now ?? Date.now;
+  const rejectedModelCooldownMs =
+    options.rejectedModelCooldownMs ?? DEFAULT_STRUCTURED_GENERATION_MODEL_REJECTION_TTL_MS;
+  const ctx: CandidateExecutionContext<T> = {
+    manager: options.manager,
+    cwd: options.cwd,
+    prompt: options.prompt,
+    schema: options.schema,
+    agentConfigOverrides: options.agentConfigOverrides,
+    persistSession: options.persistSession,
+    maxRetries: options.maxRetries,
+    schemaName: options.schemaName,
+    // One shared deadline across the whole waterfall so an outage or hang does
+    // not multiply the wait across every fallback candidate.
+    deadline: getNow() + (options.timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS),
+    getNow,
+    rejectedCache: resolveRejectedCandidateCache(
+      options.manager,
+      options.rememberRejectedModels ?? false,
+      rejectedModelCooldownMs,
+    ),
+    rejectedModelCooldownMs,
+    logger: options.logger,
+    runStructured:
+      options.runner ??
+      ((input: StructuredAgentGenerationOptions<T>) => generateStructuredAgentResponse<T>(input)),
+    attempts: [],
   };
 
-  for (const candidate of providers) {
-    if (deadline - Date.now() <= 0) {
-      recordDeadlineSkip(candidate, false);
-      continue;
-    }
-
-    const availabilityEntry = await manager.getProviderAvailability(candidate.provider);
-    if (!availabilityEntry.available) {
-      const reason = availabilityEntry.error ?? "unavailable";
-      attempts.push({
-        provider: candidate.provider,
-        model: candidate.model ?? null,
-        available: false,
-        error: availabilityEntry.error ?? null,
-      });
-      logger?.warn(
-        { provider: candidate.provider, model: candidate.model, schemaName, reason },
-        "Structured generation: skipping unavailable provider",
-      );
-      continue;
-    }
-
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      recordDeadlineSkip(candidate, true);
-      continue;
-    }
-
-    try {
-      const result = await runStructured({
-        manager,
-        prompt,
-        schema,
-        maxRetries,
-        schemaName,
-        persistSession,
-        timeoutMs: remainingMs,
-        agentConfig: {
-          ...agentConfigOverrides,
-          provider: candidate.provider,
-          cwd,
-          ...(candidate.model ? { model: candidate.model } : {}),
-          ...(candidate.thinkingOptionId ? { thinkingOptionId: candidate.thinkingOptionId } : {}),
-        },
-      });
-      if (attempts.length > 0) {
-        logger?.info(
-          {
-            provider: candidate.provider,
-            model: candidate.model,
-            schemaName,
-            priorAttempts: attempts,
-          },
-          "Structured generation: succeeded after fallback",
-        );
-      }
-      return result;
-    } catch (error) {
-      attempts.push({
-        provider: candidate.provider,
-        model: candidate.model ?? null,
-        available: true,
-        error: errorMessage(error),
-      });
-      logger?.warn(
-        { err: error, provider: candidate.provider, model: candidate.model, schemaName },
-        "Structured generation: provider failed",
-      );
+  for (const candidate of options.providers) {
+    const outcome = await tryStructuredCandidate(ctx, candidate);
+    if (outcome.ok) {
+      return outcome.value;
     }
   }
 
-  throw new StructuredAgentFallbackError(attempts);
+  throw new StructuredAgentFallbackError(ctx.attempts);
 }

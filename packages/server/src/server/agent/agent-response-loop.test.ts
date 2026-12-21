@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import {
+  clearRejectedStructuredGenerationModels,
   getStructuredAgentResponse,
   generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
@@ -473,5 +474,542 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         },
       }),
     ).rejects.toBeInstanceOf(StructuredAgentFallbackError);
+  });
+
+  it("cools down 403/disabled models per manager in Automatic mode and retries after cooldown expires", async () => {
+    let nowMs = 1_000_000;
+    let haikuEnabled = false;
+    const calls: Array<{ provider: string; model?: string }> = [];
+    const warnings: Array<{ obj: object; msg?: string }> = [];
+    const infos: Array<{ obj: object; msg?: string }> = [];
+    const manager = createManager([
+      { provider: "opencode", available: true, error: null },
+      { provider: "antigravity", available: true, error: null },
+    ]);
+
+    const runOnce = () =>
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        schemaName: "BranchName",
+        rememberRejectedModels: true,
+        rejectedModelCooldownMs: 60_000,
+        now: () => nowMs,
+        providers: [
+          { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+          { provider: "opencode", model: "opencode-go/minimax-m3.1-flash" },
+          { provider: "antigravity", model: "gemini-4-neon" },
+        ],
+        logger: {
+          info: (obj, msg) => infos.push({ obj, msg }),
+          warn: (obj, msg) => warnings.push({ obj, msg }),
+        },
+        runner: async (options) => {
+          calls.push({
+            provider: options.agentConfig.provider,
+            model: options.agentConfig.model ?? undefined,
+          });
+          if (
+            options.agentConfig.provider === "opencode" &&
+            options.agentConfig.model === "opencode-go/claude-haiku-5-5" &&
+            !haikuEnabled
+          ) {
+            throw new Error(
+              "Model access is disabled for claude-haiku-5-5 in this workspace.\n\ncode: 403",
+            );
+          }
+          if (
+            options.agentConfig.provider === "opencode" &&
+            options.agentConfig.model === "opencode-go/minimax-m3.1-flash"
+          ) {
+            throw new Error(
+              "Model access is disabled for minimax-m3.1-flash in this workspace.\n\ncode: 403",
+            );
+          }
+          return { summary: `${options.agentConfig.provider}:${options.agentConfig.model}` };
+        },
+      });
+
+    // Run 1 probes the disabled models, records their rejections, and succeeds on fallback.
+    await expect(runOnce()).resolves.toEqual({ summary: "antigravity:gemini-4-neon" });
+    expect(calls).toEqual([
+      { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+      { provider: "opencode", model: "opencode-go/minimax-m3.1-flash" },
+      { provider: "antigravity", model: "gemini-4-neon" },
+    ]);
+    expect(warnings).toHaveLength(2);
+    expect(infos).toHaveLength(1);
+
+    // Run 2 within cooldown skips both rejected models without probing opencode or logging warns.
+    calls.length = 0;
+    warnings.length = 0;
+    infos.length = 0;
+    manager.checkedProviders.length = 0;
+    nowMs += 30_000;
+
+    await expect(runOnce()).resolves.toEqual({ summary: "antigravity:gemini-4-neon" });
+    expect(calls).toEqual([{ provider: "antigravity", model: "gemini-4-neon" }]);
+    expect(manager.checkedProviders).toEqual(["antigravity"]);
+    expect(warnings).toEqual([]);
+    expect(infos).toEqual([]);
+
+    // Run 3 after cooldown expires retries the first candidate and recovers when access is re-enabled.
+    calls.length = 0;
+    haikuEnabled = true;
+    nowMs += 31_000;
+
+    await expect(runOnce()).resolves.toEqual({
+      summary: "opencode:opencode-go/claude-haiku-5-5",
+    });
+    expect(calls).toEqual([{ provider: "opencode", model: "opencode-go/claude-haiku-5-5" }]);
+  });
+
+  it("scopes model rejection cooldown to (provider, model) and ignores transient errors", async () => {
+    let nowMs = 2_000_000;
+    const calls: Array<{ provider: string; model?: string }> = [];
+    const manager = createManager([
+      { provider: "opencode", available: true, error: null },
+      { provider: "claude", available: true, error: null },
+    ]);
+
+    const runWithTransient = (transientError: Error) =>
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        rejectedModelCooldownMs: 60_000,
+        now: () => nowMs,
+        providers: [
+          { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+          { provider: "claude", model: "claude-haiku-4-5" },
+          { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+        ],
+        runner: async (options) => {
+          calls.push({
+            provider: options.agentConfig.provider,
+            model: options.agentConfig.model ?? undefined,
+          });
+          if (options.agentConfig.model === "opencode-go/claude-haiku-5-5") {
+            throw new Error("Model access is disabled for claude-haiku-5-5.\n\ncode: 403");
+          }
+          if (options.agentConfig.model === "claude-haiku-4-5") {
+            throw transientError;
+          }
+          return { summary: "deepseek-ok" };
+        },
+      });
+
+    await expect(runWithTransient(new Error("rate limited\n\ncode: 429"))).resolves.toEqual({
+      summary: "deepseek-ok",
+    });
+    calls.length = 0;
+    nowMs += 1_000;
+
+    // 403-rejected opencode model is skipped, transient 429 claude model is retried,
+    // and working model on the same opencode provider still runs and succeeds.
+    await expect(runWithTransient(new StructuredAgentTimeoutError(500))).resolves.toEqual({
+      summary: "deepseek-ok",
+    });
+    expect(calls).toEqual([
+      { provider: "claude", model: "claude-haiku-4-5" },
+      { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+    ]);
+
+    calls.length = 0;
+    nowMs += 1_000;
+
+    await expect(
+      runWithTransient(
+        new StructuredAgentResponseError("bad json", {
+          lastResponse: "nope",
+          validationErrors: ["Invalid JSON"],
+        }),
+      ),
+    ).resolves.toEqual({ summary: "deepseek-ok" });
+    expect(calls).toEqual([
+      { provider: "claude", model: "claude-haiku-4-5" },
+      { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+    ]);
+  });
+
+  it("does not skip cooled-down models when rememberRejectedModels is false (Manual mode)", async () => {
+    const calls: Array<{ provider: string; model?: string }> = [];
+    const manager = createManager([
+      { provider: "opencode", available: true, error: null },
+      { provider: "antigravity", available: true, error: null },
+    ]);
+
+    await generateStructuredAgentResponseWithFallback({
+      manager,
+      cwd: "/tmp/project",
+      prompt: "Return JSON",
+      schema,
+      rememberRejectedModels: true,
+      providers: [
+        { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+        { provider: "antigravity", model: "gemini-4-neon" },
+      ],
+      runner: async (options) => {
+        if (options.agentConfig.model === "opencode-go/claude-haiku-5-5") {
+          throw new Error("Model access is disabled.\n\ncode: 403");
+        }
+        return { summary: "ok" };
+      },
+    });
+
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: false,
+        providers: [{ provider: "opencode", model: "opencode-go/claude-haiku-5-5" }],
+        runner: async (options) => {
+          calls.push({
+            provider: options.agentConfig.provider,
+            model: options.agentConfig.model ?? undefined,
+          });
+          return { summary: "manual-ok" };
+        },
+      }),
+    ).resolves.toEqual({ summary: "manual-ok" });
+    expect(calls).toEqual([{ provider: "opencode", model: "opencode-go/claude-haiku-5-5" }]);
+  });
+
+  it("does not cool down transient, auth-expiry, or option errors and isolates thinkingOptionId", async () => {
+    let nowMs = 3_000_000;
+    const calls: Array<{ provider: string; model?: string; thinking?: string }> = [];
+    const manager = createManager([
+      { provider: "codex", available: true, error: null },
+      { provider: "antigravity", available: true, error: null },
+    ]);
+
+    const nonRejectionErrors = [
+      new Error("Token expired code: 401"),
+      new Error("Model is not available right now. Retry later. code: 503"),
+      new Error('rate limit code: 429 (partial="HTTP 403")'),
+      new Error('unexpected status 429 (partial="HTTP 403")'),
+      new Error('Pi turn failed (stopReason=error, model=pi/foo, partial="HTTP 403")'),
+      new Error('unexpected status 503 Service Unavailable (partial="HTTP 403")'),
+      new Error("Tools are not allowed in this workspace"),
+      new Error("Feature is not supported when using tools"),
+    ];
+
+    for (const err of nonRejectionErrors) {
+      calls.length = 0;
+      await expect(
+        generateStructuredAgentResponseWithFallback({
+          manager,
+          cwd: "/tmp/project",
+          prompt: "Return JSON",
+          schema,
+          rememberRejectedModels: true,
+          rejectedModelCooldownMs: 60_000,
+          now: () => nowMs,
+          providers: [
+            { provider: "codex", model: "gpt-5.4-mini", thinkingOptionId: "low" },
+            { provider: "antigravity", model: "gemini-4-neon" },
+          ],
+          runner: (async (options) => {
+            calls.push({
+              provider: options.agentConfig.provider,
+              model: options.agentConfig.model ?? undefined,
+              thinking: options.agentConfig.thinkingOptionId ?? undefined,
+            });
+            if (options.agentConfig.provider === "codex") {
+              throw err;
+            }
+            return { summary: "fallback-ok" };
+          }) as typeof generateStructuredAgentResponse,
+        }),
+      ).resolves.toEqual({ summary: "fallback-ok" });
+      expect(calls[0]).toEqual({
+        provider: "codex",
+        model: "gpt-5.4-mini",
+        thinking: "low",
+      });
+      nowMs += 1_000;
+    }
+
+    // Reasoning-effort option failure on low must not block medium fallback for the same model.
+    calls.length = 0;
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        rejectedModelCooldownMs: 60_000,
+        now: () => nowMs,
+        providers: [
+          { provider: "codex", model: "gpt-5.4-mini", thinkingOptionId: "low" },
+          { provider: "codex", model: "gpt-5.4-mini", thinkingOptionId: "medium" },
+        ],
+        runner: (async (options) => {
+          calls.push({
+            provider: options.agentConfig.provider,
+            model: options.agentConfig.model ?? undefined,
+            thinking: options.agentConfig.thinkingOptionId ?? undefined,
+          });
+          if (options.agentConfig.thinkingOptionId === "low") {
+            throw new Error(
+              "Reasoning effort low is not supported when using this configuration. code: 400",
+            );
+          }
+          return { summary: "medium-ok" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "medium-ok" });
+    expect(calls).toEqual([
+      { provider: "codex", model: "gpt-5.4-mini", thinking: "low" },
+      { provider: "codex", model: "gpt-5.4-mini", thinking: "medium" },
+    ]);
+  });
+
+  it("enforces exact cooldown expiry, supports provider-scoped clearing, and reports all-skipped fallback errors", async () => {
+    let nowMs = 4_000_000;
+    const calls: Array<{ provider: string; model?: string }> = [];
+    const manager = createManager([
+      { provider: "opencode", available: true, error: null },
+      { provider: "claude", available: true, error: null },
+    ]);
+
+    const run = (failOpencode: boolean, failClaude: boolean) =>
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        rejectedModelCooldownMs: 900_000,
+        now: () => nowMs,
+        providers: [
+          { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+          { provider: "claude", model: "claude-haiku-4-5" },
+        ],
+        runner: (async (options) => {
+          calls.push({
+            provider: options.agentConfig.provider,
+            model: options.agentConfig.model ?? undefined,
+          });
+          if (options.agentConfig.provider === "opencode" && failOpencode) {
+            throw new Error("unexpected status 403 Forbidden");
+          }
+          if (options.agentConfig.provider === "claude" && failClaude) {
+            throw new Error('Model "claude-haiku-4-5" not found');
+          }
+          return { summary: `${options.agentConfig.provider}-ok` };
+        }) as typeof generateStructuredAgentResponse,
+      });
+
+    // Both candidates reject and enter cooldown.
+    await expect(run(true, true)).rejects.toBeInstanceOf(StructuredAgentFallbackError);
+    expect(calls).toEqual([
+      { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+      { provider: "claude", model: "claude-haiku-4-5" },
+    ]);
+
+    // At 899,999ms both are still skipped without spawning sessions.
+    calls.length = 0;
+    nowMs += 899_999;
+    let fallbackErr: unknown;
+    try {
+      await run(false, false);
+    } catch (err) {
+      fallbackErr = err;
+    }
+    expect(fallbackErr).toBeInstanceOf(StructuredAgentFallbackError);
+    expect(calls).toEqual([]);
+    expect((fallbackErr as StructuredAgentFallbackError).attempts).toEqual([
+      {
+        provider: "opencode",
+        model: "opencode-go/claude-haiku-5-5",
+        available: true,
+        error: "Skipped recently rejected model (cooldown active)",
+        skipped: true,
+      },
+      {
+        provider: "claude",
+        model: "claude-haiku-4-5",
+        available: true,
+        error: "Skipped recently rejected model (cooldown active)",
+        skipped: true,
+      },
+    ]);
+
+    // Clearing only opencode re-enables opencode while keeping claude cooled down.
+    clearRejectedStructuredGenerationModels(manager, "opencode");
+    calls.length = 0;
+    await expect(run(false, false)).resolves.toEqual({ summary: "opencode-ok" });
+    expect(calls).toEqual([{ provider: "opencode", model: "opencode-go/claude-haiku-5-5" }]);
+
+    // At exact 900,000ms boundary claude expires and is retried.
+    nowMs += 1;
+    calls.length = 0;
+    await expect(run(true, false)).resolves.toEqual({ summary: "claude-ok" });
+    expect(calls).toEqual([
+      { provider: "opencode", model: "opencode-go/claude-haiku-5-5" },
+      { provider: "claude", model: "claude-haiku-4-5" },
+    ]);
+  });
+
+  it("ignores stale in-flight rejections after provider invalidation without dropping unrelated providers", async () => {
+    const manager = createManager([
+      { provider: "pi", available: true, error: null },
+      { provider: "antigravity", available: true, error: null },
+    ]);
+    const calls: string[] = [];
+
+    // Invalidating pi while a pi call is in flight prevents its stale 403 from re-poisoning pi.
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        providers: [
+          { provider: "pi", model: "pi-model" },
+          { provider: "antigravity", model: "gemini-4-neon" },
+        ],
+        runner: (async (options) => {
+          calls.push(options.agentConfig.provider);
+          if (options.agentConfig.provider === "pi") {
+            clearRejectedStructuredGenerationModels(manager, "pi");
+            throw new Error("Model access is disabled.\n\ncode: 403");
+          }
+          return { summary: "ok" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "ok" });
+
+    calls.length = 0;
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        providers: [{ provider: "pi", model: "pi-model" }],
+        runner: (async (options) => {
+          calls.push(options.agentConfig.provider);
+          return { summary: "pi-retried" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "pi-retried" });
+    expect(calls).toEqual(["pi"]);
+
+    // Invalidating an unrelated provider while pi is in flight does not drop pi's 403 cooldown.
+    calls.length = 0;
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        providers: [
+          { provider: "pi", model: "pi-model" },
+          { provider: "antigravity", model: "gemini-4-neon" },
+        ],
+        runner: (async (options) => {
+          calls.push(options.agentConfig.provider);
+          if (options.agentConfig.provider === "pi") {
+            clearRejectedStructuredGenerationModels(manager, "claude");
+            throw new Error("Model access is disabled.\n\ncode: 403");
+          }
+          return { summary: "ok" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "ok" });
+
+    calls.length = 0;
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        providers: [
+          { provider: "pi", model: "pi-model" },
+          { provider: "antigravity", model: "gemini-4-neon" },
+        ],
+        runner: (async (options) => {
+          calls.push(options.agentConfig.provider);
+          return { summary: "fallback-ok" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "fallback-ok" });
+    expect(calls).toEqual(["antigravity"]);
+
+    // A stale in-flight success from an earlier generation must not clear a newer generation's 403.
+    clearRejectedStructuredGenerationModels(manager, "pi");
+    let resolveStaleSuccess!: (value: { summary: string }) => void;
+    const staleInFlight = generateStructuredAgentResponseWithFallback({
+      manager,
+      cwd: "/tmp/project",
+      prompt: "Return JSON",
+      schema,
+      rememberRejectedModels: true,
+      providers: [{ provider: "pi", model: "pi-model" }],
+      runner: (async () =>
+        new Promise<{ summary: string }>((resolve) => {
+          resolveStaleSuccess = resolve;
+        })) as typeof generateStructuredAgentResponse,
+    });
+
+    await vi.waitFor(() => expect(resolveStaleSuccess).toBeDefined());
+    clearRejectedStructuredGenerationModels(manager, "pi");
+
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        providers: [
+          { provider: "pi", model: "pi-model" },
+          { provider: "antigravity", model: "gemini-4-neon" },
+        ],
+        runner: (async (options) => {
+          if (options.agentConfig.provider === "pi") {
+            throw new Error("Model access is disabled.\n\ncode: 403");
+          }
+          return { summary: "new-gen-fallback" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "new-gen-fallback" });
+
+    resolveStaleSuccess({ summary: "stale-ok" });
+    await expect(staleInFlight).resolves.toEqual({ summary: "stale-ok" });
+
+    calls.length = 0;
+    await expect(
+      generateStructuredAgentResponseWithFallback({
+        manager,
+        cwd: "/tmp/project",
+        prompt: "Return JSON",
+        schema,
+        rememberRejectedModels: true,
+        providers: [
+          { provider: "pi", model: "pi-model" },
+          { provider: "antigravity", model: "gemini-4-neon" },
+        ],
+        runner: (async (options) => {
+          calls.push(options.agentConfig.provider);
+          return { summary: "still-cooled-down" };
+        }) as typeof generateStructuredAgentResponse,
+      }),
+    ).resolves.toEqual({ summary: "still-cooled-down" });
+    expect(calls).toEqual(["antigravity"]);
   });
 });

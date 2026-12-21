@@ -39,6 +39,22 @@ export interface ResolveStructuredGenerationProvidersOptions {
     model?: string | null;
     thinkingOptionId?: string | null;
   };
+  /**
+   * Optional predicate used in Automatic mode to deprioritize catalog models
+   * that are currently cooling down after a non-transient rejection so another
+   * matching model for the same default identifier can be selected.
+   */
+  shouldSkipCandidate?: (candidate: StructuredGenerationProvider) => boolean;
+}
+
+/**
+ * Returns true when the host explicitly configured a manual metadata-generation
+ * provider list (as opposed to Automatic mode).
+ */
+export function hasManualStructuredGenerationProviders(
+  daemonConfig: ResolveStructuredGenerationProvidersOptions["daemonConfig"],
+): boolean {
+  return readConfiguredProviders(daemonConfig).length > 0;
 }
 
 /**
@@ -73,7 +89,7 @@ export async function resolveStructuredGenerationProviders(
   }
 
   for (const identifier of DEFAULT_STRUCTURED_GENERATION_PROVIDERS) {
-    const resolved = resolveByModelSubstring(modelEntries, identifier);
+    const resolved = resolveByModelSubstring(modelEntries, identifier, options.shouldSkipCandidate);
     if (resolved) {
       providers.push(resolved);
     }
@@ -225,12 +241,14 @@ function resolveNestedProviderModel(
 function resolveByModelSubstring(
   entries: readonly ProviderSnapshotEntry[],
   identifier: StructuredGenerationProviderIdentifier,
+  shouldSkipCandidate?: (candidate: StructuredGenerationProvider) => boolean,
 ): StructuredGenerationProvider | null {
   const needle = identifier.modelSubstring.trim().toLowerCase();
   if (!needle) {
     return null;
   }
 
+  let firstMatch: StructuredGenerationProvider | null = null;
   for (const entry of entries) {
     for (const model of entry.models ?? []) {
       const haystacks = [model.id, model.label].map((value) => value.toLowerCase());
@@ -238,15 +256,19 @@ function resolveByModelSubstring(
         continue;
       }
       const thinkingOptionId = resolveThinkingOptionId(model, identifier.thinkingOptionId);
-      return {
+      const candidate: StructuredGenerationProvider = {
         provider: entry.provider,
         model: model.id,
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
       };
+      if (!shouldSkipCandidate?.(candidate)) {
+        return candidate;
+      }
+      firstMatch ??= candidate;
     }
   }
 
-  return null;
+  return firstMatch;
 }
 
 function readConfiguredProviders(
