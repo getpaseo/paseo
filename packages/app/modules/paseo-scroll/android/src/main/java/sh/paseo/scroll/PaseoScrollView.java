@@ -185,18 +185,13 @@ final class PaseoScrollView extends ReactScrollView {
     if (isInitialEndPinActive()) {
       pinToContentEnd();
       scheduleClampBeforeDraw();
-      if (visibleContentPosition == null) {
-        super.onLayoutChange(v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom);
-      } else {
-        ReactScrollViewHelper.emitLayoutChangeEvent(this);
-      }
-      return;
+    } else if (visibleContentPosition != null) {
+      scheduleClampBeforeDraw();
     }
     if (visibleContentPosition == null) {
       super.onLayoutChange(v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom);
       return;
     }
-    scheduleClampBeforeDraw();
     ReactScrollViewHelper.emitLayoutChangeEvent(this);
   }
 

@@ -128,7 +128,13 @@ class VisibleContentPositionClampTest {
   // Initial end-pinning places the scroll offset at the end in the same layout pass where content
   // height grows, without maintainVisibleContentPosition or a JS scrollTo round-trip.
   @Test fun initialEndPinFollowsContentGrowthInTheSameLayoutPass() {
-    val timeline = openInitialEndPinTimeline(initialHeight = 100)
+    val timeline =
+      openTimeline(
+        anchor = Anchor.INITIAL_END,
+        initialHeight = 100,
+        maintainPosition = false,
+        startAtEnd = false,
+      )
 
     timeline.growInOneMount(targetHeight = CONTENT_HEIGHT)
 
@@ -137,7 +143,13 @@ class VisibleContentPositionClampTest {
   }
 
   @Test fun initialEndPinClampsShortContentToZero() {
-    val timeline = openInitialEndPinTimeline(initialHeight = 100)
+    val timeline =
+      openTimeline(
+        anchor = Anchor.INITIAL_END,
+        initialHeight = 100,
+        maintainPosition = false,
+        startAtEnd = false,
+      )
 
     timeline.growInOneMount(targetHeight = VIEWPORT - 100)
 
@@ -146,7 +158,13 @@ class VisibleContentPositionClampTest {
   }
 
   @Test fun initialEndPinDoesNotFightATouchDrag() {
-    val timeline = openInitialEndPinTimeline(initialHeight = CONTENT_HEIGHT)
+    val timeline =
+      openTimeline(
+        anchor = Anchor.INITIAL_END,
+        initialHeight = CONTENT_HEIGHT,
+        maintainPosition = false,
+        startAtEnd = false,
+      )
 
     timeline.beginDrag()
     val dragged = timeline.scrollY()
@@ -161,6 +179,8 @@ class VisibleContentPositionClampTest {
   private enum class Anchor {
     /** A zero-height view at the bottom of the content, first child: the end pin. */
     END,
+    /** A zero-height view at the bottom of the content, first child: initial end-pinning. */
+    INITIAL_END,
     /** A row at the top of the content that reaches into the viewport and does not move. */
     TOP_ROW,
   }
@@ -296,7 +316,12 @@ class VisibleContentPositionClampTest {
     }
   }
 
-  private fun openTimeline(anchor: Anchor): Timeline {
+  private fun openTimeline(
+    anchor: Anchor,
+    initialHeight: Int = CONTENT_HEIGHT,
+    maintainPosition: Boolean = true,
+    startAtEnd: Boolean = true,
+  ): Timeline {
     val started =
       instrumentation.startActivitySync(
         Intent(instrumentation.targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -313,63 +338,37 @@ class VisibleContentPositionClampTest {
           as ReactScrollViewManager
       val scroll = manager.createViewInstance(context)
       val content = ReactViewGroup(context)
-      val endPin = View(context).apply { setTag(com.facebook.react.R.id.view_tag_native_id, END_PIN_NATIVE_ID) }
+      val pinNativeId =
+        if (anchor == Anchor.INITIAL_END) INITIAL_END_PIN_NATIVE_ID else END_PIN_NATIVE_ID
+      val endPin = View(context).apply { setTag(com.facebook.react.R.id.view_tag_native_id, pinNativeId) }
       val probe = DrawProbe(context)
-      if (anchor == Anchor.END) {
-        content.addView(endPin)
+      if (anchor == Anchor.TOP_ROW) {
         content.addView(probe)
+        content.addView(endPin)
       } else {
-        content.addView(probe)
         content.addView(endPin)
+        content.addView(probe)
       }
       scroll.addView(content)
-      manager.updateProperties(
-        scroll,
-        ReactStylesDiffMap(
-          JavaOnlyMap.of("maintainVisibleContentPosition", JavaOnlyMap.of("minIndexForVisible", 0))
-        ),
-      )
-      started.setContentView(SurfaceRoot(started).apply { addView(scroll, FrameLayout.LayoutParams(WIDTH, VIEWPORT)) })
-      timeline = Timeline(scroll, content, endPin, probe, reactContext)
-      timeline.layoutContent(CONTENT_HEIGHT)
-      probe.layout(0, 0, WIDTH, PROBE_HEIGHT)
-    }
-    timeline.awaitFrames(2)
-    instrumentation.runOnMainSync { timeline.scroll.scrollTo(0, CONTENT_HEIGHT - VIEWPORT) }
-    timeline.awaitFrames(2)
-    assertEquals("Starts at the end", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
-    return timeline
-  }
-
-  private fun openInitialEndPinTimeline(initialHeight: Int): Timeline {
-    val started =
-      instrumentation.startActivitySync(
-        Intent(instrumentation.targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      )
-    activity = started
-    lateinit var timeline: Timeline
-    instrumentation.runOnMainSync {
-      DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(started)
-      SoLoader.init(started, OpenSourceMergedSoMapping)
-      val reactContext = MountingReactContext(started.applicationContext)
-      val context = ThemedReactContext(reactContext, started)
-      val manager =
-        PaseoScrollPackage().createViewManager(reactContext, ReactScrollViewManager.REACT_CLASS)
-          as ReactScrollViewManager
-      val scroll = manager.createViewInstance(context)
-      val content = ReactViewGroup(context)
-      val endPin =
-        View(context).apply { setTag(com.facebook.react.R.id.view_tag_native_id, INITIAL_END_PIN_NATIVE_ID) }
-      val probe = DrawProbe(context)
-      content.addView(endPin)
-      content.addView(probe)
-      scroll.addView(content)
+      if (maintainPosition) {
+        manager.updateProperties(
+          scroll,
+          ReactStylesDiffMap(
+            JavaOnlyMap.of("maintainVisibleContentPosition", JavaOnlyMap.of("minIndexForVisible", 0))
+          ),
+        )
+      }
       started.setContentView(SurfaceRoot(started).apply { addView(scroll, FrameLayout.LayoutParams(WIDTH, VIEWPORT)) })
       timeline = Timeline(scroll, content, endPin, probe, reactContext)
       timeline.layoutContent(initialHeight)
       probe.layout(0, 0, WIDTH, PROBE_HEIGHT)
     }
     timeline.awaitFrames(2)
+    if (startAtEnd) {
+      instrumentation.runOnMainSync { timeline.scroll.scrollTo(0, initialHeight - VIEWPORT) }
+      timeline.awaitFrames(2)
+      assertEquals("Starts at the end", initialHeight - VIEWPORT, timeline.scrollY())
+    }
     return timeline
   }
 

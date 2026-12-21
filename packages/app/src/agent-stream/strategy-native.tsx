@@ -46,7 +46,7 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView } from "./native-end-pin";
+import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
@@ -505,8 +505,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  const pinsEnd = isEndPinned && isListPlaced;
-  const initialPinsEnd = isEndPinned && !isListPlaced;
+  let endPinMode: EndPinMode = "off";
+  if (isEndPinned) {
+    endPinMode = isListPlaced ? "following" : "initial";
+  }
+  const pinsEnd = endPinMode === "following";
+  const initialPinsEnd = endPinMode === "initial";
   const maintainVisibleContentPosition = useMemo(
     () => (isEndPinned ? false : { data: true, size: true, shouldRestorePosition }),
     [isEndPinned, shouldRestorePosition],
@@ -514,9 +518,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   // A new identity re-renders LegendList's scroll component, which is how the pin follows the mode.
   const renderScrollComponent = useCallback(
     (scrollProps: ScrollViewProps) => (
-      <EndPinnedScrollView {...scrollProps} pinEnd={pinsEnd} initialPinEnd={initialPinsEnd} />
+      <EndPinnedScrollView {...scrollProps} endPinMode={endPinMode} />
     ),
-    [pinsEnd, initialPinsEnd],
+    [endPinMode],
   );
   const topOverlayInset = useStreamTopOverlayInset();
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
@@ -795,11 +799,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isListPlacedRef.current = true;
     setIsListPlaced(true);
     const metrics = streamViewportMetricsRef.current;
-    // Native initial end-pinning settles before the async `onScroll` for that offset arrives;
-    // seed `offsetY` at the end so history-start pagination does not see the initial 0 offset.
+    // LegendList records the authoritative settled offset before firing `onReady`; read it
+    // directly so pagination matches LegendList even if nativeContentSize lags a shrink.
+    const settledScroll = isNative ? listRef.current?.getState().scroll : undefined;
     const nextOffsetY =
-      isNative && isEndPinnedRef.current && !isUserScrollActiveRef.current
-        ? Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+      settledScroll !== undefined &&
+      Number.isFinite(settledScroll) &&
+      !isUserScrollActiveRef.current
+        ? settledScroll
         : metrics.offsetY;
     scrollOffsetYRef.current = nextOffsetY;
     streamViewportMetricsRef.current = {

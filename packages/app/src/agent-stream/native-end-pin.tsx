@@ -36,21 +36,22 @@ const END_ANCHOR_STYLE: ViewStyle = {
 };
 const END_ANCHOR_POSITION = { minIndexForVisible: 0 };
 
+export type EndPinMode = "off" | "initial" | "following";
+
 interface EndPinnedScrollViewProps extends ScrollViewProps {
-  pinEnd: boolean;
-  initialPinEnd?: boolean;
+  endPinMode: EndPinMode;
   children?: ReactNode;
 }
 
 export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewProps>(
   function EndPinnedScrollView(
-    { pinEnd, initialPinEnd = false, children, maintainVisibleContentPosition, ...rest },
+    { endPinMode, children, maintainVisibleContentPosition, ...rest },
     ref,
   ) {
     let anchorNativeId: string | null = null;
-    if (pinEnd) {
+    if (endPinMode === "following") {
       anchorNativeId = END_PIN_NATIVE_ID;
-    } else if (initialPinEnd) {
+    } else if (endPinMode === "initial") {
       anchorNativeId = INITIAL_END_PIN_NATIVE_ID;
     }
     return (
@@ -58,7 +59,7 @@ export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewPro
         {...rest}
         ref={ref}
         maintainVisibleContentPosition={
-          pinEnd ? END_ANCHOR_POSITION : maintainVisibleContentPosition
+          endPinMode === "following" ? END_ANCHOR_POSITION : maintainVisibleContentPosition
         }
       >
         {anchorNativeId ? (

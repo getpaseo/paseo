@@ -10,7 +10,7 @@ import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
-import { EndPinnedScrollView } from "./native-end-pin";
+import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
@@ -175,22 +175,21 @@ describe("computeEstimatedNativeListSize", () => {
 });
 
 describe("NativeStreamViewport", () => {
-  it("mounts with a viewport-first drawDistance, expands after onReady, and reports visibility once", async () => {
-    const strategy = createNativeStreamStrategy();
-    const rows = makeRows(ROW_COUNT);
+  function renderMountedHistory(options: {
+    strategy: ReturnType<typeof createNativeStreamStrategy>;
+    agentId: string;
+    rows: StreamItem[];
+    onInitialHistoryVisibilityChange?: (visible: boolean) => void;
+    onNearBottomChange?: (nearBottom: boolean) => void;
+  }) {
     const viewportRef = createRef<StreamViewportHandle | null>();
-    const visibilityEvents: boolean[] = [];
-    const nearBottomEvents: boolean[] = [];
-    let rowsAtFirstVisibility: number | null = null;
-    let nearBottomCountAtFirstVisibility: number | null = null;
-
-    await act(async () => {
+    return act(async () => {
       root.render(
         <Shell>
           <View style={FILL}>
-            {strategy.render({
-              agentId: "agent-1",
-              ...mountedHistory(rows),
+            {options.strategy.render({
+              agentId: options.agentId,
+              ...mountedHistory(options.rows),
               renderers: {
                 renderHistoryVirtualizedRow: () => null,
                 renderHistoryMountedRow: (item) => (
@@ -207,15 +206,9 @@ describe("NativeStreamViewport", () => {
               isAuthoritativeHistoryReady: true,
               isInitialHistoryLoading: false,
               revealInitialHistory: true,
-              onInitialHistoryVisibilityChange: (visible) => {
-                visibilityEvents.push(visible);
-                if (visible && rowsAtFirstVisibility === null) {
-                  rowsAtFirstVisibility = countRenderedRows();
-                  nearBottomCountAtFirstVisibility = nearBottomEvents.length;
-                }
-              },
-              onNearBottomChange: (value) => nearBottomEvents.push(value),
-              onNearHistoryStart: async () => false,
+              onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+              onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+              onNearHistoryStart: loadNoHistory,
               isLoadingOlderHistory: false,
               hasOlderHistory: false,
               olderHistoryProgressKey: null,
@@ -228,6 +221,29 @@ describe("NativeStreamViewport", () => {
           </View>
         </Shell>,
       );
+    });
+  }
+
+  it("mounts with a viewport-first drawDistance, expands after onReady, and reports visibility once", async () => {
+    const strategy = createNativeStreamStrategy();
+    const rows = makeRows(ROW_COUNT);
+    const visibilityEvents: boolean[] = [];
+    const nearBottomEvents: boolean[] = [];
+    let rowsAtFirstVisibility: number | null = null;
+    let nearBottomCountAtFirstVisibility: number | null = null;
+
+    await renderMountedHistory({
+      strategy,
+      agentId: "agent-1",
+      rows,
+      onInitialHistoryVisibilityChange: (visible) => {
+        visibilityEvents.push(visible);
+        if (visible && rowsAtFirstVisibility === null) {
+          rowsAtFirstVisibility = countRenderedRows();
+          nearBottomCountAtFirstVisibility = nearBottomEvents.length;
+        }
+      },
+      onNearBottomChange: (value) => nearBottomEvents.push(value),
     });
 
     // Wait for initial visibility transition, then confirm drawDistance expands past it.
@@ -394,7 +410,6 @@ describe("NativeStreamViewport", () => {
 
   it("renders paseo-initial-end-pin before placement and swaps to paseo-end-pin once ready", async () => {
     const strategy = createNativeStreamStrategy();
-    const viewportRef = createRef<StreamViewportHandle | null>();
     const seenPinIds: string[] = [];
     const observer = new MutationObserver(() => {
       for (const id of ["paseo-initial-end-pin", "paseo-end-pin"]) {
@@ -405,48 +420,13 @@ describe("NativeStreamViewport", () => {
     });
     observer.observe(host, { childList: true, subtree: true, attributes: true });
 
-    const visibility: boolean[] = [];
-    await act(async () => {
-      root.render(
-        <Shell>
-          <View style={FILL}>
-            {strategy.render({
-              agentId: "agent-pin",
-              ...mountedHistory(makeRows(ROW_COUNT)),
-              renderers: {
-                renderHistoryVirtualizedRow: () => null,
-                renderHistoryMountedRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveHeadRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveAuxiliary: () => null,
-              },
-              listEmptyComponent: null,
-              viewportRef,
-              routeBottomAnchorRequest: null,
-              isAuthoritativeHistoryReady: true,
-              revealInitialHistory: true,
-              onInitialHistoryVisibilityChange: (v) => visibility.push(v),
-              onNearBottomChange: () => {},
-              onNearHistoryStart: loadNoHistory,
-              isLoadingOlderHistory: false,
-              hasOlderHistory: false,
-              olderHistoryProgressKey: null,
-              scrollEnabled: true,
-              listStyle: FILL,
-              baseListContentContainerStyle: undefined,
-              forwardListContentContainerStyle: undefined,
-              contentMaxWidth: undefined,
-            })}
-          </View>
-        </Shell>,
-      );
+    await renderMountedHistory({
+      strategy,
+      agentId: "agent-pin",
+      rows: makeRows(ROW_COUNT),
     });
 
-    await expect.poll(() => visibility.includes(true)).toBe(true);
-    await waitForCommitsToStop();
+    await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
     observer.disconnect();
     expect(seenPinIds).toEqual(["paseo-initial-end-pin", "paseo-end-pin"]);
     expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
@@ -455,28 +435,28 @@ describe("NativeStreamViewport", () => {
 
 describe("EndPinnedScrollView", () => {
   it("transitions nativeID from paseo-initial-end-pin to paseo-end-pin and omits it when unpinned", async () => {
-    const renderView = (props: { pinEnd: boolean; initialPinEnd?: boolean }) =>
+    const renderView = (endPinMode: EndPinMode) =>
       act(() => {
         root.render(
-          <EndPinnedScrollView {...props}>
+          <EndPinnedScrollView endPinMode={endPinMode}>
             <View testID="child" />
           </EndPinnedScrollView>,
         );
       });
 
-    renderView({ pinEnd: false, initialPinEnd: true });
+    renderView("initial");
     const initialAnchor = host.querySelector("#paseo-initial-end-pin");
     expect(initialAnchor).not.toBeNull();
     expect(host.querySelector("#paseo-end-pin")).toBeNull();
 
-    renderView({ pinEnd: true, initialPinEnd: false });
+    renderView("following");
     const endAnchor = host.querySelector("#paseo-end-pin");
     expect(endAnchor).not.toBeNull();
     expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
     // Same slot-0 node is updated in place rather than torn down.
     expect(endAnchor).toBe(initialAnchor);
 
-    renderView({ pinEnd: false, initialPinEnd: false });
+    renderView("off");
     expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
     expect(host.querySelector("#paseo-end-pin")).toBeNull();
   });
