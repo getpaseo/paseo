@@ -8,20 +8,27 @@ import { I18nextProvider } from "react-i18next";
 import { Dimensions, View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { router } from "expo-router";
+import type { NavigationContainerRefWithCurrent } from "expo-router/react-navigation";
 import { page, userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
+import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import {
+  getLastWorkspaceSelection,
+  recordCommittedWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
@@ -234,15 +241,47 @@ function FullscreenProviders({ children }: { children: React.ReactNode }) {
   );
 }
 
+const routeStore = createMemoryRouteLocationStore("/");
+
+function bindFullscreenTestRouterNavigation(): () => void {
+  const nav = {
+    isReady: () => true,
+    getRootState: () => ({}),
+    getState: () => ({}),
+    getCurrentRoute: () => undefined,
+    dispatch: () => {},
+    addListener: () => () => {},
+  };
+  const unregister = registerWorkspaceRouteNavigationRef({
+    ...nav,
+    current: nav,
+  } as unknown as NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>);
+  const dismissSpy = vi.spyOn(router, "dismissTo").mockImplementation((href) => {
+    const pathname = typeof href === "string" ? href : href.pathname;
+    act(() => {
+      routeStore.setPathname(pathname);
+    });
+  });
+  return () => {
+    dismissSpy.mockRestore();
+    unregister();
+  };
+}
+
 async function mountFullscreenCommandCenter() {
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
   return render(
-    <FullscreenProviders>
-      <View style={PHONE_FRAME}>
-        <CommandCenter compactBottomSheet />
-      </View>
-    </FullscreenProviders>,
+    <RouteLocationProvider
+      store={routeStore}
+      onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+    >
+      <FullscreenProviders>
+        <View style={PHONE_FRAME}>
+          <CommandCenter compactBottomSheet />
+        </View>
+      </FullscreenProviders>
+    </RouteLocationProvider>,
   );
 }
 
@@ -260,8 +299,11 @@ async function resolveArchiveRequest(
 
 describe("CommandCenterFullscreen inverted search", () => {
   let requests: PendingRequest[];
+  let unbindRouter: (() => void) | null = null;
 
   beforeEach(async () => {
+    routeStore.setPathname("/");
+    unbindRouter = bindFullscreenTestRouterNavigation();
     requests = [];
     syncTestHosts([SERVER_ID]);
     await waitFor(() =>
@@ -293,6 +335,9 @@ describe("CommandCenterFullscreen inverted search", () => {
   });
 
   afterEach(() => {
+    unbindRouter?.();
+    unbindRouter = null;
+    routeStore.setPathname("/");
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",

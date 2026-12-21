@@ -2,8 +2,9 @@ import { type ReactNode, useCallback } from "react";
 import { View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import { useOpenFileExplorerGesture } from "@/mobile-panels/gestures";
-import { useActiveWorkspaceRef } from "@/stores/navigation-active-workspace-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useGetCurrentRouteLocation, useIsWorkspaceRoute } from "@/navigation/route-location";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspaceExists } from "@/stores/session-store-hooks/selectors";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
 import { isWeb } from "@/constants/platform";
 
@@ -39,18 +40,24 @@ export function WorkspaceExplorerOpenGesture({
   children: ReactNode;
   enabled: boolean;
 }) {
-  const selection = useActiveWorkspaceRef();
-  const workspace = useWorkspace(selection?.serverId ?? null, selection?.workspaceId ?? null);
+  const hasActiveWorkspace = useIsWorkspaceRoute();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const handleOpen = useCallback(() => {
-    if (!selection || !workspace) return;
+    const selection = getRouteLocation().activeWorkspaceRef;
+    if (!selection) return;
+    if (
+      !selectWorkspaceExists(useSessionStore.getState(), selection.serverId, selection.workspaceId)
+    ) {
+      return;
+    }
     showExplorerSidebar({
       isCompact: true,
       workspaceKey: selection.key,
     });
-  }, [selection, workspace]);
+  }, [getRouteLocation]);
   return (
     <CompactExplorerOpenGestureSurface
-      enabled={enabled && Boolean(workspace)}
+      enabled={enabled && hasActiveWorkspace}
       onOpenExplorer={handleOpen}
     >
       {children}

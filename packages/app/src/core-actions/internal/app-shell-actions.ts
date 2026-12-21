@@ -1,15 +1,12 @@
-import { useEffect, useRef } from "react";
-import { usePathname, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useActionHandler, useActionRegistry } from "@/actions";
 import { getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import {
-  type ActiveWorkspaceSelection,
-  getLastWorkspaceSelection,
   navigateToLastWorkspace,
   navigateToWorkspace,
-  useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { triggerWorkspaceSwitcherCycle } from "@/workspace-switcher";
 import { type AppShell, createAppShellRuns, returnFromSettings } from "./app-shell-runs";
@@ -31,38 +28,25 @@ export function useAppShellActions({
 }): void {
   const actions = useActionRegistry();
   const bindings = useKeybindings();
-  const pathname = usePathname();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const router = useRouter();
   const openProjectPicker = useOpenAddProject();
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  // The workspace the last jump went to, ahead of the route catching up, so
-  // repeated next/previous presses step from it.
-  const jumpedWorkspaceRef = useRef<ActiveWorkspaceSelection | null>(null);
-
-  useEffect(() => {
-    if (activeWorkspaceSelection) {
-      jumpedWorkspaceRef.current = activeWorkspaceSelection;
-    }
-  }, [activeWorkspaceSelection]);
 
   const shell: AppShell = {
-    pathname: () => pathname,
+    pathname: () => getRouteLocation().pathname,
     isMobile: () => isMobile,
     router: {
       push: (route) => router.push(route as Parameters<typeof router.push>[0]),
       replace: (route) => router.replace(route as Parameters<typeof router.replace>[0]),
       back: () => router.back(),
     },
-    selectedWorkspace: () => jumpedWorkspaceRef.current ?? activeWorkspaceSelection,
+    selectedWorkspace: () => getRouteLocation().activeWorkspace,
     navigateToWorkspace: (target) => {
-      jumpedWorkspaceRef.current = target;
       navigateToWorkspace(target);
     },
     navigateToLastWorkspace,
     cycleWorkspaceSwitcher: (delta) => {
-      const currentWorkspace = activeWorkspaceSelection
-        ? (getLastWorkspaceSelection() ?? activeWorkspaceSelection)
-        : null;
+      const currentWorkspace = getRouteLocation().activeWorkspace;
       const releaseModifier = getWorkspaceSwitcherReleaseModifier({
         delta,
         platform: getDisplayPlatform(),

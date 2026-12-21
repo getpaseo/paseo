@@ -19,7 +19,6 @@ interface RecordedTab {
 
 function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
   const navigations: string[] = [];
-  const remembered: ActiveWorkspaceSelection[] = [];
   const openedTabs: RecordedTab[] = [];
   const deferredTabs: unknown[] = [];
   const revealed: Array<string | null> = [];
@@ -40,11 +39,10 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
       openedTabs.push({ workspaceKey, target, pin });
       return target.kind === "agent" ? target.agentId : null;
     },
-    rememberLastWorkspace: (selection) => remembered.push(selection),
     navigateToRoute: (route) => navigations.push(route),
     ...overrides,
   };
-  return { deps, navigations, remembered, openedTabs, deferredTabs, revealed };
+  return { deps, navigations, openedTabs, deferredTabs, revealed };
 }
 
 function createLastSelectionDeps(
@@ -53,20 +51,16 @@ function createLastSelectionDeps(
 ): {
   deps: NavigateToLastWorkspaceDeps;
   navigations: string[];
-  remembered: ActiveWorkspaceSelection[];
+  rememberSelection: (selection: ActiveWorkspaceSelection) => void;
 } {
   let lastSelection = initial;
-  const base = createFakeDeps({
-    rememberLastWorkspace: (selection) => {
-      lastSelection = selection;
-      base.remembered.push(selection);
-    },
-    ...overrides,
-  });
+  const base = createFakeDeps(overrides);
   return {
     deps: { ...base.deps, getLastWorkspaceSelection: () => lastSelection },
     navigations: base.navigations,
-    remembered: base.remembered,
+    rememberSelection: (selection) => {
+      lastSelection = selection;
+    },
   };
 }
 
@@ -126,13 +120,12 @@ describe("workspace navigation", () => {
     expect(navigateToLastWorkspace(deps)).toBe(false);
   });
 
-  it("navigates to a workspace route and remembers the selection", () => {
-    const { deps, navigations, remembered } = createFakeDeps();
+  it("navigates to a workspace route without persisting pre-commit", () => {
+    const { deps, navigations } = createFakeDeps();
 
     navigateToWorkspace({ serverId: "server-1", workspaceId: "workspace-a" }, deps);
 
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
-    expect(remembered).toEqual([{ serverId: "server-1", workspaceId: "workspace-a" }]);
   });
 
   it("reveals the workspace without choosing a different tab", () => {
@@ -288,7 +281,7 @@ describe("workspace navigation", () => {
   });
 
   it("navigates to the last workspace once a route observation has been remembered", () => {
-    const { deps, navigations } = createLastSelectionDeps(null);
+    const { deps, navigations, rememberSelection } = createLastSelectionDeps(null);
 
     const observed = parseActiveWorkspaceSelection({
       pathname: "/h/server-1/workspace/workspace-a",
@@ -296,7 +289,7 @@ describe("workspace navigation", () => {
     });
     expect(observed).not.toBeNull();
     if (observed) {
-      deps.rememberLastWorkspace(observed);
+      rememberSelection(observed);
     }
 
     expect(navigateToLastWorkspace(deps)).toBe(true);
@@ -311,7 +304,6 @@ describe("workspace navigation", () => {
       beforeNavigate: () => order.push("beforeNavigate"),
       clearSettingsSidebarReturn: () => order.push("clearSettingsSidebarReturn"),
       revealWorkspace: () => order.push("revealWorkspace"),
-      rememberLastWorkspace: () => order.push("rememberLastWorkspace"),
       navigateToRoute: () => order.push("navigateToRoute"),
     };
 
@@ -321,7 +313,6 @@ describe("workspace navigation", () => {
       "beforeNavigate",
       "clearSettingsSidebarReturn",
       "revealWorkspace",
-      "rememberLastWorkspace",
       "navigateToRoute",
     ]);
   });

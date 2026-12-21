@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useIsWorkspaceRoute } from "@/navigation/route-location";
 import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation/sidebar-workspace";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -36,10 +36,8 @@ export function resolveSidebarWorkspaceHighlightEnabled(input: {
   return isWorkspaceRoute || input.settingsSidebarWorkspace !== null;
 }
 
-export function useSidebarWorkspaceHighlightEnabled(pathname: string | null | undefined): boolean {
+export function useSidebarWorkspaceHighlightEnabled(): boolean {
+  const isWorkspaceRoute = useIsWorkspaceRoute();
   const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  return useMemo(
-    () => resolveSidebarWorkspaceHighlightEnabled({ pathname, settingsSidebarWorkspace }),
-    [pathname, settingsSidebarWorkspace],
-  );
+  return isWorkspaceRoute || settingsSidebarWorkspace !== null;
 }

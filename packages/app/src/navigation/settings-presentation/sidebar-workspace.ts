@@ -1,7 +1,7 @@
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useIsSettingsRoute } from "@/navigation/route-location";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { LeftSidebarPresentation } from "@/stores/panel-store";
-import { usePathname } from "expo-router";
 import { useStore } from "zustand";
 import { selectSettingsSidebarWorkspace } from "./model";
 import { settingsPresentation as selection } from "./session";
@@ -34,13 +34,20 @@ export function resolveSettingsSidebarGesturesEnabled(input: {
   return true;
 }
 
+export function getSettingsSidebarWorkspace(input: {
+  pathname: string | null | undefined;
+  isCompact: boolean;
+}): ActiveWorkspaceSelection | null {
+  return resolveSettingsSidebarWorkspace({
+    workspace: selection.getSidebarWorkspace(),
+    pathname: input.pathname,
+    isCompact: input.isCompact,
+  });
+}
+
 export function useSettingsSidebarWorkspace(): ActiveWorkspaceSelection | null {
   const workspace = useStore(selection.store, selectSettingsSidebarWorkspace);
-  const pathname = usePathname();
+  const isSettingsRoute = useIsSettingsRoute();
   const compact = useIsCompactFormFactor();
-  return resolveSettingsSidebarWorkspace({
-    workspace,
-    pathname,
-    isCompact: compact,
-  });
+  return compact && isSettingsRoute ? workspace : null;
 }
