@@ -217,7 +217,9 @@ export class V2Harness {
       switchAgent: async ({ agent }) => {
         this.info.agent = agent;
       },
-      switchModel: unexpected,
+      switchModel: async ({ model }) => {
+        this.info.model = model;
+      },
       environment: async (input) => {
         this.environments.push(input);
       },
