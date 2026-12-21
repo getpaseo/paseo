@@ -245,6 +245,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root?.unmount());
   container?.remove();
   unregisterNav?.();
@@ -372,7 +373,16 @@ function opacityOf(element: HTMLElement): string {
 }
 
 /** How long a test watches to prove a spinner that should not arm never does. */
-const PAST_SPINNER_DELAY_MS = SWITCH_SPINNER_DELAY_MS * 2;
+const FRAME_MS = 16;
+
+/** Stops the clock Reanimated animates on, so only `advanceFrames` moves the spinner delay. */
+function freezeAnimationClock(): void {
+  vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame"] });
+}
+
+async function advanceFrames(ms: number): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+}
 
 describe("t=0 compact mobile workspace switch cover", () => {
   it("closes the sidebar and commits the destination workspace immediately at t=0", async () => {
@@ -449,35 +459,36 @@ describe("t=0 compact mobile workspace switch cover", () => {
 
   it("covers at once and arms the spinner only after the delay", async () => {
     const h = await mountSwitchNavigationHarness();
-    const openedAt = performance.now();
+    freezeAnimationClock();
 
     act(() => {
       h.openWorkspace("ws-2");
     });
 
-    await expect.poll(() => opacityOf(h.maskHost()), { interval: 5 }).toBe("1");
-    await expect.poll(() => opacityOf(h.indicatorHost()), { interval: 5 }).toBe("1");
-    expect(performance.now() - openedAt).toBeGreaterThanOrEqual(SWITCH_SPINNER_DELAY_MS);
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS - 1);
+    expect(opacityOf(h.maskHost())).toBe("1");
+    expect(opacityOf(h.indicatorHost())).toBe("0");
+
+    await advanceFrames(3 * FRAME_MS);
+    expect(opacityOf(h.indicatorHost())).toBe("1");
   });
 
   it("never arms the spinner when the destination is ready before the delay", async () => {
     const h = await mountSwitchNavigationHarness();
+    freezeAnimationClock();
 
-    // Ready in the same task as the switch, so no runner is slow enough to reach the delay first.
     act(() => {
       h.openWorkspace("ws-2");
+    });
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS / 2);
+    act(() => {
       h.laidOut("ws-2");
       h.present("ws-2", { kind: "fallthrough", view: "chat" });
     });
 
-    const opacities = new Set<string>();
-    const until = performance.now() + PAST_SPINNER_DELAY_MS;
-    while (performance.now() < until) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      opacities.add(opacityOf(h.indicatorHost()));
-    }
-    expect([...opacities]).toEqual(["0"]);
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS);
     expect(opacityOf(h.maskHost())).toBe("0");
+    expect(opacityOf(h.indicatorHost())).toBe("0");
   });
 
   it("keeps the whole screen covered at layout and lifts it in one step with the content", async () => {
