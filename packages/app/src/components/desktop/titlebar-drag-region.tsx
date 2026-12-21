@@ -1,5 +1,5 @@
 import { useIsMobilePanelActive } from "@/mobile-panels/settled-panel";
-import { getIsElectronRuntime } from "@/constants/layout";
+import { getIsElectronRuntime, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 
 /**
@@ -60,7 +60,8 @@ const TOP_RESIZER_STYLE: React.CSSProperties = {
  */
 export function TitlebarDragRegion({ inWorkspaceDrawer = false }: { inWorkspaceDrawer?: boolean }) {
   // Electron hit-tests drag regions through overlays. Keep only the drawer's blank strip draggable.
-  const drawerOpen = useIsMobilePanelActive("agent-list");
+  const sidebarOpen = useIsMobilePanelActive("agent-list");
+  const drawerOpen = useIsCompactFormFactor() && sidebarOpen;
   if (isNative || !getIsElectronRuntime() || drawerOpen !== inWorkspaceDrawer) {
     return null;
   }
