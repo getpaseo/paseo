@@ -13,6 +13,7 @@ import {
 } from "./plugin-sdk-specifiers.js";
 
 import { loadEsbuild, SERVER_HOST_MODULES } from "./compiler-esbuild.js";
+import { validateClientBundle } from "./client-bundle-validator.js";
 
 type PluginBuildTarget = "client" | "server";
 
@@ -407,7 +408,9 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   const hermesSafe = fixHermesInteropLoopBinding(output);
   let prepared = hermesSafe;
   if (target === "client") prepared = await minifyClientBundle(hermesSafe);
-  return wrapCommonJsBundle(prepared);
+  const bundle = wrapCommonJsBundle(prepared);
+  if (target === "client") validateClientBundle(bundle);
+  return bundle;
 }
 
 export async function compilePlugin(entryPaths: {
