@@ -177,7 +177,7 @@ afterEach(() => {
   queryClient.clear();
 });
 
-function mount() {
+async function mount() {
   const driver = createSwitchDriver(WORKSPACE);
   container = document.createElement("div");
   document.body.append(container);
@@ -192,13 +192,11 @@ function mount() {
         </QueryClientProvider>,
       );
     });
+  // The provider has to be up before a switch can begin.
+  await render(null);
   return {
     render,
-    async startSwitch() {
-      // The provider has to be up before a switch can begin.
-      if (!container?.hasChildNodes()) await render(null);
-      await driver.begin();
-    },
+    startSwitch: driver.begin,
     reveal: driver.reveal,
     cancelSwitch: driver.cancel,
   };
@@ -216,14 +214,14 @@ describe("AfterWorkspaceSwitch", () => {
   );
 
   it("mounts at once outside a switch", async () => {
-    const view = mount();
+    const view = await mount();
     await view.render(offscreen());
 
     expect(isMounted("offscreen")).toBe(true);
   });
 
   it("mounts when the switch it mounted into ends, and stays through the next one", async () => {
-    const view = mount();
+    const view = await mount();
     await view.startSwitch();
     await view.render(offscreen());
     expect(isMounted("offscreen")).toBe(false);
@@ -237,7 +235,7 @@ describe("AfterWorkspaceSwitch", () => {
   });
 
   it("mounts during a switch when something needs it", async () => {
-    const view = mount();
+    const view = await mount();
     await view.startSwitch();
     await view.render(offscreen(true));
 
@@ -251,7 +249,7 @@ describe("host reads during a switch", () => {
   it("holds a chat's terminal and provider reads until the reveal", async () => {
     const host = await connectRecordingHost();
     openTab("agent");
-    const view = mount();
+    const view = await mount();
     await view.startSwitch();
     await view.render(<Workspace />);
 
@@ -265,7 +263,7 @@ describe("host reads during a switch", () => {
   it("holds the refresh of a checkout status the app already has", async () => {
     const host = await connectRecordingHost();
     openTab("agent");
-    const view = mount();
+    const view = await mount();
     await view.render(<Workspace />);
     await vi.waitFor(() => expect(host.asked.sort()).toEqual(all));
     await view.render(null);
@@ -282,7 +280,7 @@ describe("host reads during a switch", () => {
   it("reads at once for a tab that draws from the answer", async () => {
     const host = await connectRecordingHost();
     openTab("terminal");
-    const view = mount();
+    const view = await mount();
     await view.startSwitch();
     await view.render(<Workspace />);
 
@@ -291,7 +289,7 @@ describe("host reads during a switch", () => {
 
   it("holds the subagent list until the reveal", async () => {
     const host = await connectRecordingHost();
-    const view = mount();
+    const view = await mount();
     await view.startSwitch();
     await view.render(<Subagents />);
     expect(host.asked).toEqual([]);
