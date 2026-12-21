@@ -7282,10 +7282,14 @@ test("resumes a stored agent to list commands when its record carries a launch e
 });
 
 test("stored idle agent exposes availableModes (persisted and legacy fallback) while list_commands stays lazy", async () => {
-  const customModes = [
+  const savedModes = [
     { id: "plan", label: "Plan" },
     { id: "build", label: "Build" },
     { id: "ops", label: "ops" },
+  ];
+  const fallbackModes = [
+    { id: "build", label: "Build" },
+    { id: "plan", label: "Plan" },
   ];
   const persistedRecord = createStoredAgentRecord({
     id: "persisted-opencode",
@@ -7293,7 +7297,7 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
     provider: "opencode",
     lastStatus: "idle",
     lastModeId: "plan",
-    availableModes: customModes,
+    availableModes: savedModes,
     config: { model: "openai/gpt-5", modeId: "plan" },
     persistence: { provider: "opencode", sessionId: "oc-1" },
   });
@@ -7310,9 +7314,6 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
   const listDraftCommands = vi.fn(async () => []);
   const snapshotStub = createProviderSnapshotManagerStub();
   snapshotStub.listRegisteredProviderIds.mockReturnValue(["opencode", "pi"]);
-  snapshotStub.getCachedModes.mockImplementation((provider: string) =>
-    provider === "opencode" ? customModes : [],
-  );
 
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
@@ -7325,6 +7326,8 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
       reconcilePendingProviderSwitch: async () => undefined,
       resumeAgentFromPersistence,
       listDraftCommands,
+      resolveStoredAvailableModes: (stored: StoredAgentRecord) =>
+        stored.availableModes?.length ? stored.availableModes : fallbackModes,
       hasStoredHistory: async () => true,
       fetchTimeline: async () => ({
         rows: [],
@@ -7351,7 +7354,7 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
   });
 
   // Reading timeline and listing commands on both stored idle chats keeps them unloaded
-  // while delivering populated availableModes.
+  // while delivering distinct persisted vs fallback availableModes.
   await session.handleMessage({
     type: "fetch_agent_timeline_request",
     agentId: persistedRecord.id,
@@ -7375,11 +7378,11 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
   expect(
     timelineResponses.find((m) => m.payload.requestId === "req-tl-persisted")?.payload.agent
       ?.availableModes,
-  ).toEqual(customModes);
+  ).toEqual(savedModes);
   expect(
     timelineResponses.find((m) => m.payload.requestId === "req-tl-legacy")?.payload.agent
       ?.availableModes,
-  ).toEqual(customModes);
+  ).toEqual(fallbackModes);
   expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
   expect(listDraftCommands).toHaveBeenCalledTimes(1);
 });

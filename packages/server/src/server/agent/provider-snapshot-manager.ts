@@ -38,7 +38,6 @@ import {
   raceProviderRefreshAbort,
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
-import { cloneAvailableModes } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
 
 import type { WorkspaceGitService } from "../workspace-git-service.js";
@@ -1009,21 +1008,21 @@ export class ProviderSnapshotManager {
    * Prefers a ready workspace snapshot, then a ready global snapshot, then static definition
    * modes. Returns empty when the provider is unknown, disabled, or explicitly reports none.
    */
-  getCachedModes(provider: AgentProvider, cwd?: string | null): AgentMode[] {
+  getCachedModes(provider: AgentProvider, cwd?: string | null): readonly AgentMode[] {
     const definition = this.generation.definitions[provider];
     if (!definition?.enabled) return [];
     const target = resolveProviderSnapshotTarget(cwd);
     const workspaceModes = this.findReadySnapshotModes(target.snapshotCwd, provider);
     if (workspaceModes !== undefined) {
-      return cloneAvailableModes(workspaceModes);
+      return workspaceModes;
     }
     if (target.snapshotCwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY) {
       const globalModes = this.findReadySnapshotModes(GLOBAL_PROVIDER_SNAPSHOT_KEY, provider);
       if (globalModes !== undefined) {
-        return cloneAvailableModes(globalModes);
+        return globalModes;
       }
     }
-    return cloneAvailableModes(definition.modes);
+    return definition.modes;
   }
 
   private findReadySnapshotModes(

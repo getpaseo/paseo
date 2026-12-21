@@ -3074,14 +3074,12 @@ export class Session {
       record,
       registeredProviderIds,
       (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
+      (stored) => this.agentManager.resolveStoredAvailableModes(stored),
       this.agentManager.getAgentBackgroundWorkSummary(record.id),
       this.agentManager.getAgentWaitingOn(record.id),
       typeof this.agentManager.getAgentLocalWaitingOn === "function"
         ? this.agentManager.getAgentLocalWaitingOn(record.id)
         : this.agentManager.getAgentWaitingOn(record.id),
-      typeof this.providerSnapshotManager.getCachedModes === "function"
-        ? (provider, cwd) => this.providerSnapshotManager.getCachedModes(provider, cwd)
-        : undefined,
     );
   }
 

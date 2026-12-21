@@ -272,18 +272,21 @@ export type EffectiveOptionsResolver = (
 /** Resolves cached or static provider modes for stored records without persisted `availableModes`. */
 export type FallbackModesResolver = (provider: AgentProvider, cwd: string) => readonly AgentMode[];
 
+/** Resolves the modes a stored agent offers right now, returning empty when the provider cannot run. */
+export type StoredAvailableModesResolver = (
+  record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
+) => readonly AgentMode[];
+
 export function resolveStoredAvailableModes(
   record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
   providerAvailable: boolean,
   resolveFallbackModes?: FallbackModesResolver,
-): AgentMode[] {
+): readonly AgentMode[] {
   if (!providerAvailable) return [];
   if (record.availableModes?.length) {
-    return cloneAvailableModes(record.availableModes);
+    return record.availableModes;
   }
-  return resolveFallbackModes
-    ? cloneAvailableModes(resolveFallbackModes(record.provider, record.cwd))
-    : [];
+  return resolveFallbackModes ? resolveFallbackModes(record.provider, record.cwd) : [];
 }
 
 function buildStoredOptionControls(
@@ -320,10 +323,10 @@ export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,
+  availableModesFor: StoredAvailableModesResolver,
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
   localWaitingOn?: number,
-  resolveFallbackModes?: FallbackModesResolver,
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -367,7 +370,7 @@ export function buildStoredAgentPayload(
     ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
-    availableModes: resolveStoredAvailableModes(record, providerAvailable, resolveFallbackModes),
+    availableModes: providerAvailable ? cloneAvailableModes(availableModesFor(record)) : [],
     ...optionControls,
     pendingPermissions: [],
     persistence,

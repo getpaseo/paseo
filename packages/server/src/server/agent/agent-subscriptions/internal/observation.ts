@@ -62,8 +62,11 @@ export function createSubscriptionObservation(input: {
           return {
             status: stored?.lastStatus === "error" ? "error" : "idle",
             final: stored
-              ? buildStoredAgentPayload(stored, [stored.provider], (provider, own) =>
-                  agentManager.effectiveOptionsFor(provider, own),
+              ? buildStoredAgentPayload(
+                  stored,
+                  [stored.provider],
+                  (provider, own) => agentManager.effectiveOptionsFor(provider, own),
+                  (record) => agentManager.resolveStoredAvailableModes(record),
                 )
               : null,
             lastMessage: await agentManager.getLastAssistantMessage(agentId),
@@ -198,6 +201,7 @@ export function createSubscriptionObservation(input: {
           stored!,
           [stored!.provider],
           (provider, own) => agentManager.effectiveOptionsFor(provider, own),
+          (record) => agentManager.resolveStoredAvailableModes(record),
           agentManager.getAgentBackgroundWorkSummary(agentId),
           waitingOn,
         );

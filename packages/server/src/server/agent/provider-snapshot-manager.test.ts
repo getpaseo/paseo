@@ -5265,6 +5265,10 @@ test("getCachedModes returns ready workspace modes, global modes, definition fal
               : globalOpenCodeModes,
         }),
       }),
+      claude: createExtraClient("claude", {
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+      }),
       pi: createExtraClient("pi", {
         isAvailable: async () => true,
         fetchCatalog: async () => ({ models: [], modes: [] }),
@@ -5301,9 +5305,9 @@ test("getCachedModes returns ready workspace modes, global modes, definition fal
       "build",
     ]);
 
-    // A ready provider whose catalog explicitly reports empty modes stays empty.
-    await manager.getProvider({ provider: "pi", cwd: workspaceA, wait: true });
-    expect(manager.getCachedModes("pi", workspaceA)).toEqual([]);
+    // A ready catalog that explicitly reports empty modes overrides non-empty static definitions.
+    await manager.getProvider({ provider: "claude", cwd: workspaceA, wait: true });
+    expect(manager.getCachedModes("claude", workspaceA)).toEqual([]);
   } finally {
     await manager.shutdown();
     manager.destroy();

@@ -4469,6 +4469,7 @@ function projectStoredAgentSnapshot(
     record,
     new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
     (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
+    (stored) => deps.agentManager.resolveStoredAvailableModes(stored),
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
     deps.agentManager.getAgentWaitingOn(record.id),
     typeof deps.agentManager.getAgentLocalWaitingOn === "function"

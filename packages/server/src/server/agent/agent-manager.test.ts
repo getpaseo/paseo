@@ -17878,8 +17878,11 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-1" },
     });
 
-    const payload = buildStoredAgentPayload(record, ["codex"], (provider, own) =>
-      manager.effectiveOptionsFor(provider, own),
+    const payload = buildStoredAgentPayload(
+      record,
+      ["codex"],
+      (provider, own) => manager.effectiveOptionsFor(provider, own),
+      (stored) => manager.resolveStoredAvailableModes(stored),
     );
 
     expect(payload.options).toEqual({ service_tier: "fast" });
@@ -17902,8 +17905,11 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-2" },
     });
 
-    const payload = buildStoredAgentPayload(record, ["codex"], (provider, own) =>
-      manager.effectiveOptionsFor(provider, own),
+    const payload = buildStoredAgentPayload(
+      record,
+      ["codex"],
+      (provider, own) => manager.effectiveOptionsFor(provider, own),
+      (stored) => manager.resolveStoredAvailableModes(stored),
     );
 
     expect(payload.options).toEqual({ service_tier: "default", fast_mode: "false" });
@@ -18595,6 +18601,7 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
       stored!,
       ["codex"],
       (_provider, own) => own ?? {},
+      (record) => manager.resolveStoredAvailableModes(record),
       manager.getAgentBackgroundWorkSummary(created.id),
       manager.getAgentWaitingOn(created.id),
     );

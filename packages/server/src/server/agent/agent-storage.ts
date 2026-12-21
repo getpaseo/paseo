@@ -13,7 +13,8 @@ import {
 } from "../messages.js";
 import { cloneAvailableModes, toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import { AGENT_MODE_PERMISSION_TIERS, type AgentSessionConfig } from "./agent-sdk-types.js";
+import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import { PERSISTED_AGENT_MODE_FIELDS } from "./provider-catalog-cache.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
 import { foldFeatureValues } from "./option-controls.js";
@@ -55,15 +56,7 @@ const PERSISTENCE_HANDLE_OBJECT_SCHEMA = z.object({
 
 const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().optional();
 
-const STORED_AGENT_MODE_SCHEMA = z.object({
-  id: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-  icon: z.string().optional(),
-  colorTier: z.string().optional(),
-  permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
-  isUnattended: z.boolean().optional(),
-});
+const STORED_AGENT_MODE_SCHEMA = z.object(PERSISTED_AGENT_MODE_FIELDS);
 
 const RAW_STORED_AGENT_SCHEMA = z.object({
   id: z.string(),

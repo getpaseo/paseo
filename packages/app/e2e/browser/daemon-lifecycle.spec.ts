@@ -4,11 +4,23 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, daemonTest as cleanupTest } from "../support/fixtures";
+import {
+  expect,
+  test,
+  daemonTest as cleanupTest,
+  metroTest as isolatedHostTest,
+} from "../support/fixtures";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
+  connectAppToIsolatedDaemon,
+  modePickerButton,
   openDaemonOverview,
+  openIsolatedDaemonAgent,
+  openModePickerAndSelect,
   restartDaemonInSettings,
+  rewriteRecordAsLegacyOpenCode,
+  seedIdleChatsForRestart,
+  sendPromptAndWaitForIdle,
   expectDaemonRestartComplete,
   expectDaemonRestartFailed,
   readWorkerPid,
@@ -109,6 +121,55 @@ test("settings restart replaces the worker when a provider CLI answers --version
     await daemon.close();
   }
 });
+
+isolatedHostTest(
+  "reopening idle chats after daemon restart shows the mode picker and applies mode switch before next prompt",
+  async ({ page }) => {
+    const serverId = randomUUID();
+    const initialDaemon = await startIsolatedHostDaemon(serverId, { preserveHome: true });
+    let restartedDaemon: Awaited<ReturnType<typeof startIsolatedHostDaemon>> | null = null;
+    try {
+      const fixture = await seedIdleChatsForRestart(initialDaemon);
+      await initialDaemon.close();
+      await rewriteRecordAsLegacyOpenCode(initialDaemon.paseoHome, fixture.legacyOpenCodeAgentId);
+
+      restartedDaemon = await startIsolatedHostDaemon(serverId, {
+        paseoHome: initialDaemon.paseoHome,
+      });
+      await connectAppToIsolatedDaemon(page, restartedDaemon);
+
+      await test.step("legacy idle OpenCode chat displays Plan and Build in the mode picker", async () => {
+        await openIsolatedDaemonAgent(page, restartedDaemon!, {
+          workspaceId: fixture.workspaceId,
+          agentId: fixture.legacyOpenCodeAgentId,
+        });
+        await expect(modePickerButton(page, "Plan")).toBeVisible({ timeout: 20_000 });
+        await modePickerButton(page, "Plan").click();
+        await expect(page.getByRole("option", { name: "Plan", exact: true })).toBeVisible();
+        await expect(page.getByRole("option", { name: "Build", exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+      });
+
+      await test.step("persisted idle chat switches mode before the next prompt and runs with it", async () => {
+        await page.getByRole("button", { name: "Idle Mock Chat", exact: true }).click();
+        await expect(modePickerButton(page, "Load test")).toBeVisible({ timeout: 20_000 });
+        await openModePickerAndSelect(page, "Load test", "Approval test");
+        const finalMode = await sendPromptAndWaitForIdle(
+          page,
+          restartedDaemon!,
+          fixture.persistedMockAgentId,
+          "confirm switched mode",
+        );
+        expect(finalMode).toBe("approval-test");
+        await expect(modePickerButton(page, "Approval test")).toBeVisible();
+      });
+    } finally {
+      await initialDaemon.close();
+      await restartedDaemon?.close();
+      await rm(initialDaemon.paseoHome, { recursive: true, force: true });
+    }
+  },
+);
 
 async function createHomeWithSlowProvider(versionDelayMs: number): Promise<string> {
   const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-e2e-slow-provider-"));

@@ -286,6 +286,8 @@ function buildAgentManagerSpies() {
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
     getPluginTools: () => [],
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    resolveStoredAvailableModes: (record: { availableModes?: readonly unknown[] }) =>
+      record.availableModes ?? [],
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
@@ -8660,6 +8662,56 @@ describe("agent snapshot MCP serialization", () => {
       }),
     });
     expect(spies.agentStorage.get).toHaveBeenCalledWith("archived-agent");
+  });
+
+  it("returns resolved availableModes for legacy idle records and empty for disabled providers from get_agent_status", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const legacyRecord = createStoredRecord({
+      id: "legacy-opencode",
+      provider: "opencode",
+      lastStatus: "idle",
+      lastModeId: "plan",
+      archivedAt: null,
+    });
+    const fallbackModes = [
+      { id: "build", label: "Build" },
+      { id: "plan", label: "Plan" },
+    ];
+    spies.agentManager.getAgent.mockReturnValue(null);
+    spies.agentStorage.get.mockResolvedValue(legacyRecord);
+    const resolveStoredAvailableModes = vi.fn().mockReturnValue(fallbackModes);
+    Object.assign(agentManager, { resolveStoredAvailableModes });
+
+    const providerSnapshotManager = createProviderSnapshotManagerStub();
+    providerSnapshotManager.listRegisteredProviderIds.mockReturnValue(["opencode"]);
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger,
+      providerSnapshotManager: providerSnapshotManager.manager,
+    });
+    const tool = registeredTool(server, "get_agent_status");
+    const response = await tool.handler({ agentId: "legacy-opencode" });
+
+    expect(resolveStoredAvailableModes).toHaveBeenCalledWith(legacyRecord);
+    expect(response.structuredContent).toEqual({
+      status: "idle",
+      snapshot: expect.objectContaining({
+        id: "legacy-opencode",
+        availableModes: fallbackModes,
+      }),
+    });
+
+    resolveStoredAvailableModes.mockReturnValueOnce([]);
+    const disabledResponse = await tool.handler({ agentId: "legacy-opencode" });
+    expect(disabledResponse.structuredContent).toEqual({
+      status: "idle",
+      snapshot: expect.objectContaining({
+        id: "legacy-opencode",
+        availableModes: [],
+      }),
+    });
   });
 
   it("returns full-detail snapshots from get_agent_status", async () => {

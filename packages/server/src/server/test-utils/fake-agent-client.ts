@@ -120,6 +120,7 @@ interface FakeAgentSessionOptions {
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
   historyEvents?: readonly AgentStreamEvent[];
+  modes?: readonly AgentMode[];
 }
 
 export interface TestAgentClientOptions {
@@ -141,6 +142,7 @@ export interface TestAgentClientOptions {
     context?: AgentLaunchContext;
   }) => void;
   historyEvents?: readonly AgentStreamEvent[];
+  modes?: readonly AgentMode[];
 }
 
 function createDeferred<T>(): Deferred<T> {
@@ -422,6 +424,7 @@ class FakeAgentSession implements AgentSession {
     | undefined;
   private readonly onPermissionResolvedDelivered: ((requestId: string) => void) | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
+  private readonly modes: readonly AgentMode[] | undefined;
 
   constructor(options: FakeAgentSessionOptions) {
     this.capabilities = {
@@ -441,6 +444,7 @@ class FakeAgentSession implements AgentSession {
     this.beforePermissionResolve = options.beforePermissionResolve;
     this.onPermissionResolvedDelivered = options.onPermissionResolvedDelivered;
     this.historyEvents = options.historyEvents;
+    this.modes = options.modes;
     this.historyPath = path.join(
       tmpdir(),
       "paseo-fake-provider-history",
@@ -985,7 +989,7 @@ class FakeAgentSession implements AgentSession {
   }
 
   async getAvailableModes(): Promise<AgentMode[]> {
-    return TEST_MODES;
+    return this.modes ? this.modes.map((mode) => Object.assign({}, mode)) : TEST_MODES;
   }
 
   async getCurrentMode(): Promise<string | null> {
@@ -1376,6 +1380,7 @@ class FakeAgentClient implements AgentClient {
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
+      modes: this.options.modes,
     });
   }
 
@@ -1410,6 +1415,7 @@ class FakeAgentClient implements AgentClient {
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
+      modes: this.options.modes,
     });
   }
 
@@ -1428,7 +1434,9 @@ class FakeAgentClient implements AgentClient {
         thinkingOptions: TEST_THINKING_OPTIONS,
         defaultThinkingOptionId: "low",
       })),
-      modes: TEST_MODES,
+      modes: this.options.modes
+        ? this.options.modes.map((mode) => Object.assign({}, mode))
+        : TEST_MODES,
     };
   }
 

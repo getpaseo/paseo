@@ -4499,11 +4499,7 @@ export class AgentManager {
         lifecycle: "closed",
         createdAt: new Date(record.createdAt),
         updatedAt,
-        availableModes: resolveStoredAvailableModes(
-          record,
-          this.clients.has(record.provider),
-          this.resolveFallbackModes,
-        ),
+        availableModes: cloneAvailableModes(this.resolveStoredAvailableModes(record)),
         controls: record.controls,
         effectiveOptions: this.effectiveOptionsFor(
           record.provider,
@@ -4800,10 +4796,14 @@ export class AgentManager {
     return client ? this.launchOptionsFor({ client, own: converted }) : (converted ?? {});
   }
 
-  fallbackModesFor(provider: AgentProvider, cwd: string): AgentMode[] {
-    return this.resolveFallbackModes
-      ? cloneAvailableModes(this.resolveFallbackModes(provider, cwd))
-      : [];
+  resolveStoredAvailableModes(
+    record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
+  ): readonly AgentMode[] {
+    return resolveStoredAvailableModes(
+      record,
+      this.clients.has(record.provider),
+      this.resolveFallbackModes,
+    );
   }
 
   private convertStoredOptions(
