@@ -526,24 +526,26 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
       type: "touchStart",
       touchPoints: [toPage(10, 300)],
     });
-    for (let i = 1; i <= 6; i += 1) {
-      await session.send("Input.dispatchTouchEvent", {
+    const moveFinger = (x: number) =>
+      session.send("Input.dispatchTouchEvent", {
         type: "touchMove",
-        touchPoints: [toPage(10 + i * 10, 300)],
+        touchPoints: [toPage(x, 300)],
       });
+    // This move hands the touch to the pan, which counts the drag from here.
+    await moveFinger(40);
+    for (let x = 50; x <= 100; x += 10) {
+      await moveFinger(x);
     }
     await expect.poll(() => runtime!.motionState.value.gesture).not.toBeNull();
-    expect(runtime!.readPosition()).toBeLessThan(-0.05);
-    // The rendered panel is where the finger left it, not only the UI-thread position.
-    const panelLeft = () =>
-      host.querySelector('[data-testid="agent-list-panel"]')!.getBoundingClientRect().x;
-    await expect.poll(panelLeft).toBeCloseTo(-(runtime!.readPosition() + 1) * 390, 0);
-    expect(panelLeft()).toBeGreaterThan(-390);
+    // 60px of drag puts 60px of the drawer on screen.
+    const panelRect = () =>
+      host.querySelector('[data-testid="agent-list-panel"]')!.getBoundingClientRect();
+    await expect.poll(() => panelRect().right).toBeCloseTo(60, 0);
 
     // Leave the app mid-drag without delivering touchEnd/onEnd/onFinalize.
     setDocumentVisibility("hidden");
     await expect.poll(() => runtime!.motionState.value.gesture).toBeNull();
-    expect(runtime!.readPosition()).toBe(0);
+    await expect.poll(() => panelRect().right).toBe(0);
 
     // Release the orphaned touch and return to the app; subsequent swipes must still work.
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -553,7 +555,7 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     await swipeTouch(10, 220, 300);
     await opened;
     await expect.poll(() => latestSettled.target).toBe("agent-list");
-    expect(panelLeft()).toBe(0);
+    expect(panelRect().right).toBe(390);
   } finally {
     if (originalVisibilityDescriptor) {
       Object.defineProperty(document, "visibilityState", originalVisibilityDescriptor);
