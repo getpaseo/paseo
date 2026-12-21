@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { supportsDesktopPaneSplits } from "@/constants/layout";
 import {
+  SWITCH_ERROR_CONTENT,
   SwitchDestinationProvider,
   useScopedSwitchDestination,
   useSwitchDestinationReport,
@@ -49,8 +50,7 @@ export function rendersSplitPanes(input: {
   return supportsDesktopPaneSplits() && input.hasLayout && !input.isMissingWorkspaceDirectory;
 }
 
-const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
-const SWITCH_EMPTY_USABLE: FirstContent = { kind: "usable", view: "empty" };
+const SWITCH_EMPTY_CONTENT: FirstContent = { kind: "fallthrough", view: "empty" };
 
 /** What the body shows in place of a panel, reported to the switch cover for it. */
 function resolveBodySwitchReport(input: {
@@ -62,14 +62,14 @@ function resolveBodySwitchReport(input: {
   hasLoadedTerminals: boolean;
 }): FirstContent | null {
   if (input.isGated) return null;
-  if (input.isMissingWorkspaceDirectory) return SWITCH_ERROR_USABLE;
+  if (input.isMissingWorkspaceDirectory) return SWITCH_ERROR_CONTENT;
   if (
     !input.hasActiveTab &&
     input.hasHydratedLayout &&
     input.hasHydratedAgents &&
     input.hasLoadedTerminals
   ) {
-    return SWITCH_EMPTY_USABLE;
+    return SWITCH_EMPTY_CONTENT;
   }
   return null;
 }

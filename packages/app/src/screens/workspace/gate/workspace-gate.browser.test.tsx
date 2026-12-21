@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import type { SwitchDestination } from "@/mobile-panels/switch-cover";
+import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
 import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
@@ -135,6 +135,24 @@ describe("WorkspaceGate", () => {
     expect(query("workspace-loading")).not.toBeNull();
     expect(query("workspace-content")).toBeNull();
   });
+
+  it.each([
+    { waitingFor: "cache", content: { kind: "waiting", reason: "local" } },
+    { waitingFor: "connection", content: { kind: "fallthrough", view: "host-wait" } },
+    { waitingFor: "workspace", content: { kind: "fallthrough", view: "host-wait" } },
+  ] as const)(
+    "tells a switch cover whether a route waiting for $waitingFor needs the host",
+    ({ waitingFor, content }) => {
+      const presented: FirstContent[] = [];
+      render(gateState({ kind: "loading", hostName: "Laptop", waitingFor }), {
+        switchDestination: {
+          ...switchDestinationProbe(1),
+          present: (next) => presented.push(next),
+        },
+      });
+      expect(presented).toEqual([content]);
+    },
+  );
 
   it("answers a switch for a rebound workspace with that workspace's own layout", async () => {
     const first = switchDestinationProbe(1);
