@@ -334,13 +334,17 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       [SERVER_ID, "agent-1", input.payload],
     );
 
+    const readRows = () =>
+      connection.all<{ id: string }>(
+        "SELECT id FROM rows WHERE server_id = ? AND kind = 'timeline' AND id = ?",
+        [SERVER_ID, "agent-1"],
+      );
+
     expect(cache.readTimelineSync(SERVER_ID, "agent-1")).toBeUndefined();
+    await cache.flush();
+    expect(await readRows()).toHaveLength(1);
     expect(await cache.readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
-    const remaining = await connection.all<{ id: string }>(
-      "SELECT id FROM rows WHERE server_id = ? AND kind = 'timeline' AND id = ?",
-      [SERVER_ID, "agent-1"],
-    );
-    expect(remaining).toHaveLength(input.deletesOnAsync ? 0 : 1);
+    expect(await readRows()).toHaveLength(input.deletesOnAsync ? 0 : 1);
   });
 
   it("returns undefined for stores without readSync (web/memory behavior unchanged)", async () => {
