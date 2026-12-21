@@ -19,6 +19,7 @@ import { createQueryFactoryForTurns } from "./providers/claude/test-utils/query-
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
 import { createFakeCodexAppServer } from "./providers/codex/test-utils/fake-app-server.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
+import type { PiModel } from "./providers/pi/rpc-types.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
 import { FakeOmp, type FakeOmpSession } from "./providers/omp/test-utils/fake-omp.js";
@@ -90,6 +91,70 @@ function withAvailableClient(client: AgentClient): AgentClient {
     isAvailable: async () => true,
     checkAvailability: async () => ({ status: "available" }),
   };
+}
+
+async function runStoredClearResumeJourney(input: {
+  prefix: string;
+  agentId: string;
+  startConfig: Omit<AgentSessionConfig, "cwd">;
+  createClient: (ctx: { root: string; logger: ReturnType<typeof createTestLogger> }) => AgentClient;
+  clearOptions?: {
+    providerOptions?: Record<string, unknown>;
+    clearModeId?: boolean;
+  };
+  beforeClear?: (ctx: {
+    root: string;
+    storageDir: string;
+    logger: ReturnType<typeof createTestLogger>;
+    agentId: string;
+    stored: NonNullable<Awaited<ReturnType<AgentStorage["get"]>>>;
+  }) => Promise<void>;
+  verify: (ctx: {
+    root: string;
+    logger: ReturnType<typeof createTestLogger>;
+    client: AgentClient;
+    resumed: Awaited<ReturnType<AgentManager["resumeAgentFromRecord"]>>;
+  }) => Promise<void>;
+}) {
+  await withTempStorage(
+    input.prefix,
+    async ({ root, storageDir, storage, reopenStorage, logger }) => {
+      const client = input.createClient({ root, logger });
+      const manager = new AgentManager({
+        clients: { [client.provider]: client },
+        registry: storage,
+        logger,
+      });
+
+      await manager.createAgent(
+        {
+          ...input.startConfig,
+          cwd: root,
+        },
+        input.agentId,
+        { workspaceId: "ws-1" },
+      );
+      await manager.closeAgent(input.agentId);
+      await manager.flush();
+      await storage.flush();
+
+      const disk = new AgentStorage(storageDir, logger);
+      const stored = await disk.get(input.agentId);
+      if (!stored) throw new Error(`Missing stored record for ${input.agentId}`);
+      await input.beforeClear?.({ root, storageDir, logger, agentId: input.agentId, stored });
+
+      await clearStoredConfigOnDisk(storageDir, logger, input.agentId, input.clearOptions);
+
+      const reloadedManager = new AgentManager({
+        clients: { [client.provider]: client },
+        registry: reopenStorage(),
+        logger,
+      });
+      const resumed = await reloadedManager.resumeAgentFromRecord(input.agentId);
+      await input.verify({ root, logger, client, resumed });
+      await reloadedManager.closeAgent(input.agentId);
+    },
+  );
 }
 
 function findResumedLaunch<T extends { session?: string; noSession?: boolean }>(
@@ -181,12 +246,8 @@ function collectAgentStreamEvents(
 function setupPiConformanceSessions(
   pi: FakePi,
   root: string,
-  defaultModel: Parameters<FakePi["queueSessionSetup"]>[0] extends (session: infer S) => void
-    ? S extends { models: Array<infer M> }
-      ? M
-      : never
-    : never,
-  oldModel: typeof defaultModel,
+  defaultModel: PiModel,
+  oldModel: PiModel,
 ) {
   pi.queueSessionSetup((session) => {
     session.state = {
@@ -422,6 +483,10 @@ describe("AgentManager.resumeAgentFromRecord", () => {
         const queuedMeta = manager.setMetadata(agentId, { afterClose: true });
         await entered;
 
+        // Queue resume while the stale record is still on disk so an eager read outside the lane fails.
+        const resuming = manager.resumeAgentFromRecord(agentId);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
         // Mutate the stored record before releasing the lane-held operation ahead of resume.
         const stored = await freshStorage.get(agentId);
         if (!stored) throw new Error("Expected stored record");
@@ -437,7 +502,6 @@ describe("AgentManager.resumeAgentFromRecord", () => {
         });
         await freshStorage.flush();
 
-        const resuming = manager.resumeAgentFromRecord(agentId);
         releaseGate();
         await queuedMeta;
         const resumed = await resuming;
@@ -800,129 +864,120 @@ describe("Provider disk round-trip resume conformance", () => {
   });
 
   test("Pi: set -> close -> clear -> reload storage -> resume resets model to default, resets --thinking to default, and clears modeId", async () => {
-    await withTempStorage(
-      "resume-conformance-pi-",
-      async ({ root, storageDir, storage, reopenStorage, logger }) => {
-        const pi = new FakePi();
-        const defaultModel = {
-          provider: "openrouter",
-          id: "default-model",
-          name: "Default",
-          api: "openai",
-          baseUrl: "https://example.invalid",
-          reasoning: true,
-          input: ["text"],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128_000,
-          maxTokens: 8_192,
-        };
-        const oldModel = { ...defaultModel, id: "old-model", name: "Old" };
+    const pi = new FakePi();
+    const defaultModel: PiModel = {
+      provider: "openrouter",
+      id: "default-model",
+      name: "Default",
+      api: "openai",
+      baseUrl: "https://example.invalid",
+      reasoning: true,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 8_192,
+    };
+    const oldModel: PiModel = { ...defaultModel, id: "old-model", name: "Old" };
+
+    await runStoredClearResumeJourney({
+      prefix: "resume-conformance-pi-",
+      agentId: "00000000-0000-4000-8000-000000001301",
+      startConfig: {
+        provider: "pi",
+        model: "openrouter/old-model",
+        thinkingOptionId: "high",
+        modeId: "stale-mode",
+      },
+      createClient: ({ root, logger }) => {
         setupPiConformanceSessions(pi, root, defaultModel, oldModel);
-
-        const client = withAvailableClient(new PiRpcAgentClient({ logger, runtime: pi }));
-        const manager = new AgentManager({
-          clients: { pi: client },
-          registry: storage,
-          logger,
-        });
-
-        const agentId = "00000000-0000-4000-8000-000000001301";
-        await manager.createAgent(
-          {
-            provider: "pi",
-            cwd: root,
-            model: "openrouter/old-model",
-            thinkingOptionId: "high",
+        return withAvailableClient(new PiRpcAgentClient({ logger, runtime: pi }));
+      },
+      clearOptions: { clearModeId: true },
+      beforeClear: async ({ storageDir, logger, agentId, stored }) => {
+        expect(stored.config.modeId).toBe("stale-mode");
+        const disk = new AgentStorage(storageDir, logger);
+        await disk.upsert({
+          ...stored,
+          lastModeId: "stale-mode",
+          persistence: {
+            ...stored.persistence!,
+            metadata: {
+              ...stored.persistence!.metadata,
+              modeId: "stale-mode",
+            },
           },
-          agentId,
-          { workspaceId: "ws-1" },
-        );
-        await manager.closeAgent(agentId);
-        await manager.flush();
-        await storage.flush();
-
-        await clearStoredConfigOnDisk(storageDir, logger, agentId, { clearModeId: true });
-
-        const reloadedManager = new AgentManager({
-          clients: { pi: client },
-          registry: reopenStorage(),
-          logger,
         });
-        const resumed = await reloadedManager.resumeAgentFromRecord(agentId);
+        await disk.flush();
+        const seeded = await disk.get(agentId);
+        expect(seeded?.lastModeId).toBe("stale-mode");
+        expect(seeded?.persistence?.metadata?.modeId).toBe("stale-mode");
+      },
+      verify: async ({ resumed }) => {
         const resumeLaunch = findResumedLaunch(pi.recordedLaunches);
         expect(resumeLaunch.thinkingOptionId).toBe("medium");
         expect(resumed.config.modeId).toBeUndefined();
+        expect(resumed.runtimeInfo?.modeId).toBeNull();
         expect(resumed.runtimeInfo?.model).toBe("openrouter/default-model");
-        await reloadedManager.closeAgent(agentId);
       },
-    );
+    });
   });
 
   test("OMP: set -> close -> clear -> reload storage -> resume resets model to default, --thinking to default, modeId, and fast_mode off", async () => {
-    await withTempStorage(
-      "resume-conformance-omp-",
-      async ({ root, storageDir, storage, reopenStorage, logger }) => {
-        const omp = new FakeOmp();
-        const defaultModel = { provider: "openrouter", id: "default-model" };
-        const oldModel = { provider: "openrouter", id: "old-model" };
-        const getResumedSession = setupOmpConformanceSessions(omp, root, defaultModel, oldModel);
+    const omp = new FakeOmp();
+    const defaultModel = { provider: "openrouter", id: "default-model" };
+    const oldModel = { provider: "openrouter", id: "old-model" };
+    let getResumedSession!: () => FakeOmpSession;
 
-        const client = withAvailableClient(new OmpAgentClient({ logger, runtime: omp }));
-        const manager = new AgentManager({
-          clients: { omp: client },
-          registry: storage,
-          logger,
-        });
-
-        const agentId = "00000000-0000-4000-8000-000000001401";
-        await manager.createAgent(
-          {
-            provider: "omp",
-            cwd: root,
-            model: "openrouter/old-model",
-            thinkingOptionId: "high",
-            modeId: "write",
-            providerOptions: { fast_mode: true },
-          },
-          agentId,
-          { workspaceId: "ws-1" },
-        );
-        await manager.closeAgent(agentId);
-        await manager.flush();
-        await storage.flush();
-
-        await clearStoredConfigOnDisk(storageDir, logger, agentId, { clearModeId: true });
-
-        const reloadedManager = new AgentManager({
-          clients: { omp: client },
-          registry: reopenStorage(),
-          logger,
-        });
-        const resumed = await reloadedManager.resumeAgentFromRecord(agentId);
+    await runStoredClearResumeJourney({
+      prefix: "resume-conformance-omp-",
+      agentId: "00000000-0000-4000-8000-000000001401",
+      startConfig: {
+        provider: "omp",
+        model: "openrouter/old-model",
+        thinkingOptionId: "high",
+        modeId: "write",
+        providerOptions: { fast_mode: true },
+      },
+      createClient: ({ root, logger }) => {
+        getResumedSession = setupOmpConformanceSessions(omp, root, defaultModel, oldModel);
+        return withAvailableClient(new OmpAgentClient({ logger, runtime: omp }));
+      },
+      clearOptions: { clearModeId: true },
+      verify: async ({ resumed }) => {
         const resumeLaunch = findResumedLaunch(omp.recordedLaunches);
         expect(resumeLaunch.thinkingOptionId).toBe("medium");
         expect(resumeLaunch.modeId).toBe("full");
         expect(resumed.runtimeInfo?.model).toBe("openrouter/default-model");
         expect(getResumedSession().setFastModeRequests).toContain(false);
-        await reloadedManager.closeAgent(agentId);
       },
-    );
+    });
   });
 
-  test("OpenCode v1: resets cleared rules on interactive resume, leaves history reads untouched, and surfaces failed agent lookup", async () => {
-    await withTempStorage(
-      "resume-conformance-opencode-v1-",
-      async ({ root, storageDir, storage, reopenStorage, logger }) => {
-        const runtime = new TestOpenCodeHarness();
+  test("OpenCode v1: resets cleared rules on interactive resume, leaves history reads untouched, and surfaces failed session or agent lookups", async () => {
+    const runtime = new TestOpenCodeHarness();
+    const defaultRules = [
+      { permission: "*", pattern: "*", action: "allow" },
+      { permission: "doom_loop", pattern: "*", action: "ask" },
+    ];
+    let resumeClient!: TestOpenCodeClient;
+    let historyClient!: TestOpenCodeClient;
+
+    await runStoredClearResumeJourney({
+      prefix: "resume-conformance-opencode-v1-",
+      agentId: "00000000-0000-4000-8000-000000001501",
+      startConfig: {
+        provider: "opencode",
+        model: "test/old",
+        thinkingOptionId: "high",
+        modeId: "plan",
+        providerOptions: { permission: { bash: "deny" } },
+      },
+      createClient: ({ root, logger }) => {
         const createClient = new TestOpenCodeClient();
         createClient.sessionCreateResponse = {
           data: { id: "ses_oc1", directory: root, title: null },
         };
-        const defaultRules = [
-          { permission: "*", pattern: "*", action: "allow" },
-          { permission: "doom_loop", pattern: "*", action: "ask" },
-        ];
-        const resumeClient = new TestOpenCodeClient();
+        resumeClient = new TestOpenCodeClient();
         resumeClient.sessionGetResponse = {
           data: {
             id: "ses_oc1",
@@ -934,9 +989,14 @@ describe("Provider disk round-trip resume conformance", () => {
         resumeClient.appAgentsResponse = {
           data: [{ name: "build", permission: defaultRules }],
         };
-        const historyClient = new TestOpenCodeClient();
+        historyClient = new TestOpenCodeClient();
         historyClient.sessionGetResponse = resumeClient.sessionGetResponse;
         historyClient.appAgentsResponse = resumeClient.appAgentsResponse;
+        const failingSessionGetClient = new TestOpenCodeClient();
+        failingSessionGetClient.sessionGetResponse = {
+          error: { message: "session read failed" },
+        };
+        failingSessionGetClient.appAgentsResponse = resumeClient.appAgentsResponse;
         const failingAgentsClient = new TestOpenCodeClient();
         failingAgentsClient.sessionGetResponse = resumeClient.sessionGetResponse;
         failingAgentsClient.appAgentsResponse = { error: { message: "agents unavailable" } };
@@ -944,43 +1004,16 @@ describe("Provider disk round-trip resume conformance", () => {
         runtime.enqueueClient(createClient);
         runtime.enqueueClient(resumeClient);
         runtime.enqueueClient(historyClient);
+        runtime.enqueueClient(failingSessionGetClient);
         runtime.enqueueClient(failingAgentsClient);
 
-        const client = new OpenCodeAgentClient(logger, undefined, {
+        return new OpenCodeAgentClient(logger, undefined, {
           serverManager: runtime,
           createClient: runtime.createClient,
         });
-        const manager = new AgentManager({
-          clients: { opencode: client },
-          registry: storage,
-          logger,
-        });
-
-        const agentId = "00000000-0000-4000-8000-000000001501";
-        await manager.createAgent(
-          {
-            provider: "opencode",
-            cwd: root,
-            model: "test/old",
-            thinkingOptionId: "high",
-            modeId: "plan",
-            providerOptions: { permission: { bash: "deny" } },
-          },
-          agentId,
-          { workspaceId: "ws-1" },
-        );
-        await manager.closeAgent(agentId);
-        await manager.flush();
-        await storage.flush();
-
-        await clearStoredConfigOnDisk(storageDir, logger, agentId, { clearModeId: true });
-
-        const reloadedManager = new AgentManager({
-          clients: { opencode: client },
-          registry: reopenStorage(),
-          logger,
-        });
-        const resumed = await reloadedManager.resumeAgentFromRecord(agentId);
+      },
+      clearOptions: { clearModeId: true },
+      verify: async ({ root, client, resumed }) => {
         expect(resumed.config.model).toBeUndefined();
         expect(resumed.config.thinkingOptionId).toBeUndefined();
         expect(resumed.config.modeId).toBeUndefined();
@@ -990,7 +1023,6 @@ describe("Provider disk round-trip resume conformance", () => {
             permission: defaultRules,
           }),
         ]);
-        await reloadedManager.closeAgent(agentId);
 
         // History reads must NOT overwrite existing native session permissions.
         const historySession = await client.resumeSession(
@@ -1002,6 +1034,16 @@ describe("Provider disk round-trip resume conformance", () => {
         expect(historyClient.calls.sessionUpdate).toEqual([]);
         await historySession.close();
 
+        // Failed session lookup must fail instead of treating missing permissions as empty.
+        await expect(
+          client.resumeSession(
+            { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
+            { provider: "opencode", cwd: root },
+            undefined,
+            { purpose: "interactive", authoritativeConfig: true },
+          ),
+        ).rejects.toThrow("Failed to read OpenCode session permissions");
+
         // Failed default-agent lookup must fail the resume instead of silently keeping stale rules.
         await expect(
           client.resumeSession(
@@ -1012,19 +1054,28 @@ describe("Provider disk round-trip resume conformance", () => {
           ),
         ).rejects.toThrow("Failed to read OpenCode default agent permissions");
       },
-    );
+    });
   });
 
   test("OpenCode v2: set -> close -> clear -> reload storage -> resume replaces permissions with [], resets agent to build, resets model to default, and clears variant", async () => {
-    await withTempStorage(
-      "resume-conformance-opencode-v2-",
-      async ({ root, storageDir, storage, reopenStorage, logger }) => {
-        const harness = new V2Harness();
+    const harness = new V2Harness();
+    const agentSwitches: Array<{ sessionID: string; agent: string }> = [];
+    const modelSwitches: Array<{ sessionID: string; model: unknown }> = [];
+
+    await runStoredClearResumeJourney({
+      prefix: "resume-conformance-opencode-v2-",
+      agentId: "00000000-0000-4000-8000-000000001601",
+      startConfig: {
+        provider: "opencode",
+        model: "test/old",
+        thinkingOptionId: "high",
+        modeId: "plan",
+        providerOptions: { permission: { bash: "deny" } },
+      },
+      createClient: ({ root, logger }) => {
         harness.info.location.directory = root;
         harness.info.agent = "plan";
         harness.info.model = { providerID: "test", id: "old", variant: "high" };
-        const agentSwitches: Array<{ sessionID: string; agent: string }> = [];
-        const modelSwitches: Array<{ sessionID: string; model: unknown }> = [];
         harness.api.session.switchAgent = async (input) => {
           agentSwitches.push(input);
         };
@@ -1036,50 +1087,21 @@ describe("Provider disk round-trip resume conformance", () => {
           data: { providerID: "test", id: "default" },
         });
 
-        const client = new OpenCodeV2AgentClient({
+        return new OpenCodeV2AgentClient({
           logger,
           runtime: harness.runtime,
         });
-        const manager = new AgentManager({
-          clients: { opencode: client },
-          registry: storage,
-          logger,
-        });
-
-        const agentId = "00000000-0000-4000-8000-000000001601";
-        await manager.createAgent(
-          {
-            provider: "opencode",
-            cwd: root,
-            model: "test/old",
-            thinkingOptionId: "high",
-            modeId: "plan",
-            providerOptions: { permission: { bash: "deny" } },
-          },
-          agentId,
-          { workspaceId: "ws-1" },
-        );
-        await manager.closeAgent(agentId);
-        await manager.flush();
-        await storage.flush();
-
-        await clearStoredConfigOnDisk(storageDir, logger, agentId, { clearModeId: true });
-
-        const reloadedManager = new AgentManager({
-          clients: { opencode: client },
-          registry: reopenStorage(),
-          logger,
-        });
-        const resumed = await reloadedManager.resumeAgentFromRecord(agentId);
+      },
+      clearOptions: { clearModeId: true },
+      verify: async ({ resumed }) => {
         expect(harness.updates).toEqual([{ sessionID: "session", permissions: [] }]);
         expect(agentSwitches).toEqual([{ sessionID: "session", agent: "build" }]);
         expect(modelSwitches).toEqual([
           { sessionID: "session", model: { providerID: "test", id: "default" } },
         ]);
         expect(resumed.config.modeId).toBe("build");
-        await reloadedManager.closeAgent(agentId);
       },
-    );
+    });
   });
 
   test("ACP: real GenericACPAgentClient ignores stale config keys in handle.metadata on authoritative resume", async () => {

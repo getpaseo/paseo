@@ -284,7 +284,6 @@ function buildAgentManagerSpies() {
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
     resumeAgentFromRecord: vi.fn(),
-    resumeAgentFromPersistence: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),

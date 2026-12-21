@@ -2928,11 +2928,10 @@ export class AgentManager {
       : { persistSession: options.persistSession };
   }
 
-  private resolveStoredResumeInputs(record: StoredAgentRecord): {
-    handle: AgentPersistenceHandle;
-    config: AgentSessionConfig;
-    options: ReturnType<typeof toResumeOptionsFromStored>;
-  } {
+  private resumeStoredRecordUnlocked(
+    record: StoredAgentRecord,
+    options?: { purpose?: AgentResumePurpose; caller?: DaemonCaller },
+  ): Promise<ManagedAgent> {
     const validProviders = this.getRegisteredProviderIds();
     const config = buildSessionConfig(record, { validProviders });
     if (!config) {
@@ -2942,11 +2941,19 @@ export class AgentManager {
     if (!handle) {
       throw new Error(`Agent ${record.id} is missing a resumable persistence handle`);
     }
-    return {
+    return this.resumeAgentFromPersistenceInternal(
       handle,
       config,
-      options: toResumeOptionsFromStored(record),
-    };
+      record.id,
+      {
+        ...toResumeOptionsFromStored(record),
+        ...(options?.caller ? { caller: options.caller } : {}),
+      },
+      {
+        ...(options?.purpose ? { purpose: options.purpose } : {}),
+        authoritativeConfig: true,
+      },
+    );
   }
 
   /**
@@ -2963,20 +2970,10 @@ export class AgentManager {
       this.runLifecycleMutation(resolvedAgentId, async () => {
         const record = await this.requireRegistry().get(resolvedAgentId);
         if (!record) throw new AgentNotFoundError(resolvedAgentId);
-        const inputs = this.resolveStoredResumeInputs(record);
-        return this.resumeAgentFromPersistenceInternal(
-          inputs.handle,
-          inputs.config,
-          resolvedAgentId,
-          {
-            ...inputs.options,
-            ...(options?.caller ? { caller: options.caller } : {}),
-          },
-          {
-            ...(purpose ? { purpose } : {}),
-            authoritativeConfig: true,
-          },
-        );
+        return this.resumeStoredRecordUnlocked(record, {
+          purpose,
+          caller: options?.caller,
+        });
       }),
     );
   }
@@ -3410,14 +3407,7 @@ export class AgentManager {
       await this.timeline.open(scope);
       return null;
     }
-    const inputs = this.resolveStoredResumeInputs(storedRecord);
-    await this.resumeAgentFromPersistenceInternal(
-      inputs.handle,
-      inputs.config,
-      agentId,
-      inputs.options,
-      { authoritativeConfig: true },
-    );
+    await this.resumeStoredRecordUnlocked(storedRecord);
     return this.requireSessionAgent(agentId);
   }
 
@@ -3468,14 +3458,7 @@ export class AgentManager {
       throw new AgentNotFoundError(agentId);
     }
     if (storedRecord.persistence) {
-      const inputs = this.resolveStoredResumeInputs(storedRecord);
-      return await this.resumeAgentFromPersistenceInternal(
-        inputs.handle,
-        inputs.config,
-        agentId,
-        inputs.options,
-        { authoritativeConfig: true },
-      );
+      return await this.resumeStoredRecordUnlocked(storedRecord);
     }
     const config = buildSessionConfig(storedRecord, {
       validProviders: this.getRegisteredProviderIds(),

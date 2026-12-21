@@ -1235,11 +1235,6 @@ export class ACPAgentClient implements AgentClient {
     }
 
     const storedConfig = coerceSessionConfigMetadata(handle.metadata);
-    const cwd = overrides?.cwd ?? storedConfig.cwd;
-    if (!cwd) {
-      throw new Error(`${this.provider} resume requires the original working directory`);
-    }
-
     const mergedConfig = resolveResumeSessionConfig({
       provider: this.provider,
       metadata: storedConfig,

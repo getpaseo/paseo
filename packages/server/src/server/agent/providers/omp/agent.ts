@@ -324,14 +324,6 @@ function createOmpNoTurnScheduler(): OmpNoTurnScheduler {
   };
 }
 
-interface OmpResumeConfig {
-  cwd: string;
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  config: AgentSessionConfig;
-}
-
 interface OmpSlashCommandInvocation {
   commandName: string;
   args?: string;
@@ -463,30 +455,8 @@ function parsePersistenceMetadata(metadata: AgentMetadata | undefined): OmpPersi
   };
 }
 
-function buildResumeConfig(
-  metadata: OmpPersistenceMetadata,
-  overrides: Partial<AgentSessionConfig> | undefined,
-  provider: AgentProvider,
-  authoritativeConfig = false,
-): OmpResumeConfig {
-  const config = resolveResumeSessionConfig({
-    provider,
-    metadata,
-    overrides,
-    authoritativeConfig,
-    fallbackCwd: process.cwd(),
-  });
-  return {
-    cwd: config.cwd,
-    model: config.model,
-    thinkingOptionId: config.thinkingOptionId,
-    modeId: config.modeId,
-    config,
-  };
-}
-
 function buildResumeStartInput(input: {
-  resumeConfig: OmpResumeConfig;
+  resumeConfig: AgentSessionConfig;
   sessionFile: string;
   launchContext: AgentLaunchContext | undefined;
   launchMode: { modeId: string | null; extraArgs?: string[] };
@@ -504,9 +474,9 @@ function buildResumeStartInput(input: {
     ...(input.launchMode.modeId ? { modeId: input.launchMode.modeId } : {}),
     ...(input.launchMode.extraArgs ? { extraArgs: input.launchMode.extraArgs } : {}),
     systemPrompt: composeSystemPromptParts(
-      input.resumeConfig.config.systemPrompt,
-      input.resumeConfig.config.daemonAppendSystemPrompt,
-      ...(input.resumeConfig.config.pluginAppendSystemPrompt ?? []),
+      input.resumeConfig.systemPrompt,
+      input.resumeConfig.daemonAppendSystemPrompt,
+      ...(input.resumeConfig.pluginAppendSystemPrompt ?? []),
     ),
   };
 }
@@ -669,7 +639,7 @@ class OmpHistorySession implements AgentSession {
 
   constructor(
     private readonly handle: AgentPersistenceHandle,
-    private readonly config: OmpResumeConfig,
+    private readonly config: AgentSessionConfig,
     private readonly sessionFile: string,
     provider: AgentProvider,
     private readonly bridgedTools: ReadonlyMap<string, McpToolIdentity>,
@@ -3000,12 +2970,13 @@ export class OmpAgentClient implements AgentClient {
 
     const persistenceMetadata = parsePersistenceMetadata(handle.metadata);
     const authoritativeConfig = options?.authoritativeConfig === true;
-    const resumeConfig = buildResumeConfig(
-      persistenceMetadata,
+    const resumeConfig = resolveResumeSessionConfig({
+      provider: this.provider,
+      metadata: persistenceMetadata,
       overrides,
-      this.provider,
       authoritativeConfig,
-    );
+      fallbackCwd: process.cwd(),
+    });
 
     if (options?.purpose === "history") {
       return new OmpHistorySession(
@@ -3016,16 +2987,13 @@ export class OmpAgentClient implements AgentClient {
         persistenceMetadata.bridgedTools,
         await resolveOmpBlobDirectory({
           env: { ...process.env, ...this.runtimeSettings?.env, ...launchContext?.env },
-          cwd: resumeConfig.config.cwd,
+          cwd: resumeConfig.cwd,
           commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
         }),
       );
     }
 
-    const launchMode = this.resolveLaunchMode(
-      resumeConfig.modeId,
-      resumeConfig.config.providerOptions,
-    );
+    const launchMode = this.resolveLaunchMode(resumeConfig.modeId, resumeConfig.providerOptions);
     const startInput = buildResumeStartInput({
       resumeConfig,
       sessionFile,
@@ -3039,7 +3007,7 @@ export class OmpAgentClient implements AgentClient {
       hostTools = await this.configureNativePaseoTools(
         runtimeSession,
         launchContext?.paseoTools,
-        resumeConfig.config,
+        resumeConfig,
         startInput,
       );
       const resumedState = await this.applyResumeModel(
@@ -3047,14 +3015,14 @@ export class OmpAgentClient implements AgentClient {
         resumeConfig.model,
         authoritativeConfig
           ? {
-              runtime: this.resolveRuntime(resumeConfig.config.providerOptions),
+              runtime: this.resolveRuntime(resumeConfig.providerOptions),
               startInput,
             }
           : undefined,
       );
       const config = {
-        ...resumeConfig.config,
-        model: modelToId(resumedState.model) ?? resumeConfig.config.model,
+        ...resumeConfig,
+        model: modelToId(resumedState.model) ?? resumeConfig.model,
       };
       const initialState = await this.restoreFastMode(runtimeSession, config, resumedState, {
         authoritativeConfig,
@@ -3089,11 +3057,11 @@ export class OmpAgentClient implements AgentClient {
   // OMP exits at startup instead of falling back, so retry on a model that exists: the
   // one requested for the resume, or else OMP's default.
   private async startResumeRuntime(input: {
-    resumeConfig: OmpResumeConfig;
+    resumeConfig: AgentSessionConfig;
     startInput: OmpStartSessionInput;
   }): Promise<OmpRuntimeSession> {
     const { resumeConfig, startInput } = input;
-    const runtime = this.resolveRuntime(resumeConfig.config.providerOptions);
+    const runtime = this.resolveRuntime(resumeConfig.providerOptions);
     try {
       return await runtime.startSession(startInput);
     } catch (error) {

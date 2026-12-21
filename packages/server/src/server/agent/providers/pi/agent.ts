@@ -315,14 +315,6 @@ interface PiRpcAgentSessionOptions {
   usagePollScheduler?: PiUsagePollScheduler;
 }
 
-interface PiResumeConfig {
-  cwd: string;
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  config: AgentSessionConfig;
-}
-
 interface PiMcpServerConfig {
   command?: string;
   args?: string[];
@@ -500,28 +492,6 @@ function parsePersistenceMetadata(metadata: AgentMetadata | undefined): PiPersis
   };
 }
 
-function buildResumeConfig(
-  metadata: PiPersistenceMetadata,
-  overrides: Partial<AgentSessionConfig> | undefined,
-  provider: AgentProvider,
-  authoritativeConfig = false,
-): PiResumeConfig {
-  const config = resolveResumeSessionConfig({
-    provider,
-    metadata,
-    overrides,
-    authoritativeConfig,
-    fallbackCwd: process.cwd(),
-  });
-  return {
-    cwd: config.cwd,
-    model: config.model,
-    thinkingOptionId: config.thinkingOptionId,
-    modeId: config.modeId,
-    config,
-  };
-}
-
 function resolvePiProjectTrustArgs(
   launchContext: AgentLaunchContext | undefined,
   config: AgentSessionConfig,
@@ -532,7 +502,7 @@ function resolvePiProjectTrustArgs(
 }
 
 function buildResumeStartInput(input: {
-  resumeConfig: PiResumeConfig;
+  resumeConfig: AgentSessionConfig;
   processCwd: string;
   sessionFile: string;
   launchContext: AgentLaunchContext | undefined;
@@ -550,7 +520,7 @@ function buildResumeStartInput(input: {
       (input.authoritativeConfig ? DEFAULT_PI_THINKING_LEVEL : undefined),
     mcpConfigPath: input.mcpConfigFile?.path,
     extensionPaths: input.paseoExtension ? [input.paseoExtension.path] : undefined,
-    extraArgs: resolvePiProjectTrustArgs(input.launchContext, input.resumeConfig.config),
+    extraArgs: resolvePiProjectTrustArgs(input.launchContext, input.resumeConfig),
   };
 }
 
@@ -2999,7 +2969,7 @@ export class PiRpcAgentClient implements AgentClient {
 
   private createResumedSession(input: {
     started: PiStartedMcpSession;
-    resumeConfig: PiResumeConfig;
+    resumeConfig: AgentSessionConfig;
     initialState: PiSessionState;
     persistedSessionFile: string | undefined;
     closeAfterHistory: boolean;
@@ -3008,8 +2978,8 @@ export class PiRpcAgentClient implements AgentClient {
     return new PiRpcAgentSession({
       runtimeSession: input.started.runtimeSession,
       config: {
-        ...input.resumeConfig.config,
-        model: modelToId(input.initialState.model) ?? input.resumeConfig.config.model,
+        ...input.resumeConfig,
+        model: modelToId(input.initialState.model) ?? input.resumeConfig.model,
       },
       initialState: input.initialState,
       capabilities: capabilitiesForSession(input.started.supportsMcpServers),
@@ -3036,23 +3006,22 @@ export class PiRpcAgentClient implements AgentClient {
 
     const persistenceMetadata = parsePersistenceMetadata(handle.metadata);
     const authoritativeConfig = options?.authoritativeConfig === true;
-    const resumeConfig = buildResumeConfig(
-      persistenceMetadata,
+    const resumeConfig = resolveResumeSessionConfig({
+      provider: this.provider,
+      metadata: persistenceMetadata,
       overrides,
-      this.provider,
       authoritativeConfig,
-    );
+      fallbackCwd: process.cwd(),
+    });
     const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
 
-    const providerOptions = PiProviderOptionsSchema.parse(
-      resumeConfig.config.providerOptions ?? {},
-    );
+    const providerOptions = PiProviderOptionsSchema.parse(resumeConfig.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const mcpEnv = {
       ...this.runtimeSettings?.env,
       ...launchContext?.env,
     };
-    const extraArgs = resolvePiProjectTrustArgs(launchContext, resumeConfig.config);
+    const extraArgs = resolvePiProjectTrustArgs(launchContext, resumeConfig);
     const sessionCopy =
       processCwd !== resumeConfig.cwd ? await createPiSessionCopy(sessionFile, processCwd) : null;
     let started: PiStartedMcpSession;
@@ -3062,8 +3031,8 @@ export class PiRpcAgentClient implements AgentClient {
         mcpEnv,
         wrap: launchContext?.wrap,
         approveProjectResources: Boolean(extraArgs?.length),
-        systemPrompt: composeAgentSystemPrompt(resumeConfig.config),
-        mcpServers: resumeConfig.config.mcpServers,
+        systemPrompt: composeAgentSystemPrompt(resumeConfig),
+        mcpServers: resumeConfig.mcpServers,
         paseoToolsCatalog: launchContext?.paseoTools,
         startRuntimeSession: ({ mcpConfigFile, paseoExtension }) =>
           runtime.startSession(

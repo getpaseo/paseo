@@ -935,20 +935,6 @@ class ProviderImportHarness {
         this.activeAgent = this.snapshot;
         return this.snapshot;
       },
-      resumeAgentFromPersistence: async (
-        _handle: unknown,
-        _overrides: unknown,
-        _agentId?: string,
-        _options?: unknown,
-      ) => {
-        this.resumeAttempts += 1;
-        if (this.resumeError) {
-          this.activeAgent = this.snapshot;
-          throw this.resumeError;
-        }
-        this.activeAgent = this.snapshot;
-        return this.snapshot;
-      },
       getTimeline: async () => this.timeline,
       hasStoredHistory: async () => this.storedHistory,
       reconcileProviderHistory: async () => {

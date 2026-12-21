@@ -192,9 +192,6 @@ export class OpenCodeV2AgentClient implements AgentClient {
       authoritativeConfig?: boolean;
     },
   ): Promise<AgentSession> {
-    const cwd = overrides?.cwd ?? handle.metadata?.cwd;
-    if (typeof cwd !== "string")
-      throw new Error("OpenCode resume requires the original working directory");
     const config = resolveResumeSessionConfig({
       provider: "opencode",
       metadata: (handle.metadata ?? {}) as Partial<AgentSessionConfig>,

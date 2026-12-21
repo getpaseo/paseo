@@ -1569,11 +1569,6 @@ export class OpenCodeAgentClient implements AgentClient {
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const cwd = overrides?.cwd ?? metadata.cwd;
-    if (!cwd) {
-      throw new Error("OpenCode resume requires the original working directory");
-    }
-
     const authoritativeConfig = options?.authoritativeConfig === true;
     const config = resolveResumeSessionConfig({
       provider: "opencode",
@@ -1627,6 +1622,22 @@ export class OpenCodeAgentClient implements AgentClient {
     }
   }
 
+  private async readCurrentSessionPermissions(
+    client: OpencodeClient,
+    sessionId: string,
+    cwd: string,
+  ): Promise<unknown> {
+    const current = readOpenCodeRecord(
+      await client.session.get({ sessionID: sessionId, directory: cwd }),
+    );
+    if (current?.error) {
+      throw new Error(
+        `Failed to read OpenCode session permissions: ${toDiagnosticErrorMessage(current.error)}`,
+      );
+    }
+    return readOpenCodeRecord(current?.data)?.permission;
+  }
+
   private async applySessionPermissionRules(
     client: OpencodeClient,
     config: OpenCodeAgentConfig,
@@ -1639,10 +1650,7 @@ export class OpenCodeAgentClient implements AgentClient {
       // OpenCode v1 PATCH /session/{id} is append-only; `permission: []` and `permission: null`
       // are no-ops (verified live against OpenCode 1.19.5). To clear prior session rules without
       // overriding OpenCode's default allow rules, append the active agent's default ruleset.
-      const current = readOpenCodeRecord(
-        await client.session.get({ sessionID: sessionId, directory: config.cwd }),
-      );
-      const existing = readOpenCodeRecord(current?.data)?.permission;
+      const existing = await this.readCurrentSessionPermissions(client, sessionId, config.cwd);
       if (!Array.isArray(existing) || existing.length === 0) return;
       const defaultRules = await this.readDefaultAgentPermissionRules(client, config);
       if (endsWithPermissionRules(existing, defaultRules)) return;
@@ -1662,10 +1670,8 @@ export class OpenCodeAgentClient implements AgentClient {
     }
     // OpenCode appends updated rules to the session's list and applies the last matching rule,
     // so a session whose list already ends with these rules is already governed by them.
-    const current = readOpenCodeRecord(
-      await client.session.get({ sessionID: sessionId, directory: config.cwd }),
-    );
-    if (endsWithPermissionRules(readOpenCodeRecord(current?.data)?.permission, permission)) return;
+    const existing = await this.readCurrentSessionPermissions(client, sessionId, config.cwd);
+    if (endsWithPermissionRules(existing, permission)) return;
     const response = readOpenCodeRecord(
       await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),
     );

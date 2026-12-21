@@ -1994,9 +1994,6 @@ export class ClaudeAgentClient implements AgentClient {
       overrides,
       authoritativeConfig: options?.authoritativeConfig,
     });
-    if (!merged.cwd) {
-      throw new Error("Claude resume requires the original working directory in metadata");
-    }
     const claudeConfig = this.assertConfig(merged);
     const session = new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,

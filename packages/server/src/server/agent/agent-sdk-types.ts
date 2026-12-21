@@ -861,6 +861,9 @@ export function resolveResumeSessionConfig(input: {
   fallbackCwd?: string;
 }): AgentSessionConfig {
   const cwd = input.overrides?.cwd ?? input.metadata.cwd ?? input.fallbackCwd;
+  if (!cwd) {
+    throw new Error(`${input.provider} resume requires the original working directory`);
+  }
   if (input.authoritativeConfig) {
     if (!input.overrides) {
       throw new Error(
@@ -870,15 +873,15 @@ export function resolveResumeSessionConfig(input: {
     return {
       ...input.overrides,
       provider: input.provider,
-      ...(cwd !== undefined ? { cwd } : {}),
-    } as AgentSessionConfig;
+      cwd,
+    };
   }
   return {
     ...input.metadata,
     ...input.overrides,
     provider: input.provider,
-    ...(cwd !== undefined ? { cwd } : {}),
-  } as AgentSessionConfig;
+    cwd,
+  };
 }
 
 /**
