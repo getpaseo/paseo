@@ -1,3 +1,5 @@
+import { stickyHeaderOffsetY } from "./header-layout";
+
 /**
  * Vertical windowing for a diff laid out as ordinary views: which files and rows to mount, and how
  * much empty space stands in for the rest. A document is a list of files, each a header followed by
@@ -126,7 +128,14 @@ export function locateRowAt(geometry: RowWindowGeometry, offset: number): RowLoc
       // Only stick once the inline header has passed the viewport top, and only over a body.
       const sticky =
         offset > fileTop && rows.length > 0 && geometry.headerHeight > 0
-          ? { fileIndex, offsetY: Math.min(0, fileBottom - offset - geometry.headerHeight) }
+          ? {
+              fileIndex,
+              offsetY: stickyHeaderOffsetY({
+                fileBottom,
+                scrollOffset: offset,
+                headerHeight: geometry.headerHeight,
+              }),
+            }
           : null;
       let rowTop = fileTop + geometry.headerHeight + geometry.bodyBorderHeight;
       if (offset < rowTop) {

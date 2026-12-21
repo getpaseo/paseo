@@ -1,4 +1,4 @@
-import { opensSupportingViewsInWorkspace } from "@/constants/presentation";
+import { supportingViewsBelongInExplorer } from "@/panels/changes/presentation";
 import { revealWorkspaceTab } from "./navigation";
 import {
   collectAllPanes,
@@ -32,12 +32,6 @@ interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
 
 interface OpenWorkspacePullRequestInput extends WorkspaceViewInput {
   destination: PullRequestOpenLocation;
-}
-
-function supportingViewsBelongInExplorer(input: WorkspaceViewInput): boolean {
-  return (
-    input.isCompact || !(input.opensSupportingViewsInWorkspace ?? opensSupportingViewsInWorkspace)
-  );
 }
 
 function openExplorerView(input: WorkspaceViewInput, view: ExplorerSidebarView): void {

@@ -1,3 +1,14 @@
+import { opensSupportingViewsInWorkspace } from "@/constants/presentation";
+
+export function supportingViewsBelongInExplorer(input: {
+  isCompact: boolean;
+  opensSupportingViewsInWorkspace?: boolean;
+}): boolean {
+  return (
+    input.isCompact || !(input.opensSupportingViewsInWorkspace ?? opensSupportingViewsInWorkspace)
+  );
+}
+
 export function resolveChangesPresentation(input: {
   isTree: boolean;
   inlineDiff: boolean;
@@ -5,7 +16,5 @@ export function resolveChangesPresentation(input: {
   opensSupportingViewsInWorkspace: boolean;
 }): "tree" | "diff" | "combined" {
   if (!input.isTree) return "diff";
-  return input.isCompact || !input.opensSupportingViewsInWorkspace || input.inlineDiff
-    ? "combined"
-    : "tree";
+  return supportingViewsBelongInExplorer(input) || input.inlineDiff ? "combined" : "tree";
 }
