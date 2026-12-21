@@ -8458,6 +8458,50 @@ describe("agent profile listing MCP tool", () => {
       expect(ensureWorkspace).not.toHaveBeenCalled();
     });
 
+    it("launches with the profile it validated when the profile is deleted during workspace creation", async () => {
+      const deps = createTestDeps();
+      deps.spies.agentManager.createAgent.mockResolvedValue({
+        id: "profile-agent",
+        provider: "opencode",
+        cwd: process.cwd(),
+        workspaceId: "ws-profile",
+        lifecycle: "idle",
+        currentModeId: null,
+        availableModes: [],
+        config: { title: "Profile agent" },
+      } as ManagedAgent);
+      let visibleProfiles = [profile];
+      const server = await createAgentMcpServer({
+        agentManager: deps.agentManager,
+        agentStorage: deps.agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        daemonConfigStore: {
+          get: () => daemonConfigStoreStub(visibleProfiles).get(),
+        },
+        ensureWorkspaceForCreate: async () => {
+          visibleProfiles = [];
+          return "ws-profile";
+        },
+        logger,
+      });
+
+      await registeredTool(server, "create_agent").handler({
+        title: "Worker",
+        profileId: "worker",
+        initialPrompt: "Do the task",
+      });
+
+      expect(deps.spies.agentManager.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: "test-model",
+          modeId: "build",
+          systemPrompt: "You are a careful worker.",
+        }),
+        undefined,
+        expect.any(Object),
+      );
+    });
+
     it("requires provider or profileId", async () => {
       const { server, createAgent } = await createServerWithProfiles([profile]);
 

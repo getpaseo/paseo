@@ -1143,11 +1143,15 @@ function createToolCatalog(
   };
 
   // The profile supplies defaults; explicit provider and settings win field by field.
+  interface CreateAgentLaunch {
+    provider: string;
+    settings: z.infer<typeof CreateAgentSettingsInputSchema>;
+  }
   const resolveCreateAgentLaunch = (args: {
     provider?: string;
     profileId?: string;
     settings?: z.infer<typeof CreateAgentSettingsInputSchema>;
-  }): { provider: string; settings: z.infer<typeof CreateAgentSettingsInputSchema> } => {
+  }): CreateAgentLaunch => {
     const settings = args.settings ?? {};
     if (!args.profileId) {
       if (!args.provider) {
@@ -1191,12 +1195,12 @@ function createToolCatalog(
     };
   };
 
-  // Reject a bad provider/profile before any workspace is created for the call.
-  function validateCreateAgentLaunch<T extends Parameters<typeof resolveCreateAgentLaunch>[0]>(
+  // Resolve the launch once, before any workspace is created, so a bad provider or profile fails
+  // first and a later config change cannot alter or invalidate what was validated.
+  function withCreateAgentLaunch<T extends Parameters<typeof resolveCreateAgentLaunch>[0]>(
     parsed: T,
-  ): T {
-    resolveCreateAgentLaunch(parsed);
-    return parsed;
+  ): { parsed: T; launch: CreateAgentLaunch } {
+    return { parsed, launch: resolveCreateAgentLaunch(parsed) };
   }
 
   const resolveCreateAgentConfig = (
@@ -1547,7 +1551,7 @@ function createToolCatalog(
       .min(1)
       .optional()
       .describe(
-        "Agent profile id from list_profiles. The daemon applies the profile's provider, model, mode, thinking option, system prompt and options. Explicit provider (same provider) and settings override them. Not supported with serverId.",
+        "Agent profile id from list_profiles. The daemon applies the profile's provider, model, mode, thinking option, system prompt and options. Explicit provider (same provider) and settings override them. Not supported for launches on another host (serverId).",
       ),
     labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
     settings: CreateAgentSettingsInputSchema.optional().describe(
@@ -2237,7 +2241,7 @@ function createToolCatalog(
     async (args: unknown) => {
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
-      const { provider, settings } = resolveCreateAgentLaunch(parsedArgs);
+      const { provider, settings } = resolvedArgs.launch;
       const detached = resolvedArgs.detached;
       const subscribe =
         resolvedArgs.kind === "agent-scoped" ? (parsedArgs.subscribe ?? !detached) : false;
@@ -2313,6 +2317,7 @@ function createToolCatalog(
     | {
         kind: "agent-scoped";
         parsedArgs: AgentToAgentCreateAgentArgs | LegacyAgentToAgentCreateAgentArgs;
+        launch: CreateAgentLaunch;
         detached: boolean;
         cwd: string | undefined;
         workspaceId: string | undefined;
@@ -2320,6 +2325,7 @@ function createToolCatalog(
     | {
         kind: "top-level";
         parsedArgs: TopLevelCreateAgentArgs | LegacyTopLevelCreateAgentArgs;
+        launch: CreateAgentLaunch;
         detached: boolean;
         cwd: string | undefined;
         workspaceId: string | undefined;
@@ -2353,7 +2359,7 @@ function createToolCatalog(
       if (hasLegacyCreateAgentPlacement(args)) {
         // COMPAT(nestedCreateAgentPlacement): accept the old relationship/workspace shape without
         // advertising it to models. Added in v0.2.0; remove after 2027-01-17.
-        const parsed = validateCreateAgentLaunch(
+        const { parsed, launch } = withCreateAgentLaunch(
           parseToolArguments(legacyAgentToAgentCreateAgentArgsSchema, args),
         );
         const { cwd, workspaceId } = await resolveCreateAgentWorkspace(parsed.workspace, {
@@ -2362,12 +2368,13 @@ function createToolCatalog(
         return {
           kind: "agent-scoped",
           parsedArgs: parsed,
+          launch,
           detached: parsed.relationship.kind === "detached",
           cwd,
           workspaceId,
         };
       }
-      const parsed = validateCreateAgentLaunch(
+      const { parsed, launch } = withCreateAgentLaunch(
         parseToolArguments(agentToAgentCreateAgentArgsSchema, args),
       );
       const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(parsed.workspaceId, {
@@ -2376,6 +2383,7 @@ function createToolCatalog(
       return {
         kind: "agent-scoped",
         parsedArgs: parsed,
+        launch,
         detached: parsed.detached,
         cwd,
         workspaceId,
@@ -2383,7 +2391,7 @@ function createToolCatalog(
     }
     if (hasLegacyCreateAgentPlacement(args)) {
       // COMPAT(nestedCreateAgentPlacement): see the agent-scoped branch above.
-      const parsedArgs = validateCreateAgentLaunch(
+      const { parsed: parsedArgs, launch } = withCreateAgentLaunch(
         normalizeTopLevelCreateAgentArgs(
           parseToolArguments(legacyTopLevelCreateAgentArgsSchema, args),
         ),
@@ -2402,12 +2410,13 @@ function createToolCatalog(
       return {
         kind: "top-level",
         parsedArgs,
+        launch,
         detached: true,
         cwd,
         workspaceId,
       };
     }
-    const parsedArgs = validateCreateAgentLaunch(
+    const { parsed: parsedArgs, launch } = withCreateAgentLaunch(
       parseToolArguments(canonicalTopLevelCreateAgentArgsSchema, args),
     );
     const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(
@@ -2417,6 +2426,7 @@ function createToolCatalog(
     return {
       kind: "top-level",
       parsedArgs,
+      launch,
       detached: parsedArgs.detached ?? false,
       cwd,
       workspaceId,
@@ -4182,7 +4192,7 @@ function createToolCatalog(
         "delegating, then pass its `id` as `profileId` to create_agent: the daemon applies the " +
         "profile's provider, model, mode, thinking option, system prompt and options. Explicit " +
         "`provider` and `settings` on create_agent override the profile; `profileId` is not " +
-        "supported with `serverId`. Pass `compact: true` to " +
+        "supported for launches on another host (`serverId`). Pass `compact: true` to " +
         "omit system prompts and provider options and keep only what you need to choose. " +
         "Returns an empty list if none are configured. When host usage reporting is enabled, " +
         "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
