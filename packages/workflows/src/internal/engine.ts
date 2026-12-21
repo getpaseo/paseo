@@ -52,7 +52,8 @@ import { resolveTransition } from "./machine.js";
 const PARKED_RETRY_MS = 60_000;
 
 interface AgentLaunch {
-  readonly result: AgentStepStartResult;
+  /** `taken`: the attempt was cancelled or paused before `start`, so no agent was launched. */
+  readonly result: AgentStepStartResult | { readonly status: "taken" };
   /** Minted for this launch. */
   readonly leases: readonly ActiveAuthLease[];
 }
@@ -462,7 +463,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return { done: false };
   };
 
-  /** Probes, mints and starts. Every way out is a start result, a rejection included. */
+  /** Probes, mints and starts. Every way out is a launch result, a rejection included. */
   const launchAgent = async (
     authSpec: AgentStepIR["auth"],
     attempt: StepAttemptRecord,
@@ -485,9 +486,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
       const auth = await mintStepAuth(attempt.id, authSpec);
       leases = auth.leases;
-      // Do not launch an agent for a taken attempt. Settling discards this result.
       if (await findTakenAttempt(request.runId, attempt.id)) {
-        return { result: { status: "failed", error: "attempt taken before start" }, leases };
+        return { result: { status: "taken" }, leases };
       }
       return { result: await runner.start({ ...request, secrets: auth.secrets }), leases };
     } catch (error) {
@@ -506,6 +506,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     // Only a running agent keeps its credentials.
     if (result.status !== "running") {
       await revokeLeases(attempt.id, leases);
+    }
+    if (result.status === "taken") {
+      return { done: false };
     }
 
     const taken = await findTakenAttempt(runId, attempt.id);

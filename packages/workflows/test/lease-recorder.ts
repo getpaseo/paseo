@@ -52,5 +52,11 @@ export function createLeaseRecorder() {
 
   const issuedIds = (): string[] => issued.map((lease) => lease.leaseId);
 
-  return { auth, issued, issuedIds, revoked, active, calls, faults };
+  /** Marks this moment. The returned function lists what happened after it. */
+  const checkpoint = () => {
+    const from = { calls: calls.length, issued: issued.length };
+    return () => ({ calls: calls.slice(from.calls), issuedIds: issuedIds().slice(from.issued) });
+  };
+
+  return { auth, issued, issuedIds, revoked, active, calls, checkpoint, faults };
 }

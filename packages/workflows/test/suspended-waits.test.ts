@@ -123,8 +123,12 @@ describe("suspending a step", () => {
         },
       };
 
-      void createEngine(stopping).start({ workflowId: WAITING_WORKFLOWS[kind].id });
-      await waitWritten;
+      const started = createEngine(stopping).start({ workflowId: WAITING_WORKFLOWS[kind].id });
+      // Surfaces a start that fails before reaching the store, instead of timing out.
+      await Promise.race([
+        waitWritten,
+        started.then(() => expect.fail("start returned before the wait was written")),
+      ]);
       runner.setHandler(() => ({ status: "completed" }));
       clock.advance(60_000);
       const { wokenRuns } = await createEngine().tick();

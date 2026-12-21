@@ -1521,10 +1521,10 @@ describe("agent steps whose lease revocation fails", () => {
     expect(parked.status).toBe("waiting");
     expect(parked.attempts[0]?.activeLeases).toEqual([activeLease(stuck)]);
 
-    leases.calls.splice(0);
+    const sinceParked = leases.checkpoint();
     const stillParked = await engine.advance(parked.id);
 
-    expect(leases.calls).toEqual([{ op: "revoke", leaseId: stuck.leaseId }]);
+    expect(sinceParked().calls).toEqual([{ op: "revoke", leaseId: stuck.leaseId }]);
     expect(stillParked?.status).toBe("waiting");
     expect(stillParked?.attempts[0]?.wait).toEqual({
       kind: "pending",
@@ -1535,14 +1535,15 @@ describe("agent steps whose lease revocation fails", () => {
     expect(runner.requests).toHaveLength(1);
 
     leases.faults.unrevocable.delete("beta");
-    leases.calls.splice(0);
+    const sinceRevocable = leases.checkpoint();
     runner.setHandler(() => ({ status: "running" }));
     clock.advance(60_000);
     const running = (await engine.tick()).wokenRuns[0];
 
-    const fresh = leases.issuedIds().slice(2).toSorted();
-    expect(leases.calls[0]).toEqual({ op: "revoke", leaseId: stuck.leaseId });
-    expect(leases.calls.slice(1).map((call) => call.op)).toEqual(["mint", "mint"]);
+    const { calls, issuedIds } = sinceRevocable();
+    const fresh = issuedIds.toSorted();
+    expect(calls[0]).toEqual({ op: "revoke", leaseId: stuck.leaseId });
+    expect(calls.slice(1).map((call) => call.op)).toEqual(["mint", "mint"]);
     expect(running?.status).toBe("running");
     expect(running?.attempts[0]?.activeLeases.map((l) => l.leaseId).toSorted()).toEqual(fresh);
     expect([...leases.active].toSorted()).toEqual(fresh);
@@ -1555,10 +1556,10 @@ describe("agent steps whose lease revocation fails", () => {
     const stuck = issuedBy("beta");
     const withoutBeta = createEngine(integrations.filter((item) => item.id !== "beta"));
 
-    leases.calls.splice(0);
+    const sinceParked = leases.checkpoint();
     const stillParked = await withoutBeta.advance(parked.id);
 
-    expect(leases.calls).toEqual([]);
+    expect(sinceParked().calls).toEqual([]);
     expect(stillParked?.status).toBe("waiting");
     expect(stillParked?.attempts[0]?.activeLeases).toEqual([activeLease(stuck)]);
 
@@ -1566,7 +1567,7 @@ describe("agent steps whose lease revocation fails", () => {
     runner.setHandler(() => ({ status: "running" }));
     const running = await engine.advance(parked.id);
 
-    expect(leases.calls[0]).toEqual({ op: "revoke", leaseId: stuck.leaseId });
+    expect(sinceParked().calls[0]).toEqual({ op: "revoke", leaseId: stuck.leaseId });
     expect(running?.status).toBe("running");
   });
 
