@@ -3452,10 +3452,12 @@ export default function contribute(server: PluginServerContext) {
 | Definition field               | Contract                                                                                                                                                                                        |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`                           | Lowercase identifier matching `[a-z][a-z0-9_-]*`; unique within the installation.                                                                                                               |
-| `scope`                        | Required `"host"` or `"device"`. Host documents are shared by authorized clients. Device documents stay on this device, keyed by installation and settings ID; use them for layout preferences. Device documents are client-owned: `server.registerSettings` accepts host-scoped definitions only and a device-scoped one fails the plugin load, so device documents must be registered from client code. |
+| `scope`                        | Required `"host"` or `"device"`. Host documents are shared by authorized clients. Device documents stay on this device, keyed by installation and settings ID; use them for layout preferences. |
 | `version`                      | Required positive integer describing the schema, independent of the write revision.                                                                                                             |
 | `schema`                       | Zod schema for JSON values. Supply defaults so parsing `{}` produces a complete document.                                                                                                       |
 | `migrate(values, fromVersion)` | Optional synchronous or asynchronous conversion from an older stored version. Its output must pass the current schema.                                                                          |
+
+Pass the device definition directly to `useSettings` in a client component. No registration is needed. `server.registerSettings` accepts only host definitions. Passing a device definition prevents the plugin from loading.
 
 Call `useSettings(preferences)` in any contributed component. It returns a discriminated state:
 
