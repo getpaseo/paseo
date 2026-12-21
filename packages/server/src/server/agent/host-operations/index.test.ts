@@ -1,8 +1,6 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
-import { createReportTracker } from "../agent-subscriptions/internal/report-tracker.js";
-import { openSubscriptionObservation } from "../agent-subscriptions/internal/observation-stream.js";
 import {
   createHostObservationResolver,
   createHostResolver,
@@ -1677,7 +1675,6 @@ function remoteObservationHarness(
     resolver: createHostObservationResolver({
       serverId: "origin",
       local: {
-        readTurnReply: unexpectedLocal,
         observe: unexpectedLocal,
       },
       hosts: () => toolHosts,
@@ -1848,10 +1845,24 @@ test("remote readTurnReply pages backward to read turn 1's reply even after turn
 
   const replies = await h.resolver.use(
     "srv_remote",
-    async (host) => ({
-      turn1: await host.readTurnReply("ag_remote_1", "t1", lifetime.signal),
-      turn2: await host.readTurnReply("ag_remote_1", "t2", lifetime.signal),
-    }),
+    async (host) => {
+      const { readTurnReply, release } = await host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+      try {
+        return {
+          turn1: await readTurnReply("t1", lifetime.signal),
+          turn2: await readTurnReply("t2", lifetime.signal),
+        };
+      } finally {
+        await release();
+      }
+    },
     lifetime.signal,
   );
 
@@ -2115,7 +2126,31 @@ test("legacy remote host quiet current reports running when bounded waitForFinis
   expect(h.sentMessages().map((m) => m.type)).toContain("wait_for_finish_request");
 });
 
-test("legacy remote host direct report suppresses finish notice and readTurnReply stays scoped to the real stream turn", async () => {
+test("remote observation aborts cleanly while initial bootstrap fetchAgent is still pending", async () => {
+  const h = remoteObservationHarness({ holdFetchAgent: true });
+  const lifetime = new AbortController();
+  const errors: unknown[] = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const observing = host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        (error) => errors.push(error),
+      );
+      await h.waitForFetchAgent();
+      lifetime.abort(new DOMException("Aborted during bootstrap", "AbortError"));
+      await expect(observing).rejects.toThrow();
+    },
+    new AbortController().signal,
+  );
+
+  expect(errors).toEqual([]);
+});
+
+test("legacy remote host strips start/tool turnIds, stamps quiet snapshots, and scopes readTurnReply per observation handle", async () => {
   const legacyRunning = {
     ...makeCompatAgentRecord({
       id: "ag_remote_1",
@@ -2133,69 +2168,108 @@ test("legacy remote host direct report suppresses finish notice and readTurnRepl
         hasOlder: false,
         startCursor: { epoch: "ep-1", seq: 1 },
         entries: [
-          { seq: 1, turnId: "prov-turn-1", item: { type: "assistant_message", text: "Turn 1" } },
+          {
+            seq: 1,
+            turnId: "prov-turn-1",
+            item: { type: "assistant_message", text: "Turn 1 reply" },
+          },
           {
             seq: 2,
             turnId: "prov-turn-2",
-            item: { type: "assistant_message", text: "Turn 2 reply" },
+            item: { type: "assistant_message", text: "Turn 2 reply (newer)" },
           },
         ],
       },
     },
   });
-  const tracker = createReportTracker({ remote: true });
   const lifetime = new AbortController();
-  const session = await openSubscriptionObservation({
-    resolver: h.resolver,
-    record: {
-      id: "sub-legacy",
-      subscriberAgentId: "parent",
-      targetAgentId: "ag_remote_1",
-      targetServerId: "srv_remote",
-      boundToParent: true,
-      lastNotifiedTurnId: null,
-      createdAt: "2026-05-01T00:00:00.000Z",
-      updatedAt: "2026-05-01T00:00:00.000Z",
+  const seenEvents: Array<{ type?: string; turnId?: string; snapshotTurnId?: string | null }> = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const first = await host.observe(
+        "ag_remote_1",
+        (snapshot, event) => {
+          seenEvents.push({
+            type: event?.type,
+            turnId: event && "turnId" in event ? event.turnId : undefined,
+            snapshotTurnId: snapshot?.lastSettledTurnId,
+          });
+        },
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+
+      // Turn 1: start + tool_call turnIds must be stripped; quiet upsert stamps remote:<updatedAt>.
+      h.pushStream(
+        { type: "turn_started", provider: "claude", turnId: "prov-turn-1" },
+        "2026-05-01T00:00:01.000Z",
+      );
+      h.pushStream(
+        {
+          type: "timeline",
+          provider: "claude",
+          turnId: "prov-turn-1",
+          item: {
+            type: "tool_call",
+            callId: "c1",
+            name: "Read",
+            status: "completed",
+            error: null,
+            detail: { type: "unknown", input: null, output: null },
+          },
+        },
+        "2026-05-01T00:00:02.000Z",
+      );
+      h.pushUpsert({ ...legacyRunning, status: "idle", updatedAt: "2026-05-01T00:01:00.000Z" });
+
+      // Turn 2: completes AFTER Turn 1 so Turn 2 is newest in timeline.
+      h.pushStream(
+        { type: "turn_started", provider: "claude", turnId: "prov-turn-2" },
+        "2026-05-01T00:02:00.000Z",
+      );
+      h.pushUpsert({ ...legacyRunning, status: "idle", updatedAt: "2026-05-01T00:02:30.000Z" });
+
+      // Opening a second observation on the same host must NOT overwrite the first handle's stamp map.
+      const second = await host.observe(
+        "ag_remote_1",
+        () => {},
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+
+      // Reading Turn 1's stamp AFTER Turn 2 settled must return Turn 1's reply (not unscoped Turn 2).
+      expect(await first.readTurnReply("remote:2026-05-01T00:01:00.000Z", lifetime.signal)).toBe(
+        "Turn 1 reply",
+      );
+      expect(await first.readTurnReply("remote:2026-05-01T00:02:30.000Z", lifetime.signal)).toBe(
+        "Turn 2 reply (newer)",
+      );
+
+      await second.release();
+      await first.release();
     },
-    signal: lifetime.signal,
-    reportTracker: tracker,
-  });
+    lifetime.signal,
+  );
 
-  try {
-    expect((await session.next()).kind).toBe("activity");
-
-    // Turn 1: child directly reports to parent, then settles on the legacy daemon.
-    h.pushStream(
-      { type: "turn_started", provider: "claude", turnId: "prov-turn-1" },
-      "2026-05-01T00:00:01.000Z",
-    );
-    tracker.markReported();
-    h.pushUpsert({ ...legacyRunning, status: "idle", updatedAt: "2026-05-01T00:01:00.000Z" });
-    expect((await session.next()).kind).toBe("activity");
-    expect(await session.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      turnId: "remote:2026-05-01T00:01:00.000Z",
-      reportedToCaller: true,
-    });
-
-    // Turn 2: finishes without reporting -> reportedToCaller is false and readTurnReply uses prov-turn-2.
-    h.pushStream(
-      { type: "turn_started", provider: "claude", turnId: "prov-turn-2" },
-      "2026-05-01T00:02:00.000Z",
-    );
-    h.pushUpsert({ ...legacyRunning, status: "idle", updatedAt: "2026-05-01T00:02:30.000Z" });
-    expect((await session.next()).kind).toBe("activity");
-    expect(await session.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      turnId: "remote:2026-05-01T00:02:30.000Z",
-      reportedToCaller: false,
-    });
-    expect(await session.readTurnReply("remote:2026-05-01T00:02:30.000Z", lifetime.signal)).toBe(
-      "Turn 2 reply",
-    );
-  } finally {
-    await session.close();
-  }
+  expect(seenEvents).toEqual([
+    { type: "turn_started", turnId: undefined, snapshotTurnId: undefined },
+    { type: "timeline", turnId: undefined, snapshotTurnId: undefined },
+    {
+      type: undefined,
+      turnId: undefined,
+      snapshotTurnId: "remote:2026-05-01T00:01:00.000Z",
+    },
+    { type: "turn_started", turnId: undefined, snapshotTurnId: undefined },
+    {
+      type: undefined,
+      turnId: undefined,
+      snapshotTurnId: "remote:2026-05-01T00:02:30.000Z",
+    },
+  ]);
 });

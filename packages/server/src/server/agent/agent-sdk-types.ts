@@ -600,6 +600,14 @@ export function hasNextTurnPending(event: AgentStreamEvent | undefined): boolean
   );
 }
 
+export function isReportAffectingToolCallStreamEvent(
+  event: AgentStreamEvent | undefined,
+): event is Extract<AgentStreamEvent, { type: "timeline" }> & {
+  item: Extract<Extract<AgentStreamEvent, { type: "timeline" }>["item"], { type: "tool_call" }>;
+} {
+  return event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage;
+}
+
 export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
 
 export type AgentPermissionUpdate = AgentMetadata;

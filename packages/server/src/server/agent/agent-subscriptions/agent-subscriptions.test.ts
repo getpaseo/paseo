@@ -66,36 +66,21 @@ class FakeObservationStream implements SubscriptionObservationSession {
   replies = new Map<string | null, string | null>();
   readTurnReply: (turnId: string | null, signal: AbortSignal) => Promise<string | null> = async (
     turnId,
-  ) => this.replies.get(turnId) ?? this.replies.get(null) ?? null;
+  ) => this.replies.get(turnId) ?? null;
   canceledKeys = new Set<string>();
   isCanceled = (turnId: string) => this.canceledKeys.has(turnId);
   resolvedPermissions = new Set<string>();
   isPermissionResolved = (requestId: string) => this.resolvedPermissions.has(requestId);
 
-  push(
-    event:
-      | (SubscriptionObservationEvent & { lastMessage?: string | null })
-      | { kind: "activity"; snapshot: AgentSnapshotPayload | null; turnId?: string | null },
-    reply?: string | null,
-  ): void {
-    const normalized: SubscriptionObservationEvent =
-      event.kind === "activity"
-        ? { kind: "activity", snapshot: event.snapshot, turnId: event.turnId ?? null }
-        : event;
-    const fallbackReply = "lastMessage" in event ? event.lastMessage : undefined;
-    const resolvedReply = reply !== undefined ? reply : fallbackReply;
-    if (resolvedReply !== undefined) {
-      const key = normalized.kind === "outcome" ? normalized.turnId : null;
-      this.replies.set(key, resolvedReply);
-    }
+  push(event: SubscriptionObservationEvent): void {
     if (this.waiter) {
       const resolve = this.waiter;
       this.waiter = null;
       this.rejectWaiter = null;
-      resolve(normalized);
+      resolve(event);
       return;
     }
-    this.queue.push(normalized);
+    this.queue.push(event);
   }
 
   fail(error: unknown): void {
@@ -318,11 +303,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t1",
     });
     h.setRootWork("child", false);
+    stream.replies.set("t1", "Turn 1 complete");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Turn 1 complete",
       error: null,
       turnId: "t1",
     });
@@ -343,11 +328,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(subs.awaitedCount("parent")).toBe(1);
 
     h.setRootWork("child", false);
+    stream.replies.set("t2", "Turn 2 complete");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Turn 2 complete",
       error: null,
       turnId: "t2",
     });
@@ -380,11 +365,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
       turnId: "t1",
     });
+    stream.replies.set("t1", "Opened PR #42 and subscribed to checks.");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle", waitingOn: 1 }),
-      lastMessage: "Opened PR #42 and subscribed to checks.",
       error: null,
       turnId: "t1",
     });
@@ -402,11 +387,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t2",
     });
     h.setRootWork("child", false);
+    stream.replies.set("t2", "PR #42 merged.");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle", waitingOn: 0 }),
-      lastMessage: "PR #42 merged.",
       error: null,
       turnId: "t2",
     });
@@ -438,11 +423,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
       turnId: "t1",
     });
+    stream.replies.set("t1", "Waiting on PR watch");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle", waitingOn: 1 }),
-      lastMessage: "Waiting on PR watch",
       error: null,
       turnId: "t1",
     });
@@ -454,7 +439,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "state_change",
       snapshot: makeChildSnapshot("child", "parent", { status: "idle", waitingOn: 0 }),
-      lastMessage: "Waiting on PR watch",
     });
 
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
@@ -559,14 +543,15 @@ describe("AgentSubscriptions durable lifecycle", () => {
     });
 
     h.setRootWork("b", false);
-    const outcome = {
-      kind: "outcome" as const,
-      status: "idle" as const,
+    const outcome: SubscriptionObservationEvent = {
+      kind: "outcome",
+      status: "idle",
       final: makeSnapshot("b", { status: "idle" }),
-      lastMessage: "Acked A's notification",
       error: null,
       turnId: "t-notif",
     };
+    h.streamFor("a", "b").replies.set("t-notif", "Acked A's notification");
+    h.streamFor("c", "b").replies.set("t-notif", "Acked A's notification");
     h.streamFor("a", "b").push(outcome);
     h.streamFor("c", "b").push(outcome);
 
@@ -586,7 +571,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
       kind: "outcome",
       status: "error",
       final: makeSnapshot("b", { status: "error", lastError: "Rate limit exceeded (429)" }),
-      lastMessage: null,
       error: "Rate limit exceeded (429)",
       turnId: "t-err",
     });
@@ -626,11 +610,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     }
 
     h.setRootWork("child", false);
+    stream.replies.set("t1", "Sent report");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Sent report",
       error: null,
       turnId: "t1",
       reportedToCaller: true,
@@ -649,11 +633,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t2",
     });
     h.setRootWork("child", false);
+    stream.replies.set("t2", "Turn 2 reply");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Turn 2 reply",
       error: null,
       turnId: "t2",
       reportedToCaller: false,
@@ -749,11 +733,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       archived: false,
       lastSettledTurnId: "t1",
     });
+    h.streamFor("parent", "child").replies.set("t1", "Turn 1 done");
     h.streamFor("parent", "child").push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Turn 1 done",
       error: null,
       turnId: "t1",
     });
@@ -766,11 +750,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     activeInstances.push(second);
     await second.start();
     await vi.waitFor(() => h.streamFor("parent", "child"));
+    h.streamFor("parent", "child").replies.set("t1", "Turn 1 done");
     h.streamFor("parent", "child").push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Turn 1 done",
       error: null,
       turnId: "t1",
       fromInitial: true,
@@ -792,11 +776,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     activeInstances.push(third);
     await third.start();
     await vi.waitFor(() => h.streamFor("parent", "child"));
+    h.streamFor("parent", "child").replies.set("t2", "Missed Turn 2");
     h.streamFor("parent", "child").push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Missed Turn 2",
       error: null,
       turnId: "t2",
       fromInitial: true,
@@ -841,11 +825,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       }),
     ).toBe(true);
 
+    streamAfterReconnect!.replies.set("rt1", "Remote work done");
     streamAfterReconnect!.push({
       kind: "outcome",
       status: "idle",
       final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0 }),
-      lastMessage: "Remote work done",
       error: null,
       turnId: "rt1",
     });
@@ -889,11 +873,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
       snapshot: makeSnapshot("b", { status: "running" }),
       turnId: "t1",
     });
+    stream.replies.set("t1", "Fast reply");
     stream.push({
       kind: "outcome",
       status: "idle",
       final: makeSnapshot("b", { status: "idle" }),
-      lastMessage: "Fast reply",
       error: null,
       turnId: "t1",
     });
@@ -920,6 +904,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
 
     // turn_started arrives with snapshot: null -> must NOT trigger handleRemoteClosure!
     stream.push({ kind: "activity", snapshot: null, turnId: "remote-turn-2" });
+    stream.replies.set("remote-turn-2", "Remote Turn 2 reply");
     stream.push({
       kind: "outcome",
       status: "idle",
@@ -928,7 +913,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
         waitingOn: 0,
         updatedAt: "2026-12-14T10:01:00.000Z",
       }),
-      lastMessage: "Remote Turn 2 reply",
       error: null,
       turnId: "remote-turn-2",
     });
@@ -984,21 +968,20 @@ describe("AgentSubscriptions durable lifecycle", () => {
     });
     await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
     const settledAt = "2026-12-14T11:00:00.000Z";
-    h.streamFor("parent", "remote-child", "srv_remote").push(
-      {
-        kind: "outcome",
+    const firstStream = h.streamFor("parent", "remote-child", "srv_remote");
+    firstStream.replies.set("provider-turn-1", "Remote Turn 1 done");
+    firstStream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
         status: "idle",
-        final: makeSnapshot("remote-child", {
-          status: "idle",
-          waitingOn: 0,
-          updatedAt: settledAt,
-          lastSettledTurnId: "provider-turn-1",
-        }),
-        error: null,
-        turnId: "provider-turn-1",
-      },
-      "Remote Turn 1 done",
-    );
+        waitingOn: 0,
+        updatedAt: settledAt,
+        lastSettledTurnId: "provider-turn-1",
+      }),
+      error: null,
+      turnId: "provider-turn-1",
+    });
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
     await first.close();
     activeInstances.pop();
@@ -1009,38 +992,34 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await second.start();
     await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
     const secondStream = h.streamFor("parent", "remote-child", "srv_remote");
-    secondStream.push(
-      {
-        kind: "outcome",
+    secondStream.replies.set("provider-turn-1", "Remote Turn 1 done");
+    secondStream.replies.set("provider-turn-2", "Remote Turn 2 done");
+    secondStream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
         status: "idle",
-        final: makeSnapshot("remote-child", {
-          status: "idle",
-          waitingOn: 0,
-          updatedAt: settledAt,
-          lastSettledTurnId: "provider-turn-1",
-        }),
-        error: null,
-        turnId: "provider-turn-1",
-        fromInitial: true,
-      },
-      "Remote Turn 1 done",
-    );
+        waitingOn: 0,
+        updatedAt: settledAt,
+        lastSettledTurnId: "provider-turn-1",
+      }),
+      error: null,
+      turnId: "provider-turn-1",
+      fromInitial: true,
+    });
     // Follow with a distinct Turn 2 so we verify Turn 1 was skipped without a timer sleep.
-    secondStream.push(
-      {
-        kind: "outcome",
+    secondStream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
         status: "idle",
-        final: makeSnapshot("remote-child", {
-          status: "idle",
-          waitingOn: 0,
-          updatedAt: settledAt,
-          lastSettledTurnId: "provider-turn-2",
-        }),
-        error: null,
-        turnId: "provider-turn-2",
-      },
-      "Remote Turn 2 done",
-    );
+        waitingOn: 0,
+        updatedAt: settledAt,
+        lastSettledTurnId: "provider-turn-2",
+      }),
+      error: null,
+      turnId: "provider-turn-2",
+    });
     await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
     expect(h.delivered[1]?.text).toContain("Remote Turn 2 done");
   });
@@ -1073,14 +1052,15 @@ describe("AgentSubscriptions durable lifecycle", () => {
       options?.initialSnapshot !== undefined ? options.initialSnapshot : defaultInitial;
 
     const host: HostObservation = {
-      readTurnReply(_id, turnId) {
-        return turnReplyHandler(turnId);
-      },
       async observe(_id, handler) {
         hostHandler = handler;
         hostObserved.resolve();
         const current = observeGate ? await observeGate.promise : initialSnapshot;
-        return { current, release: async () => {} };
+        return {
+          current,
+          readTurnReply: (turnId) => turnReplyHandler(turnId),
+          release: async () => {},
+        };
       },
     };
 
@@ -1283,71 +1263,61 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await vi.waitFor(() => expect(streams).toHaveLength(1));
 
     // Turn 1 live
-    streams[0]!.push(
-      {
-        kind: "outcome",
-        status: "idle",
-        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
-        error: null,
-        turnId: "turn-1",
-      },
-      "TURN_1",
-    );
+    streams[0]!.replies.set("turn-1", "TURN_1");
+    streams[0]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
+      error: null,
+      turnId: "turn-1",
+    });
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
 
     // Drop link while idle -> reconnect sees turn-1 (no replay), then Turn 2 runs live.
     streams[0]!.fail(new HostObservationError("unreachable"));
     await vi.waitFor(() => expect(streams).toHaveLength(2));
-    streams[1]!.push(
-      {
-        kind: "outcome",
-        status: "idle",
-        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
-        error: null,
-        turnId: "turn-1",
-        fromInitial: true,
-      },
-      "TURN_1",
-    );
-    streams[1]!.push(
-      {
-        kind: "outcome",
-        status: "idle",
-        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-2" }),
-        error: null,
-        turnId: "turn-2",
-      },
-      "TURN_2",
-    );
+    streams[1]!.replies.set("turn-1", "TURN_1");
+    streams[1]!.replies.set("turn-2", "TURN_2");
+    streams[1]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
+      error: null,
+      turnId: "turn-1",
+      fromInitial: true,
+    });
+    streams[1]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-2" }),
+      error: null,
+      turnId: "turn-2",
+    });
     await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
 
     // Drop link, Turn 3 completes offline, reconnect catches up Turn 3, then Turn 4 runs live.
     streams[1]!.fail(new HostObservationError("unreachable"));
     await vi.waitFor(() => expect(streams).toHaveLength(3));
-    streams[2]!.push(
-      {
-        kind: "outcome",
-        status: "idle",
-        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-3" }),
-        error: null,
-        turnId: "turn-3",
-        fromInitial: true,
-      },
-      "TURN_3_OFFLINE",
-    );
+    streams[2]!.replies.set("turn-3", "TURN_3_OFFLINE");
+    streams[2]!.replies.set("turn-4", "TURN_4_LIVE");
+    streams[2]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-3" }),
+      error: null,
+      turnId: "turn-3",
+      fromInitial: true,
+    });
     await vi.waitFor(() => expect(h.delivered).toHaveLength(3));
     expect(h.delivered[2]?.text).toContain("TURN_3_OFFLINE");
 
-    streams[2]!.push(
-      {
-        kind: "outcome",
-        status: "idle",
-        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-4" }),
-        error: null,
-        turnId: "turn-4",
-      },
-      "TURN_4_LIVE",
-    );
+    streams[2]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-4" }),
+      error: null,
+      turnId: "turn-4",
+    });
     await vi.waitFor(() => expect(h.delivered).toHaveLength(4));
     expect(h.delivered[3]?.text).toContain("TURN_4_LIVE");
   });
@@ -1368,34 +1338,30 @@ describe("AgentSubscriptions durable lifecycle", () => {
     const stream = h.streamFor("parent", "remote-child", "srv_remote");
     const sameUpdatedAt = "2026-12-14T12:00:00.000Z";
 
-    stream.push(
-      {
-        kind: "outcome",
+    stream.replies.set("same-ts-1", "First turn");
+    stream.replies.set("same-ts-2", "Second turn");
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
         status: "idle",
-        final: makeSnapshot("remote-child", {
-          status: "idle",
-          updatedAt: sameUpdatedAt,
-          lastSettledTurnId: "same-ts-1",
-        }),
-        error: null,
-        turnId: "same-ts-1",
-      },
-      "First turn",
-    );
-    stream.push(
-      {
-        kind: "outcome",
+        updatedAt: sameUpdatedAt,
+        lastSettledTurnId: "same-ts-1",
+      }),
+      error: null,
+      turnId: "same-ts-1",
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
         status: "idle",
-        final: makeSnapshot("remote-child", {
-          status: "idle",
-          updatedAt: sameUpdatedAt,
-          lastSettledTurnId: "same-ts-2",
-        }),
-        error: null,
-        turnId: "same-ts-2",
-      },
-      "Second turn",
-    );
+        updatedAt: sameUpdatedAt,
+        lastSettledTurnId: "same-ts-2",
+      }),
+      error: null,
+      turnId: "same-ts-2",
+    });
 
     await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
     expect(h.delivered[0]?.text).toContain("First turn");
@@ -1435,25 +1401,24 @@ describe("AgentSubscriptions durable lifecycle", () => {
         turnId: "turn-dup",
       };
 
+      stream.replies.set("turn-dup", "Turn dup");
+      stream.replies.set("turn-after", "Turn after");
       if (order === "initial-first") {
-        stream.push(initialEvent, "Turn dup");
-        stream.push(liveEvent, "Turn dup");
+        stream.push(initialEvent);
+        stream.push(liveEvent);
       } else {
-        stream.push(liveEvent, "Turn dup");
-        stream.push(initialEvent, "Turn dup");
+        stream.push(liveEvent);
+        stream.push(initialEvent);
       }
 
       // Push a sentinel Turn 2 to deterministically verify Turn 1 only delivered once.
-      stream.push(
-        {
-          kind: "outcome",
-          status: "idle",
-          final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-after" }),
-          error: null,
-          turnId: "turn-after",
-        },
-        "Turn after",
-      );
+      stream.push({
+        kind: "outcome",
+        status: "idle",
+        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-after" }),
+        error: null,
+        turnId: "turn-after",
+      });
 
       await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
       expect(h.delivered[0]?.text).toContain("Turn dup");
@@ -1523,44 +1488,77 @@ describe("AgentSubscriptions durable lifecycle", () => {
     const stream = h.streamFor("parent", "remote-child", "srv_remote");
 
     // First snapshot from upgraded remote daemon carries real lastSettledTurnId -> silent rebaseline!
-    stream.push(
-      {
-        kind: "outcome",
+    stream.replies.set("turn-legacy-1", "Already notified before upgrade");
+    stream.replies.set("turn-after-upgrade-2", "Post-upgrade Turn 2");
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeChildSnapshot("remote-child", "parent", {
         status: "idle",
-        final: makeChildSnapshot("remote-child", "parent", {
-          status: "idle",
-          updatedAt: "2026-12-14T10:00:00.000Z",
-          lastSettledTurnId: "turn-legacy-1",
-          labels: { "paseo.parent-server-id": "srv_local" },
-        }),
-        error: null,
-        turnId: "turn-legacy-1",
-        fromInitial: true,
-      },
-      "Already notified before upgrade",
-    );
+        updatedAt: "2026-12-14T10:00:00.000Z",
+        lastSettledTurnId: "turn-legacy-1",
+        labels: { "paseo.parent-server-id": "srv_local" },
+      }),
+      error: null,
+      turnId: "turn-legacy-1",
+      fromInitial: true,
+    });
 
     // Subsequent Turn 2 MUST deliver normally!
-    stream.push(
-      {
-        kind: "outcome",
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeChildSnapshot("remote-child", "parent", {
         status: "idle",
-        final: makeChildSnapshot("remote-child", "parent", {
-          status: "idle",
-          updatedAt: "2026-12-14T10:05:00.000Z",
-          lastSettledTurnId: "turn-after-upgrade-2",
-          labels: { "paseo.parent-server-id": "srv_local" },
-        }),
-        error: null,
-        turnId: "turn-after-upgrade-2",
-      },
-      "Post-upgrade Turn 2",
-    );
+        updatedAt: "2026-12-14T10:05:00.000Z",
+        lastSettledTurnId: "turn-after-upgrade-2",
+        labels: { "paseo.parent-server-id": "srv_local" },
+      }),
+      error: null,
+      turnId: "turn-after-upgrade-2",
+    });
 
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
     expect(h.delivered[0]?.text).toContain("Post-upgrade Turn 2");
     const persisted = await h.store.get("parent", "remote-child", "srv_remote");
     expect(persisted?.lastNotifiedTurnId).toBe("turn-after-upgrade-2");
+  });
+
+  test("legacy remote host direct report suppresses finish notice through the subscription boundary", async () => {
+    const fixture = await openReadyWatchFixture({
+      readTurnReply: async (turnId) =>
+        turnId === "remote:2026-05-01T00:02:00.000Z" ? "Turn 2 reply" : "Turn 1 reply",
+    });
+
+    // Turn 1: legacy host strips turnId from turn_started; child sends direct report; quiet upsert is stamped.
+    fixture.emit(null, { type: "turn_started", provider: "codex" });
+    for (const listener of fixture.h.enqueuedListeners) {
+      listener({
+        recipientId: "parent",
+        id: "legacy-direct-report-1",
+        source: { kind: "agent-message", agentId: "remote-child", serverId: "srv_remote" },
+      });
+    }
+    fixture.emit(
+      makeSnapshot("remote-child", {
+        status: "idle",
+        lastSettledTurnId: "remote:2026-05-01T00:01:00.000Z",
+      }),
+      undefined,
+    );
+
+    // Turn 2: runs without a direct report and delivers once.
+    fixture.emit(null, { type: "turn_started", provider: "codex" });
+    fixture.emit(
+      makeSnapshot("remote-child", {
+        status: "idle",
+        lastSettledTurnId: "remote:2026-05-01T00:02:00.000Z",
+      }),
+      undefined,
+    );
+
+    await vi.waitFor(() => expect(fixture.h.delivered).toHaveLength(1));
+    expect(fixture.h.delivered[0]?.text).toContain("Turn 2 reply");
   });
 
   test("startup frames A -> running -> B with current = B delivers only B when A was already saved", async () => {
@@ -1766,11 +1764,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     h.setRootWork("child", false);
+    h.streamFor("parent", "child").replies.set("t-retry", "Retried final result");
     h.streamFor("parent", "child").push({
       kind: "outcome",
       status: "idle",
       final: makeChildSnapshot("child", "parent", { status: "idle" }),
-      lastMessage: "Retried final result",
       error: null,
       turnId: "t-retry",
     });
@@ -1820,12 +1818,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     streamAtoB.push({
       kind: "state_change",
       snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 0 }),
-      lastMessage: null,
     });
     await new Promise((r) => setTimeout(r, 30));
     expect(subs1.awaitedCount("a")).toBe(0);
 
     // 2. A finishes on srv_1 -> B receives A's finish notice and BOTH return to awaitedCount = 0!
+    streamBtoA.replies.set("a-t1", "A finished");
     streamBtoA.push({
       kind: "outcome",
       status: "idle",
@@ -1835,7 +1833,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
         localWaitingOn: 0,
         updatedAt: "2026-12-14T12:00:00.000Z",
       }),
-      lastMessage: "A finished",
       error: null,
       turnId: "a-t1",
     });
@@ -1848,9 +1845,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     streamAtoB.push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 1 }),
+      turnId: null,
     });
     await vi.waitFor(() => expect(subs1.awaitedCount("a")).toBe(1));
 
+    streamAtoB.replies.set("b-t1", "B finished local C");
     streamAtoB.push({
       kind: "outcome",
       status: "idle",
@@ -1861,7 +1860,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
         updatedAt: "2026-12-14T12:05:00.000Z",
         lastSettledTurnId: "b-t1",
       }),
-      lastMessage: "B finished local C",
       error: null,
       turnId: "b-t1",
     });

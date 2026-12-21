@@ -2,10 +2,15 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   getAgentStreamEventTurnId,
   hasNextTurnPending,
+  isReportAffectingToolCallStreamEvent,
   isTerminalTurnStreamEvent,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
-import { isRemoteSnapshotActive, type HostObservation } from "../../host-operations/index.js";
+import {
+  isRemoteSnapshotActive,
+  type HostObservation,
+  type HostObservationHandle,
+} from "../../host-operations/index.js";
 import type { SubscriptionObservationSession } from "../index.js";
 import type { AgentSubscription } from "../store.js";
 import {
@@ -22,15 +27,6 @@ interface ObservationScope {
     action: (host: HostObservation) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T>;
-}
-
-function isToolCallStreamEvent(event: AgentStreamEvent | undefined): event is Extract<
-  AgentStreamEvent,
-  { type: "timeline" }
-> & {
-  item: Extract<Extract<AgentStreamEvent, { type: "timeline" }>["item"], { type: "tool_call" }>;
-} {
-  return event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage;
 }
 
 function extractTurnError(
@@ -147,7 +143,7 @@ function observeFrame(input: {
   isRemote: boolean;
 }): void {
   const { buffer, snapshot, event, reportTracker, isRemote } = input;
-  if (isToolCallStreamEvent(event)) {
+  if (isReportAffectingToolCallStreamEvent(event)) {
     reportTracker?.onActivity({
       type: "tool_call",
       callId: event.item.callId,
@@ -266,9 +262,9 @@ export async function openSubscriptionObservation(input: {
   const lifetime = AbortSignal.any([signal, controller.signal]);
   const buffer = createObservationBuffer(lifetime, holdPermissionNotices);
 
-  let opened!: (host: HostObservation) => void;
+  let opened!: (handle: HostObservationHandle) => void;
   let failed!: (error: unknown) => void;
-  const ready = new Promise<HostObservation>((resolve, reject) => {
+  const ready = new Promise<HostObservationHandle>((resolve, reject) => {
     opened = resolve;
     failed = reject;
   });
@@ -277,7 +273,7 @@ export async function openSubscriptionObservation(input: {
     .use(
       record.targetServerId ?? undefined,
       async (host) => {
-        const { current, release } = await host.observe(
+        const handle = await host.observe(
           record.targetAgentId,
           (snapshot, event) => observeFrame({ buffer, snapshot, event, reportTracker, isRemote }),
           lifetime,
@@ -286,8 +282,8 @@ export async function openSubscriptionObservation(input: {
 
         try {
           lifetime.throwIfAborted();
-          buffer.push(initialEvent(current, buffer, isRemote, isInitialActive));
-          opened(host);
+          buffer.push(initialEvent(handle.current, buffer, isRemote, isInitialActive));
+          opened(handle);
 
           if (!lifetime.aborted) {
             await new Promise<void>((resolve) =>
@@ -295,7 +291,7 @@ export async function openSubscriptionObservation(input: {
             );
           }
         } finally {
-          await release();
+          await handle.release();
         }
       },
       lifetime,
@@ -305,9 +301,9 @@ export async function openSubscriptionObservation(input: {
       buffer.fail(error);
     });
 
-  let activeHost: HostObservation;
+  let activeHandle: HostObservationHandle;
   try {
-    activeHost = await ready;
+    activeHandle = await ready;
   } catch (error) {
     controller.abort();
     buffer.dispose();
@@ -318,11 +314,7 @@ export async function openSubscriptionObservation(input: {
   return {
     next: () => buffer.next(),
     readTurnReply: (turnId, readSignal) =>
-      activeHost.readTurnReply(
-        record.targetAgentId,
-        turnId,
-        AbortSignal.any([lifetime, readSignal]),
-      ),
+      activeHandle.readTurnReply(turnId, AbortSignal.any([lifetime, readSignal])),
     isCanceled: (turnId) => buffer.isCanceled(turnId),
     isPermissionResolved: (requestId) => buffer.isPermissionResolved(requestId),
     async close() {

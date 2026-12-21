@@ -1,7 +1,10 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { afterEach, expect, test, vi } from "vitest";
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import type { AgentManager } from "../../agent-manager.js";
 import { buildStoredAgentPayload } from "../../agent-projections.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import type { AgentStorage } from "../../agent-storage.js";
 import {
   createHostObservationResolver,
   type HostObservation,
@@ -11,6 +14,7 @@ import {
 import type { AgentSubscription } from "../store.js";
 import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
+import { createSubscriptionObservation } from "./observation.js";
 import { createReportTracker } from "./report-tracker.js";
 
 function makePayload(
@@ -48,14 +52,10 @@ class Host implements HostObservation {
     [null, "Last response"],
   ]);
 
-  async readTurnReply(_id: string, turnId: string | null): Promise<string | null> {
-    return this.replyByTurn.get(turnId) ?? this.replyByTurn.get(null) ?? null;
-  }
-
   async observe(
     _id: string,
     handler: Parameters<HostObservation["observe"]>[1],
-    signal: AbortSignal,
+    _signal: AbortSignal,
     onError: (error: unknown) => void,
   ) {
     this.handler = handler;
@@ -63,24 +63,10 @@ class Host implements HostObservation {
     const release = async () => {
       this.released = true;
     };
-    if (this.observeGate) {
-      let onAbort!: () => void;
-      const aborted = new Promise<never>((_resolve, reject) => {
-        onAbort = () => reject(signal.reason);
-        if (signal.aborted) onAbort();
-        else signal.addEventListener("abort", onAbort, { once: true });
-      });
-      try {
-        const current = await Promise.race([this.observeGate.promise, aborted]);
-        return { current, release };
-      } catch (error) {
-        await release();
-        throw error;
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    }
-    return { current: this.initialSnapshot, release };
+    const readTurnReply = async (turnId: string | null): Promise<string | null> =>
+      this.replyByTurn.get(turnId) ?? this.replyByTurn.get(null) ?? null;
+    const current = this.observeGate ? await this.observeGate.promise : this.initialSnapshot;
+    return { current, readTurnReply, release };
   }
 
   emit(
@@ -220,19 +206,114 @@ test("second checkpoint and terminal outcome remain buffered while the first cal
   }
 });
 
-test("abort releases continuous observation cleanly while host.observe is pending", async () => {
-  const host = new Host();
-  host.observeGate = Promise.withResolvers<AgentSnapshotPayload | null>();
-  const controller = new AbortController();
-  const opening = openSubscriptionObservation({
-    resolver: { use: async (_server, action) => action(host) },
-    record: makeRecord(),
-    signal: controller.signal,
+test("local observation reads live agent state after storage await so startup current is never older than live frames", async () => {
+  let listener: ((event: unknown) => void) | undefined;
+  let storageReads = 0;
+  const secondStorageRead = Promise.withResolvers<{ id: string; title: string } | null>();
+  const liveAgent: Record<string, unknown> = {
+    id: "child",
+    provider: "codex",
+    cwd: "/tmp",
+    lifecycle: "running",
+    config: {},
+    controls: [],
+    attention: { requiresAttention: false },
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    labels: {},
+    metadata: {},
+    availableModes: [],
+    currentModeId: null,
+    pendingPermissions: new Map(),
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: true,
+      supportsReasoningStream: false,
+      supportsToolInvocations: true,
+    },
+    lastSettledTurnId: "turn-A",
+  };
+
+  const agentManager = {
+    getAgent: () => ({ ...liveAgent }),
+    getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
+    getAgentBackgroundWorkSummary: () => ({}),
+    listAgentBackgroundWork: () => [],
+    effectiveOptionsFor: (_p: unknown, own: unknown) => own ?? {},
+    hasInFlightRun: () => liveAgent.lifecycle === "running",
+    hasPendingWakeup: () => false,
+    hasPendingPermissions: () => false,
+    isRunTriggeredOnlyByNotificationFrom: () => false,
+    wasTurnTriggeredOnlyByNotificationFrom: () => false,
+    getLastAssistantMessage: async () => null,
+    subscribe(cb: (event: unknown) => void) {
+      listener = cb;
+      return () => {
+        listener = undefined;
+      };
+    },
+  } as unknown as AgentManager;
+
+  const agentStorage = {
+    async get() {
+      storageReads += 1;
+      if (storageReads === 1) return { id: "child", title: "Child" };
+      return secondStorageRead.promise;
+    },
+  } as unknown as AgentStorage;
+
+  const obs = createSubscriptionObservation({
+    agentManager,
+    agentStorage,
+    waitForResume: async () => {},
+    messages: () => ({
+      enqueue: async () => {
+        throw new Error("unused");
+      },
+      hasPending: () => false,
+      onEnqueued: () => () => {},
+      onChange: () => () => {},
+    }),
+    hosts: () => {
+      throw new Error("unused");
+    },
+    serverId: "srv_local",
+    logger: createTestLogger(),
   });
-  await vi.waitFor(() => expect(host.handler).toBeDefined());
-  controller.abort();
-  await expect(opening).rejects.toThrow();
-  expect(host.released).toBe(true);
+
+  const controller = new AbortController();
+  const opening = obs.open(makeRecord({ targetServerId: null }), controller.signal);
+  await vi.waitFor(() => expect(storageReads).toBe(2));
+
+  // While readCurrentLocal awaits agentStorage.get, Turn B completes on the live agent.
+  liveAgent.lifecycle = "idle";
+  liveAgent.lastSettledTurnId = "turn-B";
+  listener!({
+    type: "agent_stream",
+    agentId: "child",
+    event: { type: "turn_completed", provider: "codex", turnId: "turn-B" },
+  });
+
+  secondStorageRead.resolve({ id: "child", title: "Child" });
+  const session = await opening;
+  try {
+    expect(await session.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "turn-B",
+    });
+    expect(await session.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "turn-B",
+      fromInitial: true,
+    });
+  } finally {
+    await session.close();
+  }
 });
 
 test("permission resolved during host.observe startup is filtered out of current and never delivered", async () => {

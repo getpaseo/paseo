@@ -3,15 +3,16 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   getAgentStreamEventTurnId,
   hasNextTurnPending,
+  isReportAffectingToolCallStreamEvent,
   isTerminalTurnStreamEvent,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
+import { INITIAL_IDLE_BASELINE } from "../../agent-subscriptions/store.js";
 
 // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
 // floor projects `lastSettledTurnId` on snapshots and persisted `remote:<updatedAt>` rows age out.
 
 const LEGACY_REMOTE_TOKEN_PREFIX = "remote:";
-const INITIAL_IDLE_BASELINE = "settled:initial";
 const LEGACY_CONFIRM_WAIT_MS = 100;
 const MAX_TRACKED_REAL_TURNS = 64;
 
@@ -35,10 +36,6 @@ export function resolveRemoteSubscribeBaseline(
     return snapshot.lastSettledTurnId ?? INITIAL_IDLE_BASELINE;
   }
   return snapshot.updatedAt ? formatLegacyRemoteToken(snapshot.updatedAt) : INITIAL_IDLE_BASELINE;
-}
-
-function isToolCallEvent(event: AgentStreamEvent): boolean {
-  return event.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage;
 }
 
 function stripEventTurnId(event: AgentStreamEvent): AgentStreamEvent {
@@ -119,7 +116,7 @@ export function createLegacyRemoteAdapter(): LegacyRemoteAdapter {
       activeStreamTurnId = getAgentStreamEventTurnId(event) ?? null;
       return stripEventTurnId(event);
     }
-    if (isToolCallEvent(event)) {
+    if (isReportAffectingToolCallStreamEvent(event)) {
       const streamTurnId = getAgentStreamEventTurnId(event);
       if (streamTurnId) activeStreamTurnId = streamTurnId;
       return stripEventTurnId(event);

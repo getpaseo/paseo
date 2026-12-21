@@ -8,7 +8,11 @@ import {
   resolveAgentTitle,
   toAgentPayload,
 } from "../../agent-projections.js";
-import { isTerminalTurnStreamEvent, type AgentStreamEvent } from "../../agent-sdk-types.js";
+import {
+  isReportAffectingToolCallStreamEvent,
+  isTerminalTurnStreamEvent,
+  type AgentStreamEvent,
+} from "../../agent-sdk-types.js";
 import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
 import type { SubscriptionMessages, SubscriptionObservation } from "../index.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
@@ -28,8 +32,8 @@ export function createSubscriptionObservation(input: {
   const { agentManager, agentStorage } = input;
 
   async function readCurrentLocal(agentId: string): Promise<AgentSnapshotPayload | null> {
-    const live = agentManager.getAgent(agentId);
     const stored = await agentStorage.get(agentId);
+    const live = agentManager.getAgent(agentId);
     if (!live && !stored) return null;
     const waitingOn = agentManager.getAgentWaitingOn(agentId);
     const localWaitingOn = agentManager.getAgentLocalWaitingOn(agentId);
@@ -56,10 +60,6 @@ export function createSubscriptionObservation(input: {
     serverId: input.serverId,
     hosts: input.hosts,
     local: {
-      async readTurnReply(agentId, turnId, signal) {
-        signal.throwIfAborted();
-        return agentManager.getLastAssistantMessage(agentId, turnId ?? undefined);
-      },
       async observe(agentId, handler, signal) {
         await input.waitForResume(agentId, signal);
         signal.throwIfAborted();
@@ -73,11 +73,7 @@ export function createSubscriptionObservation(input: {
           localWaitingOn: agentManager.getAgentLocalWaitingOn(agentId),
         });
         const handleStreamEvent = (streamEvent: AgentStreamEvent) => {
-          if (
-            streamEvent.type === "timeline" &&
-            streamEvent.item.type === "tool_call" &&
-            !streamEvent.item.agentMessage
-          ) {
+          if (isReportAffectingToolCallStreamEvent(streamEvent)) {
             handler(null, streamEvent);
             return;
           }
@@ -147,7 +143,14 @@ export function createSubscriptionObservation(input: {
         try {
           const current = await readCurrentLocal(agentId);
           signal.throwIfAborted();
-          return { current, release };
+          return {
+            current,
+            readTurnReply: async (turnId, readSignal) => {
+              AbortSignal.any([signal, readSignal]).throwIfAborted();
+              return agentManager.getLastAssistantMessage(agentId, turnId ?? undefined);
+            },
+            release,
+          };
         } catch (error) {
           await release();
           throw error;
@@ -211,8 +214,8 @@ export function createSubscriptionObservation(input: {
     },
 
     async getLocalTargetInfo(agentId) {
-      const live = agentManager.getAgent(agentId);
       const stored = await agentStorage.get(agentId);
+      const live = agentManager.getAgent(agentId);
       if (!live && !stored) return null;
       const status = live ? live.lifecycle : (stored!.lastStatus ?? "closed");
       return {

@@ -1,6 +1,7 @@
 import {
   getAgentStreamEventTurnId,
   hasNextTurnPending,
+  isReportAffectingToolCallStreamEvent,
   isTerminalTurnStreamEvent,
   type AgentStreamEvent,
 } from "../agent-sdk-types.js";
@@ -9,7 +10,6 @@ import {
   createLegacyRemoteAdapter,
   isLegacyRemoteToken,
   resolveRemoteSubscribeBaseline,
-  type LegacyRemoteAdapter,
 } from "./internal/legacy-remote-compat.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
@@ -104,29 +104,28 @@ export class HostObservationError extends Error {
 }
 export { isLegacyRemoteToken, resolveRemoteSubscribeBaseline };
 
+export interface HostObservationHandle {
+  current: AgentSnapshotPayload | null;
+  /**
+   * Reads the last assistant message for a specific settled turn strictly as enrichment.
+   * Bound to this observation's adapter state and lifetime; never decides whether a turn settled.
+   */
+  readTurnReply(turnId: string | null, signal: AbortSignal): Promise<string | null>;
+  release(): Promise<void>;
+}
+
 export interface HostObservation {
   /**
-   * Subscribes to live frames and returns the current snapshot plus a release handle.
-   * Frames reach `handler` in order; `current` is never older than a frame already delivered.
+   * Subscribes to live frames and returns the current snapshot, a turn-scoped reply reader,
+   * and a release handle. Frames reach `handler` in order; `current` is never older than a
+   * frame already delivered.
    */
   observe(
     agentId: string,
     handler: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
-  ): Promise<{
-    current: AgentSnapshotPayload | null;
-    release(): Promise<void>;
-  }>;
-  /**
-   * Reads the last assistant message for a specific settled turn strictly as enrichment.
-   * Never decides whether a turn settled.
-   */
-  readTurnReply(
-    agentId: string,
-    turnId: string | null,
-    signal: AbortSignal,
-  ): Promise<string | null>;
+  ): Promise<HostObservationHandle>;
 }
 export interface ToolHosts {
   directory(): Promise<HostDirectory>;
@@ -834,13 +833,7 @@ function createAbortPromise(signal: AbortSignal): { promise: Promise<never>; cle
 }
 
 function remoteObservation(client: DaemonClient): HostObservation {
-  let legacyAdapter: LegacyRemoteAdapter | null = null;
-
   return {
-    readTurnReply(agentId, turnId, signal) {
-      const resolvedTurnId = legacyAdapter ? legacyAdapter.resolveReplyTurnId(turnId) : turnId;
-      return readRemoteTurnReply(client, agentId, resolvedTurnId, signal);
-    },
     async observe(agentId, handler, signal, onError) {
       signal.throwIfAborted();
       let ready = false;
@@ -893,7 +886,6 @@ function remoteObservation(client: DaemonClient): HostObservation {
           initialProbe !== null && initialProbe.lastSettledTurnId === undefined
             ? createLegacyRemoteAdapter()
             : null;
-        legacyAdapter = legacy;
 
         const adaptSnapshot = (snapshot: AgentSnapshotPayload | null) =>
           legacy ? legacy.adaptSnapshot(snapshot, isRemoteSnapshotActive) : snapshot;
@@ -967,11 +959,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
           update: (message) => {
             if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
             const event = message.payload.event;
-            if (
-              event.type === "timeline" &&
-              event.item.type === "tool_call" &&
-              !event.item.agentMessage
-            ) {
+            if (isReportAffectingToolCallStreamEvent(event)) {
               handler(null, adaptEvent(event, null));
               return;
             }
@@ -1051,7 +1039,17 @@ function remoteObservation(client: DaemonClient): HostObservation {
 
         aborted.cleanup();
         ready = true;
-        return { current, release };
+        return {
+          current,
+          readTurnReply: (turnId, readSignal) =>
+            readRemoteTurnReply(
+              client,
+              agentId,
+              legacy ? legacy.resolveReplyTurnId(turnId) : turnId,
+              AbortSignal.any([signal, readSignal]),
+            ),
+          release,
+        };
       } catch (error) {
         await release();
         throw error;
@@ -1090,8 +1088,6 @@ export function createHostObservationResolver(input: {
           (client) => {
             const remote = remoteObservation(client);
             return action({
-              readTurnReply: (agentId, turnId, lifetime) =>
-                remote.readTurnReply(agentId, turnId, lifetime).catch(fail),
               observe(agentId, handler, lifetime, onError) {
                 async function report(error: unknown): Promise<void> {
                   try {
@@ -1100,7 +1096,14 @@ export function createHostObservationResolver(input: {
                     onError(failure);
                   }
                 }
-                return remote.observe(agentId, handler, lifetime, report).catch(fail);
+                return remote
+                  .observe(agentId, handler, lifetime, report)
+                  .then((handle) => ({
+                    ...handle,
+                    readTurnReply: (turnId, readSignal) =>
+                      handle.readTurnReply(turnId, readSignal).catch(fail),
+                  }))
+                  .catch(fail);
               },
             });
           },

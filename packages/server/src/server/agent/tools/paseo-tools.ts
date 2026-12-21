@@ -9,6 +9,7 @@ import {
   describeSubscribedUpdates,
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
 } from "../agent-messages/guidance.js";
+import { INITIAL_IDLE_BASELINE } from "../agent-subscriptions/store.js";
 import {
   createHostResolver,
   isRemoteSnapshotActive,
@@ -2686,7 +2687,9 @@ function createToolCatalog(
       targetWaitingOn,
     );
     const settledTurnId = live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null;
-    const initialSettledTurnId = initiallyActive ? undefined : (settledTurnId ?? "settled:initial");
+    const initialSettledTurnId = initiallyActive
+      ? undefined
+      : (settledTurnId ?? INITIAL_IDLE_BASELINE);
     return {
       resolvedAgentId,
       targetStatus,
