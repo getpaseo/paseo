@@ -125,6 +125,39 @@ class VisibleContentPositionClampTest {
     assertEquals("Offset after the mount", dragged + GROWTH, timeline.scrollY())
   }
 
+  // Initial end-pinning places the scroll offset at the end in the same layout pass where content
+  // height grows, without maintainVisibleContentPosition or a JS scrollTo round-trip.
+  @Test fun initialEndPinFollowsContentGrowthInTheSameLayoutPass() {
+    val timeline = openInitialEndPinTimeline(initialHeight = 100)
+
+    timeline.growInOneMount(targetHeight = CONTENT_HEIGHT)
+
+    assertEquals("Offset after the mount", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
+    assertEquals("Offset in the first frame drawn", CONTENT_HEIGHT - VIEWPORT, timeline.firstDrawnScrollY())
+  }
+
+  @Test fun initialEndPinClampsShortContentToZero() {
+    val timeline = openInitialEndPinTimeline(initialHeight = 100)
+
+    timeline.growInOneMount(targetHeight = VIEWPORT - 100)
+
+    assertEquals("Short content stays at 0", 0, timeline.scrollY())
+    assertEquals("Offset in the first frame drawn", 0, timeline.firstDrawnScrollY())
+  }
+
+  @Test fun initialEndPinDoesNotFightATouchDrag() {
+    val timeline = openInitialEndPinTimeline(initialHeight = CONTENT_HEIGHT)
+
+    timeline.beginDrag()
+    val dragged = timeline.scrollY()
+    assertTrue("The drag owns the viewport", dragged < CONTENT_HEIGHT - VIEWPORT)
+    timeline.growInOneMount()
+
+    assertEquals("Offset after the mount", dragged, timeline.scrollY())
+    assertEquals("Offset in the first frame drawn", dragged, timeline.firstDrawnScrollY())
+    timeline.endDrag()
+  }
+
   private enum class Anchor {
     /** A zero-height view at the bottom of the content, first child: the end pin. */
     END,
@@ -150,7 +183,7 @@ class VisibleContentPositionClampTest {
 
     fun shrinkInOneMount() = resizeInOneMount(CONTENT_HEIGHT - SHRINK)
 
-    fun growInOneMount() = resizeInOneMount(CONTENT_HEIGHT + GROWTH)
+    fun growInOneMount(targetHeight: Int = CONTENT_HEIGHT + GROWTH) = resizeInOneMount(targetHeight)
 
     private fun resizeInOneMount(height: Int) {
       instrumentation.runOnMainSync {
@@ -308,6 +341,38 @@ class VisibleContentPositionClampTest {
     return timeline
   }
 
+  private fun openInitialEndPinTimeline(initialHeight: Int): Timeline {
+    val started =
+      instrumentation.startActivitySync(
+        Intent(instrumentation.targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      )
+    activity = started
+    lateinit var timeline: Timeline
+    instrumentation.runOnMainSync {
+      DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(started)
+      SoLoader.init(started, OpenSourceMergedSoMapping)
+      val reactContext = MountingReactContext(started.applicationContext)
+      val context = ThemedReactContext(reactContext, started)
+      val manager =
+        PaseoScrollPackage().createViewManager(reactContext, ReactScrollViewManager.REACT_CLASS)
+          as ReactScrollViewManager
+      val scroll = manager.createViewInstance(context)
+      val content = ReactViewGroup(context)
+      val endPin =
+        View(context).apply { setTag(com.facebook.react.R.id.view_tag_native_id, INITIAL_END_PIN_NATIVE_ID) }
+      val probe = DrawProbe(context)
+      content.addView(endPin)
+      content.addView(probe)
+      scroll.addView(content)
+      started.setContentView(SurfaceRoot(started).apply { addView(scroll, FrameLayout.LayoutParams(WIDTH, VIEWPORT)) })
+      timeline = Timeline(scroll, content, endPin, probe, reactContext)
+      timeline.layoutContent(initialHeight)
+      probe.layout(0, 0, WIDTH, PROBE_HEIGHT)
+    }
+    timeline.awaitFrames(2)
+    return timeline
+  }
+
   private companion object {
     const val WIDTH = 300
     const val VIEWPORT = 600
@@ -315,6 +380,7 @@ class VisibleContentPositionClampTest {
     const val SHRINK = 240
     const val GROWTH = 120
     const val END_PIN_NATIVE_ID = "paseo-end-pin"
+    const val INITIAL_END_PIN_NATIVE_ID = "paseo-initial-end-pin"
     const val NEW_END = CONTENT_HEIGHT - SHRINK - VIEWPORT
     const val PROBE_HEIGHT = 700
   }

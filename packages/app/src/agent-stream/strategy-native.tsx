@@ -26,6 +26,7 @@ import {
 import { withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Button } from "@/components/ui/button";
+import { isNative } from "@/constants/platform";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
 import { useTranslation } from "react-i18next";
@@ -478,9 +479,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     return anchorRowId === null || item.id === anchorRowId;
   });
   // One owner keeps the scroll offset at any moment:
-  // - Before the list has placed its rows for the agent: LegendList's initial scroll to the end. It
-  //   keeps the rows hidden until they are measured and in place, so neither the pin nor the
-  //   controller acts; the content does not count as measured yet (`handleContentSizeChange`).
+  // - Before the list has placed its rows for the agent: when end-pinned, `EndPinnedScrollView`
+  //   pins the native offset to the end on layout (`paseo-initial-end-pin`) and LegendList settles
+  //   synchronously once sizes and `onContentSizeChange` match (`nativeInitialEndPin`). The content
+  //   does not count as measured yet (`handleContentSizeChange`).
   // - Following the end: the end pin. Rows added, rows resized and footer changes never scroll from
   //   JS; the pin holds the end in the frame the change mounts. The controller scrolls only for a
   //   viewport resize (the composer growing or shrinking), which the pin cannot see, and for an
@@ -504,14 +506,17 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
   const pinsEnd = isEndPinned && isListPlaced;
+  const initialPinsEnd = isEndPinned && !isListPlaced;
   const maintainVisibleContentPosition = useMemo(
     () => (isEndPinned ? false : { data: true, size: true, shouldRestorePosition }),
     [isEndPinned, shouldRestorePosition],
   );
   // A new identity re-renders LegendList's scroll component, which is how the pin follows the mode.
   const renderScrollComponent = useCallback(
-    (scrollProps: ScrollViewProps) => <EndPinnedScrollView {...scrollProps} pinEnd={pinsEnd} />,
-    [pinsEnd],
+    (scrollProps: ScrollViewProps) => (
+      <EndPinnedScrollView {...scrollProps} pinEnd={pinsEnd} initialPinEnd={initialPinsEnd} />
+    ),
+    [pinsEnd, initialPinsEnd],
   );
   const topOverlayInset = useStreamTopOverlayInset();
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
@@ -656,6 +661,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
     evaluateHistoryStart();
 
+    // Ignore placement-time scroll events (e.g. initial end-pin clamping an overestimate) so they
+    // cannot detach end-following before the list settles. Real user drags detach in
+    // `handleScrollBeginDrag`.
+    if (!isListPlacedRef.current) {
+      return;
+    }
+
     if (
       !isUserScrollActiveRef.current &&
       programmaticScrollEventBudgetRef.current > 0 &&
@@ -782,8 +794,17 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const handleListPlaced = useStableEvent(() => {
     isListPlacedRef.current = true;
     setIsListPlaced(true);
+    const metrics = streamViewportMetricsRef.current;
+    // Native initial end-pinning settles before the async `onScroll` for that offset arrives;
+    // seed `offsetY` at the end so history-start pagination does not see the initial 0 offset.
+    const nextOffsetY =
+      isNative && isEndPinnedRef.current && !isUserScrollActiveRef.current
+        ? Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+        : metrics.offsetY;
+    scrollOffsetYRef.current = nextOffsetY;
     streamViewportMetricsRef.current = {
-      ...streamViewportMetricsRef.current,
+      ...metrics,
+      offsetY: nextOffsetY,
       contentMeasuredForKey: "native-virtualized",
     };
     bottomAnchorController.handleContentSizeChange();
@@ -901,6 +922,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
         // virtual window to the new end in the same commit so bottom rows mount before teleport.
         projectWindowToEnd={pinsEnd}
+        nativeInitialEndPin={initialPinsEnd}
         renderScrollComponent={renderScrollComponent}
         // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
         // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList

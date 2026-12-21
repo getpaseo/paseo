@@ -10,6 +10,7 @@ import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
+import { EndPinnedScrollView } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
@@ -389,5 +390,94 @@ describe("NativeStreamViewport", () => {
     // Returning to the end hides the button, so the viewport was reporting throughout.
     await scrollTo(end());
     expect(button()).toBeNull();
+  });
+
+  it("renders paseo-initial-end-pin before placement and swaps to paseo-end-pin once ready", async () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const seenPinIds: string[] = [];
+    const observer = new MutationObserver(() => {
+      for (const id of ["paseo-initial-end-pin", "paseo-end-pin"]) {
+        if (host.querySelector(`#${id}`) && seenPinIds.at(-1) !== id) {
+          seenPinIds.push(id);
+        }
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true, attributes: true });
+
+    const visibility: boolean[] = [];
+    await act(async () => {
+      root.render(
+        <Shell>
+          <View style={FILL}>
+            {strategy.render({
+              agentId: "agent-pin",
+              ...mountedHistory(makeRows(ROW_COUNT)),
+              renderers: {
+                renderHistoryVirtualizedRow: () => null,
+                renderHistoryMountedRow: (item) => (
+                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                ),
+                renderLiveHeadRow: (item) => (
+                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                ),
+                renderLiveAuxiliary: () => null,
+              },
+              listEmptyComponent: null,
+              viewportRef,
+              routeBottomAnchorRequest: null,
+              isAuthoritativeHistoryReady: true,
+              revealInitialHistory: true,
+              onInitialHistoryVisibilityChange: (v) => visibility.push(v),
+              onNearBottomChange: () => {},
+              onNearHistoryStart: loadNoHistory,
+              isLoadingOlderHistory: false,
+              hasOlderHistory: false,
+              olderHistoryProgressKey: null,
+              scrollEnabled: true,
+              listStyle: FILL,
+              baseListContentContainerStyle: undefined,
+              forwardListContentContainerStyle: undefined,
+              contentMaxWidth: undefined,
+            })}
+          </View>
+        </Shell>,
+      );
+    });
+
+    await expect.poll(() => visibility.includes(true)).toBe(true);
+    await waitForCommitsToStop();
+    observer.disconnect();
+    expect(seenPinIds).toEqual(["paseo-initial-end-pin", "paseo-end-pin"]);
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+  });
+});
+
+describe("EndPinnedScrollView", () => {
+  it("transitions nativeID from paseo-initial-end-pin to paseo-end-pin and omits it when unpinned", async () => {
+    const renderView = (props: { pinEnd: boolean; initialPinEnd?: boolean }) =>
+      act(() => {
+        root.render(
+          <EndPinnedScrollView {...props}>
+            <View testID="child" />
+          </EndPinnedScrollView>,
+        );
+      });
+
+    renderView({ pinEnd: false, initialPinEnd: true });
+    const initialAnchor = host.querySelector("#paseo-initial-end-pin");
+    expect(initialAnchor).not.toBeNull();
+    expect(host.querySelector("#paseo-end-pin")).toBeNull();
+
+    renderView({ pinEnd: true, initialPinEnd: false });
+    const endAnchor = host.querySelector("#paseo-end-pin");
+    expect(endAnchor).not.toBeNull();
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    // Same slot-0 node is updated in place rather than torn down.
+    expect(endAnchor).toBe(initialAnchor);
+
+    renderView({ pinEnd: false, initialPinEnd: false });
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    expect(host.querySelector("#paseo-end-pin")).toBeNull();
   });
 });
