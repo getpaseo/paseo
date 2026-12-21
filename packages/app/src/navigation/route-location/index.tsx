@@ -204,6 +204,23 @@ export function useGetCurrentRouteLocation(): () => RouteLocation {
   return useCallback(() => storeRef.current.getCurrentLocation(), []);
 }
 
+/**
+ * Subscribes a non-rendering listener to committed `RouteLocation` updates in this provider tree.
+ */
+export function useSubscribeRouteLocation(listener: (location: RouteLocation) => void): void {
+  const store = useContext(RouteLocationContext);
+  const listenerRef = useRef(listener);
+  listenerRef.current = listener;
+
+  useEffect(
+    () =>
+      store.subscribe(() => {
+        listenerRef.current(store.getSnapshot());
+      }),
+    [store],
+  );
+}
+
 export function useIsWorkspaceRoute(): boolean {
   return useRouteLocationSelector(selectIsWorkspaceRoute);
 }
@@ -214,10 +231,6 @@ export function useIsSettingsRoute(): boolean {
 
 export function useIsSettingsRootRoute(): boolean {
   return useRouteLocationSelector(selectIsSettingsRootRoute);
-}
-
-export function useRouteServerId(): string | null {
-  return useRouteLocationSelector(selectRouteServerId);
 }
 
 export function useRouteHostId(): string | null {

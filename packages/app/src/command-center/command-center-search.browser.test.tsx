@@ -17,8 +17,7 @@ import { queryClient } from "@/data/query-client";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
-import { bindMemoryWorkspaceRouteNavigation } from "@/navigation/route-location/testing";
+import { TestNavigationRouter } from "@/navigation/route-location/testing";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import {
   getHostRuntimeStore,
@@ -288,19 +287,9 @@ function unarchivedAgent(id: string, title: string): Agent {
   };
 }
 
-const routeStore = createMemoryRouteLocationStore("/");
 const routerState = {
-  get pathname() {
-    return routeStore.getSnapshot().pathname;
-  },
-  set pathname(next: string) {
-    routeStore.setPathname(next);
-  },
+  pathname: "/",
 };
-
-function bindTestRouterNavigation(): () => void {
-  return bindMemoryWorkspaceRouteNavigation(routeStore);
-}
 
 // The archive search reads the app's query cache, as the app provides it.
 function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: boolean } = {}) {
@@ -319,8 +308,8 @@ function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: 
     <CommandCenter compactBottomSheet={false} />
   );
   return render(
-    <RouteLocationProvider
-      store={routeStore}
+    <TestNavigationRouter
+      initialPathname={routerState.pathname}
       onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
     >
       <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
@@ -335,7 +324,7 @@ function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: 
           </QueryClientProvider>
         </I18nextProvider>
       </SafeAreaInsetsContext.Provider>
-    </RouteLocationProvider>,
+    </TestNavigationRouter>,
   );
 }
 
@@ -358,10 +347,8 @@ async function resolveArchiveRequest(
 
 describe("CommandCenter jank-free search", () => {
   let requests: PendingRequest[];
-  let unbindRouter: (() => void) | null = null;
 
   beforeEach(async () => {
-    unbindRouter = bindTestRouterNavigation();
     requests = [];
     syncTestHosts([SERVER_ID]);
     await waitFor(() =>
@@ -393,8 +380,6 @@ describe("CommandCenter jank-free search", () => {
   });
 
   afterEach(() => {
-    unbindRouter?.();
-    unbindRouter = null;
     routerState.pathname = "/";
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
@@ -1117,10 +1102,8 @@ describe.each([
 ])("Command Center multi-host archived search on $name", ({ width, height }) => {
   let first: PendingRequest[];
   let second: PendingRequest[];
-  let unbindRouter: (() => void) | null = null;
 
   beforeEach(async () => {
-    unbindRouter = bindTestRouterNavigation();
     await page.viewport(width, height);
     await expect.poll(() => Dimensions.get("window").width).toBe(width);
     first = [];
@@ -1141,8 +1124,6 @@ describe.each([
   });
 
   afterEach(() => {
-    unbindRouter?.();
-    unbindRouter = null;
     routerState.pathname = "/";
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,

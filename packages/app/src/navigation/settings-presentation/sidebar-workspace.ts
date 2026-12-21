@@ -11,10 +11,10 @@ export { isSettingsPathname };
 
 export function resolveSettingsSidebarWorkspace(input: {
   workspace: ActiveWorkspaceSelection | null;
-  pathname: string | null | undefined;
+  isSettingsRoute: boolean;
   isCompact: boolean;
 }): ActiveWorkspaceSelection | null {
-  if (input.isCompact && isSettingsPathname(input.pathname)) {
+  if (input.isCompact && input.isSettingsRoute) {
     return input.workspace;
   }
   return null;
@@ -35,12 +35,12 @@ export function resolveSettingsSidebarGesturesEnabled(input: {
 }
 
 export function getSettingsSidebarWorkspace(input: {
-  pathname: string | null | undefined;
+  isSettingsRoute: boolean;
   isCompact: boolean;
 }): ActiveWorkspaceSelection | null {
   return resolveSettingsSidebarWorkspace({
     workspace: selection.getSidebarWorkspace(),
-    pathname: input.pathname,
+    isSettingsRoute: input.isSettingsRoute,
     isCompact: input.isCompact,
   });
 }
@@ -49,5 +49,9 @@ export function useSettingsSidebarWorkspace(): ActiveWorkspaceSelection | null {
   const workspace = useStore(selection.store, selectSettingsSidebarWorkspace);
   const isSettingsRoute = useIsSettingsRoute();
   const compact = useIsCompactFormFactor();
-  return compact && isSettingsRoute ? workspace : null;
+  return resolveSettingsSidebarWorkspace({
+    workspace,
+    isSettingsRoute,
+    isCompact: compact,
+  });
 }

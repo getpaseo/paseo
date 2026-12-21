@@ -15,8 +15,7 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
-import { bindMemoryWorkspaceRouteNavigation } from "@/navigation/route-location/testing";
+import { TestNavigationRouter } from "@/navigation/route-location/testing";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
@@ -239,14 +238,12 @@ function FullscreenProviders({ children }: { children: React.ReactNode }) {
   );
 }
 
-const routeStore = createMemoryRouteLocationStore("/");
-
 async function mountFullscreenCommandCenter() {
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
   return render(
-    <RouteLocationProvider
-      store={routeStore}
+    <TestNavigationRouter
+      initialPathname="/"
       onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
     >
       <FullscreenProviders>
@@ -254,7 +251,7 @@ async function mountFullscreenCommandCenter() {
           <CommandCenter compactBottomSheet />
         </View>
       </FullscreenProviders>
-    </RouteLocationProvider>,
+    </TestNavigationRouter>,
   );
 }
 
@@ -272,11 +269,8 @@ async function resolveArchiveRequest(
 
 describe("CommandCenterFullscreen inverted search", () => {
   let requests: PendingRequest[];
-  let unbindRouter: (() => void) | null = null;
 
   beforeEach(async () => {
-    routeStore.setPathname("/");
-    unbindRouter = bindMemoryWorkspaceRouteNavigation(routeStore);
     requests = [];
     syncTestHosts([SERVER_ID]);
     await waitFor(() =>
@@ -308,9 +302,6 @@ describe("CommandCenterFullscreen inverted search", () => {
   });
 
   afterEach(() => {
-    unbindRouter?.();
-    unbindRouter = null;
-    routeStore.setPathname("/");
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",

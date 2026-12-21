@@ -165,7 +165,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const readSidebarSettingsOrigin = useCallback(() => {
     const location = getRouteLocation();
     const settingsSidebarWorkspace = getSettingsSidebarWorkspace({
-      pathname: location.pathname,
+      isSettingsRoute: location.isSettingsRoute,
       isCompact: isCompactLayout,
     });
     return {

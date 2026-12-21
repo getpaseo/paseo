@@ -18,26 +18,24 @@ describe("settings sidebar presentation", () => {
     expect(
       resolveSettingsSidebarWorkspace({
         workspace: null,
-        pathname: "/settings",
+        isSettingsRoute: true,
         isCompact: true,
       }),
     ).toBeNull();
 
-    for (const pathname of ["/settings", "/settings/appearance"]) {
-      expect(
-        resolveSettingsSidebarWorkspace({
-          workspace: origin,
-          pathname,
-          isCompact: true,
-        }),
-      ).toEqual(origin);
-    }
+    expect(
+      resolveSettingsSidebarWorkspace({
+        workspace: origin,
+        isSettingsRoute: true,
+        isCompact: true,
+      }),
+    ).toEqual(origin);
 
     // Wide layouts and non-Settings routes drop the mobile Settings origin.
     expect(
       resolveSettingsSidebarWorkspace({
         workspace: origin,
-        pathname: "/settings",
+        isSettingsRoute: true,
         isCompact: false,
       }),
     ).toBeNull();
@@ -45,7 +43,7 @@ describe("settings sidebar presentation", () => {
     expect(
       resolveSettingsSidebarWorkspace({
         workspace: origin,
-        pathname: "/new",
+        isSettingsRoute: false,
         isCompact: true,
       }),
     ).toBeNull();

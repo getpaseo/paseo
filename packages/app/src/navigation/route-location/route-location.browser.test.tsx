@@ -7,30 +7,33 @@ import React, {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useLocalSearchParams } from "expo-router";
-import { LocalRouteParamsContext } from "expo-router/build/Route";
 import {
   BaseNavigationContainer,
   createNavigationContainerRef,
-  createNavigatorFactory,
   NavigationIndependentTree,
-  StackRouter,
   useIsFocused,
   useNavigation,
-  useNavigationBuilder,
   usePreventRemove,
   useRoute,
   type NavigationContainerRefWithCurrent,
   type ParamListBase,
-  type StackNavigationState,
-  type StackRouterOptions,
 } from "expo-router/react-navigation";
+import { useActionRegistry } from "@/actions";
+import { CoreActionsProvider } from "@/core-actions";
+import {
+  resolveAppShellSelectedWorkspace,
+  useAppShellActions,
+} from "@/core-actions/internal/app-shell-actions";
+import { useWorkspaceExplorerGestureEnabled } from "@/mobile-panels/explorer-open-gesture";
 import { HostRouteProvider, useHostRouteServerId } from "@/navigation/host-route-context";
 import { resolveStartupRoute } from "@/navigation/host-runtime-bootstrap";
 import {
   createMemoryRouteLocationStore,
+  deriveRouteLocationFromPathname,
   RouteLocationProvider,
   useActiveWorkspaceSelection,
   useAppChromeRouteSlice,
@@ -38,8 +41,13 @@ import {
   useIsSettingsRoute,
   useIsStartupIndexRoute,
   useIsWorkspaceRoute,
-  useRouteServerId,
+  useRouteHostId,
 } from "@/navigation/route-location";
+import {
+  createInitialHostWorkspaceState,
+  createRealStack,
+  EMPTY_LOCAL_PARAMS,
+} from "@/navigation/route-location/testing";
 import {
   getCurrentRouteLocation,
   getFocusedWorkspaceSelection,
@@ -47,12 +55,15 @@ import {
   registerWorkspaceRouteNavigationRef,
 } from "@/navigation/workspace-route-navigation";
 import { useHostWorkspaceRoute } from "@/screens/workspace/use-host-workspace-route";
+import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import {
   getLastWorkspaceSelection,
   navigateToWorkspace,
   recordCommittedWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
 import {
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
@@ -61,47 +72,6 @@ import {
 import type { WorkspaceRef } from "@/workspace/ref";
 import { workspaceMruStore } from "@/workspace-switcher/mru";
 
-const EMPTY_LOCAL_PARAMS: Record<string, string | string[]> = Object.freeze({});
-
-/**
- * Real StackRouter-backed navigator (zero mocked routers) whose scenes wrap children in
- * Expo Router's `LocalRouteParamsContext` just like `BaseRoute` does in production.
- */
-function RealStackNavigator({
-  initialRouteName,
-  children,
-}: {
-  initialRouteName?: string;
-  children: ReactNode;
-}) {
-  const { state, descriptors, NavigationContent } = useNavigationBuilder<
-    StackNavigationState<ParamListBase>,
-    StackRouterOptions,
-    Record<string, never>,
-    Record<string, never>,
-    Record<string, never>
-  >(StackRouter, {
-    initialRouteName,
-    children,
-  });
-
-  return (
-    <NavigationContent>
-      {state.routes.map((route) => {
-        const descriptor = descriptors[route.key];
-        const paramsValue =
-          (route.params as Record<string, string | string[]> | undefined) ?? EMPTY_LOCAL_PARAMS;
-        return (
-          <LocalRouteParamsContext.Provider key={route.key} value={paramsValue}>
-            {descriptor.render()}
-          </LocalRouteParamsContext.Provider>
-        );
-      })}
-    </NavigationContent>
-  );
-}
-
-const createRealStack = createNavigatorFactory(RealStackNavigator);
 const RootStack = createRealStack();
 const HostStack = createRealStack();
 
@@ -126,6 +96,7 @@ interface TestRouterHarnessRuntime {
   getPreventSettingsRemove(): boolean;
   onPreventRemoveTriggered?: () => void;
   onWorkspaceLeafRender?: (obs: WorkspaceLeafObservation) => void;
+  onWorkspaceLeafLayout?: (obs: WorkspaceLeafObservation) => void;
 }
 
 const TestRouterHarnessContext = createContext<TestRouterHarnessRuntime | null>(null);
@@ -141,12 +112,23 @@ function WorkspaceLeafScreen() {
   const params = useLocalSearchParams<{ workspaceId?: string | string[] }>();
   // Exercise the exact production matched-route hook (decoding, focus gating, and ?open= handoff).
   const activeWorkspace = useHostWorkspaceRoute();
+  const rawWorkspaceId = getParamValue(params.workspaceId);
 
   harness.onWorkspaceLeafRender?.({
     activeSelection: activeWorkspace,
     isFocused: isRouteFocused,
     routeServerId,
-    rawWorkspaceId: getParamValue(params.workspaceId),
+    rawWorkspaceId,
+  });
+
+  // Runs right after useHostWorkspaceRoute's own useLayoutEffect in the same commit layout pass.
+  useLayoutEffect(() => {
+    harness.onWorkspaceLeafLayout?.({
+      activeSelection: activeWorkspace,
+      isFocused: isRouteFocused,
+      routeServerId,
+      rawWorkspaceId,
+    });
   });
 
   return null;
@@ -213,25 +195,6 @@ function RefBridge() {
   return null;
 }
 
-function createInitialHostWorkspaceState(serverId: string, workspaceId: string) {
-  return {
-    index: 0,
-    routes: [
-      {
-        name: "h/[serverId]",
-        params: {
-          serverId,
-          screen: "workspace/[workspaceId]/index",
-          params: {
-            serverId,
-            workspaceId: encodeWorkspaceIdForPathSegment(workspaceId),
-          },
-        },
-      },
-    ],
-  };
-}
-
 interface TestRouterAppOptions {
   knownHosts?: readonly string[];
   initialServerId?: string;
@@ -239,6 +202,7 @@ interface TestRouterAppOptions {
   preventSettingsRemove?: boolean;
   onPreventRemoveTriggered?: () => void;
   onWorkspaceLeafRender?: (obs: WorkspaceLeafObservation) => void;
+  onWorkspaceLeafLayout?: (obs: WorkspaceLeafObservation) => void;
   onCommitActiveWorkspace?: (selection: { serverId: string; workspaceId: string }) => void;
   shellChildren?: ReactNode;
   registerGlobalRef?: boolean;
@@ -252,6 +216,7 @@ function createTestRouterHarnessRuntime(input: {
   getPreventSettingsRemove: () => boolean;
   onPreventRemoveTriggered?: () => void;
   onWorkspaceLeafRender?: (obs: WorkspaceLeafObservation) => void;
+  onWorkspaceLeafLayout?: (obs: WorkspaceLeafObservation) => void;
 }): TestRouterHarnessRuntime {
   return input;
 }
@@ -278,6 +243,7 @@ function mountRealPaseoRouter(options: TestRouterAppOptions = {}) {
     getPreventSettingsRemove: () => preventSettingsRemoveRef,
     onPreventRemoveTriggered: options.onPreventRemoveTriggered,
     onWorkspaceLeafRender: options.onWorkspaceLeafRender,
+    onWorkspaceLeafLayout: options.onWorkspaceLeafLayout,
   });
 
   const initialState = createInitialHostWorkspaceState(initialServerId, initialWorkspaceId);
@@ -331,17 +297,43 @@ function MemProbe({ bucket }: { bucket: { value: string | null } }) {
   return null;
 }
 
+const NOOP = () => {};
+
+function makeLiveWorkspaceDescriptor(id: string): WorkspaceDescriptor {
+  return {
+    id,
+    name: id,
+    projectId: "prj-1",
+    projectDisplayName: "paseo",
+    projectRootPath: "/tmp/paseo",
+    workspaceDirectory: `/tmp/paseo/${id}`,
+    worktreeSlug: id,
+    projectKind: "git",
+    workspaceKind: "local_checkout",
+    status: "done",
+    diffStat: null,
+    scripts: [],
+    createdAt: null,
+    lastUserMessageAt: null,
+    statusEnteredAt: new Date("2026-12-01T00:00:00.000Z"),
+    archivingAt: null,
+    background: false,
+  };
+}
+
 describe("RouteLocationProvider + real StackRouter integration", () => {
   afterEach(() => {
     cleanup();
     useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
+    useKeyboardShortcutsStore.setState({ sidebarShortcutWorkspaceTargets: [] });
+    useSessionStore.getState().clearSession("srv-1");
   });
 
   it("causes 0 renders on narrow shell/chrome predicates during same-host REPLACE_PARAMS WS1 -> WS2", () => {
     const counts = {
       isWorkspace: 0,
       isSettings: 0,
-      routeServerId: 0,
+      routeHostId: 0,
       chromeSlice: 0,
       startupIndex: 0,
       activeWorkspace: 0,
@@ -359,9 +351,9 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       void value;
       return null;
     });
-    const RouteServerProbe = memo(function RouteServerProbe() {
-      const value = useRouteServerId();
-      counts.routeServerId += 1;
+    const RouteHostProbe = memo(function RouteHostProbe() {
+      const value = useRouteHostId();
+      counts.routeHostId += 1;
       void value;
       return null;
     });
@@ -391,7 +383,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
         <>
           <IsWorkspaceProbe />
           <IsSettingsProbe />
-          <RouteServerProbe />
+          <RouteHostProbe />
           <ChromeSliceProbe />
           <StartupIndexProbe />
           <ActiveWorkspaceProbe />
@@ -403,7 +395,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
 
     counts.isWorkspace = 0;
     counts.isSettings = 0;
-    counts.routeServerId = 0;
+    counts.routeHostId = 0;
     counts.chromeSlice = 0;
     counts.startupIndex = 0;
     counts.activeWorkspace = 0;
@@ -419,7 +411,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     });
     expect(counts.isWorkspace).toBe(0);
     expect(counts.isSettings).toBe(0);
-    expect(counts.routeServerId).toBe(0);
+    expect(counts.routeHostId).toBe(0);
     expect(counts.chromeSlice).toBe(0);
     expect(counts.startupIndex).toBe(0);
     expect(counts.activeWorkspace).toBe(1);
@@ -474,20 +466,30 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     app.unmount();
   });
 
-  it("P0 #3: /h/srv-1/workspace/ws-2?open=agent:a2 from ws-1 opens a2 strictly in ws-2 and clears open in Commit 1", () => {
+  it("P0 #3: /h/srv-1/workspace/ws-2?open=agent:a2 from ws-1 opens a2 strictly in ws-2 in Commit 1's layout pass and clears open", () => {
     useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
+    let firstWs2LayoutPending: Record<string, unknown> | null = null;
     const app = mountRealPaseoRouter({
       initialServerId: "srv-1",
       initialWorkspaceId: "ws-1",
+      onWorkspaceLeafLayout: (obs) => {
+        if (obs.activeSelection?.key === "srv-1:ws-2" && firstWs2LayoutPending === null) {
+          // Snapshot immediately in ws-2's very first layout commit after useHostWorkspaceRoute runs.
+          // Deferring the handoff to a later effect/commit leaves ws-2 absent here and fails.
+          firstWs2LayoutPending = {
+            ...useWorkspaceLayoutStore.getState().pendingOpenByWorkspace,
+          };
+        }
+      },
     });
 
     act(() => {
       navigateToHostWorkspaceRoute(buildHostWorkspaceOpenRoute("srv-1", "ws-2", "agent:a2"));
     });
 
-    const pending = useWorkspaceLayoutStore.getState().pendingOpenByWorkspace;
-    expect(pending["srv-1:ws-1"]).toBeUndefined();
-    expect(pending["srv-1:ws-2"]).toMatchObject({
+    expect(firstWs2LayoutPending).not.toBeNull();
+    expect(firstWs2LayoutPending?.["srv-1:ws-1"]).toBeUndefined();
+    expect(firstWs2LayoutPending?.["srv-1:ws-2"]).toMatchObject({
       workspaceKey: "srv-1:ws-2",
       target: { kind: "agent", agentId: "a2" },
       pin: true,
@@ -724,6 +726,146 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     });
     expect(latestActive).toEqual({ serverId: "srv-1", workspaceId: specialId });
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: "srv-1", workspaceId: specialId });
+
+    app.unmount();
+  });
+
+  it("P1 #1: rapid double cross-host workspace.next advances past pending POP_TO before child-state flush without leaking onto /settings", () => {
+    useKeyboardShortcutsStore.setState({
+      sidebarShortcutWorkspaceTargets: [
+        { serverId: "host-a", workspaceId: "ws-1" },
+        { serverId: "host-b", workspaceId: "ws-2" },
+        { serverId: "host-b", workspaceId: "ws-3" },
+      ],
+    });
+
+    let dispatchAction!: (actionId: string) => boolean;
+    function AppShellActionBridge() {
+      useAppShellActions({
+        isMobile: false,
+        toggleAgentList: NOOP,
+        cycleTheme: NOOP,
+      });
+      const actions = useActionRegistry();
+      dispatchAction = (actionId) => actions.dispatch(actionId);
+      return null;
+    }
+
+    const testQueryClient = new QueryClient();
+    const app = mountRealPaseoRouter({
+      knownHosts: ["host-a", "host-b"],
+      initialServerId: "host-a",
+      initialWorkspaceId: "ws-1",
+      shellChildren: (
+        <QueryClientProvider client={testQueryClient}>
+          <CoreActionsProvider>
+            <AppShellActionBridge />
+          </CoreActionsProvider>
+        </QueryClientProvider>
+      ),
+    });
+
+    let locationBetweenPresses: ReturnType<typeof getCurrentRouteLocation>["activeWorkspace"] =
+      null;
+    act(() => {
+      // Press 1: host-a/ws-1 -> host-b/ws-2 via POP_TO on rootStack.
+      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      // Before React flushes HostRouteLayout's child StackRouter state, the nested hostStack
+      // still reflects the outgoing host-a/ws-1.
+      locationBetweenPresses = getCurrentRouteLocation().activeWorkspace;
+      // Press 2 in the same tick must advance from pending host-b/ws-2 -> host-b/ws-3.
+      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+    });
+
+    expect(locationBetweenPresses).toEqual({ serverId: "host-a", workspaceId: "ws-1" });
+    expect(getCurrentRouteLocation().activeWorkspace).toEqual({
+      serverId: "host-b",
+      workspaceId: "ws-3",
+    });
+
+    // Pending jump must never leak onto /settings (or any non-workspace route).
+    expect(
+      resolveAppShellSelectedWorkspace({
+        location: deriveRouteLocationFromPathname("/settings/general"),
+        pendingJump: {
+          fromPathname: "/h/host-a/workspace/ws-1",
+          target: { serverId: "host-b", workspaceId: "ws-2" },
+        },
+      }),
+    ).toEqual({ selected: null, clearPendingJump: true });
+
+    app.pushSettings("general");
+    expect(getCurrentRouteLocation().activeWorkspace).toBeNull();
+    // Stepping from /settings starts cleanly from null -> first target (host-a/ws-1), not a leaked jump.
+    act(() => {
+      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+    });
+    expect(getCurrentRouteLocation().activeWorkspace).toEqual({
+      serverId: "host-a",
+      workspaceId: "ws-1",
+    });
+
+    app.unmount();
+  });
+
+  it("P1 #3: explorer open gesture stays disabled on archived/missing/unloaded/settings routes and causes 0 desktop renders", () => {
+    useSessionStore.getState().initializeSession("srv-1", null);
+    seedSessionWorkspaces("srv-1", new Map([["ws-live", makeLiveWorkspaceDescriptor("ws-live")]]));
+
+    let compactEnabled = false;
+    let desktopEnabled = false;
+    let desktopRenders = 0;
+
+    const CompactGestureProbe = memo(function CompactGestureProbe() {
+      compactEnabled = useWorkspaceExplorerGestureEnabled(true);
+      return null;
+    });
+    const DesktopGestureProbe = memo(function DesktopGestureProbe() {
+      desktopEnabled = useWorkspaceExplorerGestureEnabled(false);
+      desktopRenders += 1;
+      return null;
+    });
+
+    const app = mountRealPaseoRouter({
+      initialServerId: "srv-1",
+      initialWorkspaceId: "ws-live",
+      shellChildren: (
+        <>
+          <CompactGestureProbe />
+          <DesktopGestureProbe />
+        </>
+      ),
+    });
+
+    expect(compactEnabled).toBe(true);
+    expect(desktopEnabled).toBe(false);
+    desktopRenders = 0;
+
+    // Navigate to an archived/missing/loading workspace not present in useSessionStore.
+    act(() => {
+      navigateToHostWorkspaceRoute(buildHostWorkspaceRoute("srv-1", "ws-archived"));
+    });
+    expect(compactEnabled).toBe(false);
+    expect(desktopEnabled).toBe(false);
+    expect(desktopRenders).toBe(0);
+
+    // Once the live workspace descriptor hydrates, compact gesture enables while desktop stays at 0 renders.
+    act(() => {
+      seedSessionWorkspaces(
+        "srv-1",
+        new Map([
+          ["ws-live", makeLiveWorkspaceDescriptor("ws-live")],
+          ["ws-archived", makeLiveWorkspaceDescriptor("ws-archived")],
+        ]),
+      );
+    });
+    expect(compactEnabled).toBe(true);
+    expect(desktopRenders).toBe(0);
+
+    // Settings route disables compact gesture as well.
+    app.pushSettings("general");
+    expect(compactEnabled).toBe(false);
+    expect(desktopRenders).toBe(0);
 
     app.unmount();
   });

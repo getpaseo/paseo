@@ -55,7 +55,7 @@ export function getCurrentRouteLocation(): RouteLocation {
   if (!nav) {
     return deriveRouteLocationFromRootState(undefined);
   }
-  const rootState = nav.getRootState() ?? nav.getState();
+  const rootState = nav.getRootState?.() ?? nav.getState?.();
   return deriveRouteLocationFromRootState(rootState);
 }
 
