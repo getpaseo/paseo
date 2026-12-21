@@ -1501,11 +1501,11 @@ function remoteObservationHarness(
   let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
   let dropRoute: () => void = () => {};
   let pushFrame: (message: object) => void = () => {};
-  const pendingFetchAgents: Array<{
-    requestId: unknown;
+  interface FetchAgentHandle {
     resolve: (agent: Record<string, unknown> | null) => void;
-  }> = [];
-  const fetchAgentWaiters: Array<() => void> = [];
+  }
+  const arrivedFetchAgents: FetchAgentHandle[] = [];
+  const fetchAgentWaiters: Array<(handle: FetchAgentHandle) => void> = [];
   const sentMessages: Array<Record<string, unknown>> = [];
   const timelineRequested = Promise.withResolvers<void>();
   const currentAgent: Record<string, unknown> = options.agent ?? {
@@ -1581,14 +1581,16 @@ function remoteObservationHarness(
               reply(agentsResponse(msg.requestId, [], "sub_agents_1"));
             } else if (msg.type === "fetch_agent_request") {
               if (options.holdFetchAgent) {
-                pendingFetchAgents.push({
-                  requestId: msg.requestId,
+                const handle: FetchAgentHandle = {
                   resolve: (agent) =>
                     reply({
                       type: "fetch_agent_response",
                       payload: { requestId: msg.requestId, agent, project: null, error: null },
                     }),
-                });
+                };
+                const waiter = fetchAgentWaiters.shift();
+                if (waiter) waiter(handle);
+                else arrivedFetchAgents.push(handle);
               } else {
                 reply({
                   type: "fetch_agent_response",
@@ -1600,7 +1602,6 @@ function remoteObservationHarness(
                   },
                 });
               }
-              fetchAgentWaiters.shift()?.();
             } else if (msg.type === "fetch_agent_timeline_request") {
               const cursor = msg.cursor as { seq?: number } | undefined;
               const key = cursor?.seq !== undefined ? `before:${cursor.seq}` : "tail";
@@ -1682,16 +1683,12 @@ function remoteObservationHarness(
     directoryReads: () => directoryReads,
     sentMessages: () => sentMessages,
     timelineRequested: timelineRequested.promise,
-    waitForFetchAgent: () =>
-      pendingFetchAgents.length > 0
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            fetchAgentWaiters.push(resolve);
-          }),
-    resolveNextFetchAgent: (agent: Record<string, unknown> | null) => {
-      const next = pendingFetchAgents.shift();
-      if (!next) throw new Error("No pending fetch_agent_request");
-      next.resolve(agent);
+    nextFetchAgent: (): Promise<FetchAgentHandle> => {
+      const arrived = arrivedFetchAgents.shift();
+      if (arrived) return Promise.resolve(arrived);
+      return new Promise<FetchAgentHandle>((resolve) => {
+        fetchAgentWaiters.push(resolve);
+      });
     },
     setHostStatus: (next: typeof hostStatus) => {
       hostStatus = next;
@@ -1897,14 +1894,14 @@ test("remote observation drops a permission_requested whose permission_resolved 
       );
 
       // Resolve initial mode-detection fetchAgent, then wait for timeline subscription + current fetch.
-      await h.waitForFetchAgent();
-      h.resolveNextFetchAgent({
+      const probeFetch = await h.nextFetchAgent();
+      probeFetch.resolve({
         ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
         status: "running",
         lastSettledTurnId: null,
       });
       await h.timelineRequested;
-      await h.waitForFetchAgent();
+      const currentFetch = await h.nextFetchAgent();
 
       // No cached snapshot yet (current fetch is still in flight): permission_requested triggers an async fetchAgent.
       h.pushStream({
@@ -1912,7 +1909,7 @@ test("remote observation drops a permission_requested whose permission_resolved 
         provider: "claude",
         request: { id: "perm-race-1", provider: "claude", name: "Bash", kind: "tool", input: {} },
       });
-      await h.waitForFetchAgent();
+      const perm1Fetch = await h.nextFetchAgent();
 
       // User resolves the permission before fetchAgent returns.
       h.pushStream(
@@ -1937,17 +1934,17 @@ test("remote observation drops a permission_requested whose permission_resolved 
         { type: "permission_requested", provider: "claude", request: nextRequest },
         "2026-05-01T00:00:02.000Z",
       );
-      await h.waitForFetchAgent();
+      const perm2Fetch = await h.nextFetchAgent();
 
       // Resolve step-3 current fetch (still running, no permissions), then resolve the stale first
       // permission fetch (must be dropped), then resolve the second permission fetch.
-      h.resolveNextFetchAgent({
+      currentFetch.resolve({
         ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
         status: "running",
         lastSettledTurnId: null,
       });
       const { release } = await observing;
-      h.resolveNextFetchAgent({
+      perm1Fetch.resolve({
         ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
         lastSettledTurnId: null,
         pendingPermissions: [
@@ -1960,7 +1957,7 @@ test("remote observation drops a permission_requested whose permission_resolved 
           },
         ],
       });
-      h.resolveNextFetchAgent({
+      perm2Fetch.resolve({
         ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
         lastSettledTurnId: null,
         pendingPermissions: [nextRequest],
@@ -2140,7 +2137,7 @@ test("remote observation aborts cleanly while initial bootstrap fetchAgent is st
         lifetime.signal,
         (error) => errors.push(error),
       );
-      await h.waitForFetchAgent();
+      await h.nextFetchAgent();
       lifetime.abort(new DOMException("Aborted during bootstrap", "AbortError"));
       await expect(observing).rejects.toThrow();
     },

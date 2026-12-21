@@ -1,6 +1,3 @@
-/** Persisted sentinel for an idle subscription that has no settled turn ID yet. */
-export const INITIAL_IDLE_BASELINE = "settled:initial";
-
 export interface AgentSubscription {
   id: string;
   subscriberAgentId: string;

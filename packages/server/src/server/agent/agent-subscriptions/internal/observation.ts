@@ -17,9 +17,28 @@ import { createHostObservationResolver, type ToolHosts } from "../../host-operat
 import type { SubscriptionMessages, SubscriptionObservation } from "../index.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
 
+export type SubscriptionObservationAgentManager = Pick<
+  AgentManager,
+  | "getAgent"
+  | "getAgentWaitingOn"
+  | "getAgentLocalWaitingOn"
+  | "effectiveOptionsFor"
+  | "getAgentBackgroundWorkSummary"
+  | "getLastAssistantMessage"
+  | "subscribe"
+  | "listAgentBackgroundWork"
+  | "hasInFlightRun"
+  | "hasPendingWakeup"
+  | "isRunTriggeredOnlyByNotificationFrom"
+  | "hasPendingPermissions"
+  | "wasTurnTriggeredOnlyByNotificationFrom"
+>;
+
+export type SubscriptionObservationAgentStorage = Pick<AgentStorage, "get">;
+
 export function createSubscriptionObservation(input: {
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
+  agentManager: SubscriptionObservationAgentManager;
+  agentStorage: SubscriptionObservationAgentStorage;
   /** A target chosen for restart recovery reports its state only after its resume was sent. */
   waitForResume(agentId: string, signal: AbortSignal): Promise<void>;
   messages(): SubscriptionMessages;

@@ -59,7 +59,7 @@ function observeTurnTerminalFrame(input: {
   const eventTurnId = getAgentStreamEventTurnId(event);
   if (hasNextTurnPending(event)) {
     reportTracker?.onActivity({ type: "turn_completed", turnId: eventTurnId });
-    buffer.push({ kind: "activity", snapshot, turnId: eventTurnId ?? null });
+    buffer.push({ kind: "activity", snapshot });
     return;
   }
   if (!snapshot) {
@@ -70,7 +70,7 @@ function observeTurnTerminalFrame(input: {
   reportTracker?.onActivity({ type: "turn_completed", turnId: turnId ?? undefined });
   const isFailed = event.type === "turn_failed";
   if (!isFailed && (snapshot.status === "running" || snapshot.status === "initializing")) {
-    buffer.push({ kind: "activity", snapshot, turnId });
+    buffer.push({ kind: "activity", snapshot });
     return;
   }
   const cleanCompletion = snapshot.status === "idle" && event.type === "turn_completed";
@@ -110,7 +110,7 @@ function observeSnapshotFrame(input: {
     return;
   }
   if (isSnapshotActive(snapshot, isRemote)) {
-    buffer.push({ kind: "activity", snapshot, turnId: null });
+    buffer.push({ kind: "activity", snapshot });
     return;
   }
   if (turnId) {
@@ -154,9 +154,9 @@ function observeFrame(input: {
     return;
   }
   if (event?.type === "turn_started") {
-    const turnId = getAgentStreamEventTurnId(event) ?? null;
-    reportTracker?.onActivity({ type: "turn_started", turnId: turnId ?? undefined });
-    buffer.push({ kind: "activity", snapshot, turnId });
+    const turnId = getAgentStreamEventTurnId(event);
+    reportTracker?.onActivity({ type: "turn_started", turnId });
+    buffer.push({ kind: "activity", snapshot });
     return;
   }
   if (event?.type === "permission_resolved") {
@@ -223,7 +223,7 @@ function initialEvent(
     return { kind: "permission", snapshot: current };
   }
   if (isSnapshotActive(current, isRemote) || isInitialActive?.()) {
-    return { kind: "activity", snapshot: current, turnId: null };
+    return { kind: "activity", snapshot: current };
   }
   const turnId = current.lastSettledTurnId ?? null;
   if (current.status === "error") {

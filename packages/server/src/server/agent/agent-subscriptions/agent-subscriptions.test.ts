@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
-import { HostObservationError, type HostObservation } from "../host-operations/index.js";
+import { HostObservationError } from "../host-operations/index.js";
 import {
   createAgentSubscriptions,
   createMemoryAgentSubscriptionStore,
@@ -15,6 +15,7 @@ import {
 } from "./index.js";
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
 import { openSubscriptionObservation } from "./internal/observation-stream.js";
+import { ControllableHostObservation } from "./test-utils/controllable-host.js";
 import type { AgentSubscription } from "./store.js";
 
 function makeSnapshot(
@@ -300,7 +301,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t1",
     });
     h.setRootWork("child", false);
     stream.replies.set("t1", "Turn 1 complete");
@@ -323,7 +323,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t2",
     });
     expect(subs.awaitedCount("parent")).toBe(1);
 
@@ -363,7 +362,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t1",
     });
     stream.replies.set("t1", "Opened PR #42 and subscribed to checks.");
     stream.push({
@@ -384,7 +382,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t2",
     });
     h.setRootWork("child", false);
     stream.replies.set("t2", "PR #42 merged.");
@@ -421,7 +418,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t1",
     });
     stream.replies.set("t1", "Waiting on PR watch");
     stream.push({
@@ -534,12 +530,10 @@ describe("AgentSubscriptions durable lifecycle", () => {
     h.streamFor("a", "b").push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t-notif",
     });
     h.streamFor("c", "b").push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t-notif",
     });
 
     h.setRootWork("b", false);
@@ -564,7 +558,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     h.streamFor("a", "b").push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t-err",
     });
     h.setRootWork("b", false);
     h.streamFor("a", "b").push({
@@ -630,7 +623,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t2",
     });
     h.setRootWork("child", false);
     stream.replies.set("t2", "Turn 2 reply");
@@ -871,7 +863,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t1",
     });
     stream.replies.set("t1", "Fast reply");
     stream.push({
@@ -903,7 +894,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
     const stream = h.streamFor("parent", "remote-child", "srv_remote");
 
     // turn_started arrives with snapshot: null -> must NOT trigger handleRemoteClosure!
-    stream.push({ kind: "activity", snapshot: null, turnId: "remote-turn-2" });
+    stream.push({ kind: "activity", snapshot: null });
     stream.replies.set("remote-turn-2", "Remote Turn 2 reply");
     stream.push({
       kind: "outcome",
@@ -1034,35 +1025,17 @@ describe("AgentSubscriptions durable lifecycle", () => {
     holdObserve?: boolean;
     readTurnReply?: (turnId: string | null) => Promise<string | null>;
   }) {
-    let hostHandler:
-      | ((snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void)
-      | undefined;
-    const hostObserved = Promise.withResolvers<void>();
     const sessionReady = Promise.withResolvers<void>();
-    const observeGate = options?.holdObserve
-      ? Promise.withResolvers<AgentSnapshotPayload | null>()
-      : undefined;
-    let turnReplyHandler: (turnId: string | null) => Promise<string | null> =
-      options?.readTurnReply ?? (async () => null);
     const targetServerId =
       options?.targetServerId !== undefined ? options.targetServerId : "srv_remote";
     const targetId = targetServerId ? "remote-child" : "child";
     const defaultInitial = makeSnapshot(targetId, { status: "running", lastSettledTurnId: null });
-    const initialSnapshot =
-      options?.initialSnapshot !== undefined ? options.initialSnapshot : defaultInitial;
-
-    const host: HostObservation = {
-      async observe(_id, handler) {
-        hostHandler = handler;
-        hostObserved.resolve();
-        const current = observeGate ? await observeGate.promise : initialSnapshot;
-        return {
-          current,
-          readTurnReply: (turnId) => turnReplyHandler(turnId),
-          release: async () => {},
-        };
-      },
-    };
+    const host = new ControllableHostObservation({
+      initialSnapshot:
+        options?.initialSnapshot !== undefined ? options.initialSnapshot : defaultInitial,
+      holdObserve: options?.holdObserve,
+      readTurnReply: options?.readTurnReply,
+    });
 
     const h = createHarness({
       openHook: async (record, _attempt, signal, reportTracker) => {
@@ -1101,20 +1074,20 @@ describe("AgentSubscriptions durable lifecycle", () => {
           : {}),
       });
     }
-    await hostObserved.promise;
-    if (!observeGate) await sessionReady.promise;
+    await host.observed.promise;
+    if (!host.observeGate) await sessionReady.promise;
 
     return {
       h,
       subs,
       emit: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) =>
-        hostHandler!(snapshot, event),
+        host.emitSnapshot(snapshot, event),
       resolveObserve: async (current: AgentSnapshotPayload | null) => {
-        observeGate?.resolve(current);
+        host.observeGate?.resolve(current);
         await sessionReady.promise;
       },
       setReadTurnReply: (fn: (turnId: string | null) => Promise<string | null>) => {
-        turnReplyHandler = fn;
+        host.readTurnReplyHandler = fn;
       },
     };
   }
@@ -1808,7 +1781,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     streamBtoA.push({
       kind: "activity",
       snapshot: makeSnapshot("a", { status: "running", waitingOn: 0, localWaitingOn: 0 }),
-      turnId: "a-t1",
     });
     await vi.waitFor(() => expect(subs2.awaitedCount("b")).toBe(1));
     expect(subs2.localAwaitedCount("b")).toBe(0);
@@ -1845,7 +1817,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     streamAtoB.push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 1 }),
-      turnId: null,
     });
     await vi.waitFor(() => expect(subs1.awaitedCount("a")).toBe(1));
 

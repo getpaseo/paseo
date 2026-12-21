@@ -1,21 +1,25 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { afterEach, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
-import type { AgentManager } from "../../agent-manager.js";
+import type { ManagedAgent } from "../../agent-manager.js";
 import { buildStoredAgentPayload } from "../../agent-projections.js";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
-import type { AgentStorage } from "../../agent-storage.js";
+import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import type { StoredAgentRecord } from "../../agent-storage.js";
 import {
   createHostObservationResolver,
-  type HostObservation,
   HostObservationError,
   type ToolHosts,
 } from "../../host-operations/index.js";
 import type { AgentSubscription } from "../store.js";
 import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
-import { createSubscriptionObservation } from "./observation.js";
+import {
+  createSubscriptionObservation,
+  type SubscriptionObservationAgentManager,
+  type SubscriptionObservationAgentStorage,
+} from "./observation.js";
 import { createReportTracker } from "./report-tracker.js";
+import { ControllableHostObservation } from "../test-utils/controllable-host.js";
 
 function makePayload(
   status: "idle" | "running",
@@ -39,43 +43,31 @@ function makePayload(
   };
 }
 
-class Host implements HostObservation {
-  handler?: Parameters<HostObservation["observe"]>[1];
-  released = false;
-  failure?: (error: unknown) => void;
-  initialSnapshot: AgentSnapshotPayload | null = makePayload("running", {
-    lastSettledTurnId: null,
+function makeHost(options?: {
+  initialSnapshot?: AgentSnapshotPayload | null;
+  holdObserve?: boolean;
+}) {
+  const host = new ControllableHostObservation({
+    initialSnapshot:
+      options?.initialSnapshot !== undefined
+        ? options.initialSnapshot
+        : makePayload("running", { lastSettledTurnId: null }),
+    holdObserve: options?.holdObserve,
+    replies: [
+      ["turn-7", "Turn 7 reply"],
+      [null, "Last response"],
+    ],
   });
-  observeGate?: ReturnType<typeof Promise.withResolvers<AgentSnapshotPayload | null>>;
-  replyByTurn = new Map<string | null, string | null>([
-    ["turn-7", "Turn 7 reply"],
-    [null, "Last response"],
-  ]);
-
-  async observe(
-    _id: string,
-    handler: Parameters<HostObservation["observe"]>[1],
-    _signal: AbortSignal,
-    onError: (error: unknown) => void,
-  ) {
-    this.handler = handler;
-    this.failure = onError;
-    const release = async () => {
-      this.released = true;
-    };
-    const readTurnReply = async (turnId: string | null): Promise<string | null> =>
-      this.replyByTurn.get(turnId) ?? this.replyByTurn.get(null) ?? null;
-    const current = this.observeGate ? await this.observeGate.promise : this.initialSnapshot;
-    return { current, readTurnReply, release };
-  }
-
-  emit(
-    status: "idle" | "running",
-    event?: AgentStreamEvent,
-    overrides: Partial<AgentSnapshotPayload> = {},
-  ) {
-    this.handler!(makePayload(status, overrides), event);
-  }
+  return {
+    host,
+    emit(
+      status: "idle" | "running",
+      event?: AgentStreamEvent,
+      overrides: Partial<AgentSnapshotPayload> = {},
+    ) {
+      host.emitSnapshot(makePayload(status, overrides), event);
+    },
+  };
 }
 
 function makeRecord(overrides: Partial<AgentSubscription> = {}): AgentSubscription {
@@ -110,10 +102,7 @@ async function scenario(
     consumeInitial?: boolean;
   } = {},
 ) {
-  const host = new Host();
-  if (options.initialSnapshot !== undefined) {
-    host.initialSnapshot = options.initialSnapshot;
-  }
+  const { host, emit } = makeHost({ initialSnapshot: options.initialSnapshot });
   const controller = new AbortController();
   const observation = await openSubscriptionObservation({
     resolver: { use: async (_server, action) => action(host) },
@@ -125,7 +114,7 @@ async function scenario(
     const initial = await observation.next();
     expect(initial.kind).toBe("activity");
   }
-  return { host, observation, controller };
+  return { host, emit, observation, controller };
 }
 
 test("modern remote watch delivers current snapshot from observe and reads turn reply on demand", async () => {
@@ -149,11 +138,11 @@ test("modern remote watch delivers current snapshot from observe and reads turn 
 });
 
 test("permission resolution followed by transient idle waits for resumed work to settle", async () => {
-  const { host, observation } = await scenario();
+  const { host, emit, observation } = await scenario();
   try {
-    host.emit("running", permission("first"));
+    emit("running", permission("first"));
     expect((await observation.next()).kind).toBe("permission");
-    host.emit("idle", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    emit("idle", { type: "permission_resolved", provider: "codex", requestId: "first" });
     let settled = false;
     const next = observation.next().then((result) => {
       settled = true;
@@ -161,9 +150,9 @@ test("permission resolution followed by transient idle waits for resumed work to
     });
     await Promise.resolve();
     expect(settled).toBe(false);
-    host.emit("running", { type: "turn_started", provider: "codex", turnId: "t1" });
+    emit("running", { type: "turn_started", provider: "codex", turnId: "t1" });
     expect((await next).kind).toBe("activity");
-    host.emit(
+    emit(
       "idle",
       { type: "turn_completed", provider: "codex", turnId: "t1" },
       { lastSettledTurnId: "t1" },
@@ -180,13 +169,13 @@ test("permission resolution followed by transient idle waits for resumed work to
 });
 
 test("second checkpoint and terminal outcome remain buffered while the first callback is pending", async () => {
-  const { host, observation } = await scenario();
+  const { emit, observation } = await scenario();
   try {
-    host.emit("running", permission("first"));
+    emit("running", permission("first"));
     expect((await observation.next()).kind).toBe("permission");
     // The recipient has not acknowledged the first callback; no next() is in flight.
-    host.emit("running", permission("second"));
-    host.emit(
+    emit("running", permission("second"));
+    emit(
       "idle",
       { type: "turn_completed", provider: "codex", turnId: "t1" },
       { lastSettledTurnId: "t1" },
@@ -207,24 +196,40 @@ test("second checkpoint and terminal outcome remain buffered while the first cal
 });
 
 test("local observation reads live agent state after storage await so startup current is never older than live frames", async () => {
-  let listener: ((event: unknown) => void) | undefined;
-  let storageReads = 0;
-  const secondStorageRead = Promise.withResolvers<{ id: string; title: string } | null>();
-  const liveAgent: Record<string, unknown> = {
+  type Listener = Parameters<SubscriptionObservationAgentManager["subscribe"]>[0];
+  let listener: Listener | undefined;
+  const readWhileSubscribed = Promise.withResolvers<void>();
+  const storageGate = Promise.withResolvers<StoredAgentRecord | null>();
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  const storedRecord: StoredAgentRecord = {
     id: "child",
     provider: "codex",
     cwd: "/tmp",
+    title: "Child",
+    labels: {},
+    lastStatus: "running",
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+  let liveAgent: ManagedAgent = {
+    id: "child",
+    provider: "codex",
+    cwd: "/tmp",
+    session: {} as AgentSession,
+    sessionId: "sess-1",
     lifecycle: "running",
-    config: {},
+    config: { provider: "codex", cwd: "/tmp" },
     controls: [],
     attention: { requiresAttention: false },
-    createdAt: new Date("2026-01-01T00:00:00.000Z"),
-    updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    createdAt: now,
+    updatedAt: now,
+    lastUserMessageAt: null,
     labels: {},
     metadata: {},
     availableModes: [],
     currentModeId: null,
     pendingPermissions: new Map(),
+    persistence: null,
     capabilities: {
       supportsStreaming: true,
       supportsSessionPersistence: true,
@@ -233,37 +238,40 @@ test("local observation reads live agent state after storage await so startup cu
       supportsReasoningStream: false,
       supportsToolInvocations: true,
     },
+    activeForegroundTurnId: "turn-B",
     lastSettledTurnId: "turn-A",
   };
 
-  const agentManager = {
+  const agentManager: SubscriptionObservationAgentManager = {
     getAgent: () => ({ ...liveAgent }),
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => ({}),
     listAgentBackgroundWork: () => [],
-    effectiveOptionsFor: (_p: unknown, own: unknown) => own ?? {},
+    effectiveOptionsFor: (_p, own) => own ?? {},
     hasInFlightRun: () => liveAgent.lifecycle === "running",
     hasPendingWakeup: () => false,
     hasPendingPermissions: () => false,
     isRunTriggeredOnlyByNotificationFrom: () => false,
     wasTurnTriggeredOnlyByNotificationFrom: () => false,
     getLastAssistantMessage: async () => null,
-    subscribe(cb: (event: unknown) => void) {
+    subscribe(cb) {
       listener = cb;
       return () => {
         listener = undefined;
       };
     },
-  } as unknown as AgentManager;
+  };
 
-  const agentStorage = {
+  const agentStorage: SubscriptionObservationAgentStorage = {
     async get() {
-      storageReads += 1;
-      if (storageReads === 1) return { id: "child", title: "Child" };
-      return secondStorageRead.promise;
+      if (listener) {
+        readWhileSubscribed.resolve();
+        return storageGate.promise;
+      }
+      return storedRecord;
     },
-  } as unknown as AgentStorage;
+  };
 
   const obs = createSubscriptionObservation({
     agentManager,
@@ -286,18 +294,22 @@ test("local observation reads live agent state after storage await so startup cu
 
   const controller = new AbortController();
   const opening = obs.open(makeRecord({ targetServerId: null }), controller.signal);
-  await vi.waitFor(() => expect(storageReads).toBe(2));
+  await readWhileSubscribed.promise;
 
-  // While readCurrentLocal awaits agentStorage.get, Turn B completes on the live agent.
-  liveAgent.lifecycle = "idle";
-  liveAgent.lastSettledTurnId = "turn-B";
+  // While readCurrentLocal awaits agentStorage.get with the listener attached, Turn B completes.
+  liveAgent = {
+    ...liveAgent,
+    lifecycle: "idle",
+    activeForegroundTurnId: null,
+    lastSettledTurnId: "turn-B",
+  };
   listener!({
     type: "agent_stream",
     agentId: "child",
     event: { type: "turn_completed", provider: "codex", turnId: "turn-B" },
   });
 
-  secondStorageRead.resolve({ id: "child", title: "Child" });
+  storageGate.resolve(storedRecord);
   const session = await opening;
   try {
     expect(await session.next()).toMatchObject({
@@ -317,15 +329,14 @@ test("local observation reads live agent state after storage await so startup cu
 });
 
 test("permission resolved during host.observe startup is filtered out of current and never delivered", async () => {
-  const host = new Host();
-  host.observeGate = Promise.withResolvers<AgentSnapshotPayload | null>();
+  const { host } = makeHost({ holdObserve: true });
   const controller = new AbortController();
   const opening = openSubscriptionObservation({
     resolver: { use: async (_server, action) => action(host) },
     record: makeRecord(),
     signal: controller.signal,
   });
-  await vi.waitFor(() => expect(host.handler).toBeDefined());
+  await host.observed.promise;
 
   const resolvedPerm = permission("resolved-during-startup");
   const stillPendingPerm = permission("still-pending");
@@ -336,12 +347,12 @@ test("permission resolved during host.observe startup is filtered out of current
     throw new Error("Expected permission events");
   }
 
-  host.handler!(null, {
+  host.emitSnapshot(null, {
     type: "permission_resolved",
     provider: "codex",
     requestId: "resolved-during-startup",
   });
-  host.observeGate.resolve(
+  host.observeGate!.resolve(
     makePayload("running", {
       lastSettledTurnId: null,
       pendingPermissions: [resolvedPerm.request, stillPendingPerm.request],
@@ -363,7 +374,7 @@ test("permission resolved during host.observe startup is filtered out of current
 test("queued follow-up handoff (nextTurnPending) before any cached snapshot emits activity instead of removal", async () => {
   const { host, observation } = await scenario();
   try {
-    host.handler!(null, {
+    host.emitSnapshot(null, {
       type: "turn_completed",
       provider: "codex",
       turnId: "t1",
@@ -372,7 +383,6 @@ test("queued follow-up handoff (nextTurnPending) before any cached snapshot emit
     expect(await observation.next()).toEqual({
       kind: "activity",
       snapshot: null,
-      turnId: "t1",
     });
   } finally {
     await observation.close();
@@ -380,10 +390,10 @@ test("queued follow-up handoff (nextTurnPending) before any cached snapshot emit
 });
 
 test("ordered idle upsert followed by turn_canceled upgrades the queued outcome to was canceled", async () => {
-  const { host, observation } = await scenario();
+  const { emit, observation } = await scenario();
   try {
-    host.emit("idle", undefined, { lastSettledTurnId: "t-cancel" });
-    host.emit(
+    emit("idle", undefined, { lastSettledTurnId: "t-cancel" });
+    emit(
       "idle",
       { type: "turn_canceled", provider: "codex", turnId: "t-cancel" },
       { lastSettledTurnId: "t-cancel" },
@@ -401,8 +411,7 @@ test("ordered idle upsert followed by turn_canceled upgrades the queued outcome 
 });
 
 test("live frames delivered during host.observe precede current so current never precedes newer frames", async () => {
-  const host = new Host();
-  host.observeGate = Promise.withResolvers<AgentSnapshotPayload | null>();
+  const { host, emit } = makeHost({ holdObserve: true });
   const tracker = createReportTracker({ remote: true });
   const controller = new AbortController();
   const opening = openSubscriptionObservation({
@@ -411,19 +420,19 @@ test("live frames delivered during host.observe precede current so current never
     signal: controller.signal,
     reportTracker: tracker,
   });
-  await vi.waitFor(() => expect(host.handler).toBeDefined());
+  await host.observed.promise;
 
   // Deliver turn_started, direct report, and turn_completed while host.observe() is still resolving.
-  host.handler!(null, { type: "turn_started", provider: "codex", turnId: "t-inflight" });
+  host.emitSnapshot(null, { type: "turn_started", provider: "codex", turnId: "t-inflight" });
   tracker.markReported();
-  host.emit(
+  emit(
     "idle",
     { type: "turn_completed", provider: "codex", turnId: "t-inflight" },
     { lastSettledTurnId: "t-inflight" },
   );
 
   // current is never older than frames already delivered (matches t-inflight).
-  host.observeGate.resolve(makePayload("idle", { lastSettledTurnId: "t-inflight" }));
+  host.observeGate!.resolve(makePayload("idle", { lastSettledTurnId: "t-inflight" }));
   const observation = await opening;
   try {
     expect((await observation.next()).kind).toBe("activity");
@@ -455,11 +464,11 @@ test("lookup failure uses its error channel and never fabricates a missing-child
 });
 
 test("a terminal event observed after newer work starts emits activity and waits for that running work", async () => {
-  const { host, observation } = await scenario();
+  const { emit, observation } = await scenario();
   try {
-    host.emit("running", { type: "turn_completed", provider: "codex", turnId: "t1" });
+    emit("running", { type: "turn_completed", provider: "codex", turnId: "t1" });
     expect((await observation.next()).kind).toBe("activity");
-    host.emit(
+    emit(
       "idle",
       { type: "turn_completed", provider: "codex", turnId: "t2" },
       { lastSettledTurnId: "t2" },
@@ -504,7 +513,7 @@ test.each([
         throw Object.assign(new Error("Untrusted remote error"), { code: "host_unknown" });
       },
     };
-    const local = new Host();
+    const { host: local } = makeHost();
     const resolver = createHostObservationResolver({
       serverId: "origin",
       local,
@@ -517,7 +526,7 @@ test.each([
 );
 
 test("snapshots reportedToCaller on turn completion and resets on subsequent tool work or a new turn", async () => {
-  const host = new Host();
+  const { host, emit } = makeHost();
   const controller = new AbortController();
   const tracker = createReportTracker({ remote: false });
   const observation = await openSubscriptionObservation({
@@ -545,25 +554,25 @@ test("snapshots reportedToCaller on turn completion and resets on subsequent too
   try {
     expect((await observation.next()).kind).toBe("activity");
     // Parallel Read + send_agent_prompt: Read finishing after markReported does not clear the mark.
-    host.handler!(null, toolEvent("read-1", "Read", "running"));
-    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "running"));
+    host.emitSnapshot(null, toolEvent("read-1", "Read", "running"));
+    host.emitSnapshot(null, toolEvent("send-1", "paseo_send_agent_prompt", "running"));
     tracker.markReported();
-    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "completed"));
-    host.handler!(null, toolEvent("read-1", "Read", "completed"));
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    host.emitSnapshot(null, toolEvent("send-1", "paseo_send_agent_prompt", "completed"));
+    host.emitSnapshot(null, toolEvent("read-1", "Read", "completed"));
+    emit("idle", { type: "turn_completed", provider: "codex" });
 
     // Even if turn 2 starts before the consumer reads turn 1, turn 1 retains reportedToCaller: true.
-    host.handler!(null, { type: "turn_started", provider: "codex" });
+    host.emitSnapshot(null, { type: "turn_started", provider: "codex" });
     expect(await observation.next()).toMatchObject({ kind: "outcome", reportedToCaller: true });
     expect((await observation.next()).kind).toBe("activity");
 
     // Turn 2 sends a progress update, then runs Bash before finishing: reportedToCaller becomes false.
-    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "running"));
+    host.emitSnapshot(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "running"));
     tracker.markReported();
-    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "completed"));
-    host.handler!(null, toolEvent("bash-2", "Bash", "running"));
-    host.handler!(null, toolEvent("bash-2", "Bash", "completed"));
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    host.emitSnapshot(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "completed"));
+    host.emitSnapshot(null, toolEvent("bash-2", "Bash", "running"));
+    host.emitSnapshot(null, toolEvent("bash-2", "Bash", "completed"));
+    emit("idle", { type: "turn_completed", provider: "codex" });
     expect(await observation.next()).toMatchObject({ kind: "outcome", reportedToCaller: false });
   } finally {
     await observation.close();
@@ -579,9 +588,9 @@ async function settles(promise: Promise<unknown>): Promise<boolean> {
 
 test("with a permission hook registered, a permission request is held for the grace period (#12624)", async () => {
   vi.useFakeTimers();
-  const { host, observation } = await scenario({ holdPermissionNotices: () => true });
+  const { emit, observation } = await scenario({ holdPermissionNotices: () => true });
   try {
-    host.emit("running", permission("first"));
+    emit("running", permission("first"));
     const next = observation.next();
     expect(await settles(next)).toBe(false);
     await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS - 1);
@@ -595,13 +604,13 @@ test("with a permission hook registered, a permission request is held for the gr
 
 test("with a permission hook registered, each request is held from its own arrival (#12624)", async () => {
   vi.useFakeTimers();
-  const { host, observation } = await scenario({ holdPermissionNotices: () => true });
+  const { emit, observation } = await scenario({ holdPermissionNotices: () => true });
   try {
-    host.emit("running", permission("first"));
-    host.emit("running", permission("second"));
+    emit("running", permission("first"));
+    emit("running", permission("second"));
     const next = observation.next();
     await vi.advanceTimersByTimeAsync(1_500);
-    host.emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
     await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS - 1_500);
     expect(await settles(next)).toBe(true);
     expect((await next).kind).toBe("permission");
@@ -612,15 +621,15 @@ test("with a permission hook registered, each request is held from its own arriv
 
 test("with a permission hook registered, a request resolved within the grace period is dropped (#12624)", async () => {
   vi.useFakeTimers();
-  const { host, observation } = await scenario({ holdPermissionNotices: () => true });
+  const { emit, observation } = await scenario({ holdPermissionNotices: () => true });
   try {
-    host.emit("running", permission("first"));
+    emit("running", permission("first"));
     const next = observation.next();
     await vi.advanceTimersByTimeAsync(1_500);
-    host.emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
     await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS);
     expect(await settles(next)).toBe(false);
-    host.emit(
+    emit(
       "idle",
       { type: "turn_completed", provider: "codex", turnId: "t1" },
       { lastSettledTurnId: "t1" },
@@ -633,9 +642,9 @@ test("with a permission hook registered, a request resolved within the grace per
 
 test("without a permission hook, a permission request is delivered immediately (#12624)", async () => {
   vi.useFakeTimers();
-  const { host, observation } = await scenario({ holdPermissionNotices: () => false });
+  const { emit, observation } = await scenario({ holdPermissionNotices: () => false });
   try {
-    host.emit("running", permission("first"));
+    emit("running", permission("first"));
     expect((await observation.next()).kind).toBe("permission");
   } finally {
     await observation.close();

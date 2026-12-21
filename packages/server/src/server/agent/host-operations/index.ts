@@ -9,7 +9,7 @@ import { selectLastAssistantMessage } from "../assistant-message.js";
 import {
   createLegacyRemoteAdapter,
   isLegacyRemoteToken,
-  resolveRemoteSubscribeBaseline,
+  resolveRemoteSettledToken,
 } from "./internal/legacy-remote-compat.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
@@ -102,7 +102,7 @@ export class HostObservationError extends Error {
     this.name = "HostObservationError";
   }
 }
-export { isLegacyRemoteToken, resolveRemoteSubscribeBaseline };
+export { isLegacyRemoteToken, resolveRemoteSettledToken };
 
 export interface HostObservationHandle {
   current: AgentSnapshotPayload | null;

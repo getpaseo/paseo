@@ -22,11 +22,7 @@ import {
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
 import { createReportTracker, type ReportTracker } from "./internal/report-tracker.js";
 import { migrateLegacyFinishSubscriptions } from "./internal/sqlite-store.js";
-import {
-  INITIAL_IDLE_BASELINE,
-  type AgentSubscription,
-  type AgentSubscriptionStore,
-} from "./store.js";
+import type { AgentSubscription, AgentSubscriptionStore } from "./store.js";
 
 export type {
   AgentSubscription,
@@ -207,6 +203,7 @@ interface Watch {
   task?: Promise<void>;
 }
 
+const INITIAL_IDLE_BASELINE = "settled:initial";
 const DEFAULT_RETRY_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 const READ_TURN_REPLY_MAX_ATTEMPTS = 3;
@@ -1291,7 +1288,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           targetServerId,
           boundToParent,
           ...(input.initialSettledTurnId !== undefined
-            ? { lastNotifiedTurnId: input.initialSettledTurnId }
+            ? { lastNotifiedTurnId: input.initialSettledTurnId ?? INITIAL_IDLE_BASELINE }
             : {}),
         });
         attachWatch(record, {

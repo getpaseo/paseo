@@ -4,7 +4,6 @@ export type SubscriptionObservationEvent =
   | {
       kind: "activity";
       snapshot: AgentSnapshotPayload | null;
-      turnId: string | null;
     }
   | {
       kind: "state_change";

@@ -7,7 +7,6 @@ import {
   isTerminalTurnStreamEvent,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
-import { INITIAL_IDLE_BASELINE } from "../../agent-subscriptions/store.js";
 
 // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
 // floor projects `lastSettledTurnId` on snapshots and persisted `remote:<updatedAt>` rows age out.
@@ -25,17 +24,17 @@ export function formatLegacyRemoteToken(updatedAt: string): string {
 }
 
 /**
- * Resolves the initial `lastNotifiedTurnId` when subscribing to an already-idle remote agent.
+ * Resolves the settled turn token from a remote agent snapshot.
  * Modern hosts project `lastSettledTurnId` (`string | null`); older hosts omit it (`undefined`)
- * and fall back to `remote:<updatedAt>`.
+ * and fall back to `remote:<updatedAt>` (or `null` when unavailable).
  */
-export function resolveRemoteSubscribeBaseline(
+export function resolveRemoteSettledToken(
   snapshot: Pick<AgentSnapshotPayload, "lastSettledTurnId" | "updatedAt">,
-): string {
+): string | null {
   if (snapshot.lastSettledTurnId !== undefined) {
-    return snapshot.lastSettledTurnId ?? INITIAL_IDLE_BASELINE;
+    return snapshot.lastSettledTurnId;
   }
-  return snapshot.updatedAt ? formatLegacyRemoteToken(snapshot.updatedAt) : INITIAL_IDLE_BASELINE;
+  return snapshot.updatedAt ? formatLegacyRemoteToken(snapshot.updatedAt) : null;
 }
 
 function stripEventTurnId(event: AgentStreamEvent): AgentStreamEvent {
