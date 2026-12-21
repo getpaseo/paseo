@@ -126,6 +126,7 @@ import {
 import {
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
+  loadAgentCommands,
   loadAgentHistory,
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
@@ -213,6 +214,7 @@ import {
 } from "./agent/lifecycle-command.js";
 import {
   AgentProjector,
+  dedupeSlashCommands,
   projectStoredAttention,
   toAgentPayload,
 } from "./agent/agent-projections.js";
@@ -7168,34 +7170,34 @@ export class Session {
     );
 
     try {
-      const existing = this.agentManager.getAgent(agentId);
-      // Check the record even when loaded: a timeline read loads an archived agent for history,
-      // and listing its commands would start the provider process.
-      const stored = await this.agentStorage.get(agentId);
-      const agent =
-        !stored?.archivedAt && (existing || stored)
-          ? await ensureAgentLoaded(agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.sessionLogger,
-            })
-          : null;
+      const result = await loadAgentCommands(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
 
-      if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
+      if (result.kind === "commands") {
+        this.emit({
+          type: "list_commands_response",
+          payload: { agentId, commands: result.commands, error: null, requestId },
+        });
+        return;
+      }
+
+      if (result.kind === "unsupported") {
         this.emit({
           type: "list_commands_response",
           payload: {
             agentId,
-            commands,
-            error: null,
+            commands: [],
+            error: "Agent does not support listing commands",
             requestId,
           },
         });
         return;
       }
 
-      if (!agent && draftConfig) {
+      if (draftConfig) {
         const sessionConfig: AgentSessionConfig = {
           provider: draftConfig.provider,
           cwd: expandTilde(draftConfig.cwd),
@@ -7226,7 +7228,7 @@ export class Session {
         payload: {
           agentId,
           commands: [],
-          error: agent ? `Agent does not support listing commands` : `Agent not found: ${agentId}`,
+          error: `Agent not found: ${agentId}`,
           requestId,
         },
       });
@@ -12980,15 +12982,4 @@ function assertNoExternalRequiredPluginMutation(
       );
     }
   }
-}
-
-function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[]): T[] {
-  const seen = new Set<string>();
-  const unique: T[] = [];
-  for (const command of commands) {
-    if (seen.has(command.name)) continue;
-    seen.add(command.name);
-    unique.push(command);
-  }
-  return unique;
 }

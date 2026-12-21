@@ -486,20 +486,13 @@ test("DaemonExecutions updates owned execution snapshots on stored_agent_updated
   const root = await createTempDir("daemon-executions-stored-update-");
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
-  const codexBase = createTestAgentClients().codex!;
-  const codexClient: AgentClient = {
-    provider: codexBase.provider,
+  const codexClient = createTestAgentClients({
     capabilities: {
-      ...codexBase.capabilities,
       supportsRewindConversation: true,
       supportsRewindBoth: true,
     },
-    createSession: (config, context) => codexBase.createSession(config, context),
-    resumeSession: (handle, overrides, context, options) =>
-      codexBase.resumeSession(handle, overrides, context, options),
-    fetchCatalog: (options) => codexBase.fetchCatalog(options),
-    isAvailable: () => codexBase.isAvailable(),
-  };
+    availableModes: [{ id: "plan", label: "Plan" }],
+  }).codex!;
   const agentManager = new AgentManager({
     clients: { codex: codexClient },
     registry: storage,
