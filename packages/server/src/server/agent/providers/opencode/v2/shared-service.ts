@@ -164,9 +164,16 @@ export function bridgeBindings(
     bindSession: async (sessionId, cwd) => {
       if (!bridge) return;
       const location = { directory: cwd };
-      let result: Awaited<ReturnType<typeof client.rpc.call>>;
       try {
         await awaitPaseoPlugin({ client, location });
+      } catch (error) {
+        throw new Error(
+          `Cannot verify the Paseo tool bridge plugin in OpenCode. Install the plugin from ${pluginDirectory ?? "Paseo's runtime directory"}: ${describeError(error)}`,
+          { cause: error },
+        );
+      }
+      let result: Awaited<ReturnType<typeof client.rpc.call>>;
+      try {
         result = await client.rpc.call({
           location,
           rpcID: "paseo.bridge",
@@ -175,7 +182,7 @@ export function bridgeBindings(
         });
       } catch (error) {
         throw new Error(
-          `Cannot connect the Paseo tool bridge to OpenCode. Install the plugin from ${pluginDirectory ?? "Paseo's runtime directory"} and configure a reachable bridge URL: ${error instanceof Error ? error.message : String(error)}`,
+          `Cannot bind the OpenCode session to the Paseo tool bridge. Configure a reachable bridge URL: ${describeError(error)}`,
           { cause: error },
         );
       }
@@ -209,4 +216,22 @@ export function bridgeBindings(
       );
     },
   };
+}
+
+function describeError(error: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current) && parts.length < 5) {
+    seen.add(current);
+    if (!(current instanceof Error)) {
+      parts.push(String(current));
+      break;
+    }
+    const code = (current as { code?: unknown }).code;
+    const label = current.message || current.name;
+    parts.push(typeof code === "string" && !label.includes(code) ? `${label} (${code})` : label);
+    current = current.cause;
+  }
+  return [...new Set(parts.filter(Boolean))].join(": ") || String(error);
 }
