@@ -41,6 +41,15 @@ export interface ReplicaRowStore {
     kinds: readonly ReplicaRowKind[],
     ids?: readonly string[],
   ): Promise<ReplicaRow[]>;
+  /**
+   * Synchronous read when the store is already open, supports synchronous reads, and has no
+   * active writes. Returns `undefined` when unavailable so callers fall back to `read()`.
+   */
+  readSync?(
+    serverId: string,
+    kinds: readonly ReplicaRowKind[],
+    ids?: readonly string[],
+  ): ReplicaRow[] | undefined;
   // Every stored row's key and payload size, grouped by host, read without loading payloads.
   readIndex(): Promise<ReplicaHostIndex[]>;
   // Shared stores can reject directory deltas that no longer match their baseline.

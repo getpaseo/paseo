@@ -16,6 +16,9 @@ export function createNodeSqliteDriver(): ReplicaSqliteDriver {
       async all<Row>(sql: string, params: readonly SqliteValue[] = []) {
         return database.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
       },
+      allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
+        return database.prepare(sql).all(...(params as SQLInputValue[])) as Row[];
+      },
       async transaction(operation) {
         database.exec("BEGIN IMMEDIATE");
         try {

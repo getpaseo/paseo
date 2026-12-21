@@ -1028,6 +1028,12 @@ function parseStoredPayload<Value>(schema: z.ZodType<Value>, payload: string): V
   return parsed.data;
 }
 
+function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | null {
+  const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
+  if (stored.agentId !== agentId) return null;
+  return deserializeTimeline(stored);
+}
+
 interface DirectoryReadAccumulator {
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
@@ -1114,7 +1120,9 @@ export class ReplicaCache {
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
+  private inFlightWriteCount = 0;
   private preparePromise: Promise<void> | null = null;
+  private storePrepared = false;
   private storedIndexPromise: Promise<void> | null = null;
 
   constructor(
@@ -1205,13 +1213,44 @@ export class ReplicaCache {
     const row = rows[0];
     if (!row) return undefined;
     try {
-      const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
-      if (stored.agentId !== agentId) return undefined;
-      return deserializeTimeline(stored) ?? undefined;
+      return parseTimelineRow(row, agentId) ?? undefined;
     } catch {
       await this.deleteInvalidRow(row);
       return undefined;
     }
+  }
+
+  /**
+   * Reads a cached timeline synchronously without retaining payloads in memory. Returns `undefined`
+   * when the store is not open, does not support sync reads, has pending or in-flight writes, or
+   * the row is missing or unreadable, letting the caller fall back to `readTimeline()`.
+   */
+  readTimelineSync(serverId: string, agentId: string): CachedTimeline | undefined {
+    if (!this.canReadSync(serverId)) return undefined;
+    let rows: ReplicaRow[] | undefined;
+    try {
+      rows = this.rowStore.readSync?.(serverId, ["timeline"], [agentId]);
+    } catch {
+      return undefined;
+    }
+    const row = rows?.[0];
+    if (!row) return undefined;
+    try {
+      return parseTimelineRow(row, agentId) ?? undefined;
+    } catch {
+      // Leave invalid-row deletion to the async read path.
+      return undefined;
+    }
+  }
+
+  private canReadSync(serverId: string): boolean {
+    return (
+      this.storePrepared &&
+      this.activeServerIds.has(serverId) &&
+      typeof this.rowStore.readSync === "function" &&
+      !this.hasPendingChanges() &&
+      this.inFlightWriteCount === 0
+    );
   }
 
   private async readRows(
@@ -1447,6 +1486,7 @@ export class ReplicaCache {
       this.persistTimer = null;
     }
     if (!this.hasPendingChanges()) return true;
+    this.inFlightWriteCount += 1;
     const write = this.writeQueue
       .catch(() => undefined)
       .then(async () => {
@@ -1478,6 +1518,9 @@ export class ReplicaCache {
           return false;
         }
         return true;
+      })
+      .finally(() => {
+        this.inFlightWriteCount -= 1;
       });
     // The queue only sequences writes; every consumer decides for itself what a failure means.
     this.writeQueue = write.then(
@@ -1773,6 +1816,7 @@ export class ReplicaCache {
       await this.rowStore.open();
       // COMPAT(replica-blob-cache): remove after 2026-11
       await this.clearLegacyCache().catch(() => undefined);
+      this.storePrepared = true;
     })();
     return this.preparePromise;
   }
@@ -1801,6 +1845,7 @@ export class ReplicaCache {
   }
 
   private queueOperation(operation: () => Promise<void>): Promise<void> {
+    this.inFlightWriteCount += 1;
     this.writeQueue = this.writeQueue
       .catch(() => undefined)
       .then(async () => {
@@ -1808,7 +1853,10 @@ export class ReplicaCache {
         await operation();
         return undefined;
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        this.inFlightWriteCount -= 1;
+      });
     return this.writeQueue;
   }
 

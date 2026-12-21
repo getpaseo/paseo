@@ -32,6 +32,7 @@ function createConnection(database: SQLiteDatabase): ReplicaSqliteConnection {
       await database.runAsync(sql, bind(params));
     },
     all: (sql, params = []) => database.getAllAsync(sql, bind(params)),
+    allSync: (sql, params = []) => database.getAllSync(sql, bind(params)),
     transaction: (operation) =>
       database.withExclusiveTransactionAsync(async (transaction) => {
         await operation(createConnection(transaction));
