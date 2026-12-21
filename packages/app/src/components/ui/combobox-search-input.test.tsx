@@ -27,11 +27,20 @@ import { SearchInput } from "./combobox";
 
 function noop() {}
 
+function renderSearchInput(options: { hasSoftwareKeyboard: boolean; autoFocus: boolean }) {
+  keyboardState.hasSoftwareKeyboard = options.hasSoftwareKeyboard;
+  const { container } = render(
+    <SearchInput placeholder="Search" onChangeText={noop} autoFocus={options.autoFocus} />,
+  );
+  const input = container.querySelector("input");
+  if (!input) throw new Error("Expected SearchInput to render an input element");
+  return input;
+}
+
 describe("Combobox SearchInput autoFocus (non-web)", () => {
   beforeEach(() => {
     vi.stubGlobal("React", React);
     vi.useFakeTimers();
-    keyboardState.hasSoftwareKeyboard = false;
   });
 
   afterEach(() => {
@@ -39,39 +48,30 @@ describe("Combobox SearchInput autoFocus (non-web)", () => {
     vi.useRealTimers();
   });
 
-  it("auto-focuses on non-web platforms without a software keyboard (GPUI desktop)", () => {
-    keyboardState.hasSoftwareKeyboard = false;
-    const { container } = render(
-      <SearchInput placeholder="Search" onChangeText={noop} autoFocus />,
-    );
-    const input = container.querySelector("input");
-    expect(input).not.toBeNull();
+  it("auto-focuses on mount and via delayed focus on non-web platforms without a software keyboard", () => {
+    const input = renderSearchInput({ hasSoftwareKeyboard: false, autoFocus: true });
+    expect(document.activeElement).toBe(input);
 
-    vi.advanceTimersByTime(50);
+    input.blur();
+    expect(document.activeElement).not.toBe(input);
+
+    vi.runAllTimers();
     expect(document.activeElement).toBe(input);
   });
 
   it("does not auto-focus on platforms with a software keyboard", () => {
-    keyboardState.hasSoftwareKeyboard = true;
-    const { container } = render(
-      <SearchInput placeholder="Search" onChangeText={noop} autoFocus />,
-    );
-    const input = container.querySelector("input");
-    expect(input).not.toBeNull();
+    const input = renderSearchInput({ hasSoftwareKeyboard: true, autoFocus: true });
+    expect(document.activeElement).not.toBe(input);
 
-    vi.advanceTimersByTime(50);
+    vi.runAllTimers();
     expect(document.activeElement).not.toBe(input);
   });
 
   it("does not auto-focus when autoFocus is false", () => {
-    keyboardState.hasSoftwareKeyboard = false;
-    const { container } = render(
-      <SearchInput placeholder="Search" onChangeText={noop} autoFocus={false} />,
-    );
-    const input = container.querySelector("input");
-    expect(input).not.toBeNull();
+    const input = renderSearchInput({ hasSoftwareKeyboard: false, autoFocus: false });
+    expect(document.activeElement).not.toBe(input);
 
-    vi.advanceTimersByTime(50);
+    vi.runAllTimers();
     expect(document.activeElement).not.toBe(input);
   });
 });
