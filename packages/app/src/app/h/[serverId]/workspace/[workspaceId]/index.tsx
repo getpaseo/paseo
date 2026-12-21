@@ -1,18 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { useNavigation } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
-import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
 import { ShellLayoutFreezeBoundary } from "@/shell-layout/provider";
-import { useActiveWorkspaceRef } from "@/stores/navigation-active-workspace-store";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { useHostWorkspaceRoute } from "@/screens/workspace/use-host-workspace-route";
 import {
-  areRetainedWorkspaceSelectionListsEqual,
   areWorkspaceSelectionsEqual,
   getNextWorkspaceDeckExpirationDelay,
   orderWorkspaceSelectionsForStableRender,
@@ -25,68 +20,9 @@ import {
   resolveWorkspaceDeckSlots,
   type WorkspaceDeckSlots,
 } from "@/screens/workspace/workspace-deck-slots";
-import { parseWorkspaceOpenIntent, type WorkspaceOpenIntent } from "@/utils/host-routes";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useWorkspaceScreenModels, type WorkspaceScreenModel } from "@/workspace/screen-model";
-import {
-  replaceBrowserRouteWithCanonicalHostWorkspaceRoute,
-  stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
-} from "@/utils/host-route-browser";
-import { prepareWorkspaceTab } from "@/utils/prepare-workspace-tab";
-import { isWeb } from "@/constants/platform";
 import { RenderProfile } from "@/utils/render-profiler";
-
-function getParamValue(value: string | string[] | undefined): string {
-  if (typeof value === "string") {
-    return value.trim();
-  }
-  if (Array.isArray(value)) {
-    const firstValue = value[0];
-    return typeof firstValue === "string" ? firstValue.trim() : "";
-  }
-  return "";
-}
-
-function getOpenIntentTarget(openIntent: WorkspaceOpenIntent): WorkspaceTabTarget {
-  if (openIntent.kind === "agent") {
-    return { kind: "agent", agentId: openIntent.agentId };
-  }
-  if (openIntent.kind === "terminal") {
-    return { kind: "terminal", terminalId: openIntent.terminalId };
-  }
-  if (openIntent.kind === "file") {
-    return { kind: "file", path: openIntent.path };
-  }
-  if (openIntent.kind === "setup") {
-    return { kind: "setup", workspaceId: openIntent.workspaceId };
-  }
-  return { kind: "draft", draftId: openIntent.draftId };
-}
-
-// COMPAT(workspace-open-url): added in v0.12.0, remove after 2027-01-22.
-// Bookmarks and older clients still send ?open=; internal navigation uses pending model state.
-function stripOpenSearchParamFromBrowserUrl() {
-  if (!isWeb || typeof window === "undefined") {
-    return;
-  }
-  const url = new URL(window.location.href);
-  if (!url.searchParams.has("open")) {
-    return;
-  }
-  url.searchParams.delete("open");
-  replaceBrowserRouteWithCanonicalHostWorkspaceRoute(`${url.pathname}${url.search}${url.hash}`);
-}
-
-function clearConsumedOpenIntent(input: {
-  navigation: { setParams: (params: { open?: string | undefined }) => void };
-}) {
-  input.navigation.setParams({ open: undefined });
-  if (isWeb) {
-    // Expo commits the incoming browser URL after setParams. Strip the consumed legacy input
-    // after that commit so it cannot be restored into the address bar and replayed on reload.
-    window.setTimeout(stripOpenSearchParamFromBrowserUrl, 0);
-  }
-}
 
 export default function HostWorkspaceIndexRoute() {
   return (
@@ -97,44 +33,11 @@ export default function HostWorkspaceIndexRoute() {
 }
 
 function HostWorkspaceRouteContent() {
-  const navigation = useNavigation();
-  const params = useLocalSearchParams<{
-    open?: string | string[];
-  }>();
-  const activeWorkspace = useActiveWorkspaceRef();
-  const openValue = getParamValue(params.open);
+  const activeWorkspace = useHostWorkspaceRoute();
   // A restored workspace with no open chat has nothing else demanding its host's directory on a
   // phone, where the sidebar only demands while its panel is active. Without demand the deck
   // waits on workspace hydration that never starts.
   useDirectoryDemand(activeWorkspace?.serverId);
-  useEffect(() => {
-    if (!activeWorkspace) {
-      return;
-    }
-    stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit();
-  }, [activeWorkspace]);
-
-  useLayoutEffect(() => {
-    if (!openValue || !activeWorkspace) return;
-    const openIntent = parseWorkspaceOpenIntent(openValue);
-    if (openIntent) {
-      prepareWorkspaceTab(
-        {
-          serverId: activeWorkspace.serverId,
-          workspaceId: activeWorkspace.workspaceId,
-          target: getOpenIntentTarget(openIntent),
-          pin: openIntent.kind === "agent",
-        },
-        { openTab: useWorkspaceLayoutStore.getState().deferOpenTab },
-      );
-    }
-    clearConsumedOpenIntent({
-      navigation: navigation as unknown as {
-        setParams: (params: { open?: string | undefined }) => void;
-      },
-    });
-  }, [navigation, openValue, activeWorkspace]);
-
   const [deckSlots] = useState(resolveWorkspaceDeckSlots);
 
   return <WorkspaceDeck activeSelection={activeWorkspace} slots={deckSlots} />;
@@ -151,32 +54,49 @@ function WorkspaceDeck({
   "use no memo";
 
   const models = useWorkspaceScreenModels(activeSelection);
-  const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
-    activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
-  );
-  const unmountWorkspaceSelection = useCallback((selection: WorkspaceRef) => {
-    setRetainedSelections((current) =>
-      current.filter((entry) => !areWorkspaceSelectionsEqual(entry.selection, selection)),
-    );
-  }, []);
+  const activeSelectionKey = activeSelection?.key ?? null;
+  const [retentionState, setRetentionState] = useState(() => ({
+    activeKey: activeSelectionKey,
+    maxMountedWorkspaces: slots.maxMountedWorkspaces,
+    entries: activeSelection
+      ? ([{ selection: activeSelection, inactiveSince: null }] as RetainedWorkspaceSelection[])
+      : ([] as RetainedWorkspaceSelection[]),
+  }));
 
   const reconciliationNow = Date.now();
-  const nextRetainedSelections = useMemo(
-    () =>
-      reconcileRetainedWorkspaceSelections({
-        currentEntries: retainedSelections,
-        activeSelection,
-        now: reconciliationNow,
-        maxMountedWorkspaces: slots.maxMountedWorkspaces,
-      }),
-    [activeSelection, reconciliationNow, retainedSelections, slots],
-  );
+  let currentRetainedSelections = retentionState.entries;
+  if (
+    retentionState.activeKey !== activeSelectionKey ||
+    retentionState.maxMountedWorkspaces !== slots.maxMountedWorkspaces
+  ) {
+    currentRetainedSelections = reconcileRetainedWorkspaceSelections({
+      currentEntries: retentionState.entries,
+      activeSelection,
+      now: reconciliationNow,
+      maxMountedWorkspaces: slots.maxMountedWorkspaces,
+    });
+    setRetentionState({
+      activeKey: activeSelectionKey,
+      maxMountedWorkspaces: slots.maxMountedWorkspaces,
+      entries: currentRetainedSelections,
+    });
+  }
+
+  const unmountWorkspaceSelection = useCallback((selection: WorkspaceRef) => {
+    setRetentionState((current) => ({
+      ...current,
+      entries: current.entries.filter(
+        (entry) => !areWorkspaceSelectionsEqual(entry.selection, selection),
+      ),
+    }));
+  }, []);
+
   const renderedSelections = useMemo(
     () =>
       orderWorkspaceSelectionsForStableRender(
-        nextRetainedSelections.map((entry) => entry.selection),
+        currentRetainedSelections.map((entry) => entry.selection),
       ),
-    [nextRetainedSelections],
+    [currentRetainedSelections],
   );
   const renderedEntries = useMemo(
     () => resolveWorkspaceDeckEntries({ selections: renderedSelections, activeSelection }),
@@ -184,15 +104,12 @@ function WorkspaceDeck({
   );
 
   useLayoutEffect(() => {
-    if (!areRetainedWorkspaceSelectionListsEqual(retainedSelections, nextRetainedSelections)) {
-      setRetainedSelections(nextRetainedSelections);
-    }
-    models.retain(new Set(nextRetainedSelections.map((entry) => entry.selection.key)));
-  }, [models, nextRetainedSelections, retainedSelections]);
+    models.retain(new Set(currentRetainedSelections.map((entry) => entry.selection.key)));
+  }, [currentRetainedSelections, models]);
 
   useEffect(() => {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
-      entries: nextRetainedSelections,
+      entries: currentRetainedSelections,
       activeSelection,
       now: reconciliationNow,
     });
@@ -200,17 +117,18 @@ function WorkspaceDeck({
       return;
     }
     const timeout = setTimeout(() => {
-      setRetainedSelections((current) =>
-        reconcileRetainedWorkspaceSelections({
-          currentEntries: current,
+      setRetentionState((current) => ({
+        ...current,
+        entries: reconcileRetainedWorkspaceSelections({
+          currentEntries: current.entries,
           activeSelection,
           now: Date.now(),
           maxMountedWorkspaces: slots.maxMountedWorkspaces,
         }),
-      );
+      }));
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow, slots]);
+  }, [activeSelection, currentRetainedSelections, reconciliationNow, slots]);
 
   return (
     <RenderProfile id="WorkspaceDeck">

@@ -43,6 +43,7 @@ import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
+import { usePruneStaleTabKeys } from "./tab-map-pruning";
 import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
 import {
   WorkspaceTabIcon,
@@ -783,20 +784,7 @@ function useTabLabelMeasurements(
   expectedTabKeys: ReadonlySet<string>,
 ) {
   const [labelMeasurements, setLabelMeasurements] = useState(() => tabMeasurements.read());
-
-  useEffect(() => {
-    setLabelMeasurements((current) => {
-      const removedKeys = [...current.keys()].filter((key) => !expectedTabKeys.has(key));
-      if (removedKeys.length === 0) {
-        return current;
-      }
-      const next = new Map(current);
-      for (const key of removedKeys) {
-        next.delete(key);
-      }
-      return next;
-    });
-  }, [expectedTabKeys]);
+  usePruneStaleTabKeys(labelMeasurements, setLabelMeasurements, expectedTabKeys);
 
   const handleTabLabelLayout = useCallback(
     (key: string, label: string, event: LayoutChangeEvent) => {

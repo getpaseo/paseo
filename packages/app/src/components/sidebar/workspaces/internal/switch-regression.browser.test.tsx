@@ -1,12 +1,4 @@
-import React, {
-  act,
-  memo,
-  Profiler,
-  useCallback,
-  useState,
-  useSyncExternalStore,
-  type PropsWithChildren,
-} from "react";
+import React, { act, memo, Profiler, useCallback, useState, type PropsWithChildren } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
@@ -16,39 +8,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-
-const testRouter = vi.hoisted(() => {
-  let pathname = "/";
-  let params: Record<string, string> = {};
-  const listeners = new Set<() => void>();
-  return {
-    getPathname: () => pathname,
-    getParams: () => params,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    setRoute: (nextPathname: string, nextParams: Record<string, string> = {}) => {
-      pathname = nextPathname;
-      params = nextParams;
-      for (const listener of listeners) listener();
-    },
-  };
-});
-
-vi.mock("expo-router", async (importActual) => {
-  const actual = await importActual<typeof import("expo-router")>();
-  return {
-    ...actual,
-    usePathname: () =>
-      useSyncExternalStore(testRouter.subscribe, testRouter.getPathname, testRouter.getPathname),
-    useLocalSearchParams: () =>
-      useSyncExternalStore(testRouter.subscribe, testRouter.getParams, testRouter.getParams),
-  };
-});
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { LoadingState } from "@/components/ui/loading-state";
 import { CoreActionsProvider } from "@/core-actions";
 import {
@@ -239,7 +200,6 @@ afterEach(() => {
     entry.container.remove();
   }
   act(() => {
-    testRouter.setRoute("/");
     const runtime = getHostRuntimeStore() as unknown as {
       setHostsAndSync: (hosts: HostProfile[]) => void;
     };
@@ -469,11 +429,11 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
   for (const groupMode of Object.keys(SIX_CELL_FIXTURES) as SidebarGroupMode[]) {
     for (const placement of ["pinned", "regular"] as const) {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
-      it(`orders ack -> cover -> close -> prepare -> settle -> open -> usable identically in ${fixture.label}`, async () => {
+      it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
         const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
-        let settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
+        const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
@@ -486,7 +446,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
           },
-          exists: (dest) => hasWorkspaceInHosts(fixture.hosts, dest),
           navigate: (dest) => {
             opened.push(dest);
             events.push(`open:${dest.serverId}:${dest.workspaceId}`);
@@ -502,7 +461,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
           closeWorkspaceSidebar: () => {
             revision += 1;
             events.push(`close:r${revision}`);
-            return revision;
           },
           workspaceExists: (dest) => hasWorkspaceInHosts(fixture.hosts, dest),
           navigateToWorkspace: (dest) => {
@@ -543,30 +501,21 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         const row = container.querySelector<HTMLElement>(`[data-testid="${rowTestId}"]`)!;
         act(() => row.click());
 
-        // 1. Ack -> dismiss kb -> mask+indicator cover -> close -> prepare BEFORE any navigation.
+        // 1. Ack -> dismiss kb -> mask+indicator cover -> close -> prepare -> open IMMEDIATELY at t=0.
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
           "present:true:true",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
+          `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
         ]);
-        expect(opened).toEqual([]);
-
-        // 2. Stale revision settle (r - 1) and intermediate motion must NOT open.
-        controller.settle({ target: "agent", revision: revision - 1 });
-        expect(opened).toEqual([]);
-        expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
-
-        // 3. Matching revision settle opens EXACTLY ONCE even on duplicate settlement.
-        settled = { target: "agent", revision };
-        controller.settle(settled);
-        controller.settle(settled);
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
+        expect(controller.getPresentation()).toEqual({ mask: true, indicator: true });
 
-        // 4. Destination layout lifts mask & releases lease once while spinner stays active.
+        // 2. Destination layout lifts mask & releases lease once while spinner stays active.
         const dest = controller.getOpeningDestination(
           fixture.targetServerId,
           fixture.targetWorkspaceId,
@@ -645,7 +594,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 function createTestSwitchOverrides(onNavigate: () => void) {
   return {
     prepare: () => () => {},
-    exists: () => true,
     navigate: onNavigate,
   };
 }
@@ -672,7 +620,6 @@ describe("persistent centered spinner host continuity", () => {
     type Stage = "outgoing" | "workspace" | "agent" | "sync" | "placement" | "chat" | "post-switch";
     let setStage!: (next: Stage) => void;
     let triggerBegin!: () => void;
-    let triggerSettle!: () => void;
     let triggerLayout!: () => void;
 
     function SimulatedDestination({ stage }: { stage: Stage }) {
@@ -713,10 +660,7 @@ describe("persistent centered spinner host continuity", () => {
       setStage = updateStage;
       const controller = useWorkspaceSwitchControllerForTest()!;
       triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
-      };
-      triggerSettle = () => {
-        settledStore.setState({ target: "agent", revision: 2 });
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
       };
       return (
         <WorkspaceSwitchDeck>
@@ -755,14 +699,10 @@ describe("persistent centered spinner host continuity", () => {
     expect(progressbars()).toHaveLength(1);
     const persistentSpinner = progressbars()[0]!;
 
-    // 1. Begin switch -> mask + indicator visible, still 1 spinner.
+    // 1. Begin switch -> mask + indicator visible AND destination mounts WorkspaceLoading immediately at t=0.
     act(() => triggerBegin());
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
-    expect(progressbars()).toEqual([persistentSpinner]);
-
-    // 2. Settle -> destination mounts WorkspaceLoading (workspace-loading testID present, NO second spinner!).
-    act(() => triggerSettle());
     await expect
       .poll(() => container.querySelector('[data-testid="workspace-loading"]'))
       .not.toBeNull();
@@ -832,7 +772,6 @@ describe("persistent centered spinner host continuity", () => {
 
     let setOpening!: (opening: boolean) => void;
     let triggerBegin!: () => void;
-    let triggerSettle!: () => void;
     let triggerLayout!: () => void;
     let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
 
@@ -860,10 +799,7 @@ describe("persistent centered spinner host continuity", () => {
       const controller = useWorkspaceSwitchControllerForTest()!;
       getController = () => controller;
       triggerBegin = () => {
-        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
-      };
-      triggerSettle = () => {
-        settledStore.setState({ target: "agent", revision: 2 });
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
       };
       return (
         <WorkspaceSwitchDeck>
@@ -896,12 +832,13 @@ describe("persistent centered spinner host continuity", () => {
     act(() => triggerBegin());
     await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
     await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
-
-    act(() => triggerSettle());
     await expect
       .poll(() => container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
-    expect(getController()?.getSnapshot()?.stage).toBe("opening");
+    expect(getController()?.getSnapshot()?.destination).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "ws-2",
+    });
 
     act(() => triggerLayout());
     await expect.poll(() => getController()?.getSnapshot()).toBeNull();
@@ -1174,9 +1111,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     readyTestId: string;
   }) {
     await page.viewport(390, 844);
-    act(() => {
-      testRouter.setRoute(input.initialRoute ?? "/");
-    });
+    const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
     seedHosts(input.hosts, { groupMode: input.groupMode });
     if (input.collapsedProjectKeys) {
       act(() => {
@@ -1209,16 +1144,18 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
       const [active, updateActive] = useState(true);
       setActive = updateActive;
       return (
-        <CompactSidebarViewport>
-          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
-            <VisualObserver />
-            <SidebarWorkspaceSwitchProvider value={NOOP_SWITCH_COMMAND}>
-              <View style={COMPACT_BOX}>
-                <MemoizedList />
-              </View>
-            </SidebarWorkspaceSwitchProvider>
-          </SidebarModelProvider>
-        </CompactSidebarViewport>
+        <RouteLocationProvider store={routeStore}>
+          <CompactSidebarViewport>
+            <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+              <VisualObserver />
+              <SidebarWorkspaceSwitchProvider value={NOOP_SWITCH_COMMAND}>
+                <View style={COMPACT_BOX}>
+                  <MemoizedList />
+                </View>
+              </SidebarWorkspaceSwitchProvider>
+            </SidebarModelProvider>
+          </CompactSidebarViewport>
+        </RouteLocationProvider>
       );
     }
 
@@ -1250,6 +1187,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
 
     return {
       container,
+      setRoute: (pathname: string) => act(() => routeStore.setPathname(pathname)),
       setActive: (next: boolean) => act(() => setActive(next)),
       resetCounts: () => {
         visualRenders = 0;
@@ -1290,7 +1228,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
 
     // 1. Active visible switch ws-1 -> ws-2: 0 visualStore updates!
     harness.resetCounts();
-    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/ws-2`));
+    harness.setRoute(`/h/${SERVER_A}/workspace/ws-2`);
     await expect.poll(() => rowEl("ws-2").getAttribute("aria-selected")).toBe("true");
     expect(rowEl("ws-1").getAttribute("aria-selected")).toBe("false");
     expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("false");
@@ -1299,7 +1237,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     // 2. Mobile drawer closes (active=false), then navigates ws-2 -> ws-3 offscreen.
     harness.setActive(false);
     harness.resetCounts();
-    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/ws-3`));
+    harness.setRoute(`/h/${SERVER_A}/workspace/ws-3`);
     await expect.poll(() => rowEl("ws-3").getAttribute("aria-selected")).toBe("true");
     expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
     expect(harness.getVisualRenders()).toBe(0);
@@ -1369,19 +1307,19 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     // Hide drawer (active=false), then navigate into collapsed project: peek appears offscreen with 0 visualStore updates.
     harness.setActive(false);
     harness.resetCounts();
-    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/c-1`));
+    harness.setRoute(`/h/${SERVER_A}/workspace/c-1`);
     await expect.poll(() => queryRow("c-1")?.getAttribute("aria-selected")).toBe("true");
     expect(queryRow("c-2")).toBeNull();
     expect(harness.getVisualRenders()).toBe(0);
 
     // Switch inside collapsed project c-1 -> c-2 offscreen.
-    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/c-2`));
+    harness.setRoute(`/h/${SERVER_A}/workspace/c-2`);
     await expect.poll(() => queryRow("c-2")?.getAttribute("aria-selected")).toBe("true");
     expect(queryRow("c-1")).toBeNull();
     expect(harness.getVisualRenders()).toBe(0);
 
     // Switch to promoted overflow row w-8 offscreen: c-2 unpeeks, w-8 promotes above Show more (1 hidden).
-    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/w-8`));
+    harness.setRoute(`/h/${SERVER_A}/workspace/w-8`);
     await expect.poll(() => queryRow("w-8")?.getAttribute("aria-selected")).toBe("true");
     expect(queryRow("c-2")).toBeNull();
     expect(showMore()?.textContent).toContain("1");
@@ -1393,7 +1331,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
 
     // Leave overflow w-8 -> w-1: w-8 unpromotes, Show more returns to 2 hidden, 0 visualStore updates.
     harness.resetCounts();
-    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/w-1`));
+    harness.setRoute(`/h/${SERVER_A}/workspace/w-1`);
     await expect.poll(() => queryRow("w-8")).toBeNull();
     expect(showMore()?.textContent).toContain("2");
     expect(harness.getVisualRenders()).toBe(0);

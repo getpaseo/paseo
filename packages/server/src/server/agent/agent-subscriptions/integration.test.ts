@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentManager } from "../agent-manager.js";
+import { AgentProjector } from "../agent-projections.js";
 import {
   agentMessageQueueSchema,
   createAgentMessageDelivery,
@@ -318,6 +319,13 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     const observation = createSubscriptionObservation({
       agentManager: manager,
       agentStorage: storage,
+      agentProjector: new AgentProjector({
+        agentManager: manager,
+        providerSnapshotManager: {
+          listRegisteredProviderIds: () => manager.getRegisteredProviderIds(),
+          peek: () => ({ modes: [] }),
+        },
+      }),
       waitForResume: options.waitForResume
         ? async (agentId) => options.waitForResume!(agentId)
         : async () => {},
@@ -1030,6 +1038,72 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     } finally {
       resumed.resolve();
       await second.close();
+    }
+  });
+
+  test("stored_agent_updated with lastStatus error emits zero spurious turn_failed events", async () => {
+    const home = await mkdtemp(join(tmpdir(), "agent-sub-stored-error-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {
+      canSteer: false,
+      onTurnStart: () => "Recovered cleanly",
+    });
+    try {
+      const target = await daemon.createAgent("target");
+      const controller = new AbortController();
+      const observation = await daemon.observation.open(
+        {
+          id: "sub-stored-error",
+          subscriberAgentId: "observer",
+          targetAgentId: target.id,
+          targetServerId: null,
+          boundToParent: false,
+          lastNotifiedTurnId: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+        controller.signal,
+      );
+      try {
+        const initial = await observation.next();
+        expect(initial.kind).toBe("outcome");
+
+        // Close and mark the stored record errored, then mutate it via stored_agent_updated.
+        await daemon.manager.closeAgent(target.id);
+        const stored = await daemon.storage.get(target.id);
+        if (!stored) throw new Error("expected stored record");
+        await daemon.storage.upsert({
+          ...stored,
+          lastStatus: "error",
+          lastError: "previous turn failed",
+          requiresAttention: true,
+          attentionReason: "error",
+          attentionTimestamp: new Date().toISOString(),
+        });
+        await daemon.manager.clearAgentAttention(target.id);
+        expect((await daemon.storage.get(target.id))?.requiresAttention).toBe(false);
+
+        // Drive a real subsequent turn on the same observation stream; the very next
+        // terminal outcome must be this turn's completion, not a spurious turn_failed
+        // from the stored_agent_updated with lastStatus: "error".
+        await daemon.sendHumanPrompt(target.id, "Follow-up", "queue");
+
+        let finalOutcome;
+        while (!finalOutcome) {
+          const ev = await observation.next();
+          if (ev.kind === "outcome") finalOutcome = ev;
+        }
+        expect(finalOutcome).toMatchObject({
+          kind: "outcome",
+          status: "idle",
+          lastMessage: "Recovered cleanly",
+        });
+      } finally {
+        controller.abort();
+        await observation.close();
+      }
+    } finally {
+      await daemon.close();
     }
   });
 });

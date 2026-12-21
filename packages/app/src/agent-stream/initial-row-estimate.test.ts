@@ -2,13 +2,53 @@ import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 
-describe("estimateInitialStreamItemHeight", () => {
-  it("scales assistant message height by text length within bounds", () => {
-    const shortMsg = { kind: "assistant_message", id: "1", text: "ok" } as StreamItem;
-    const longMsg = { kind: "assistant_message", id: "2", text: "a".repeat(2500) } as StreamItem;
+// A 410dp phone column: 49 characters a line.
+const PHONE_WIDTH = 410;
 
-    expect(estimateInitialStreamItemHeight(shortMsg)).toBe(80);
-    expect(estimateInitialStreamItemHeight(longMsg)).toBe(480);
+const TIMESTAMP = new Date(0);
+
+function assistant(text: string): StreamItem {
+  return { kind: "assistant_message", id: "a", text, timestamp: TIMESTAMP };
+}
+
+function user(text: string): StreamItem {
+  return { kind: "user_message", id: "u", text, timestamp: TIMESTAMP };
+}
+
+function estimate(item: StreamItem, width = PHONE_WIDTH) {
+  return estimateInitialStreamItemHeight(item, width);
+}
+
+describe("estimateInitialStreamItemHeight", () => {
+  it("estimates a one-line message as one line and its chrome", () => {
+    expect(estimate(assistant("ok"))).toBe(24 + 21);
+    expect(estimate(user("ok"))).toBe(80 + 21);
+  });
+
+  it("wraps prose to the column, without capping a long message at a screenful", () => {
+    const text = "a".repeat(2450);
+
+    expect(estimate(assistant(text))).toBe(24 + 50 * 21);
+    expect(estimate(assistant(text), 800)).toBe(24 + 25 * 21);
+  });
+
+  it("counts short lines and the gaps between markdown blocks", () => {
+    const text = "## Summary\n\n- one\n- two\n- three\n\n\nDone.";
+
+    expect(estimate(assistant(text))).toBe(24 + 5 * 21 + 2 * 12);
+  });
+
+  it("does not wrap code or table rows", () => {
+    const longLine = "x".repeat(200);
+    const code = `\`\`\`ts\n${longLine}\n\n${longLine}\n\`\`\``;
+    const table = `| ${longLine} |\n| ${longLine} |`;
+
+    expect(estimate(assistant(code))).toBe(24 + 24 + 3 * 21);
+    expect(estimate(assistant(table))).toBe(24 + 2 * 21);
+  });
+
+  it("bounds the estimate of a very long message", () => {
+    expect(estimate(assistant("line\n".repeat(10_000)))).toBe(24 + 4000);
   });
 
   it("estimates plugin timeline rows using source length with a sensible floor", () => {
@@ -23,16 +63,17 @@ describe("estimateInitialStreamItemHeight", () => {
       source: { kind: "assistant_message", text: "a".repeat(1600) },
     } as unknown as StreamItem;
 
-    expect(estimateInitialStreamItemHeight(pluginWithoutText)).toBe(240);
-    expect(estimateInitialStreamItemHeight(pluginWithLongSource)).toBe(400);
+    expect(estimate(pluginWithoutText)).toBe(240);
+    expect(estimate(pluginWithLongSource)).toBe(400);
   });
 
   it("uses compact estimates for turn_summary, tool_call, and thought rows", () => {
     const summary = { kind: "turn_summary", id: "ts1" } as StreamItem;
     const tool = { kind: "tool_call", id: "tc1" } as StreamItem;
     const thought = { kind: "thought", id: "t1", text: "hmm" } as StreamItem;
-    expect(estimateInitialStreamItemHeight(summary)).toBe(32);
-    expect(estimateInitialStreamItemHeight(tool)).toBe(32);
-    expect(estimateInitialStreamItemHeight(thought)).toBe(32);
+
+    expect(estimate(summary)).toBe(32);
+    expect(estimate(tool)).toBe(32);
+    expect(estimate(thought)).toBe(32);
   });
 });
