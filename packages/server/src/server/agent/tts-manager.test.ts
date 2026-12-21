@@ -298,92 +298,64 @@ describe("TTSManager", () => {
 });
 
 describe("TTSManager playback pipelining", () => {
-  const threeSentences = "One. Two. Three.";
-
-  async function run(isVoiceMode: boolean) {
-    const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
-    const abort = new AbortController();
-    const emittedIds: string[] = [];
-    const maxUnconfirmed = { value: 0 };
-    const unconfirmed = new Set<string>();
-
+  function start(voice: boolean, text: string, provider: TextToSpeechProvider = new FakeTts()) {
+    const manager = new TTSManager("s1", pino({ level: "silent" }), provider);
+    const ids: string[] = [];
     const task = manager.generateAndWaitForPlayback(
-      threeSentences,
+      text,
       (msg) => {
-        if (msg.type !== "audio_output") return;
-        emittedIds.push(msg.payload.id);
-        unconfirmed.add(msg.payload.id);
-        maxUnconfirmed.value = Math.max(maxUnconfirmed.value, unconfirmed.size);
+        if (isAudioOutputMessage(msg)) ids.push(msg.payload.id);
       },
-      abort.signal,
-      isVoiceMode,
+      new AbortController().signal,
+      voice,
     );
-
-    // The app confirms each segment only after a delay; confirm in emission order.
-    for (let index = 0; index < 3; index++) {
-      await vi.waitFor(() => expect(emittedIds.length).toBeGreaterThan(index));
-      const id = emittedIds[index];
-      unconfirmed.delete(id);
-      manager.confirmAudioPlayed(id);
-    }
-    await task;
-    return { emittedIds, maxUnconfirmed: maxUnconfirmed.value };
+    return { manager, ids, task };
   }
 
-  it("voice mode sends the next sentence before the previous one is confirmed", async () => {
-    const { emittedIds, maxUnconfirmed } = await run(true);
-    expect(emittedIds).toHaveLength(3);
-    expect(maxUnconfirmed).toBe(2);
+  // The fake streams are in memory. Drain their callbacks before checking the window.
+  function nextTurn() {
+    return new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  it.each([true, false])("limits pending sentences with voice mode %s", async (voice) => {
+    const { manager, ids, task } = start(voice, "One. Two. Three.");
+    let settled = false;
+    const completion = task.finally(() => {
+      settled = true;
+    });
+    for (let index = 0; index < 3; index++) {
+      await nextTurn();
+      expect(ids).toHaveLength(Math.min(3, index + (voice ? 2 : 1)));
+      expect(settled).toBe(false);
+      manager.confirmAudioPlayed(ids[index]);
+    }
+    await completion;
   });
 
-  it("non-voice mode still waits for each confirmation", async () => {
-    const { emittedIds, maxUnconfirmed } = await run(false);
-    expect(emittedIds).toHaveLength(3);
-    expect(maxUnconfirmed).toBe(1);
-  });
-
-  it("does not resolve until every outstanding segment is confirmed", async () => {
-    const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
-    const abort = new AbortController();
-    const ids: string[] = [];
-    let resolved = false;
-    const task = manager
-      .generateAndWaitForPlayback(
-        "One. Two.",
-        (msg) => {
-          if (msg.type === "audio_output") ids.push(msg.payload.id);
-        },
-        abort.signal,
-        true,
-      )
-      .finally(() => {
-        resolved = true;
-      });
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(ids).toHaveLength(2);
-    manager.confirmAudioPlayed(ids[0]);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(resolved).toBe(false);
-    manager.confirmAudioPlayed(ids[1]);
-    await task;
-    expect(resolved).toBe(true);
-  });
-
-  it("cancelPendingPlaybacks releases every outstanding segment", async () => {
-    const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
-    const abort = new AbortController();
-    let emitted = 0;
-    const task = manager.generateAndWaitForPlayback(
-      "One. Two.",
-      (msg) => {
-        if (msg.type === "audio_output") emitted += 1;
+  it("waits for the first confirmation before reporting a second synthesis failure", async () => {
+    const failure = new Error("second sentence failed");
+    const { manager, ids, task } = start(true, "One. Two.", {
+      async synthesizeSpeech(text) {
+        if (text === "Two.") throw failure;
+        return new FakeTts().synthesizeSpeech();
       },
-      abort.signal,
-      true,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(emitted).toBe(2);
+    });
+    let settled = false;
+    const result = task.catch((error: unknown) => {
+      settled = true;
+      return error;
+    });
+    await nextTurn();
+    expect(ids).toHaveLength(1);
+    expect(settled).toBe(false);
+    manager.confirmAudioPlayed(ids[0]);
+    expect(await result).toBe(failure);
+  });
+
+  it("cancelPendingPlaybacks releases both outstanding segments", async () => {
+    const { manager, ids, task } = start(true, "One. Two.");
+    await nextTurn();
+    expect(ids).toHaveLength(2);
     manager.cancelPendingPlaybacks("interrupt");
     await task;
   });

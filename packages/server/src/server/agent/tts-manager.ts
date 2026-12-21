@@ -259,9 +259,9 @@ export class TTSManager {
         await unconfirmed.shift()!;
       }
     } finally {
-      // Do not leave unobserved rejections behind when we leave early (abort, error, cleanup()).
-      void Promise.allSettled(unconfirmed);
       this.cleanupPrefetchedSegments(inflight);
+      // A later synthesis or stream failure must not end speak while earlier audio plays.
+      await Promise.allSettled(unconfirmed);
       this.logger.info(
         { totalMs: Date.now() - ttsStartMs },
         `TTS generateAndWaitForPlayback done (${Date.now() - ttsStartMs}ms)`,
@@ -375,7 +375,7 @@ export class TTSManager {
     isVoiceMode: boolean;
   }): Promise<{ played: Promise<void> }> {
     const { prepared, emitMessage, abortSignal, isVoiceMode } = params;
-    const { stream, format, text } = prepared;
+    const { stream, format } = prepared;
 
     const audioId = uuidv4();
     let playbackResolve!: () => void;
@@ -395,9 +395,7 @@ export class TTSManager {
 
     this.pendingPlaybacks.set(audioId, pendingPlayback);
 
-    let onAbort: (() => void) | undefined;
-
-    onAbort = () => {
+    const onAbort = () => {
       this.logger.debug("Aborted while waiting for playback");
       pendingPlayback.streamEnded = true;
       pendingPlayback.pendingChunks = 0;
@@ -408,6 +406,11 @@ export class TTSManager {
     };
 
     abortSignal.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      abortSignal.removeEventListener("abort", onAbort);
+      this.destroySpeechStream(stream);
+    };
 
     try {
       const buffers: Buffer[] = [];
@@ -446,10 +449,7 @@ export class TTSManager {
         playbackResolve();
       }
     } catch (error) {
-      if (onAbort) {
-        abortSignal.removeEventListener("abort", onAbort);
-      }
-      this.destroySpeechStream(stream);
+      cleanup();
       if (abortSignal.aborted) {
         this.logger.debug("Audio stream closed after abort");
         return { played: Promise.resolve() };
@@ -461,28 +461,7 @@ export class TTSManager {
 
     // Wrapped in an object: returning a bare promise from an async function would flatten it
     // and make the caller wait for the confirmation again.
-    const played = playbackPromise.then(
-      () => {
-        if (onAbort) {
-          abortSignal.removeEventListener("abort", onAbort);
-        }
-        this.destroySpeechStream(stream);
-        if (!abortSignal.aborted) {
-          this.logger.debug({ audioId, textLength: text.length }, "Audio playback confirmed");
-        }
-        return;
-      },
-      (error: unknown) => {
-        if (onAbort) {
-          abortSignal.removeEventListener("abort", onAbort);
-        }
-        this.destroySpeechStream(stream);
-        if (abortSignal.aborted) {
-          return;
-        }
-        throw error;
-      },
-    );
+    const played = playbackPromise.finally(cleanup);
     return { played };
   }
 
