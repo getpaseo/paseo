@@ -302,6 +302,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
   useDiffFocusRequest({
     mode: props.mode,
+    files: model.files,
     collapsedFilePaths: props.collapsedFilePaths,
     onToggleFile: props.onToggleFile,
     scrollToFile,

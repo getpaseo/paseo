@@ -13,6 +13,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { SILENT_TOASTS, surfaceProps } from "./gpui-surface-fixtures";
 import { DiffSurface } from "./surface.gpui";
 import type { DiffScrollState } from "./types";
+import { diffFocusRequestKey } from "./use-focus-request";
 
 const LINES_PER_FILE = 200;
 const HUNK_HEADER = `@@ -1,0 +1,${LINES_PER_FILE} @@`;
@@ -550,7 +551,26 @@ describe("GPUI DiffSurface sticky file headers", () => {
       },
     });
 
-    await expect.poll(() => consumed).toEqual(["42:src/file-2.ts"]);
+    await expect.poll(() => consumed).toEqual([diffFocusRequestKey("src/file-2.ts", 42)]);
+    await expect.poll(() => lineElement(lineText(2, 0))).toBeDefined();
+    await layoutSettled();
+    expect(Math.abs(offsetInViewport(byTestId("diff-file-2")))).toBeLessThan(2);
+  });
+
+  it("scrolls to a requested focusPath when the target file arrives on a later render", async () => {
+    const consumed: string[] = [];
+    const mode = {
+      kind: "working" as const,
+      focusPath: "src/file-2.ts",
+      focusRequestId: 43,
+      onFocusConsumed: (key: string) => consumed.push(key),
+    };
+    render({ files: [], mode });
+    await layoutSettled();
+    expect(consumed).toEqual([]);
+
+    render({ files: LARGE_DIFF, mode });
+    await expect.poll(() => consumed).toEqual([diffFocusRequestKey("src/file-2.ts", 43)]);
     await expect.poll(() => lineElement(lineText(2, 0))).toBeDefined();
     await layoutSettled();
     expect(Math.abs(offsetInViewport(byTestId("diff-file-2")))).toBeLessThan(2);

@@ -6,6 +6,7 @@ import {
   type NativeSyntheticEvent,
   type ScrollView,
 } from "react-native";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { resolveRowWindow, stickyHeadersEqual, type StickyFileHeader } from "./row-window";
 import {
   RowWindowModel,
@@ -18,30 +19,7 @@ import type { DiffScrollState } from "./types";
 
 const FALLBACK_VIEWPORT_HEIGHT = 800;
 
-export interface StickyHeaderStore {
-  subscribe: (listener: () => void) => () => void;
-  getSnapshot: () => StickyFileHeader | null;
-}
-
-class StickyHeaderTracker implements StickyHeaderStore {
-  private current: StickyFileHeader | null = null;
-  private readonly listeners = new Set<() => void>();
-
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  readonly getSnapshot = (): StickyFileHeader | null => this.current;
-
-  update(next: StickyFileHeader | null): void {
-    if (stickyHeadersEqual(this.current, next)) return;
-    this.current = next;
-    for (const listener of this.listeners) listener();
-  }
-}
+export type StickyHeaderStore = Pick<StoreApi<StickyFileHeader | null>, "subscribe" | "getState">;
 
 // The mounted rows change once per half viewport of scrolling, not on every scroll event.
 function windowStep(viewportHeight: number): number {
@@ -62,7 +40,7 @@ export function useRowWindow(input: {
   const { filesAtWidth, wraps, headerHeight, bodyBorderHeight, typography } = input;
   const { scrollStateRef } = input;
   const [model] = useState(() => new RowWindowModel(scrollStateRef?.current));
-  const [stickyHeaderStore] = useState(() => new StickyHeaderTracker());
+  const [stickyHeaderStore] = useState(() => createStore<StickyFileHeader | null>(() => null));
   const [viewportWidth, setViewportWidth] = useState(0);
   const wrapWidth = wraps ? viewportWidth : 0;
   const files = useMemo(() => filesAtWidth(wrapWidth), [filesAtWidth, wrapWidth]);
@@ -82,6 +60,13 @@ export function useRowWindow(input: {
     return model.geometry(wraps ? typography : null, files, frame);
   }, [bodyBorderHeight, files, headerHeight, measureRevision, model, typography, wraps]);
 
+  const setStickyHeader = useCallback(
+    (next: StickyFileHeader | null) => {
+      if (stickyHeadersEqual(stickyHeaderStore.getState(), next)) return;
+      stickyHeaderStore.setState(next);
+    },
+    [stickyHeaderStore],
+  );
   const publishScrollState = useCallback(
     (update: ScrollStateUpdate) => {
       if (scrollStateRef) {
@@ -89,9 +74,9 @@ export function useRowWindow(input: {
         scrollStateRef.current.verticalPosition = update.position;
       }
       setWindowOffset(model.windowStart(windowStep(viewportHeight)));
-      stickyHeaderStore.update(update.sticky);
+      setStickyHeader(update.sticky);
     },
-    [model, scrollStateRef, stickyHeaderStore, viewportHeight],
+    [model, scrollStateRef, setStickyHeader, viewportHeight],
   );
   const applyScroll = useCallback(
     (update: ScrollStateUpdate) => {
@@ -102,13 +87,12 @@ export function useRowWindow(input: {
   );
   const scrollToFile = useCallback(
     (path: string): boolean => {
-      void files;
-      const update = model.focusFile(path);
-      if (!update) return false;
-      applyScroll(update);
+      const result = model.focusFile(path);
+      if (result.kind === "missing") return false;
+      if (result.kind === "scroll") applyScroll(result.update);
       return true;
     },
-    [applyScroll, files, model],
+    [applyScroll, model],
   );
 
   const isScrollReady = useCallback(
@@ -124,9 +108,9 @@ export function useRowWindow(input: {
     if (scroll) {
       applyScroll(scroll);
     } else {
-      stickyHeaderStore.update(sticky);
+      setStickyHeader(sticky);
     }
-  }, [applyScroll, files, geometry, isScrollReady, model, stickyHeaderStore]);
+  }, [applyScroll, files, geometry, isScrollReady, model, setStickyHeader]);
 
   const onRowLayout = useCallback(
     (key: object, size: RowSize) => {

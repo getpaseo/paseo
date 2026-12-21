@@ -121,6 +121,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const sourceMenu = useSourceMenu(bodies);
   useDiffFocusRequest({
     mode: props.mode,
+    files,
     collapsedFilePaths,
     onToggleFile: props.onToggleFile,
     scrollToFile,
@@ -235,7 +236,7 @@ const StickyFileHeaderOverlay = memo(function StickyFileHeaderOverlay({
   bodies: readonly FileBodySource[];
   surface: DiffSurfaceProps;
 }) {
-  const sticky = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const sticky = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const body = sticky ? bodies[sticky.fileIndex] : undefined;
   const offsetY = sticky?.offsetY ?? 0;
   const containerStyle = useMemo<ViewStyle>(

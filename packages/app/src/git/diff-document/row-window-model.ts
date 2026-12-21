@@ -33,6 +33,11 @@ export interface ScrollStateUpdate {
   sticky: StickyFileHeader | null;
 }
 
+export type FocusFileResult =
+  | { kind: "missing" }
+  | { kind: "queued" }
+  | { kind: "scroll"; update: ScrollStateUpdate };
+
 interface Measurements {
   width: number;
   heights: WeakMap<object, number>;
@@ -140,14 +145,21 @@ export class RowWindowModel {
     return this.consumePending();
   }
 
-  /** Jumps to a file's header using the committed geometry, deferring until measured if needed. */
-  focusFile(path: string): ScrollStateUpdate | null {
+  /**
+   * Jumps to a file's header using committed geometry, or queues the target until the scroll view
+   * is measured so wrapped layouts never scroll to an unmeasured estimate.
+   */
+  focusFile(path: string): FocusFileResult {
     const position: ScrollPosition = { path, rowIndex: -1, into: 0 };
     const offset = this.offsetOf(position);
-    if (offset === null) return null;
+    if (offset === null) return { kind: "missing" };
     this.offset = offset;
-    this.pending = this.scrollReady ? null : { verticalOffset: offset, verticalPosition: position };
-    return { offset, position, sticky: this.stickyHeader() };
+    if (!this.scrollReady) {
+      this.pending = { verticalOffset: offset, verticalPosition: position };
+      return { kind: "queued" };
+    }
+    this.pending = null;
+    return { kind: "scroll", update: { offset, position, sticky: this.stickyHeader() } };
   }
 
   /** Where the window of mounted rows starts when it moves in steps of `step`. */
