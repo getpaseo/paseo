@@ -485,6 +485,49 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     };
   }
 
+  test("plugin work silences intermediate finishes but a question breaks through parallel work", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-plugin-work-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { canSteer: false, manualTimers: true });
+    try {
+      const lead = await daemon.createAgent("Manager", "ws-1");
+      const finishes: string[] = [];
+      daemon.manager.setAgentAttentionCallback(({ agentId, reason }) => {
+        if (reason === "finished") finishes.push(agentId);
+      });
+      const turn = async (text: string) => {
+        const previous = lead.session.turns.length;
+        await daemon.sendHumanPrompt(lead.id, "Continue", "queue");
+        await until(() => lead.session.turns.length > previous);
+        lead.session.completeTurn(text);
+        await until(() => daemon.manager.getAgent(lead.id)?.lifecycle === "idle");
+      };
+      const a = daemon.manager.pluginWork.open();
+      const b = daemon.manager.pluginWork.open();
+      const pending = { agentId: lead.id, state: "pending" } as const;
+      a.set("run", pending);
+      a.set("run", pending);
+      b.set("run", pending);
+      await turn("Handed off");
+      expect(finishes).toEqual([]);
+      expect(daemon.manager.getAgentWaitingOn(lead.id)).toBe(2);
+      expect(daemon.manager.getAgentLocalWaitingOn(lead.id)).toBe(2);
+      a.set("run", { agentId: lead.id, state: "needs_input" });
+      await turn("Approve?");
+      expect(finishes).toEqual([lead.id]);
+      a.set("run", null);
+      await turn("Continuing");
+      expect(finishes).toEqual([lead.id]);
+      b.close();
+      b.set("late", pending);
+      expect(daemon.manager.getAgentWaitingOn(lead.id)).toBe(0);
+      await turn("Done");
+      expect(finishes).toEqual([lead.id, lead.id]);
+    } finally {
+      await daemon.close();
+    }
+  });
+
   test("suppresses human finish alert while awaiting a child (#13128) but NOT for provider background work or PR watches", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-alert-suppression-"));
     homes.push(home);

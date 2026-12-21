@@ -1,3 +1,4 @@
+import type { AgentWorkScope } from "./agent-work.js";
 import type { PluginSessionsRuntime } from "./agent-tools.js";
 import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
@@ -102,6 +103,7 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  openAgentWork?: () => AgentWorkScope;
   authenticationOptions?: ConstructorParameters<
     typeof import("../authentication/index.js").AuthenticationService
   >[0];
@@ -180,6 +182,7 @@ export class PluginService {
       new PluginRuntime(logger, daemonVersion, {
         authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
+        openAgentWork: dependencies.openAgentWork,
         isPluginRequired: (pluginId) => this.isEnabledRequired(pluginId),
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();

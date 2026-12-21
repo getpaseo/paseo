@@ -811,6 +811,9 @@ export function createPluginWorker(options: {
       registerAuthenticationSource: auth.register,
       authentication: auth.authentication,
       registerSettings,
+      setAgentWork(workId, work) {
+        if (!stopping) send({ type: "agent_work.changed", workId, work });
+      },
       notifications,
       addHook: hooks.addHook,
       on: hooks.on,
