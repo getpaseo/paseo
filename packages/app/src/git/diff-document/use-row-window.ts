@@ -6,13 +6,14 @@ import {
   type NativeSyntheticEvent,
   type ScrollView,
 } from "react-native";
+import { resolveRowWindow, stickyHeadersEqual, type StickyFileHeader } from "./row-window";
 import {
-  resolveRowWindow,
-  resolveStickyFileHeader,
-  stickyHeadersEqual,
-  type StickyFileHeader,
-} from "./row-window";
-import { RowWindowModel, steppedWidth, type RowSize, type WindowedFile } from "./row-window-model";
+  RowWindowModel,
+  steppedWidth,
+  type RowSize,
+  type ScrollStateUpdate,
+  type WindowedFile,
+} from "./row-window-model";
 import type { DiffScrollState } from "./types";
 
 const FALLBACK_VIEWPORT_HEIGHT = 800;
@@ -69,8 +70,6 @@ export function useRowWindow(input: {
   const [viewportHeight, setViewportHeight] = useState(windowHeight || FALLBACK_VIEWPORT_HEIGHT);
   const scrollRef = useRef<ScrollView>(null);
   const contentHeightRef = useRef(0);
-  const viewportWidthRef = useRef(0);
-  viewportWidthRef.current = viewportWidth;
   // The model keeps the exact offset, so scrolling within a window step renders nothing.
   const [windowOffset, setWindowOffset] = useState(() =>
     model.windowStart(windowStep(viewportHeight)),
@@ -82,67 +81,52 @@ export function useRowWindow(input: {
     const frame = { headerHeight, bodyBorderHeight };
     return model.geometry(wraps ? typography : null, files, frame);
   }, [bodyBorderHeight, files, headerHeight, measureRevision, model, typography, wraps]);
-  const geometryRef = useRef(geometry);
-  geometryRef.current = geometry;
-  const filesRef = useRef(files);
-  filesRef.current = files;
 
-  const syncStickyHeader = useCallback(
-    (offset: number) => {
-      stickyHeaderStore.update(resolveStickyFileHeader(geometryRef.current, offset));
-    },
-    [stickyHeaderStore],
-  );
-
-  const recordScroll = useCallback(
-    (offset: number) => {
-      const position = model.scrolled(offset);
+  const publishScrollState = useCallback(
+    (update: ScrollStateUpdate) => {
       if (scrollStateRef) {
-        scrollStateRef.current.verticalOffset = offset;
-        scrollStateRef.current.verticalPosition = position;
+        scrollStateRef.current.verticalOffset = update.offset;
+        scrollStateRef.current.verticalPosition = update.position;
       }
       setWindowOffset(model.windowStart(windowStep(viewportHeight)));
-      syncStickyHeader(offset);
+      stickyHeaderStore.update(update.sticky);
     },
-    [model, scrollStateRef, syncStickyHeader, viewportHeight],
+    [model, scrollStateRef, stickyHeaderStore, viewportHeight],
   );
-  const moveTo = useCallback(
-    (offset: number) => {
-      scrollRef.current?.scrollTo({ y: offset, animated: false });
-      recordScroll(offset);
+  const applyScroll = useCallback(
+    (update: ScrollStateUpdate) => {
+      scrollRef.current?.scrollTo({ y: update.offset, animated: false });
+      publishScrollState(update);
     },
-    [recordScroll],
+    [publishScrollState],
   );
   const scrollToFile = useCallback(
     (path: string): boolean => {
-      const defer = contentHeightRef.current <= 0;
-      const offset = model.targetFileOffset(path, filesRef.current, geometryRef.current, defer);
-      if (offset === null) return false;
-      scrollRef.current?.scrollTo({ y: offset, animated: false });
-      if (defer) {
-        setWindowOffset(model.windowStart(windowStep(viewportHeight)));
-        syncStickyHeader(offset);
-      } else {
-        recordScroll(offset);
-      }
+      void files;
+      const update = model.focusFile(path);
+      if (!update) return false;
+      applyScroll(update);
       return true;
     },
-    [model, recordScroll, syncStickyHeader, viewportHeight],
+    [applyScroll, files, model],
+  );
+
+  const isScrollReady = useCallback(
+    (contentHeight: number) => contentHeight > 0 && (!wraps || viewportWidth > 0),
+    [viewportWidth, wraps],
   );
   useLayoutEffect(() => {
-    const offset = model.commit(files, geometry);
-    if (offset !== null) {
-      moveTo(offset);
-      return;
+    const { scroll, sticky } = model.commit(
+      files,
+      geometry,
+      isScrollReady(contentHeightRef.current),
+    );
+    if (scroll) {
+      applyScroll(scroll);
+    } else {
+      stickyHeaderStore.update(sticky);
     }
-    const readyToRestore = contentHeightRef.current > 0 && (!wraps || viewportWidth > 0);
-    const restored = readyToRestore ? model.restore() : null;
-    if (restored !== null) {
-      moveTo(restored);
-      return;
-    }
-    syncStickyHeader(model.scrollOffset());
-  }, [files, geometry, model, moveTo, syncStickyHeader, viewportWidth, wraps]);
+  }, [applyScroll, files, geometry, isScrollReady, model, stickyHeaderStore]);
 
   const onRowLayout = useCallback(
     (key: object, size: RowSize) => {
@@ -152,9 +136,9 @@ export function useRowWindow(input: {
   );
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      recordScroll(event.nativeEvent.contentOffset.y);
+      publishScrollState(model.scrolled(event.nativeEvent.contentOffset.y));
     },
-    [recordScroll],
+    [model, publishScrollState],
   );
   // The width is kept while rows do not wrap, so turning wrapping on can estimate from it.
   const onLayout = useCallback(
@@ -171,11 +155,10 @@ export function useRowWindow(input: {
   const onContentSizeChange = useCallback(
     (_width: number, height: number) => {
       contentHeightRef.current = height;
-      const readyToRestore = height > 0 && (!wraps || viewportWidthRef.current > 0);
-      const offset = readyToRestore ? model.restore() : null;
-      if (offset !== null) moveTo(offset);
+      const update = model.setScrollReady(isScrollReady(height));
+      if (update) applyScroll(update);
     },
-    [model, moveTo, wraps],
+    [applyScroll, isScrollReady, model],
   );
 
   const rowWindow = useMemo(

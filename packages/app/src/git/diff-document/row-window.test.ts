@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { resolveStickyFileHeader, stickyHeadersEqual, type RowWindowGeometry } from "./row-window";
+import {
+  locateRowAt,
+  resolveStickyFileHeader,
+  stickyHeadersEqual,
+  type RowWindowGeometry,
+} from "./row-window";
+import { RowWindowModel } from "./row-window-model";
 
 const GEOMETRY: RowWindowGeometry = {
   headerHeight: 30,
@@ -48,5 +54,49 @@ describe("resolveStickyFileHeader", () => {
     expect(stickyHeadersEqual({ fileIndex: 0, offsetY: 0 }, { fileIndex: 1, offsetY: 0 })).toBe(
       false,
     );
+  });
+
+  it("derives anchor and sticky header together in locateRowAt", () => {
+    expect(locateRowAt(GEOMETRY, 50)).toEqual({
+      anchor: { fileIndex: 0, rowIndex: 0, into: 19 },
+      sticky: { fileIndex: 0, offsetY: 0 },
+    });
+    expect(locateRowAt(GEOMETRY, 211)).toEqual({
+      anchor: { fileIndex: 0, rowIndex: 1, into: 80 },
+      sticky: { fileIndex: 0, offsetY: -10 },
+    });
+  });
+
+  it("defers focusFile until scrollReady and applies it once measured", () => {
+    const model = new RowWindowModel();
+    const files = [
+      {
+        path: "a.ts",
+        rows: [
+          { key: {}, estimatedHeight: 100 },
+          { key: {}, estimatedHeight: 100 },
+        ],
+      },
+      { path: "b.ts", rows: [] },
+      {
+        path: "c.ts",
+        rows: [
+          { key: {}, estimatedHeight: 150 },
+          { key: {}, estimatedHeight: 150 },
+        ],
+      },
+    ];
+    expect(model.commit(files, GEOMETRY, false)).toEqual({ scroll: null, sticky: null });
+    expect(model.focusFile("c.ts")).toEqual({
+      offset: 261,
+      position: { path: "c.ts", rowIndex: -1, into: 0 },
+      sticky: null,
+    });
+    expect(model.setScrollReady(true)).toEqual({
+      offset: 261,
+      position: { path: "c.ts", rowIndex: -1, into: 0 },
+      sticky: null,
+    });
+    expect(model.setScrollReady(true)).toBeNull();
   });
 });

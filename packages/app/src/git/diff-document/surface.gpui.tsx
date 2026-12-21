@@ -1,7 +1,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,6 +31,7 @@ import type { FileRowWindow } from "./row-window";
 import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
 import type { MeasurableRow, RowSize } from "./row-window-model";
+import { useDiffFocusRequest } from "./use-focus-request";
 import { useRowWindow, type StickyHeaderStore } from "./use-row-window";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
@@ -119,18 +119,12 @@ export function DiffSurface(props: DiffSurfaceProps) {
     scrollStateRef,
   });
   const sourceMenu = useSourceMenu(bodies);
-  const consumedFocusRef = useRef<string | null>(null);
-  const { mode, onToggleFile } = props;
-  useEffect(() => {
-    if (mode.kind !== "working" || !mode.focusPath) return;
-    const focusPath = mode.focusPath;
-    const requestKey = `${mode.focusRequestId ?? "initial"}:${focusPath}`;
-    if (consumedFocusRef.current === requestKey) return;
-    if (collapsedFilePaths.has(focusPath)) onToggleFile(focusPath);
-    if (!scrollToFile(focusPath)) return;
-    consumedFocusRef.current = requestKey;
-    mode.onFocusConsumed?.(requestKey);
-  }, [collapsedFilePaths, mode, onToggleFile, scrollToFile]);
+  useDiffFocusRequest({
+    mode: props.mode,
+    collapsedFilePaths,
+    onToggleFile: props.onToggleFile,
+    scrollToFile,
+  });
 
   const horizontalOffsetsRef = useRef({ ...scrollStateRef?.current.horizontalOffsets });
   useLayoutEffect(() => {
@@ -204,6 +198,34 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
 }
 
+const GpuiFileHeader = memo(function GpuiFileHeader({
+  body,
+  fileIndex,
+  surface,
+  testID,
+}: {
+  body: FileBodySource;
+  fileIndex: number;
+  surface: DiffSurfaceProps;
+  testID?: string;
+}) {
+  const { file, isCollapsed } = body;
+  const section = useMemo(
+    () => ({ file, fileIndex, path: file.path, isCollapsed }),
+    [file, fileIndex, isCollapsed],
+  );
+  return (
+    <DocumentFileHeader
+      file={section}
+      selectedPath={surface.selectedPath}
+      mode={surface.mode}
+      onToggleFile={surface.onToggleFile}
+      onSelectPath={surface.onSelectPath}
+      testID={testID}
+    />
+  );
+});
+
 const StickyFileHeaderOverlay = memo(function StickyFileHeaderOverlay({
   store,
   bodies,
@@ -215,27 +237,18 @@ const StickyFileHeaderOverlay = memo(function StickyFileHeaderOverlay({
 }) {
   const sticky = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const body = sticky ? bodies[sticky.fileIndex] : undefined;
-  const file = body?.file ?? null;
-  const isCollapsed = body?.isCollapsed ?? true;
-  const fileIndex = sticky?.fileIndex ?? -1;
   const offsetY = sticky?.offsetY ?? 0;
-  const section = useMemo(
-    () => (file ? { file, fileIndex, path: file.path, isCollapsed } : null),
-    [file, fileIndex, isCollapsed],
-  );
   const containerStyle = useMemo<ViewStyle>(
     () => ({ ...styles.stickyOverlay, transform: [{ translateY: offsetY }] }),
     [offsetY],
   );
-  if (!section || isCollapsed) return null;
+  if (!sticky || !body || body.isCollapsed) return null;
   return (
     <View style={containerStyle}>
-      <DocumentFileHeader
-        file={section}
-        selectedPath={surface.selectedPath}
-        mode={surface.mode}
-        onToggleFile={surface.onToggleFile}
-        onSelectPath={surface.onSelectPath}
+      <GpuiFileHeader
+        body={body}
+        fileIndex={sticky.fileIndex}
+        surface={surface}
         testID="git-diff-sticky-header"
       />
     </View>
@@ -394,21 +407,10 @@ interface FileSectionProps extends RowCallbacks, FileRowWindow {
 
 const FileSection = memo(function FileSection({ body, surface, ...rest }: FileSectionProps) {
   const { fileIndex } = rest;
-  const { file, isCollapsed } = body;
-  const section = useMemo(
-    () => ({ file, fileIndex, path: file.path, isCollapsed }),
-    [file, fileIndex, isCollapsed],
-  );
   return (
     <View>
-      <DocumentFileHeader
-        file={section}
-        selectedPath={surface.selectedPath}
-        mode={surface.mode}
-        onToggleFile={surface.onToggleFile}
-        onSelectPath={surface.onSelectPath}
-      />
-      {isCollapsed ? null : (
+      <GpuiFileHeader body={body} fileIndex={fileIndex} surface={surface} />
+      {body.isCollapsed ? null : (
         <FileBody
           body={body}
           wrapLines={surface.displayPreferences.wrapLines}

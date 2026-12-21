@@ -1,4 +1,11 @@
-import { rowAnchorAt, rowAnchorOffset, type RowWindowGeometry } from "./row-window";
+import {
+  locateRowAt,
+  resolveStickyFileHeader,
+  rowAnchorAt,
+  rowAnchorOffset,
+  type RowWindowGeometry,
+  type StickyFileHeader,
+} from "./row-window";
 import type { DiffScrollState, ScrollPosition } from "./types";
 
 export interface MeasurableRow {
@@ -18,6 +25,12 @@ type Frame = Pick<RowWindowGeometry, "headerHeight" | "bodyBorderHeight">;
 export interface RowSize {
   width: number;
   height: number;
+}
+
+export interface ScrollStateUpdate {
+  offset: number;
+  position: ScrollPosition | undefined;
+  sticky: StickyFileHeader | null;
 }
 
 interface Measurements {
@@ -45,6 +58,7 @@ export class RowWindowModel {
   private offset: number;
   private pending: Pick<DiffScrollState, "verticalOffset" | "verticalPosition"> | null;
   private onScreen: OnScreen | null = null;
+  private scrollReady = false;
   // Wrapped heights hold for one font size at one row width. The width comes with each row's own
   // report, so it does not matter whether the viewport's new width arrives before or after.
   private readonly measured = new WeakMap<object, Measurements>();
@@ -90,32 +104,50 @@ export class RowWindowModel {
     return dropped || known === undefined || Math.abs(known - size.height) >= 0.5;
   }
 
-  /** Takes the geometry now on screen. Returns where to scroll to keep the top line still. */
-  commit(files: readonly WindowedFile[], geometry: RowWindowGeometry): number | null {
+  /**
+   * Takes the geometry now on screen and whether the scroll view can apply pending positions.
+   * Returns a scroll update when restoring a pending position or keeping the top line still, plus
+   * the sticky header for the committed state.
+   */
+  commit(
+    files: readonly WindowedFile[],
+    geometry: RowWindowGeometry,
+    scrollReady: boolean,
+  ): { scroll: ScrollStateUpdate | null; sticky: StickyFileHeader | null } {
     const previous = this.onScreen;
     this.onScreen = { files, geometry };
+    this.scrollReady = scrollReady;
+    const restored = this.consumePending();
+    if (restored) return { scroll: restored, sticky: restored.sticky };
     // Collapsing or replacing files is the reader's own change, which scrolling does not undo.
-    if (!previous || this.pending || !haveSameRows(previous.files, files)) return null;
-    const anchor = rowAnchorAt(previous.geometry, this.offset);
-    if (!anchor) return null;
-    const moved = rowAnchorOffset(geometry, anchor) - this.offset;
-    if (Math.abs(moved) < 1) return null;
-    this.offset += moved;
-    return this.offset;
+    if (previous && !this.pending && haveSameRows(previous.files, files)) {
+      const anchor = rowAnchorAt(previous.geometry, this.offset);
+      if (anchor) {
+        const moved = rowAnchorOffset(geometry, anchor) - this.offset;
+        if (Math.abs(moved) >= 1) {
+          this.offset += moved;
+          const scroll = this.describeOffset(this.offset);
+          return { scroll, sticky: scroll.sticky };
+        }
+      }
+    }
+    return { scroll: null, sticky: this.stickyHeader() };
   }
 
-  /** Returns where to scroll to resume the saved position, once. */
-  restore(): number | null {
-    const saved = this.pending;
-    if (!saved || !this.onScreen) return null;
-    this.pending = null;
-    this.offset = this.offsetOf(saved.verticalPosition) ?? saved.verticalOffset;
-    return this.offset;
+  /** Updates whether the scroll view is measured enough to apply a queued restore or focus. */
+  setScrollReady(ready: boolean): ScrollStateUpdate | null {
+    this.scrollReady = ready;
+    return this.consumePending();
   }
 
-  /** The current vertical scroll offset. */
-  scrollOffset(): number {
-    return this.offset;
+  /** Jumps to a file's header using the committed geometry, deferring until measured if needed. */
+  focusFile(path: string): ScrollStateUpdate | null {
+    const position: ScrollPosition = { path, rowIndex: -1, into: 0 };
+    const offset = this.offsetOf(position);
+    if (offset === null) return null;
+    this.offset = offset;
+    this.pending = this.scrollReady ? null : { verticalOffset: offset, verticalPosition: position };
+    return { offset, position, sticky: this.stickyHeader() };
   }
 
   /** Where the window of mounted rows starts when it moves in steps of `step`. */
@@ -123,31 +155,33 @@ export class RowWindowModel {
     return Math.floor(this.offset / step) * step;
   }
 
-  /** Resolves a file's top offset and queues it for restore if content is not laid out yet. */
-  targetFileOffset(
-    path: string,
-    files: readonly WindowedFile[],
-    geometry: RowWindowGeometry,
-    deferUntilMeasured: boolean,
-  ): number | null {
-    const fileIndex = files.findIndex((file) => file.path === path);
-    if (fileIndex < 0) return null;
-    const offset = rowAnchorOffset(geometry, { fileIndex, rowIndex: -1, into: 0 });
-    this.offset = offset;
-    this.pending = deferUntilMeasured
-      ? { verticalOffset: offset, verticalPosition: { path, rowIndex: -1, into: 0 } }
-      : null;
-    return offset;
-  }
-
-  /** Records a scroll and returns the position to save with it. */
-  scrolled(offset: number): ScrollPosition | undefined {
+  /** Records a user scroll and derives both its saved position and sticky header in one pass. */
+  scrolled(offset: number): ScrollStateUpdate {
     this.offset = offset;
     this.pending = null;
-    if (!this.onScreen) return undefined;
-    const anchor = rowAnchorAt(this.onScreen.geometry, offset);
+    return this.describeOffset(offset);
+  }
+
+  private consumePending(): ScrollStateUpdate | null {
+    if (!this.scrollReady || !this.pending || !this.onScreen) return null;
+    const saved = this.pending;
+    this.pending = null;
+    this.offset = this.offsetOf(saved.verticalPosition) ?? saved.verticalOffset;
+    return this.describeOffset(this.offset);
+  }
+
+  private describeOffset(offset: number): ScrollStateUpdate {
+    if (!this.onScreen) return { offset, position: undefined, sticky: null };
+    const { anchor, sticky } = locateRowAt(this.onScreen.geometry, offset);
     const path = anchor && this.onScreen.files[anchor.fileIndex]?.path;
-    return anchor && path ? { path, rowIndex: anchor.rowIndex, into: anchor.into } : undefined;
+    const position =
+      anchor && path ? { path, rowIndex: anchor.rowIndex, into: anchor.into } : undefined;
+    return { offset, position, sticky };
+  }
+
+  private stickyHeader(): StickyFileHeader | null {
+    if (!this.onScreen) return null;
+    return resolveStickyFileHeader(this.onScreen.geometry, this.offset);
   }
 
   private offsetOf(position: ScrollPosition | undefined): number | null {
