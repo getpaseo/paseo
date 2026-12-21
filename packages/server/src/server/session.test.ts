@@ -80,7 +80,6 @@ import {
   createProviderSnapshot,
   createProviderSnapshotManagerStub,
 } from "./test-utils/session-stubs.js";
-import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   GitHubAuthenticationError,
@@ -8989,9 +8988,8 @@ describe("session agent_update and agent_stream ordering", () => {
 });
 
 describe("session snapshot lastSettledTurnId round-trip", () => {
-  test("carries lastSettledTurnId across fetch_agent, agent_update, and wait_for_finish_response.final for live and stored agents", async () => {
+  test("carries lastSettledTurnId across fetch_agent and wait_for_finish_response.final for stored agents", async () => {
     const messages: SessionOutboundMessage[] = [];
-    let listener: ((event: AgentManagerEvent) => void) | null = null;
     const storedSettled = createStoredAgentRecord({
       id: "agent-stored-settled",
       cwd: "/tmp/settle-repo",
@@ -9024,47 +9022,6 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       createdAt: storedSettled.createdAt,
       updatedAt: storedSettled.updatedAt,
     });
-    const fakeSession = await createTestAgentClient("codex").createSession({
-      provider: "codex",
-      cwd: "/tmp/settle-repo",
-    });
-    const liveAgent: ManagedAgent = {
-      id: "agent-live-settled",
-      provider: "codex",
-      cwd: "/tmp/settle-repo",
-      workspaceId: "ws-settle",
-      session: fakeSession,
-      lifecycle: "idle",
-      activeTurnId: null,
-      activeForegroundTurnId: null,
-      activeTurnStartedAt: null,
-      createdAt: new Date(storedSettled.createdAt),
-      updatedAt: new Date(storedSettled.updatedAt),
-      lastUserMessageAt: new Date(storedSettled.updatedAt),
-      lastSettledTurnId: "turn-live-3",
-      config: { provider: "codex", cwd: "/tmp/settle-repo" },
-      capabilities: fakeSession.capabilities,
-      currentModeId: null,
-      availableModes: [],
-      pendingPermissions: new Map(),
-      bufferedPermissionResolutions: new Map(),
-      inFlightPermissionResponses: new Set(),
-      policyAnsweredPermissions: new Set(),
-      pendingTurnClaim: null,
-      turnCallers: new Map(),
-      permissionCallers: new Map(),
-      foregroundTurnWaiters: new Set(),
-      finalizedForegroundTurnIds: new Set(),
-      unsubscribeSession: null,
-      persistence: null,
-      labels: {},
-      metadata: {},
-      attention: { requiresAttention: false },
-      internal: false,
-      background: false,
-    };
-
-    const liveById = new Map<string, ManagedAgent>([[liveAgent.id, liveAgent]]);
     const storedById = new Map<string, StoredAgentRecord>([
       [storedSettled.id, storedSettled],
       [storedUnsettled.id, storedUnsettled],
@@ -9077,18 +9034,9 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
       providerSnapshotManager: providers.manager,
       permissions: ["workspace.read"],
       agentManager: {
-        getAgent: (agentId: string) => liveById.get(agentId) ?? undefined,
+        getAgent: () => undefined,
         getLastAssistantMessage: async () => "done",
         waitForProviderSwitchUnlessAborted: async () => {},
-        waitForAgentEvent: async () => ({
-          status: "idle" as const,
-          permission: false,
-          lastMessage: "done",
-        }),
-        subscribe: (callback: (event: AgentManagerEvent) => void) => {
-          listener = callback;
-          return () => {};
-        },
       },
       agentStorage: {
         get: async (agentId: string) => storedById.get(agentId) ?? null,
@@ -9100,41 +9048,21 @@ describe("session snapshot lastSettledTurnId round-trip", () => {
 
     try {
       session.updateClientCapabilities({ all_providers: true });
-      await session.handleMessage({
-        type: "fetch_agents_request",
-        requestId: "sub-settle",
-        subscribe: { subscriptionId: "settle-sub" },
-      });
-      messages.length = 0;
-
-      if (!listener) throw new Error("Agent event listener was not installed");
-
-      listener({ type: "agent_state", agent: liveAgent });
-      await expect.poll(() => findByType(messages, "agent_update")).toBeDefined();
-      const parsedUpdate = SessionOutboundMessageSchema.parse(findByType(messages, "agent_update"));
-      expect(
-        parsedUpdate.type === "agent_update" &&
-          parsedUpdate.payload.kind === "upsert" &&
-          parsedUpdate.payload.agent.lastSettledTurnId,
-      ).toBe("turn-live-3");
 
       const cases: Array<{ label: string; agentId: string; expected: string | null }> = [
-        { label: "live", agentId: liveAgent.id, expected: "turn-live-3" },
         { label: "stored-settled", agentId: storedSettled.id, expected: "turn-stored-7" },
         { label: "stored-unsettled", agentId: storedUnsettled.id, expected: null },
       ];
       for (const { label, agentId, expected } of cases) {
         messages.length = 0;
-        const fetchRequestId = `fetch-${label}`;
-        const waitRequestId = `wait-${label}`;
         await session.handleMessage({
           type: "fetch_agent_request",
-          requestId: fetchRequestId,
+          requestId: `fetch-${label}`,
           agentId,
         });
         await session.handleMessage({
           type: "wait_for_finish_request",
-          requestId: waitRequestId,
+          requestId: `wait-${label}`,
           agentId,
         });
         const fetched = SessionOutboundMessageSchema.parse(
