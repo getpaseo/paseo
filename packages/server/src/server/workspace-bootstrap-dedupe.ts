@@ -1,3 +1,5 @@
+import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+
 /**
  * Pure dedupe decision for the bootstrap flush.
  *
@@ -10,6 +12,7 @@
  *   - the status changed from the snapshot
  *   - the waitingOn count changed (a counted job ended or started without
  *     moving the status or its entry time)
+ *   - eligibility for marking the workspace unread changed
  *   - the heartbeat count changed (heartbeats never move the status)
  *   - the statusEnteredAt changed from the snapshot (including the
  *     null↔value transition that the unmask case produces)
@@ -30,6 +33,23 @@ export interface BootstrapUpdateSnapshot {
   /** The workspace's active heartbeats; absent means none. */
   heartbeatCount?: number;
   hasReadAgent?: boolean;
+}
+
+export function bootstrapUpdateSnapshot(
+  workspace: Pick<
+    WorkspaceDescriptorPayload,
+    "status" | "statusEnteredAt" | "activityAt" | "waitingOn" | "heartbeatCount" | "hasReadAgent"
+  >,
+): BootstrapUpdateSnapshot {
+  const activity = workspace.activityAt ? Date.parse(workspace.activityAt) : null;
+  return {
+    status: workspace.status,
+    statusEnteredAt: workspace.statusEnteredAt ?? null,
+    activityAtMs: Number.isNaN(activity) ? null : activity,
+    waitingOn: workspace.waitingOn,
+    heartbeatCount: workspace.heartbeatCount,
+    hasReadAgent: workspace.hasReadAgent,
+  };
 }
 
 export interface BootstrapUpdateCheckInput {

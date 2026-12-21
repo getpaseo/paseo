@@ -354,6 +354,7 @@ import {
   type WorkspaceUpdatesFilter,
 } from "./workspace-directory.js";
 import {
+  bootstrapUpdateSnapshot,
   shouldEmitPendingBootstrapUpdate,
   type BootstrapUpdateSnapshot,
 } from "./workspace-bootstrap-dedupe.js";
@@ -8343,28 +8344,9 @@ export class Session {
     for (const payload of pending) {
       if (payload.kind === "upsert") {
         const snapshot = options?.snapshotByWorkspaceId?.get(payload.workspace.id);
-        const updateActivityAtMs = payload.workspace.activityAt
-          ? Date.parse(payload.workspace.activityAt)
-          : null;
         const shouldEmit = shouldEmitPendingBootstrapUpdate({
-          snapshot: snapshot
-            ? {
-                status: snapshot.status,
-                statusEnteredAt: snapshot.statusEnteredAt,
-                activityAtMs: snapshot.activityAtMs,
-                waitingOn: snapshot.waitingOn,
-                heartbeatCount: snapshot.heartbeatCount,
-                hasReadAgent: snapshot.hasReadAgent,
-              }
-            : null,
-          update: {
-            status: payload.workspace.status,
-            statusEnteredAt: payload.workspace.statusEnteredAt ?? null,
-            activityAtMs: Number.isNaN(updateActivityAtMs) ? null : updateActivityAtMs,
-            waitingOn: payload.workspace.waitingOn,
-            heartbeatCount: payload.workspace.heartbeatCount,
-            hasReadAgent: payload.workspace.hasReadAgent,
-          },
+          snapshot: snapshot ?? null,
+          update: bootstrapUpdateSnapshot(payload.workspace),
         });
         if (!shouldEmit) {
           continue;
@@ -9481,15 +9463,7 @@ export class Session {
   } {
     const snapshotByWorkspaceId = new Map<string, BootstrapUpdateSnapshot>();
     for (const entry of entries) {
-      const parsedActivity = entry.activityAt ? Date.parse(entry.activityAt) : null;
-      snapshotByWorkspaceId.set(entry.id, {
-        status: entry.status,
-        statusEnteredAt: entry.statusEnteredAt ?? null,
-        activityAtMs: Number.isNaN(parsedActivity) ? null : parsedActivity,
-        waitingOn: entry.waitingOn,
-        heartbeatCount: entry.heartbeatCount,
-        hasReadAgent: entry.hasReadAgent,
-      });
+      snapshotByWorkspaceId.set(entry.id, bootstrapUpdateSnapshot(entry));
     }
     return { snapshotByWorkspaceId };
   }
