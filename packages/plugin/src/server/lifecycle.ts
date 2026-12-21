@@ -118,18 +118,19 @@ export interface PluginTerminalCreateRequest {
 }
 
 /**
- * A `paseo.json` command Paseo is about to run outside a terminal: a worktree setup or teardown
- * command, or the `worktree.servicePorts.portScript` that picks a service's port.
+ * A command Paseo is about to run outside a terminal: a `paseo.json` worktree setup or teardown
+ * command, or the `servicePorts.portScript` that picks a service's port (from `paseo.json` or the
+ * daemon config).
  */
 export interface PluginCommandRunRequest {
   /** Null when a worktree is archived by path and no workspace record remains. */
   readonly workspaceId: string | null;
   readonly cwd: string;
-  /** `setup` also covers the port script, which belongs to the `worktree` block of `paseo.json`. */
+  /** `setup` also covers the port script, which is part of the worktree configuration. */
   readonly purpose: "setup" | "teardown";
   /**
-   * The command as written in `paseo.json`. Paseo runs setup and teardown through a shell, and
-   * `portScript` as an executable without a shell.
+   * The command as configured. Paseo runs setup and teardown through a shell, and `portScript` as
+   * an executable without a shell.
    */
   readonly command: string;
   /** Environment overrides for the command; excludes the daemon's inherited environment. */

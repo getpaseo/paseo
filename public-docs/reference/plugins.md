@@ -1742,7 +1742,7 @@ Scripts, services, and worktree terminals start the default shell and then type 
 
 ### command.run.before {#commandrunbefore}
 
-Paseo waits for this hook before each `paseo.json` worktree `setup` and `teardown` command, and before each run of `worktree.servicePorts.portScript`. Receives `{ request }`; return a replacement request or `undefined`. Only `env` and `wrap` may change. Throwing refuses the command: setup stops and reports the plugin's error, teardown stops and keeps the worktree directory, as a failing command does, and the service does not start.
+Paseo waits for this hook before each `paseo.json` worktree `setup` and `teardown` command, and before each run of the `servicePorts.portScript` from `paseo.json` or the daemon config. Receives `{ request }`; return a replacement request or `undefined`. Only `env` and `wrap` may change. Throwing refuses the command: setup stops and reports the plugin's error, teardown stops and keeps the worktree directory, as a failing command does, and the service does not start.
 
 ```ts
 server.addHook("command.run.before", async ({ request }) => ({
@@ -1755,12 +1755,12 @@ server.addHook("command.run.before", async ({ request }) => ({
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspaceId` | Read-only; the workspace, or null when a worktree is archived by path and no workspace record remains                                                                                                               |
 | `cwd`         | Read-only; where the command runs                                                                                                                                                                                   |
-| `purpose`     | Read-only; `setup` or `teardown`. The port script runs as `setup`, since it belongs to the `worktree` block                                                                                                         |
-| `command`     | Read-only; the command as written in `paseo.json`. Paseo runs setup and teardown with `bash -c` on macOS and Linux, and with PowerShell or `cmd.exe` on Windows, and `portScript` without a shell                   |
+| `purpose`     | Read-only; `setup` or `teardown`. The port script runs as `setup`, since it is part of the worktree configuration                                                                                                   |
+| `command`     | Read-only; the command as configured. Paseo runs setup and teardown with `bash -c` on macOS and Linux, and with PowerShell or `cmd.exe` on Windows, and `portScript` without a shell                                |
 | `env`         | Variables Paseo adds to the daemon's environment: `PASEO_SOURCE_CHECKOUT_PATH`, `PASEO_WORKTREE_PATH`, `PASEO_BRANCH_NAME`, and the rest, or the [port script's variables](/docs/worktrees#dynamic-port-allocation) |
 | `wrap`        | Optional [launch wrap](#launch-wraps). Paseo starts the shell behind it: `[...wrap, "bash", "-c", command]` on macOS and Linux. A port script starts as `[...wrap, command, ...args]`                               |
 
-Setup starts after the workspace is registered and `workspace.create.after` is emitted, and runs alongside the first agent. When setup runs again, such as from **Run setup** on a worktree whose setup was blocked, each command runs the hook again. Teardown runs when the last workspace on a worktree is archived, before Paseo removes the directory. The port script runs when a service starts and needs a port, before the service's terminal and its `terminal.create.before`.
+Setup starts after the workspace is registered and `workspace.create.after` is emitted, and runs alongside the first agent. When setup runs again, such as from **Run setup** on a worktree whose setup was blocked, each command runs the hook again. Teardown runs when the last workspace on a worktree is archived, before Paseo removes the directory. When a service starts, the port script runs once for each service of the workspace that has no port yet, before the service's terminal and its `terminal.create.before`.
 
 ### agent.create.before
 
