@@ -24,7 +24,6 @@ import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import type { JsonValue } from "../json-utils.js";
 import {
-  extractAttention,
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
@@ -342,7 +341,9 @@ export class AgentProjector {
 }
 
 function serializeAttention(
-  attention: AttentionState,
+  attention:
+    | AttentionState
+    | Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp">,
 ): Pick<AgentSnapshotPayload, "requiresAttention" | "attentionReason" | "attentionTimestamp"> {
   if (!attention.requiresAttention) {
     return {
@@ -353,8 +354,11 @@ function serializeAttention(
   }
   return {
     requiresAttention: true,
-    attentionReason: attention.attentionReason,
-    attentionTimestamp: attention.attentionTimestamp.toISOString(),
+    attentionReason: attention.attentionReason ?? null,
+    attentionTimestamp:
+      attention.attentionTimestamp instanceof Date
+        ? attention.attentionTimestamp.toISOString()
+        : (attention.attentionTimestamp ?? null),
   };
 }
 
@@ -405,7 +409,7 @@ function buildStoredAgentPayload(
     pendingPermissions: [],
     persistence,
     title: record.title ?? null,
-    ...serializeAttention(extractAttention(record)),
+    ...serializeAttention(record),
     archivedAt: record.archivedAt ?? null,
     ...visibilityFlags(record),
     labels: normalizeLabels(record.labels),
