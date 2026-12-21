@@ -35,6 +35,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
+import { estimateRestingDockHeight } from "@/composer/dock/resting-height";
 import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { useBottomAnchorController } from "./bottom-anchor-controller";
@@ -160,19 +161,19 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   width: number;
   height: number;
 } {
-  // solveShellLayout already includes centerLayout.insets.top in chrome.headerHeight when the
-  // header is not floating, so subtract only one of the two.
-  const topOccupied = centerLayout.chrome.floatingHeader
-    ? centerLayout.insets.top
-    : centerLayout.chrome.headerHeight;
+  // A floating header lies over the list. Otherwise the list starts below it, and headerHeight
+  // already includes the top inset.
+  const headerHeight = centerLayout.chrome.floatingHeader ? 0 : centerLayout.chrome.headerHeight;
+  const dockHeight = estimateRestingDockHeight(centerLayout.insets.bottom);
   return {
     width: Math.max(0, centerLayout.width),
-    height: Math.max(0, centerLayout.height - topOccupied - centerLayout.insets.bottom),
+    height: Math.max(0, centerLayout.height - headerHeight - dockHeight),
   };
 }
 
 function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
   const {
+    contentMaxWidth,
     readingRowReplacements,
     agentId,
     segments,
@@ -264,7 +265,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const lastReadingAnchorRef = useRef<{ key: string; offset: number } | null>(null);
   const isEndPinnedRef = useRef(false);
   const getEstimatedItemSize = useStableEvent(
-    (item: StreamItem) => newRowEstimates.estimate(item) ?? estimateInitialStreamItemHeight(item),
+    (item: StreamItem) =>
+      newRowEstimates.estimate(item) ??
+      estimateInitialStreamItemHeight(
+        item,
+        Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width),
+      ),
   );
   const getHistoryStartPaginationInput = useStableEvent((): HistoryStartPaginationInput => {
     const metrics = streamViewportMetricsRef.current;
