@@ -1310,11 +1310,9 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
     labels: storedRecord.labels,
-    metadata: storedRecord.metadata,
     workspaceId: storedRecord.workspaceId,
     owner: storedRecord.owner,
     background: storedRecord.background,
-    attention: extractAttention(storedRecord),
     lastSettledTurnId: storedRecord.lastSettledTurnId ?? null,
     approveProjectResources: !storedRecord.archivedAt,
   };
@@ -3111,8 +3109,8 @@ export class AgentManager {
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       ...options,
-      // The caller read its metadata and attention before this turn in the lane; a setMetadata
-      // or attention clear queued ahead of it has saved a newer record, the one the open hooks saw.
+      // Stored loads pass the single in-lane snapshot here; explicit-handle callers may have
+      // read metadata and attention before a queued write updated the stored record.
       ...(record
         ? {
             metadata: record.metadata,
