@@ -131,6 +131,7 @@ import {
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
+  resolvePromptSource,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
@@ -216,6 +217,7 @@ import {
   AgentProjector,
   dedupeSlashCommands,
   projectStoredAttention,
+  resolveAgentTitle,
   toAgentPayload,
 } from "./agent/agent-projections.js";
 import {
@@ -1201,7 +1203,7 @@ export class Session {
     this.clientId = clientId;
     this.pluginId = options.pluginId;
     this.authorization = new SessionAuthorization(permissions, options.scope);
-    this.scopeResolver = this.createScopeResolver();
+    this.scopeResolver = this.createScopeResolver(serverId);
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
     this.getAuditOrigin = options.getAuditOrigin;
@@ -3383,9 +3385,10 @@ export class Session {
     return this.authorization.getScope();
   }
 
-  private createScopeResolver(): SessionScopeResolver {
+  private createScopeResolver(localServerId?: string): SessionScopeResolver {
     return createSessionScopeResolver({
       authorization: this.authorization,
+      localServerId,
       listProjects: async () =>
         (await this.projectRegistry.list()).map((project) => ({
           id: project.projectId,
@@ -4910,8 +4913,9 @@ export class Session {
   private async handleDeleteAgentRequest(agentId: string, requestId: string): Promise<void> {
     this.sessionLogger.info({ agentId }, `Deleting agent ${agentId} from registry`);
 
-    const knownAgent =
-      this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
+    const liveAgent = this.agentManager.getAgent(agentId);
+    const storedAgent = await this.agentStorage.get(agentId);
+    const knownAgent = liveAgent ?? storedAgent;
     const preClosure = this.agentManager.capturePreClosureActiveState(agentId);
     const releaseTeardownGuard = this.agentManager.beginAgentArchive(agentId);
 
@@ -4945,10 +4949,7 @@ export class Session {
       await this.agentStorage.remove(agentId);
       // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
       if (knownAgent) {
-        const title =
-          "lifecycle" in knownAgent
-            ? (knownAgent.config.title ?? null)
-            : (knownAgent.title ?? null);
+        const title = resolveAgentTitle(storedAgent, liveAgent)?.trim() || null;
         await this.agentManager.notifyAgentRemoved(
           {
             id: knownAgent.id,
@@ -12078,6 +12079,18 @@ export class Session {
           caller: identity?.caller,
         });
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
+        const source = msg.sourceAgentId
+          ? await resolvePromptSource(
+              {
+                kind: "agent-message",
+                agentId: msg.sourceAgentId,
+                serverId: msg.sourceAgentServerId,
+              },
+              this.agentManager,
+              this.agentStorage,
+              this.scopeResolver.localServerId,
+            )
+          : undefined;
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId,
@@ -12085,18 +12098,7 @@ export class Session {
           text: msg.text,
           attachments,
           ...(sender ? { author: sender } : {}),
-          ...(msg.sourceAgentId
-            ? {
-                source: {
-                  kind: "agent-message" as const,
-                  agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
-                    ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
-                    : undefined,
-                },
-              }
-            : {}),
+          ...(source ? { source } : {}),
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,

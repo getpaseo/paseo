@@ -2170,6 +2170,76 @@ describe("queued send_agent_prompt closure notifications", () => {
     }
   }, 45_000);
 
+  test("queued send_agent_prompt follow-up uses the renamed display title instead of stale initial config.title", async () => {
+    const env = await openQueuedDaemon({});
+    try {
+      const cwd = env.workDir;
+      const wsRes = await env.wsClient.createWorkspace({
+        source: { kind: "directory", path: cwd },
+      });
+      const workspaceId = wsRes.workspace!.id;
+
+      const parent = await env.daemon.agentManager.createAgent(
+        { provider: "codex", cwd, title: "Initial raw title" },
+        undefined,
+        { workspaceId },
+      );
+      const parentMcp = await env.connectAgentMcp(parent.id);
+
+      const renamed = await parentMcp.callTool({
+        name: "update_agent",
+        args: { agentId: parent.id, name: "Renamed neutral title" },
+      });
+      expect(renamed.isError).not.toBe(true);
+
+      const childRes = await parentMcp.callTool({
+        name: "create_agent",
+        args: {
+          relationship: { kind: "subagent" },
+          workspace: { kind: "current" },
+          title: "Child Worker",
+          provider: "codex/gpt-5.4",
+          initialPrompt: "FIRST_CHILD_TASK",
+        },
+      });
+      expect(childRes.isError).not.toBe(true);
+      const childId = String(getStructuredContent(childRes)?.agentId);
+      await expect.poll(() => hasPrompt(env.prompts, "FIRST_CHILD_TASK")).toBe(true);
+      await expect.poll(() => env.daemon.agentManager.getAgent(childId)?.lifecycle).toBe("idle");
+
+      await env.queuePrompt(parentMcp, childId, "FOLLOWUP_CHILD_TASK");
+      await expect
+        .poll(() => hasPrompt(env.prompts, "FOLLOWUP_CHILD_TASK"), { timeout: 5_000 })
+        .toBe(true);
+
+      const firstPrompt = env.prompts.find((prompt) => prompt.includes("FIRST_CHILD_TASK"));
+      const followUpPrompt = env.prompts.find((prompt) => prompt.includes("FOLLOWUP_CHILD_TASK"));
+      expect(parseAgentMessages(firstPrompt ?? "")).toContainEqual(
+        expect.objectContaining({
+          source: expect.objectContaining({
+            kind: "agent-message",
+            agentId: parent.id,
+            title: "Renamed neutral title",
+          }),
+          text: "FIRST_CHILD_TASK",
+        }),
+      );
+      expect(parseAgentMessages(followUpPrompt ?? "")).toContainEqual(
+        expect.objectContaining({
+          source: expect.objectContaining({
+            kind: "agent-message",
+            agentId: parent.id,
+            title: "Renamed neutral title",
+          }),
+          text: "FOLLOWUP_CHILD_TASK",
+        }),
+      );
+      expect(followUpPrompt).not.toContain("Initial raw title");
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   test("durable agent subscriptions MCP lifecycle: create defaults, detached, detach cleanup, PR watch waitingOn, send_agent_prompt, subscribe/unsubscribe/list, and archive rules", async () => {
     const env = await openQueuedDaemon({
       holdPromptPredicate: (text) => text.includes("HOLD_TURN"),

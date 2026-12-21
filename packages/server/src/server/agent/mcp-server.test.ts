@@ -5576,6 +5576,131 @@ describe("send_agent_prompt MCP tool", () => {
     }
   });
 
+  it("uses the renamed display title rather than stale live config.title in queued send_agent_prompt envelopes", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-send-renamed-title-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const parentClient = new HeldTurnAgentClient("claude", false);
+    const childClient = new HeldTurnAgentClient("codex", true);
+    const agentManager = new AgentManager({
+      clients: { claude: parentClient, codex: childClient },
+      registry: storage,
+      logger,
+    });
+
+    try {
+      const parent = await agentManager.createAgent(
+        {
+          provider: "claude",
+          cwd: existingCwd,
+          modeId: "bypassPermissions",
+          title: "Initial raw title",
+        },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: parent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+
+      await invokeToolWithParsedInput(registeredTool(server, "update_agent"), {
+        agentId: parent.id,
+        name: "Renamed neutral title",
+      });
+
+      const created = await invokeToolWithParsedInput(registeredTool(server, "create_agent"), {
+        relationship: { kind: "subagent" },
+        workspace: { kind: "current" },
+        title: "Worker Child",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "First task",
+      });
+      const childId = z.object({ agentId: z.string() }).parse(created.structuredContent).agentId;
+      await vi.waitFor(() => expect(agentManager.getAgent(childId)?.lifecycle).toBe("running"));
+      const childSession = childClient.sessions[0]!;
+      expect(childSession.prompts).toHaveLength(1);
+
+      expect(parseAgentMessage(childSession.prompts[0])).toMatchObject({
+        source: {
+          kind: "agent-message",
+          agentId: parent.id,
+          title: "Renamed neutral title",
+        },
+        text: "First task",
+      });
+
+      const followUp = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        {
+          agentId: childId,
+          prompt: "Follow-up task",
+          activeTurnBehavior: "interrupt",
+        },
+      );
+      expect(followUp.structuredContent).toMatchObject({
+        success: true,
+        deliveryStatus: "queued",
+      });
+
+      await vi.waitFor(() => expect(childSession.prompts).toHaveLength(2), { timeout: 5_000 });
+
+      expect(parseAgentMessage(childSession.prompts[1])).toMatchObject({
+        source: {
+          kind: "agent-message",
+          agentId: parent.id,
+          title: "Renamed neutral title",
+        },
+        text: "Follow-up task",
+      });
+      expect(childSession.prompts[1]).not.toContain("Initial raw title");
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
+
+  it("still rejects queued send_agent_prompt when callerAgentId does not exist", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-missing-caller-prompt-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const childClient = new HeldTurnAgentClient("codex", true);
+    const agentManager = new AgentManager({
+      clients: { codex: childClient },
+      registry: storage,
+      logger,
+    });
+
+    try {
+      const child = await agentManager.createAgent(
+        {
+          provider: "codex",
+          cwd: existingCwd,
+          title: "Child worker",
+        },
+        undefined,
+        { workspaceId: "wks_missing_caller" },
+      );
+      const mcpServer = await createAgentMcpServer({
+        agentManager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "missing-parent-agent",
+        logger,
+      });
+
+      const sendPromptTool = registeredTool(mcpServer, "send_agent_prompt");
+      await expect(
+        sendPromptTool.handler({
+          agentId: child.id,
+          prompt: "Follow-up task",
+        }),
+      ).rejects.toThrow("Parent agent missing-parent-agent not found");
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
+
   it("reports queue admission before the background prompt starts", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-background-send-status-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);

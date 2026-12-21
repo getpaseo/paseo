@@ -111,7 +111,11 @@ import {
   serializeSnapshotWithMetadata,
   toScheduleSummary,
 } from "../mcp-shared.js";
-import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
+import {
+  resolvePromptSource,
+  sendPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
@@ -2573,18 +2577,20 @@ function createToolCatalog(
 
       const toolCaller = resolveToolCaller();
       if (useQueue) {
+        if (callerAgentId) resolveCallerAgent();
+        const source = callerAgentId
+          ? await resolvePromptSource(
+              { kind: "agent-message", agentId: callerAgentId },
+              agentManager,
+              agentStorage,
+            )
+          : undefined;
         const receipt = await agentMessages().enqueue({
           recipientId: agentId,
           messageId,
           text: prompt,
           author: toQueuedToolSender(toolCaller),
-          source: callerAgentId
-            ? {
-                kind: "agent-message",
-                agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
-              }
-            : undefined,
+          source,
           sessionMode,
           activeTurnBehavior: activeTurnBehavior ?? "steer",
         });

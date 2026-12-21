@@ -424,4 +424,54 @@ describe("filterOutboundScope worktree lists", () => {
       payload: { terminalId: "gone-after-exit" },
     });
   });
+
+  test("send_agent_message_request enforces session scope on local and same-serverId sourceAgentId", async () => {
+    const auth = new SessionAuthorization(["agent.interact"], { workspaceIds: ["wsA"] });
+    const agents = {
+      "agent-a": { workspaceId: "wsA", cwd: "/repo/a" },
+      "agent-b": { workspaceId: "wsB", cwd: "/repo/b" },
+    } as const;
+    const resolver = makeTestResolver(auth, {
+      localServerId: "srv_local",
+      getAgent: async (id) => (id === "agent-a" || id === "agent-b" ? agents[id] : undefined),
+    });
+
+    const localOmitted = await checkInboundScope(
+      {
+        type: "send_agent_message_request",
+        requestId: "r-local-omitted",
+        agentId: "agent-a",
+        sourceAgentId: "agent-b",
+        text: "hi",
+      },
+      resolver,
+    );
+    expect(localOmitted.allowed).toBe(false);
+
+    const sameServerId = await checkInboundScope(
+      {
+        type: "send_agent_message_request",
+        requestId: "r-same-server",
+        agentId: "agent-a",
+        sourceAgentId: "agent-b",
+        sourceAgentServerId: "srv_local",
+        text: "hi",
+      },
+      resolver,
+    );
+    expect(sameServerId.allowed).toBe(false);
+
+    const remoteServerId = await checkInboundScope(
+      {
+        type: "send_agent_message_request",
+        requestId: "r-remote-server",
+        agentId: "agent-a",
+        sourceAgentId: "agent-b",
+        sourceAgentServerId: "srv_remote",
+        text: "hi",
+      },
+      resolver,
+    );
+    expect(remoteServerId.allowed).toBe(true);
+  });
 });

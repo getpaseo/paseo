@@ -269,6 +269,10 @@ export default function contribute(server: PluginServerContext) {
     );
     await expectAccessDenied(alice.fetchAgent(agentB.id), "fetch_agent B");
     await expectAccessDenied(alice.sendAgentMessage(agentB.id, "hi"), "send_agent_message B");
+    await expectAccessDenied(
+      alice.sendAgentMessage(agentA.id, "hi", { sourceAgentId: agentB.id }),
+      "send_agent_message sourceAgentId B",
+    );
     await expectAccessDenied(alice.killTerminal(termB.terminal!.id), "kill_terminal B");
     await expectAccessDenied(alice.listDirectory(dirB), "file_explorer dirB");
     await expectAccessDenied(alice.readFile(dirA, "../dirB/secret.txt"), "file_explorer traversal");

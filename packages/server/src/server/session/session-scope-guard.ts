@@ -28,6 +28,7 @@ export function toScheduleScopeTarget(
 /** Narrow lookup surface supplied by `Session` so all scope checks share one ownership rule. */
 export interface SessionScopeResolver {
   readonly authorization: SessionAuthorization;
+  readonly localServerId?: string;
   refresh(): Promise<void>;
   getWorkspace(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
@@ -53,6 +54,7 @@ export interface SessionScopeResolver {
 
 export interface SessionScopeResolverDeps {
   readonly authorization: SessionAuthorization;
+  readonly localServerId?: string;
   listProjects(): Promise<readonly ProjectScopeTarget[]>;
   listWorkspaces(): Promise<readonly WorkspaceScopeTarget[]>;
   peekWorkspaceSync?(workspaceId: string): WorkspaceScopeTarget | undefined;
@@ -191,6 +193,7 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     target.type === "agent" ? allowsAgentIdSync(target.agentId) : allowsRawPath(target.cwd);
   return {
     authorization: deps.authorization,
+    localServerId: deps.localServerId,
     refresh,
     getWorkspace,
     getAgent: deps.getAgent,
@@ -381,6 +384,23 @@ const fsSingle = (msg: { cwd: string; path?: string }, ctx: SessionScopeResolver
     : deny("Filesystem path is outside session scope");
 
 /** Compile-time exhaustive, schema-typed scope check table over every `SessionInboundMessage`. */
+async function checkSendAgentMessage(
+  msg: InboundOf<"send_agent_message_request">,
+  ctx: SessionScopeResolver,
+): Promise<ScopeCheckResult> {
+  const base = await checkTypedLocation(msg, ctx, true);
+  if (!base.allowed) return base;
+  const isLocalSource =
+    !msg.sourceAgentServerId ||
+    (ctx.localServerId !== undefined && msg.sourceAgentServerId === ctx.localServerId);
+  if (msg.sourceAgentId && isLocalSource) {
+    if (!(await ctx.allowsAgentId(msg.sourceAgentId))) {
+      return deny(`Agent ${msg.sourceAgentId} is outside session scope`);
+    }
+  }
+  return ALLOW;
+}
+
 export const INBOUND_SCOPE_CHECKERS: {
   [T in SessionInboundMessage["type"]]: InboundChecker<T>;
 } = {
@@ -642,7 +662,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "schedule/resume": checkScheduleMessage,
   "schedule/run-once": checkScheduleMessage,
   "schedule/update": checkScheduleMessage,
-  send_agent_message_request: loc,
+  send_agent_message_request: checkSendAgentMessage,
   set_agent_feature_request: loc,
   set_agent_mode_request: loc,
   set_agent_model_request: loc,

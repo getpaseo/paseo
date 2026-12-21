@@ -486,12 +486,21 @@ function createStartAbortError(reason: unknown): Error {
   return Object.assign(new Error(message), { name: "AbortError" });
 }
 
-async function resolvePromptSource(
+export async function resolvePromptSource(
   source: AgentPromptSource | undefined,
   manager: Pick<AgentManager, "getAgent">,
   storage: AgentStorage,
+  localServerId?: string,
 ): Promise<AgentPromptSource | undefined> {
-  if (!source || source.kind === "change-request-update" || source.title) return source;
+  const isRemoteSource = Boolean(
+    source &&
+    source.kind !== "change-request-update" &&
+    source.serverId &&
+    source.serverId !== localServerId,
+  );
+  if (!source || source.kind === "change-request-update" || source.title || isRemoteSource) {
+    return source;
+  }
   const title = resolveAgentTitle(
     await storage.get(source.agentId),
     manager.getAgent(source.agentId),

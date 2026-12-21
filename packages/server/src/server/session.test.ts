@@ -8525,6 +8525,150 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 
+  test("queued send_agent_message_request prefers stored display title over stale live config.title and skips local lookup for remote senders", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-title-"));
+    const dispatchedPrompts: string[] = [];
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => false,
+      canSteer: () => true,
+      dispatch: async (request) => {
+        dispatchedPrompts.push(String(request.prompt));
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      serverId: "srv_local",
+      agentMessages,
+      messageReceipts: new MessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: {
+        getAgent: (id: string) =>
+          ({
+            id,
+            status: "idle",
+            config: { title: id === "sender-1" ? "Initial raw title" : null },
+          }) as never,
+      },
+      agentStorage: {
+        get: async (id: string) =>
+          ({
+            id,
+            title: id === "sender-1" ? "Renamed display title" : null,
+            lastUserMessageAt: null,
+          }) as never,
+      },
+    });
+    session.updateClientCapabilities({ agent_active_turn_behaviors: true });
+
+    try {
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-local-renamed",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        text: "Local follow-up",
+        messageId: "msg-local-renamed",
+      });
+      await expect.poll(() => dispatchedPrompts.length).toBe(1);
+      expect(dispatchedPrompts[0]).toContain('source-agent-title="Renamed display title"');
+      expect(dispatchedPrompts[0]).not.toContain("Initial raw title");
+
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-remote-sender",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        sourceAgentServerId: "srv_remote",
+        text: "Remote follow-up",
+        messageId: "msg-remote-sender",
+      });
+      await expect.poll(() => dispatchedPrompts.length).toBe(2);
+      expect(dispatchedPrompts[1]).toContain('source-server-id="srv_remote"');
+      expect(dispatchedPrompts[1]).not.toContain("source-agent-title=");
+
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-same-server-sender",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        sourceAgentServerId: "srv_local",
+        text: "Same-server follow-up",
+        messageId: "msg-same-server-sender",
+      });
+      await expect.poll(() => dispatchedPrompts.length).toBe(3);
+      expect(dispatchedPrompts[2]).toContain('source-agent-title="Renamed display title"');
+      expect(dispatchedPrompts[2]).not.toContain("Initial raw title");
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("delete_agent_request notifies agent removal with renamed stored display title", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const removedNotifications: Array<{ id: string; title: string | null }> = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getAgent: (id: string) =>
+          id === "agent-renamed"
+            ? ({
+                id,
+                lifecycle: "idle",
+                workspaceId: "ws-1",
+                internal: false,
+                config: { title: "Initial raw title" },
+              } as never)
+            : null,
+        capturePreClosureActiveState: () => ({
+          hadActiveTurn: false,
+          hadPendingPermissions: false,
+        }),
+        beginAgentArchive: () => () => {},
+        closeAgent: async () => {},
+        flush: async () => {},
+        deleteAgentState: async () => {},
+        notifyAgentRemoved: async (agent: { id: string; title: string | null }) => {
+          removedNotifications.push({ id: agent.id, title: agent.title });
+        },
+      },
+      agentStorage: {
+        get: async (id: string) =>
+          id === "agent-renamed"
+            ? ({
+                id,
+                workspaceId: "ws-1",
+                internal: false,
+                title: "Renamed display title",
+              } as never)
+            : null,
+        remove: async () => {},
+      },
+    });
+
+    try {
+      await session.handleMessage({
+        type: "delete_agent_request",
+        requestId: "req-delete-renamed",
+        agentId: "agent-renamed",
+      });
+
+      expect(removedNotifications).toEqual([
+        { id: "agent-renamed", title: "Renamed display title" },
+      ]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("handleRefreshAgentRequest does not overwrite an intervening archive with a stale pre-archive snapshot", async () => {
     const messages: SessionOutboundMessage[] = [];
     const cwd = "/tmp/paseo-refresh-archive-race";
