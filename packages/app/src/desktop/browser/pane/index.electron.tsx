@@ -6,8 +6,10 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
   createElement,
 } from "react";
 import { createPortal } from "react-dom";
@@ -91,6 +93,15 @@ import {
 } from "../resident-webviews";
 import { useHostBrowserProxy, type BrowserProxyPaneState } from "../proxy";
 import { isAgentInputMovingFocus } from "../automation/focus-guard";
+import { hasActiveOverlay } from "@/keyboard";
+import { PaneFind, findShortcutPlatform, isFindShortcut, type PaneFindHandle } from "@/pane-find";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
+import {
+  BrowserFindInPageController,
+  isBrowserFindStepShortcut,
+  type FindInPageOptions,
+  type FoundInPageResult,
+} from "./find-in-page.electron";
 import {
   createElementSelectorController,
   type BrowserElementSelection,
@@ -109,6 +120,8 @@ type ElectronWebview = HTMLElement & {
   getURL?: () => string;
   isLoading?: () => boolean;
   executeJavaScript?: (code: string) => Promise<unknown>;
+  findInPage?: (text: string, options?: FindInPageOptions) => number;
+  stopFindInPage?: (action: "clearSelection" | "keepSelection" | "activateSelection") => void;
   focus?: () => void;
   addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
   removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
@@ -445,7 +458,12 @@ function isDesktopBrowserShortcutEvent(payload: unknown): payload is DesktopBrow
     return false;
   }
   const event = payload as Partial<DesktopBrowserShortcutEvent>;
-  return event.action === "focus-url";
+  return (
+    event.action === "focus-url" ||
+    event.action === "find-in-page" ||
+    event.action === "find-next" ||
+    event.action === "find-previous"
+  );
 }
 
 function ToolbarButton({
@@ -843,6 +861,16 @@ export function BrowserPane({
   const webviewRef = useRef<ElectronWebview | null>(null);
   const webviewHostRef = useRef<HTMLDivElement | null>(null);
   const webviewClipRef = useRef<HTMLElement | null>(null);
+  const findWidgetRef = useRef<PaneFindHandle | null>(null);
+  const findController = useMemo(
+    () => new BrowserFindInPageController(() => webviewRef.current),
+    [],
+  );
+  const findState = useSyncExternalStore(
+    findController.subscribe,
+    findController.getSnapshot,
+    findController.getSnapshot,
+  );
   const urlInputRef = useRef<EditingTextInputHandle | null>(null);
   const initialUrlRef = useRef(browser?.url ?? "about:blank");
   initialUrlRef.current = browser?.url ?? "about:blank";
@@ -1039,6 +1067,7 @@ export function BrowserPane({
       const normalized = normalizeWorkspaceBrowserUrl(nextUrl);
       const previousUrl = browserRef.current?.url ?? initialUrlRef.current;
       pendingNavigationUrlRef.current = null;
+      findController.handleNavigate();
       updateBrowser(browserIdRef.current, {
         url: normalized,
         ...(normalized !== previousUrl ? { faviconUrl: null } : {}),
@@ -1094,6 +1123,12 @@ export function BrowserPane({
         applyAnnotationMarkers(webview, markers);
       }
     };
+    const handleFoundInPage = (event: Event) => {
+      const result = (event as Event & { result?: FoundInPageResult }).result;
+      if (result && typeof result.requestId === "number") {
+        findController.handleFoundInPage(result);
+      }
+    };
     const handleWebviewFocus = () => {
       if (!isPresentedRef.current || isAgentInputMovingFocus(browserIdRef.current)) {
         return;
@@ -1117,6 +1152,7 @@ export function BrowserPane({
     webview.addEventListener("page-favicon-updated", handleFaviconUpdated);
     webview.addEventListener("did-fail-load", handleLoadFailed);
     webview.addEventListener("dom-ready", handleDomReady);
+    webview.addEventListener("found-in-page", handleFoundInPage);
     webview.addEventListener("focus", handleWebviewFocus);
     webview.addEventListener("mousedown", handleWebviewFocus);
 
@@ -1144,6 +1180,7 @@ export function BrowserPane({
       webview.removeEventListener("page-favicon-updated", handleFaviconUpdated);
       webview.removeEventListener("did-fail-load", handleLoadFailed);
       webview.removeEventListener("dom-ready", handleDomReady);
+      webview.removeEventListener("found-in-page", handleFoundInPage);
       webview.removeEventListener("focus", handleWebviewFocus);
       webview.removeEventListener("mousedown", handleWebviewFocus);
       const browserStillExists = Boolean(
@@ -1168,6 +1205,7 @@ export function BrowserPane({
       return;
     }
     if (!isPresented) {
+      findController.close();
       releaseResidentBrowserWebview(browserId, webview);
       return;
     }
@@ -1185,7 +1223,7 @@ export function BrowserPane({
     } else {
       rememberResolvedBrowserWebviewSize(browserId, webview);
     }
-  }, [browserId, browserViewport, isPresented]);
+  }, [browserId, browserViewport, findController, isPresented]);
 
   const navigate = useCallback(
     (nextUrl: string) => {
@@ -1281,6 +1319,37 @@ export function BrowserPane({
     webviewRef.current?.reload?.();
   }, [browser?.isLoading, browserId, updateBrowser]);
 
+  const openFind = useCallback(() => {
+    findController.open();
+    findWidgetRef.current?.focus();
+  }, [findController]);
+
+  const closeFind = useCallback(() => {
+    findController.close();
+    webviewRef.current?.focus?.();
+    const focusBrowser = getDesktopHost()?.browser?.focus;
+    if (typeof focusBrowser === "function") {
+      void focusBrowser(browserIdRef.current).catch(() => {});
+    }
+  }, [findController]);
+
+  const handleFindQueryChange = useCallback(
+    (nextQuery: string) => {
+      findController.setQuery(nextQuery);
+    },
+    [findController],
+  );
+
+  const handleFindNext = useCallback(() => {
+    findController.findNext();
+  }, [findController]);
+
+  const handleFindPrevious = useCallback(() => {
+    findController.findPrevious();
+  }, [findController]);
+
+  useEffect(() => () => findController.close(), [findController]);
+
   useEffect(() => {
     if (!isElectronRuntime() || !isInteractive) {
       return;
@@ -1299,6 +1368,29 @@ export function BrowserPane({
         event.stopPropagation();
         event.stopImmediatePropagation();
         handleRefresh();
+        return;
+      }
+      if (event.defaultPrevented || hasActiveOverlay() || isImeComposingKeyboardEvent(event)) {
+        return;
+      }
+      const platform = findShortcutPlatform();
+      if (isFindShortcut(event, platform)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        openFind();
+        return;
+      }
+      const findStep = isBrowserFindStepShortcut(event, platform);
+      if (findStep) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        if (findStep === "previous") {
+          handleFindPrevious();
+        } else {
+          handleFindNext();
+        }
       }
     };
 
@@ -1306,12 +1398,30 @@ export function BrowserPane({
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [focusUrlBar, handleRefresh, isInteractive]);
+  }, [focusUrlBar, handleFindNext, handleFindPrevious, handleRefresh, isInteractive, openFind]);
 
   useEffect(() => {
     if (!isElectronRuntime()) {
       return;
     }
+    const dispatchShortcut = (action: DesktopBrowserShortcutEvent["action"]) => {
+      switch (action) {
+        case "focus-url":
+          focusUrlBar();
+          return;
+        case "find-in-page":
+          openFind();
+          return;
+        case "find-next":
+          handleFindNext();
+          return;
+        case "find-previous":
+          handleFindPrevious();
+          return;
+        default:
+          return;
+      }
+    };
     const unsubscribe = getDesktopHost()?.events?.on?.("browser-shortcut", (payload) => {
       if (!isDesktopBrowserShortcutEvent(payload)) {
         return;
@@ -1320,13 +1430,13 @@ export function BrowserPane({
         if (payload.browserId !== browserIdRef.current) {
           return;
         }
-        focusUrlBar();
+        dispatchShortcut(payload.action);
         return;
       }
       if (!isInteractive) {
         return;
       }
-      focusUrlBar();
+      dispatchShortcut(payload.action);
     });
 
     if (typeof unsubscribe === "function") {
@@ -1335,7 +1445,7 @@ export function BrowserPane({
     return () => {
       void unsubscribe?.then((dispose) => dispose());
     };
-  }, [focusUrlBar, isInteractive]);
+  }, [focusUrlBar, handleFindNext, handleFindPrevious, isInteractive, openFind]);
 
   const handleSubmitUrlBar = useCallback(() => {
     navigate(urlInputRef.current?.getText() ?? "");
@@ -1871,6 +1981,20 @@ export function BrowserPane({
               ref: setWebviewHostNode,
               style: webviewHostStyle,
             })}
+            {isPresented && findState.open ? (
+              <BrowserFindOverlay
+                anchor={webviewClipRef.current}
+                widgetRef={findWidgetRef}
+                query={findState.query}
+                activeMatchOrdinal={findState.activeMatchOrdinal}
+                matches={findState.matches}
+                hasResult={findState.hasResult}
+                onQueryChange={handleFindQueryChange}
+                onNext={handleFindNext}
+                onPrevious={handleFindPrevious}
+                onClose={closeFind}
+              />
+            ) : null}
             {pendingSelection ? (
               <BrowserElementAnnotationCard
                 anchor={webviewClipRef.current}
@@ -1885,6 +2009,61 @@ export function BrowserPane({
         )}
       </View>
     </View>
+  );
+}
+
+function BrowserFindOverlay({
+  anchor,
+  widgetRef,
+  query,
+  activeMatchOrdinal,
+  matches,
+  hasResult,
+  onQueryChange,
+  onNext,
+  onPrevious,
+  onClose,
+}: {
+  anchor: HTMLElement | null;
+  widgetRef: RefObject<PaneFindHandle | null>;
+  query: string;
+  activeMatchOrdinal: number;
+  matches: number;
+  hasResult: boolean;
+  onQueryChange: (query: string) => void;
+  onNext: () => void;
+  onPrevious: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const bounds = useElementBounds(anchor);
+
+  if (!bounds) {
+    return null;
+  }
+
+  let status = "";
+  if (query.length > 0 && hasResult) {
+    status =
+      matches > 0
+        ? t("paneFind.position", { current: activeMatchOrdinal, total: matches })
+        : t("paneFind.noMatches");
+  }
+
+  return createPortal(
+    <View style={[styles.findOverlay, bounds]} pointerEvents="box-none">
+      <PaneFind
+        ref={widgetRef}
+        query={query}
+        status={status}
+        canNavigate={matches > 0}
+        onQueryChange={onQueryChange}
+        onNext={onNext}
+        onPrevious={onPrevious}
+        onClose={onClose}
+      />
+    </View>,
+    getOverlayRoot(),
   );
 }
 
@@ -2089,6 +2268,13 @@ const styles = StyleSheet.create((theme) => ({
   toolbarTooltipText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.popoverForeground,
+  },
+  findOverlay: {
+    position: "absolute",
+    zIndex: 1,
+    padding: theme.spacing[2],
+    alignItems: "flex-end",
+    justifyContent: "flex-start",
   },
   annotationOverlay: {
     position: "absolute",
