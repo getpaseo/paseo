@@ -5,7 +5,6 @@ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import type { DaemonCaller } from "../authorization/index.js";
-import { isStoredAgentProviderAvailable } from "../persistence-hooks.js";
 
 export class AgentNotFoundError extends Error {
   constructor(agentId: string) {
@@ -16,7 +15,7 @@ export class AgentNotFoundError extends Error {
 
 export type AgentLoaderManager = Pick<
   AgentManager,
-  "ensureAgentInitialized" | "getAgent" | "getRegisteredProviderIds" | "loadAgentFromRecord"
+  "ensureAgentInitialized" | "getAgent" | "loadAgentFromRecord"
 > &
   Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
 
@@ -57,21 +56,6 @@ export async function loadAgentHistory(
     return { kind: "stored", record };
   }
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
-}
-
-async function requireLoadableRecord(
-  agentId: string,
-  deps: EnsureAgentLoadedDeps,
-): Promise<StoredAgentRecord> {
-  const record = await deps.agentStorage.get(agentId);
-  if (!record) {
-    throw new AgentNotFoundError(agentId);
-  }
-  const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
-  if (!isStoredAgentProviderAvailable(record, validProviders)) {
-    throw new Error(`Agent ${agentId} references unavailable provider '${record.provider}'`);
-  }
-  return record;
 }
 
 export async function ensureUnarchivedAgentLoaded(
@@ -173,11 +157,17 @@ export async function ensureAgentLoaded(
 ): Promise<ManagedAgent> {
   return deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
-    await requireLoadableRecord(agentId, deps);
+    const loadOptions =
+      deps.caller || deps.validProviders
+        ? {
+            ...(deps.caller ? { caller: deps.caller } : {}),
+            ...(deps.validProviders ? { validProviders: deps.validProviders } : {}),
+          }
+        : undefined;
     const snapshot = await deps.agentManager.loadAgentFromRecord(
       agentId,
       deps.purpose,
-      deps.caller ? { caller: deps.caller } : undefined,
+      loadOptions,
     );
     deps.logger.info({ agentId }, "Agent loaded from stored record");
 

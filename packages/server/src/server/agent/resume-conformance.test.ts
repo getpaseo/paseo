@@ -972,8 +972,53 @@ describe("Provider disk round-trip resume conformance", () => {
     });
   });
 
-  test("OpenCode v1: resets cleared rules on interactive resume and re-aligns Build <-> Plan permissions on live mode switch", async () => {
+  const createOpenCodeFixture = (
+    logger: ReturnType<typeof createTestLogger>,
+    clients: TestOpenCodeClient[],
+  ) => {
     const runtime = new TestOpenCodeHarness();
+    for (const entry of clients) {
+      runtime.enqueueClient(entry);
+    }
+    return new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+  };
+
+  const createOpenCodeWakeSetup = (input: {
+    sessionId: string;
+    root: string;
+    logger: ReturnType<typeof createTestLogger>;
+    permission: Array<{ permission: string; pattern: string; action: string }>;
+    agents: Array<{
+      name: string;
+      permission: Array<{ permission: string; pattern: string; action: string }>;
+    }>;
+    defaultAgent?: string;
+  }) => {
+    const createClient = new TestOpenCodeClient();
+    createClient.sessionCreateResponse = {
+      data: { id: input.sessionId, directory: input.root, title: null },
+    };
+    const resumeClient = new TestOpenCodeClient();
+    if (input.defaultAgent) {
+      resumeClient.configGetResponse = { data: { default_agent: input.defaultAgent } };
+    }
+    resumeClient.sessionGetResponse = {
+      data: {
+        id: input.sessionId,
+        directory: input.root,
+        title: null,
+        permission: input.permission,
+      },
+    };
+    resumeClient.appAgentsResponse = { data: input.agents };
+    const client = createOpenCodeFixture(input.logger, [createClient, resumeClient]);
+    return { client, resumeClient };
+  };
+
+  test("OpenCode v1: resets cleared rules on interactive resume and re-aligns Build <-> Plan permissions on live mode switch", async () => {
     const buildRules = [
       { permission: "*", pattern: "*", action: "allow" },
       { permission: "doom_loop", pattern: "*", action: "ask" },
@@ -995,33 +1040,18 @@ describe("Provider disk round-trip resume conformance", () => {
         providerOptions: { permission: { bash: "deny" } },
       },
       createClient: ({ root, logger }) => {
-        const createClient = new TestOpenCodeClient();
-        createClient.sessionCreateResponse = {
-          data: { id: "ses_oc1", directory: root, title: null },
-        };
-        resumeClient = new TestOpenCodeClient();
-        resumeClient.sessionGetResponse = {
-          data: {
-            id: "ses_oc1",
-            directory: root,
-            title: null,
-            permission: [{ permission: "bash", pattern: "*", action: "deny" }],
-          },
-        };
-        resumeClient.appAgentsResponse = {
-          data: [
+        const setup = createOpenCodeWakeSetup({
+          sessionId: "ses_oc1",
+          root,
+          logger,
+          permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+          agents: [
             { name: "build", permission: buildRules },
             { name: "plan", permission: planRules },
           ],
-        };
-
-        runtime.enqueueClient(createClient);
-        runtime.enqueueClient(resumeClient);
-
-        return new OpenCodeAgentClient(logger, undefined, {
-          serverManager: runtime,
-          createClient: runtime.createClient,
         });
+        resumeClient = setup.resumeClient;
+        return setup.client;
       },
       clearOptions: { clearModeId: true },
       verify: async ({ manager, resumed }) => {
@@ -1068,7 +1098,6 @@ describe("Provider disk round-trip resume conformance", () => {
   });
 
   test("OpenCode v1: waking a chat with omitted mode and default_agent=plan resets using Plan's rules", async () => {
-    const runtime = new TestOpenCodeHarness();
     const buildRules = [{ permission: "*", pattern: "*", action: "allow" }];
     const planRules = [
       { permission: "*", pattern: "*", action: "allow" },
@@ -1085,32 +1114,19 @@ describe("Provider disk round-trip resume conformance", () => {
         providerOptions: { permission: { bash: "deny" } },
       },
       createClient: ({ root, logger }) => {
-        const createClient = new TestOpenCodeClient();
-        createClient.sessionCreateResponse = {
-          data: { id: "ses_oc_plan_default", directory: root, title: null },
-        };
-        resumeClient = new TestOpenCodeClient();
-        resumeClient.configGetResponse = { data: { default_agent: "plan" } };
-        resumeClient.sessionGetResponse = {
-          data: {
-            id: "ses_oc_plan_default",
-            directory: root,
-            title: null,
-            permission: [{ permission: "bash", pattern: "*", action: "deny" }],
-          },
-        };
-        resumeClient.appAgentsResponse = {
-          data: [
+        const setup = createOpenCodeWakeSetup({
+          sessionId: "ses_oc_plan_default",
+          root,
+          logger,
+          permission: [{ permission: "bash", pattern: "*", action: "deny" }],
+          defaultAgent: "plan",
+          agents: [
             { name: "build", permission: buildRules },
             { name: "plan", permission: planRules },
           ],
-        };
-        runtime.enqueueClient(createClient);
-        runtime.enqueueClient(resumeClient);
-        return new OpenCodeAgentClient(logger, undefined, {
-          serverManager: runtime,
-          createClient: runtime.createClient,
         });
+        resumeClient = setup.resumeClient;
+        return setup.client;
       },
       clearOptions: { clearModeId: true },
       verify: async ({ resumed }) => {
@@ -1129,7 +1145,6 @@ describe("Provider disk round-trip resume conformance", () => {
     await withTempStorage(
       "resume-conformance-opencode-v1-tool-policy-",
       async ({ root, logger }) => {
-        const runtime = new TestOpenCodeHarness();
         const buildRules = [{ permission: "*", pattern: "*", action: "ask" }];
         const ocClient = new TestOpenCodeClient();
         ocClient.sessionGetResponse = {
@@ -1143,12 +1158,7 @@ describe("Provider disk round-trip resume conformance", () => {
         ocClient.appAgentsResponse = {
           data: [{ name: "build", permission: buildRules }],
         };
-        runtime.enqueueClient(ocClient);
-
-        const client = new OpenCodeAgentClient(logger, undefined, {
-          serverManager: runtime,
-          createClient: runtime.createClient,
-        });
+        const client = createOpenCodeFixture(logger, [ocClient]);
         const session = await client.resumeSession(
           { provider: "opencode", sessionId: "ses_oc_policy", metadata: { cwd: root } },
           {
@@ -1175,7 +1185,6 @@ describe("Provider disk round-trip resume conformance", () => {
 
   test("OpenCode v1: setMode reconnects after server-exited before syncing permissions", async () => {
     await withTempStorage("resume-conformance-opencode-v1-reconnect-", async ({ root, logger }) => {
-      const runtime = new TestOpenCodeHarness();
       const buildRules = [{ permission: "*", pattern: "*", action: "allow" }];
       const planRules = [
         { permission: "*", pattern: "*", action: "allow" },
@@ -1199,13 +1208,7 @@ describe("Provider disk round-trip resume conformance", () => {
       const reconnectedClient = new TestOpenCodeClient();
       reconnectedClient.sessionGetResponse = initialClient.sessionGetResponse;
       reconnectedClient.appAgentsResponse = initialClient.appAgentsResponse;
-      runtime.enqueueClient(initialClient);
-      runtime.enqueueClient(reconnectedClient);
-
-      const client = new OpenCodeAgentClient(logger, undefined, {
-        serverManager: runtime,
-        createClient: runtime.createClient,
-      });
+      const client = createOpenCodeFixture(logger, [initialClient, reconnectedClient]);
       const session = await client.resumeSession(
         { provider: "opencode", sessionId: "ses_oc_reconnect", metadata: { cwd: root } },
         { provider: "opencode", cwd: root },
@@ -1231,7 +1234,6 @@ describe("Provider disk round-trip resume conformance", () => {
 
   test("OpenCode v1: history reads leave existing native session permissions untouched", async () => {
     await withTempStorage("resume-conformance-opencode-v1-history-", async ({ root, logger }) => {
-      const runtime = new TestOpenCodeHarness();
       const ocClient = new TestOpenCodeClient();
       ocClient.sessionGetResponse = {
         data: {
@@ -1244,12 +1246,7 @@ describe("Provider disk round-trip resume conformance", () => {
       ocClient.appAgentsResponse = {
         data: [{ name: "build", permission: [{ permission: "*", pattern: "*", action: "allow" }] }],
       };
-      runtime.enqueueClient(ocClient);
-
-      const client = new OpenCodeAgentClient(logger, undefined, {
-        serverManager: runtime,
-        createClient: runtime.createClient,
-      });
+      const client = createOpenCodeFixture(logger, [ocClient]);
       const historySession = await client.resumeSession(
         { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
         { provider: "opencode", cwd: root },
@@ -1263,18 +1260,12 @@ describe("Provider disk round-trip resume conformance", () => {
 
   test("OpenCode v1: failed session lookup rejects instead of treating missing permissions as empty", async () => {
     await withTempStorage("resume-conformance-opencode-v1-get-err-", async ({ root, logger }) => {
-      const runtime = new TestOpenCodeHarness();
       const ocClient = new TestOpenCodeClient();
       ocClient.sessionGetResponse = { error: { message: "session read failed" } };
       ocClient.appAgentsResponse = {
         data: [{ name: "build", permission: [{ permission: "*", pattern: "*", action: "allow" }] }],
       };
-      runtime.enqueueClient(ocClient);
-
-      const client = new OpenCodeAgentClient(logger, undefined, {
-        serverManager: runtime,
-        createClient: runtime.createClient,
-      });
+      const client = createOpenCodeFixture(logger, [ocClient]);
       await expect(
         client.resumeSession(
           { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
@@ -1290,7 +1281,6 @@ describe("Provider disk round-trip resume conformance", () => {
     await withTempStorage(
       "resume-conformance-opencode-v1-agents-err-",
       async ({ root, logger }) => {
-        const runtime = new TestOpenCodeHarness();
         const ocClient = new TestOpenCodeClient();
         ocClient.sessionGetResponse = {
           data: {
@@ -1301,12 +1291,7 @@ describe("Provider disk round-trip resume conformance", () => {
           },
         };
         ocClient.appAgentsResponse = { error: { message: "agents unavailable" } };
-        runtime.enqueueClient(ocClient);
-
-        const client = new OpenCodeAgentClient(logger, undefined, {
-          serverManager: runtime,
-          createClient: runtime.createClient,
-        });
+        const client = createOpenCodeFixture(logger, [ocClient]);
         await expect(
           client.resumeSession(
             { provider: "opencode", sessionId: "ses_oc1", metadata: { cwd: root } },
