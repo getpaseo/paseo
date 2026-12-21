@@ -113,7 +113,10 @@ export type AgentCommandsResult =
   | { kind: "not_found" };
 
 export type AgentCommandsManager = AgentLoaderManager &
-  Pick<AgentManager, "queryLiveAgentCommands" | "waitForAgentClose">;
+  Pick<
+    AgentManager,
+    "queryLiveAgentCommands" | "waitForAgentClose" | "reconcilePendingProviderSwitch"
+  >;
 
 export interface LoadAgentCommandsDeps extends EnsureAgentLoadedDeps {
   agentManager: AgentCommandsManager;
@@ -152,7 +155,7 @@ export async function loadAgentCommands(
   await deps.agentManager.waitForAgentClose(agentId);
   let stored = initialStored;
   if (deps.agentManager.getAgent(agentId) || initialStored) {
-    await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
+    await deps.agentManager.reconcilePendingProviderSwitch(agentId);
     stored = await deps.agentStorage.get(agentId);
     if (stored?.archivedAt) {
       return { kind: "not_found" };

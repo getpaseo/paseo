@@ -1401,22 +1401,24 @@ class FakeAgentClient implements AgentClient {
     this.supportsLaunchWrap = options.supportsLaunchWrap;
   }
 
-  async createSession(
-    config: AgentSessionConfig,
-    launchContext?: AgentLaunchContext,
-  ): Promise<AgentSession> {
-    this.options.onLaunch?.({ provider: this.provider, config, context: launchContext });
-    await this.options.beforeCreateSession?.(config);
+  private createTrackedSession(params: {
+    config: AgentSessionConfig;
+    sessionId?: string;
+    memoryMarker?: string | null;
+    resumePurpose?: string;
+  }): FakeAgentSession {
     const session = new FakeAgentSession({
       providerName: this.provider,
-      config: { ...config },
+      config: params.config,
       capabilities: this.capabilities,
       availableModes: this.options.availableModes,
       getAvailableModes: this.options.getAvailableModes,
       commands: this.options.commands,
       onListCommands: this.options.onListCommands,
-      sessionId: this.options.sessionId,
+      resumePurpose: params.resumePurpose,
       supportsMcpServers: this.options.supportsMcpServers,
+      sessionId: params.sessionId,
+      memoryMarker: params.memoryMarker,
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
       beforeTurnComplete: this.options.beforeTurnComplete,
@@ -1429,6 +1431,18 @@ class FakeAgentClient implements AgentClient {
     });
     this.options.onSession?.(session);
     return session;
+  }
+
+  async createSession(
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
+    this.options.onLaunch?.({ provider: this.provider, config, context: launchContext });
+    await this.options.beforeCreateSession?.(config);
+    return this.createTrackedSession({
+      config: { ...config },
+      sessionId: this.options.sessionId,
+    });
   }
 
   async resumeSession(
@@ -1448,30 +1462,12 @@ class FakeAgentClient implements AgentClient {
       (handle.metadata as Record<string, unknown> | undefined)?.marker ??
       (handle.metadata as Record<string, unknown> | undefined)?.conversationId ??
       null;
-    const session = new FakeAgentSession({
-      providerName: this.provider,
+    return this.createTrackedSession({
       config: cfg,
-      capabilities: this.capabilities,
-      availableModes: this.options.availableModes,
-      getAvailableModes: this.options.getAvailableModes,
-      commands: this.options.commands,
-      onListCommands: this.options.onListCommands,
-      resumePurpose: resumeOptions?.purpose,
-      supportsMcpServers: this.options.supportsMcpServers,
       sessionId: handle.sessionId,
       memoryMarker: typeof marker === "string" ? marker : null,
-      closeSession: this.options.closeSession,
-      onStartTurn: this.options.onStartTurn,
-      beforeTurnComplete: this.options.beforeTurnComplete,
-      beforePermissionResolve: this.options.beforePermissionResolve,
-      onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
-      steerActiveTurn: this.options.steerActiveTurn,
-      onInterrupt: this.options.onInterrupt,
-      beforeSetMode: this.options.beforeSetMode,
-      historyEvents: this.options.historyEvents,
+      resumePurpose: resumeOptions?.purpose,
     });
-    this.options.onSession?.(session);
-    return session;
   }
 
   async fetchCatalog(

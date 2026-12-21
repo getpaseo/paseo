@@ -7127,68 +7127,6 @@ test("deduplicates repeated command names in list_commands_response for drafts",
   });
 });
 
-test("resumes an unloaded unarchived stored agent to list commands instead of using draft listing", async () => {
-  const commands = [
-    {
-      name: "plan",
-      description: "Plan carefully",
-      argumentHint: "",
-      kind: "command" as const,
-    },
-  ];
-  const record = createStoredAgentRecord({
-    id: "idle-commands-agent",
-    cwd: "/tmp/repo",
-    provider: "opencode",
-    lastModeId: "build",
-    config: { model: "test-model", modeId: "build" },
-    persistence: { provider: "opencode", sessionId: "session-idle" },
-  });
-  let loadedAgent:
-    | { id: string; session: { listCommands: () => Promise<typeof commands> } }
-    | undefined;
-  const resumeAgentFromPersistence = vi.fn(async () => {
-    loadedAgent = {
-      id: "idle-commands-agent",
-      session: { listCommands: async () => commands },
-    };
-    return loadedAgent;
-  });
-  const listDraftCommands = vi.fn(async () => []);
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      waitForAgentClose: async () => undefined,
-      getAgent: () => loadedAgent,
-      getRegisteredProviderIds: () => ["opencode"],
-      reconcilePendingProviderSwitch: async () => undefined,
-      queryLiveAgentCommands: async () =>
-        loadedAgent ? { kind: "commands" as const, commands } : { kind: "unavailable" as const },
-      resumeAgentFromPersistence,
-      listDraftCommands,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "idle-commands-agent",
-    requestId: "req-idle",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: {
-      agentId: "idle-commands-agent",
-      requestId: "req-idle",
-      error: null,
-      commands,
-    },
-  });
-  expect(resumeAgentFromPersistence).toHaveBeenCalledTimes(1);
-  expect(listDraftCommands).not.toHaveBeenCalled();
-});
-
 async function createRealSessionCommandsHarness(options?: { onBeforeClose?: () => Promise<void> }) {
   const [
     { randomUUID },
@@ -7311,6 +7249,11 @@ test("legacy pre-upgrade record wakes once through real manager and storage and 
       requestId: "req-legacy-real-1",
     });
     expect(h.claude.getResumes()).toBe(1);
+    expect(
+      h.messages.find(
+        (m) => m.type === "list_commands_response" && m.payload.requestId === "req-legacy-real-1",
+      ),
+    ).toMatchObject({ payload: { commands: h.claudeCommands, error: null } });
     expect((await h.storage.get(legacyId))?.lastCommands).toEqual(h.claudeCommands);
     await h.manager.closeAgent(legacyId);
     await h.session.handleMessage({
