@@ -113,6 +113,33 @@ export interface ToolHosts {
   ): Promise<T>;
 }
 
+// A creation normally survives a disconnect until the client reconnects.
+// MCP routes are single-use and replaying a creation could duplicate it.
+class RoutedToolClient extends DaemonClient {
+  private resolveLoss!: (error: DaemonConnectionError) => void;
+  private readonly loss = new Promise<DaemonConnectionError>((resolve) => {
+    this.resolveLoss = resolve;
+  });
+
+  disconnectRoute(message: string) {
+    this.resolveLoss(new DaemonConnectionError(message, "DAEMON_CONNECTION_LOST"));
+  }
+
+  private async untilDisconnected<T>(creation: Promise<T>): Promise<T> {
+    const result = await Promise.race([creation, this.loss]);
+    if (result instanceof DaemonConnectionError) throw result;
+    return result;
+  }
+
+  override createAgent(...args: Parameters<DaemonClient["createAgent"]>) {
+    return this.untilDisconnected(super.createAgent(...args));
+  }
+
+  override createWorkspace(...args: Parameters<DaemonClient["createWorkspace"]>) {
+    return this.untilDisconnected(super.createWorkspace(...args));
+  }
+}
+
 /**
  * Routes MCP tool calls to connected hosts with the caller's authority. The destination then
  * bounds it further by its admission of the link. Agent MCP holds every permission; MCP Server
@@ -146,6 +173,7 @@ export function createToolHosts(
               for (const listener of messages) listener(data, typeof data !== "string");
             },
             ended: (code, message) => {
+              client.disconnectRoute(message);
               for (const listener of errors)
                 listener(Object.assign(new Error(message), { code, serverId }));
               for (const listener of closes) listener();
@@ -165,7 +193,18 @@ export function createToolHosts(
         return {
           send: (data) => {
             if (!route) throw new Error("Host route is not open");
-            route.send(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            try {
+              route.send(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                "code" in error &&
+                (error.code === "DAEMON_CONNECTION_LOST" || error.code === "host_offline")
+              ) {
+                client.disconnectRoute(error.message);
+              }
+              throw error;
+            }
           },
           close: () => {
             closed = true;
@@ -189,7 +228,7 @@ export function createToolHosts(
           },
         };
       };
-      const client = new DaemonClient({
+      const client = new RoutedToolClient({
         url: "ws://host-route/ws",
         clientId: randomUUID(),
         capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
