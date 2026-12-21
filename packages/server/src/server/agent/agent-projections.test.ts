@@ -527,13 +527,18 @@ describe("toAgentPayload", () => {
     expect(toAgentPayload(settled).lastSettledTurnId).toBe("turn-settled-1");
     expect(settledRecord.lastSettledTurnId).toBe("turn-settled-1");
     expect(
-      buildStoredAgentPayload(settledRecord, ["codex"], ownOptionsOnly).lastSettledTurnId,
+      projectTestStoredAgent(settledRecord, {
+        validProviders: ["codex"],
+        effectiveOptionsFor: ownOptionsOnly,
+      }).lastSettledTurnId,
     ).toBe("turn-settled-1");
     expect(
-      buildStoredAgentPayload(
+      projectTestStoredAgent(
         { ...settledRecord, archivedAt: "2026-12-21T00:00:00.000Z" },
-        ["codex"],
-        ownOptionsOnly,
+        {
+          validProviders: ["codex"],
+          effectiveOptionsFor: ownOptionsOnly,
+        },
       ).lastSettledTurnId,
     ).toBe("turn-settled-1");
 
@@ -548,13 +553,18 @@ describe("toAgentPayload", () => {
       toAgentPayload(createManagedAgent({ lastSettledTurnId: undefined })).lastSettledTurnId,
     ).toBeNull();
     expect(
-      buildStoredAgentPayload(unsettledRecord, ["codex"], ownOptionsOnly).lastSettledTurnId,
+      projectTestStoredAgent(unsettledRecord, {
+        validProviders: ["codex"],
+        effectiveOptionsFor: ownOptionsOnly,
+      }).lastSettledTurnId,
     ).toBeNull();
     expect(
-      buildStoredAgentPayload(
+      projectTestStoredAgent(
         { ...unsettledRecord, lastSettledTurnId: null },
-        ["codex"],
-        ownOptionsOnly,
+        {
+          validProviders: ["codex"],
+          effectiveOptionsFor: ownOptionsOnly,
+        },
       ).lastSettledTurnId,
     ).toBeNull();
   });
