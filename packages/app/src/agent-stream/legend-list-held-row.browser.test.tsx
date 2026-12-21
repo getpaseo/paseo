@@ -602,9 +602,9 @@ it("keeps detached scroll anchored when projectWindowToEnd is false and data gro
   expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
 });
 
-let nativeReadyCount = 0;
+let onNativeReadyCapture: (() => void) | null = null;
 function handleNativeReady() {
-  nativeReadyCount += 1;
+  onNativeReadyCapture?.();
 }
 
 function makeNativeFooter(height: number) {
@@ -616,6 +616,14 @@ function makeNativeFooter(height: number) {
 const NativeFooterInitial = makeNativeFooter(0);
 const NativeFooterGrown = makeNativeFooter(120);
 
+function readScrollTop(listRef: React.RefObject<LegendListRef | null>): number {
+  const scroller = listRef.current?.getScrollableNode() as HTMLElement | null;
+  if (!scroller) {
+    throw new Error("Expected LegendList scroll element to be mounted");
+  }
+  return scroller.scrollTop;
+}
+
 it("settles Android initialScrollAtEnd at the true end when observed offset mismatches or a footer grows", async () => {
   const originalOS = Platform.OS;
   (Platform as { OS: string }).OS = "android";
@@ -625,9 +633,13 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
       height: 40,
     }));
     const listRef = React.createRef<LegendListRef>();
-    nativeReadyCount = 0;
+    let scrollTopAtReady: number | null = null;
+    onNativeReadyCapture = () => {
+      scrollTopAtReady = readScrollTop(listRef);
+    };
 
-    // 1. Mismatched / missing native scroll offset: must not finish early at offset 0.
+    // 1. Mismatched native scroll offset (0 vs 300): assert actual DOM scrollTop inside onReady
+    // so finishing early with state.scroll set to target while the viewport stays at 0 fails.
     act(() => {
       root.render(
         <LegendList
@@ -644,15 +656,16 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
         />,
       );
     });
+    const scroller = listRef.current?.getScrollableNode() as HTMLElement;
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new Event("scroll"));
 
-    await expect.poll(() => nativeReadyCount).toBe(1);
+    await expect.poll(() => scrollTopAtReady).not.toBeNull();
     const expectedRowEnd = rows.length * 40 - VIEWPORT_HEIGHT;
-    expect(
-      Math.abs((listRef.current?.getState().scroll ?? -1) - expectedRowEnd),
-    ).toBeLessThanOrEqual(1);
+    expect(Math.abs((scrollTopAtReady ?? -1) - expectedRowEnd)).toBeLessThanOrEqual(1);
 
-    // 2. Footer arriving asynchronously changes the target offset: list must land past the footer.
-    nativeReadyCount = 0;
+    // 2. Footer growing after initial layout changes the target offset: check the actual DOM
+    // scrollTop at reveal (inside onReady), not after post-reveal polling.
     const footerRows: Row[] = Array.from({ length: 10 }, (_, index) => ({
       id: `footer-native-${index}`,
       height: 40,
@@ -662,6 +675,10 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
     footerHost.style.cssText = `display:flex;flex-direction:column;width:300px;height:${VIEWPORT_HEIGHT}px`;
     document.body.appendChild(footerHost);
     const footerRoot = createRoot(footerHost);
+    let footerScrollTopAtReady: number | null = null;
+    onNativeReadyCapture = () => {
+      footerScrollTopAtReady = readScrollTop(footerListRef);
+    };
     try {
       const renderWithFooter = (Footer: React.ComponentType) => {
         act(() => {
@@ -684,17 +701,21 @@ it("settles Android initialScrollAtEnd at the true end when observed offset mism
       };
 
       renderWithFooter(NativeFooterInitial);
-      renderWithFooter(NativeFooterGrown);
-      await expect.poll(() => nativeReadyCount).toBe(1);
-      const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
       await expect
-        .poll(() => Math.abs((footerListRef.current?.getState().scroll ?? -1) - expectedFooterEnd))
-        .toBeLessThanOrEqual(1);
+        .poll(() => footerHost.querySelector('[data-testid="async-footer"]'))
+        .not.toBeNull();
+      expect(footerScrollTopAtReady).toBeNull();
+
+      renderWithFooter(NativeFooterGrown);
+      await expect.poll(() => footerScrollTopAtReady).not.toBeNull();
+      const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
+      expect(Math.abs((footerScrollTopAtReady ?? -1) - expectedFooterEnd)).toBeLessThanOrEqual(1);
     } finally {
       act(() => footerRoot.unmount());
       footerHost.remove();
     }
   } finally {
+    onNativeReadyCapture = null;
     (Platform as { OS: string }).OS = originalOS;
   }
 });

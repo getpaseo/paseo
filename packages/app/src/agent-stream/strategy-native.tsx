@@ -160,15 +160,14 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   width: number;
   height: number;
 } {
+  // solveShellLayout already includes centerLayout.insets.top in chrome.headerHeight when the
+  // header is not floating, so subtract only one of the two.
+  const topOccupied = centerLayout.chrome.floatingHeader
+    ? centerLayout.insets.top
+    : centerLayout.chrome.headerHeight;
   return {
     width: Math.max(0, centerLayout.width),
-    height: Math.max(
-      0,
-      centerLayout.height -
-        centerLayout.insets.top -
-        centerLayout.insets.bottom -
-        (centerLayout.chrome.floatingHeader ? 0 : centerLayout.chrome.headerHeight),
-    ),
+    height: Math.max(0, centerLayout.height - topOccupied - centerLayout.insets.bottom),
   };
 }
 
