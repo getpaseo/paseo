@@ -1,4 +1,4 @@
-import React, { act, useEffect } from "react";
+import React, { act, Profiler, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -141,6 +141,47 @@ describe("SplitLayout", () => {
     expect(groupId).toBe("columns");
     expect(sizes[0]).toBeCloseTo(0.75, 1);
     expect(sizes[1]).toBeCloseTo(0.25, 1);
+  });
+
+  it("follows a dragged divider without committing React for each move", async () => {
+    const onCommit = vi.fn();
+    act(() => {
+      root.render(
+        <Profiler id="split" onRender={onCommit}>
+          <SplitLayout
+            root={group("columns", "horizontal", [pane("left"), pane("right")])}
+            savedSizes={undefined}
+            maximizedPaneId={null}
+            windowChromeCorners="none"
+            availableWidth={801}
+            renderPane={renderPane}
+            onResize={ignoreResize}
+          />
+        </Profiler>,
+      );
+    });
+    await vi.waitFor(() => expect(paneBounds("left").width).toBe(400));
+    const separator = dividers()[0]?.querySelector<HTMLElement>('[role="separator"]');
+    if (!separator) throw new Error("The divider has no hit area");
+    const pointer = (type: string, target: EventTarget, clientX: number) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY: 300 }),
+      );
+    act(() => {
+      pointer("pointerdown", separator, 400);
+    });
+    onCommit.mockClear();
+
+    for (const clientX of [420, 440, 460, 480, 500]) {
+      act(() => {
+        pointer("pointermove", window, clientX);
+      });
+      await vi.waitFor(() => expect(paneBounds("left").width).toBeCloseTo(clientX, -1));
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    act(() => {
+      pointer("pointerup", window, 500);
+    });
   });
 
   it("gives a hidden pane's space to its sibling and drops the divider", async () => {

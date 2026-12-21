@@ -1499,25 +1499,31 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 
 ### Hook list {#hook-list}
 
-| Hook                       | Waits | Payload                                                | Handler may change                                                     |
-| -------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `workspace.create.before`  | yes   | `{ request }`                                          | Entire create request                                                  |
-| `workspace.create.after`   | no    | `{ workspace }`                                        |                                                                        |
-| `workspace.archive.before` | yes   | `{ workspace }`                                        | Nothing; return `{ warnings }` to block a non-forced archive           |
-| `workspace.archive.after`  | no    | `{ workspace }`                                        |                                                                        |
-| `worktree.create.before`   | yes   | `{ request }`                                          | Creation options and destination                                       |
-| `worktree.create.after`    | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`      | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`       | no    | `{ agent }`                                            |                                                                        |
-| `agent.open.before`        | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`        | no    | `{ agent }`                                            |                                                                        |
-| `agent.archive.after`      | no    | `{ agent, archivedAt }`                                |                                                                        |
-| `agent.turn.before`        | no    | `{ agent, turnId }`                                    |                                                                        |
-| `agent.turn.after`         | no    | `{ agent, turnId, outcome }`                           |                                                                        |
-| `agent.permission.before`  | no    | `{ agent, request }`                                   |                                                                        |
-| `agent.permission.after`   | no    | `{ agent, requestId, resolution }`                     |                                                                        |
-| `terminal.create.before`   | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`       | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
+| Hook                             | Waits | Payload                                                                                                                                                                               | Handler may change                                                     |
+| -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `workspace.create.before`        | yes   | `{ request }`                                                                                                                                                                         | Entire create request                                                  |
+| `workspace.create.after`         | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
+| `workspace.archive.before`       | yes   | `{ workspace }`                                                                                                                                                                       | Nothing; return `{ warnings }` to block a non-forced archive           |
+| `workspace.archive.after`        | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
+| `worktree.create.before`         | yes   | `{ request }`                                                                                                                                                                         | Creation options and destination                                       |
+| `worktree.create.after`          | yes   | `{ worktree }`                                                                                                                                                                        | Files in the worktree; throw to abort creation                         |
+| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                                                                                                                                | Saved config except `cwd`; `env`; `metadata`                           |
+| `agent.create.after`             | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
+| `agent.open.before`              | yes   | `{ request }`                                                                                                                                                                         | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
+| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                        |
+| `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                        |
+| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                        |
+| `agent.permission.before`        | no    | `{ agent, request }`                                                                                                                                                                  |                                                                        |
+| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                                                                                                                                    |                                                                        |
+| `terminal.create.before`         | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
+| `command.run.before`             | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
+| `access.admit.after`             | no    | `{ outcome: "admitted", authMethod, sessionId, credentialId, resumed }` or `{ outcome: "rejected", authMethod, reason }`                                                              |                                                                        |
+| `access.session.close.after`     | no    | `{ sessionId, reason }`                                                                                                                                                               |                                                                        |
+| `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                        |
+| `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                        |
+| `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                        |
+| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                        |
 
 ### Shared payloads
 
@@ -3093,6 +3099,8 @@ Unknown providers render Paseo's standard provider fallback.
 | `agentId`                 | The conversation's agent ID.                                                    |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
+Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
+
 The host gives each item a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Supply your own spacing and styling, or return `null` when there is nothing to show (returning `null` keeps empty-chat prompts intact).
 
 Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
@@ -3468,6 +3476,8 @@ export default function contribute(server: PluginServerContext) {
 | `version`                      | Required positive integer describing the schema, independent of the write revision.                                                                                                             |
 | `schema`                       | Zod schema for JSON values. Supply defaults so parsing `{}` produces a complete document.                                                                                                       |
 | `migrate(values, fromVersion)` | Optional synchronous or asynchronous conversion from an older stored version. Its output must pass the current schema.                                                                          |
+
+Pass the device definition directly to `useSettings` in a client component. No registration is needed. `server.registerSettings` accepts only host definitions. Passing a device definition prevents the plugin from loading.
 
 Call `useSettings(preferences)` in any contributed component. It returns a discriminated state:
 
@@ -5117,7 +5127,17 @@ export default function contribute(server: PluginServerContext) {
 
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
-Backend handlers receive the same `PaseoApi` as `{ paseo }`. Their connection belongs to the subprocess and closes when the plugin stops. It does not subscribe to timelines or catalog events until plugin code subscribes. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements. Backend code can use Node APIs and dependencies installed in the plugin directory.
+`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults internally to `["daemon.manage"]`.
+
+Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
+
+- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription.
+- `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
+- `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
+
+For background timers, webhooks, or explicitly privileged work, use `server.paseo` on `PluginServerContext`. It authenticates as the plugin's own `plugin:<id>` service account (`service: true`) with owner permissions. Service accounts never stamp human chat message attribution.
+
+Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
 ## Stream events from the daemon {#subscriptions}
 

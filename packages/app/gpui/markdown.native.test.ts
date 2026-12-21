@@ -6,7 +6,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import {
+  connectGpuiDriver,
+  scanPixels,
+  type GpuiDriver,
+  type PixelPredicate,
+} from "./driver-client";
 import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
@@ -61,30 +66,6 @@ interface Rgb {
   r: number;
   g: number;
   b: number;
-}
-type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
-
-/** Walks the frame once and reports how many pixels match and the box around them. */
-function scanPixels(img: Raw, pred: PixelPredicate) {
-  let count = 0;
-  let minX = img.width;
-  let minY = img.height;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < img.height; y++) {
-    for (let x = 0; x < img.width; x++) {
-      const i = (y * img.width + x) * img.channels;
-      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) continue;
-      count++;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
-    }
-  }
-  const bounds =
-    count === 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX };
-  return { count, bounds };
 }
 
 function countMatchingPixels(img: Raw, pred: PixelPredicate) {

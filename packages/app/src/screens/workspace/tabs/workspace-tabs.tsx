@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { AgentTabTooltipBody, toSingleLineTitle } from "@/screens/workspace/tabs/agent-tab-tooltip";
+import { usePruneStaleTabKeys } from "./tab-map-pruning";
 import { TabMenu } from "@/screens/workspace/tabs/tab-menu";
 import {
   TabStrip,
@@ -177,33 +178,43 @@ function useTabPresentations(tabs: readonly WorkspaceTabDescriptor[]) {
   const [presentations, setPresentations] = useState(
     () => new Map<string, WorkspaceTabPresentation>(),
   );
-  const handlePresentation = useCallback(
-    (tabKey: string, presentation: WorkspaceTabPresentation) => {
-      setPresentations((current) => {
-        if (current.get(tabKey) === presentation) {
-          return current;
-        }
-        const next = new Map(current);
-        next.set(tabKey, presentation);
-        return next;
-      });
-    },
-    [],
-  );
-  useEffect(() => {
-    const currentTabKeys = new Set(tabs.map((tab) => tab.key));
+  // Child layout effects run before the strip's. Collect their descriptions until
+  // the strip commits. Between strip commits a child must publish synchronously.
+  const pending = useRef<Map<string, WorkspaceTabPresentation> | null>(new Map());
+  const publish = useCallback((entries: Iterable<[string, WorkspaceTabPresentation]>) => {
     setPresentations((current) => {
-      const removedKeys = [...current.keys()].filter((key) => !currentTabKeys.has(key));
-      if (removedKeys.length === 0) {
-        return current;
-      }
-      const next = new Map(current);
-      for (const key of removedKeys) {
-        next.delete(key);
+      let next = current;
+      for (const [key, value] of entries) {
+        if (next.get(key) === value) continue;
+        if (next === current) next = new Map(current);
+        next.set(key, value);
       }
       return next;
     });
-  }, [tabs]);
+  }, []);
+  const handlePresentation = useCallback(
+    (key: string, value: WorkspaceTabPresentation) => {
+      if (pending.current) {
+        pending.current.set(key, value);
+        return;
+      }
+      publish([[key, value]]);
+    },
+    [publish],
+  );
+
+  function flushPresentations() {
+    const batch = pending.current;
+    pending.current = null;
+    if (batch?.size) publish(batch);
+    return () => {
+      // Layout cleanup precedes the next commit's child layout effects.
+      pending.current = new Map();
+    };
+  }
+  useLayoutEffect(flushPresentations);
+  const expectedTabKeys = useMemo(() => new Set(tabs.map((tab) => tab.key)), [tabs]);
+  usePruneStaleTabKeys(presentations, setPresentations, expectedTabKeys);
   return { presentations, handlePresentation };
 }
 

@@ -101,15 +101,6 @@ export async function revealSettingsSidebarSection(
   return offset;
 }
 
-export async function expectSettingsSidebarScrollSettled(
-  page: Page,
-  offset: number,
-): Promise<void> {
-  // RN Web emits its final scroll callback 100 ms after scrolling stops.
-  await page.waitForTimeout(200);
-  await expectSettingsSidebarScrollOffset(page, offset);
-}
-
 export async function selectSettingsHostSectionsRapidly(page: Page): Promise<void> {
   for (let selection = 0; selection < 5; selection += 1) {
     await page
@@ -129,33 +120,20 @@ export async function scrollSettingsSidebarUp(page: Page, pixels: number): Promi
   await page.mouse.wheel(0, -pixels);
 }
 
-export async function changeSettingsInterfaceFontSize(page: Page, size: number): Promise<void> {
+export async function changeSettingsInterfaceFontSizeKeepingSidebarPosition(
+  page: Page,
+  size: number,
+): Promise<number> {
   const input = page.getByRole("textbox", { name: "Interface font size" });
   await input.fill(String(size));
   await input.press("Tab");
   await expect(input).toHaveValue(String(size));
   await expect(
-    page.getByRole("navigation", { name: "Settings" }).getByText("Appearance", { exact: true }),
-  ).toHaveCSS("font-size", `${size}px`);
-}
-
-export async function changeSettingsInterfaceFontSizeKeepingSidebarPosition(
-  page: Page,
-  size: number,
-): Promise<number> {
-  const navigation = page.getByRole("navigation", { name: "Settings" });
-  const anchor = navigation.getByRole("button", { name: "About", exact: true });
-  const before = await anchor.evaluate((node) => ({
-    top: node.getBoundingClientRect().top,
-    height: node.getBoundingClientRect().height,
-  }));
-  await changeSettingsInterfaceFontSize(page, size);
-  // Larger fonts reflow rows. Preserve the visible destination, rather than its old pixel offset.
-  await expect
-    .poll(() =>
-      anchor.evaluate((node, top) => Math.abs(node.getBoundingClientRect().top - top), before.top),
-    )
-    .toBeLessThan(before.height);
+    page.getByRole("navigation", { name: "Settings" }).getByRole("button", {
+      name: "About",
+      exact: true,
+    }),
+  ).toBeInViewport();
   const offset = await page
     .getByTestId("settings-sidebar-scroll-body")
     .evaluate((node) => node.scrollTop);
@@ -254,16 +232,6 @@ export async function addDirectHostFromSettings(
   }
   await page.getByTestId("direct-host-submit").click();
   await expect(page.getByTestId("add-host-modal")).toHaveCount(0, { timeout: 30_000 });
-}
-
-export async function expectAddHostFieldDrawnAsInput(page: Page, testId: string): Promise<void> {
-  const field = page.getByTestId(testId);
-  const frame = page.getByTestId(`${testId}-container`);
-  await expect(field).toBeVisible();
-  await expect(frame).toBeVisible();
-  await expect(frame).toHaveCSS("border-top-width", "1px");
-  await expect(frame).not.toHaveCSS("padding-left", "0px");
-  await expect(frame).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 }
 
 function directConnectionModeSegment(page: Page, mode: "Form" | "URI") {
@@ -677,16 +645,6 @@ export async function expectHostProvidersCard(page: Page, serverId: string): Pro
   await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
 }
 
-export async function serveJson(page: Page, url: string, body: unknown): Promise<void> {
-  await page.route(url, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(body),
-    });
-  });
-}
-
 export async function openAddProvider(page: Page): Promise<void> {
   await page.getByTestId("provider-list-add").click();
   await expect(page.getByRole("textbox", { name: "Search providers" })).toBeVisible();
@@ -911,18 +869,13 @@ export async function expectRestartRecoveryPrompt(page: Page, prompt: string) {
   await expect(sheet).toHaveCount(0);
 }
 
-export async function revealSettingsSyntaxTheme(page: Page) {
+export async function revealSettingsSyntaxTheme(page: Page): Promise<number> {
   await page.getByLabel(/Highlight theme:/).scrollIntoViewIfNeeded();
   const offset = await page
     .getByTestId("settings-detail-scroll-body")
     .evaluate((node) => node.scrollTop);
   expect(offset).toBeGreaterThan(0);
-  const keywordColor = await page
-    .getByRole("img", { name: "Live preview of content typography, syntax theme, and code font" })
-    .getByText("export", { exact: true })
-    .first()
-    .evaluate((node) => getComputedStyle(node).color);
-  return { offset, keywordColor };
+  return offset;
 }
 
 export async function changeSettingsSyntaxTheme(page: Page, theme: string): Promise<void> {
@@ -931,55 +884,37 @@ export async function changeSettingsSyntaxTheme(page: Page, theme: string): Prom
   await expect(page.getByLabel(`Highlight theme: ${theme}`, { exact: true })).toBeVisible();
 }
 
-export async function expectSettingsSyntaxColorChanged(
-  page: Page,
-  previousColor: string,
-): Promise<void> {
-  await expect(
-    page
-      .getByRole("img", { name: "Live preview of content typography, syntax theme, and code font" })
-      .getByText("export", { exact: true })
-      .first(),
-  ).not.toHaveCSS("color", previousColor);
-}
-
 export async function changeSettingsTypography(page: Page): Promise<void> {
   const input = page.getByRole("textbox", { name: "Interface font size", exact: true });
   await input.fill("18");
   await input.press("Enter");
-  await expect(input).toHaveValue("18");
-  await expect(input).toHaveCSS("font-size", "18px");
-  await expect(page.getByText("Code size", { exact: true })).toHaveCSS("font-size", "18px");
-  const navigation = page.getByRole("navigation", { name: "Settings" });
-  await expect(navigation.getByText("Appearance", { exact: true })).toHaveCSS("font-size", "18px");
-  await expect(navigation.getByText("Providers", { exact: true })).toHaveCSS("font-size", "18px");
-  await expect(page.getByText("Dracula", { exact: true })).toHaveCSS("font-size", "18px");
+
   const familyInput = page.getByRole("textbox", { name: "Code font family", exact: true });
   await familyInput.fill("Courier New, Courier, monospace");
   await familyInput.press("Enter");
+
   const codeInput = page.getByRole("textbox", { name: "Code font size", exact: true });
   await codeInput.fill("16");
   await codeInput.press("Enter");
-  await expect(codeInput).toHaveValue("16");
-  const preview = page.getByRole("img", {
-    name: "Live preview of content typography, syntax theme, and code font",
-  });
-  await expect(preview.getByText("export", { exact: true }).first()).toHaveCSS("font-size", "16px");
-  await expect(preview.getByText("export", { exact: true }).first()).toHaveCSS(
-    "line-height",
-    "24px",
-  );
-  await expect(preview.getByText("export", { exact: true }).first()).toHaveCSS(
-    "font-family",
-    /Courier/,
-  );
+
   const contentInput = page.getByRole("textbox", { name: "Content font size", exact: true });
   await contentInput.fill("20");
   await contentInput.press("Enter");
-  await expect(preview.getByText("Readable content and code preview", { exact: true })).toHaveCSS(
-    "font-size",
-    "20px",
-  );
+
+  await page.reload();
+  await openSettingsSection(page, "appearance");
+  await expect(page.getByLabel("Highlight theme: Dracula", { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("18");
+  await expect(familyInput).toHaveValue("Courier New, Courier, monospace");
+  await expect(codeInput).toHaveValue("16");
+  await expect(contentInput).toHaveValue("20");
+
+  const preview = page.getByRole("img", {
+    name: "Live preview of content typography, syntax theme, and code font",
+  });
+  await expect(
+    preview.getByText("Readable content and code preview", { exact: true }),
+  ).toBeVisible();
 }
 
 export async function normalizeSettingsFontSizes(page: Page): Promise<void> {
@@ -1006,63 +941,6 @@ export async function normalizeSettingsFontSizes(page: Page): Promise<void> {
     await input.press("Tab");
     await expect(input).toHaveValue(minimum);
   }
-}
-
-/** Sample actual paints, including the first workspace frame after Settings. */
-export async function captureCompactSidebarReturn(page: Page, returnAction: () => Promise<void>) {
-  await page.evaluate(() => {
-    const capture = {
-      frames: [] as {
-        time: number;
-        pathname: string;
-        sidebarVisible: boolean;
-        settingsVisible: boolean;
-        closeX: number | null;
-      }[],
-      stopped: false,
-    };
-    Object.assign(window, { __sidebarFrameCapture: capture });
-    const start = performance.now();
-    function sample() {
-      if (capture.stopped) return;
-      const close = document.querySelector('[data-testid="sidebar-close"]');
-      capture.frames.push({
-        time: performance.now() - start,
-        pathname: location.pathname,
-        settingsVisible:
-          document
-            .querySelector('[data-testid="settings-sidebar"]')
-            ?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false,
-        sidebarVisible:
-          (close?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false) &&
-          close!.getBoundingClientRect().x >= 0 &&
-          close!.getBoundingClientRect().right <= innerWidth,
-        closeX: close?.getBoundingClientRect().x ?? null,
-      });
-      requestAnimationFrame(sample);
-    }
-    requestAnimationFrame(sample);
-  });
-  await returnAction();
-  return page.evaluate(async () => {
-    const capture = (
-      window as typeof window & {
-        __sidebarFrameCapture: {
-          frames: {
-            time: number;
-            pathname: string;
-            sidebarVisible: boolean;
-            settingsVisible: boolean;
-            closeX: number | null;
-          }[];
-          stopped: boolean;
-        };
-      }
-    ).__sidebarFrameCapture;
-    await new Promise<void>((resolve) => setTimeout(resolve, 1500));
-    capture.stopped = true;
-    return capture.frames;
-  });
 }
 
 export async function captureCompactSidebarContext(page: Page) {

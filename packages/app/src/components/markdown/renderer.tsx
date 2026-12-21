@@ -205,10 +205,10 @@ type ReadMarkdownLink =
   | { kind: "source"; source: AssistantFileLinkSource }
   | { kind: "inert" };
 
-/** The text view, with the long press its menu needs on native. */
+/** The text view, with the link menu's native gestures. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
-  const longPress = useLinkMenuLongPress(props.markdown);
-  return <ThemedMarkdown {...props} {...longPress} />;
+  const linkMenuGestures = useLinkMenuLongPress(props.markdown);
+  return <ThemedMarkdown {...props} {...linkMenuGestures} />;
 }
 
 function resolveHostImageContext(

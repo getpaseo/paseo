@@ -241,7 +241,9 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 ### Access
 
 The `access` module stores who may connect. `access_policy` holds the one policy row (open or
-protected, and whether relay connections require authentication). `accounts` holds the owner and
+protected, and whether relay connections require authentication). The relay requirement is a
+one-way latch, and a daemon password makes the effective policy protected whatever the row says.
+`accounts` holds the owner and
 invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
 Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.
 `device_credentials` holds each

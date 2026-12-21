@@ -46,27 +46,52 @@ in-flight animation or swipe and snaps straight to `effectiveOverlay` with zero 
 
 The UI worklet owns transient motion:
 
-- one normalized position (`-1` left, `0` center, `1` right)
+- one normalized position (`-1` left, `0` center, `1` right), held or sliding (`position.ts`)
 - the current motion target
 - the active gesture's starting revision
 - pending gesture commits awaiting their JS store echo
 - the last settled target
 
-React publishes the active panel only when the canonical target and the UI-thread position agree at
-the final anchor with no pending gesture commits. Retained content never observes gesture previews,
+React publishes the active panel only when the canonical target and a UI-thread position at rest
+agree at the final anchor with no pending gesture commits. Retained content never observes gesture previews,
 progress, or an unsettled target.
 The gesture hosts stay mounted. A pointer capture on a paragraph confines browser selection to that
 paragraph, so the Gesture Handler web patch keeps it off: initially disabled hosts register no
 pointer listeners, and an enabled host captures only a pointer its handler still tracks after
 pointer-down. The touch-only navigation pans fail a mouse at pointer-down and never capture it.
-UI-thread worklets own overlay visibility and pointer interactivity from `motionTarget` and
-`position` — an opening overlay accepts touches and close swipes immediately on the UI thread, and a
-closing overlay releases them immediately — while React owns settled panel activity and
+UI-thread worklets own pointer interactivity from `motionTarget` — an opening overlay accepts
+touches and close swipes immediately, and a closing overlay releases them immediately — while the
+position driver hides an overlay at the center, and React owns settled panel activity and
 accessibility. Keep hidden native overlays laid out: collapsing
 their scroll ranges makes Android spring retained offsets back to zero during touch cancellation or
 release. Native panel hosts and their dependent draggable lists
 also retain identity across appearance hydration and settings changes. Do not wrap those hosts in
 appearance keys; see [Unistyles appearance boundaries](unistyles.md#runtime-theme-patching-for-user-preferences).
+
+## Position drivers
+
+The UI thread decides where the drawers go; a platform driver moves them. Native
+(`position-driver.tsx`) uses React Native's `Animated` with `useNativeDriver: true`. Web
+(`position-driver.web.tsx`) uses Reanimated.
+
+Native cannot use Reanimated here. Reanimated commits a transform through Fabric's ShadowTree and
+pauses those commits while React commits, so a slide that overlapped a workspace switch or a
+streaming chat stopped part way, with the UI thread idle. The native driver updates the views without
+a ShadowTree commit. What follows from that:
+
+- The native driver reports no frames. The UI thread computes the live position of a running slide
+  from the same curve and duration, which is what a gesture interrupting it starts from. Change the
+  curve or duration in `position.ts` only.
+- Finger tracking crosses the JS thread on native, because only JS can write an `Animated.Value`. A
+  blocked JS thread delays a drag.
+- A selection from JS applies to the driver before the store's listeners return (`runOnUISync`), so
+  the slide starts ahead of the React render the same change causes. Keep it synchronous.
+- Views that take the driver's styles are `PanelMotionView`. Anything Reanimated needs, such as
+  pointer events, goes on a separate node.
+- Native `Animated` ignores the system Reduce Motion setting, so reduced motion is decided where a
+  slide is planned (`getMobilePanelSlideStart`), for both drivers.
+- A docked panel keeps constant interpolations. A view that drops its native-driven style keeps the
+  last value the driver wrote.
 
 ## Why one position
 
@@ -83,8 +108,7 @@ This makes these invalid states unrepresentable:
 - a width-sync effect resetting an active drag
 - one animation context settling a transition owned by the other
 
-Do not add another panel translate shared value, backdrop shared value, or width synchronization
-effect.
+Do not add another panel translate value, backdrop value, or width synchronization effect.
 
 ## Ordering and interruption
 
@@ -155,16 +179,15 @@ definition, no longer eligible to begin.
   workspace destinations close the overlay before navigating. Compact Settings stays mounted behind
   the overlay just like other peer routes.
 - Animated panel nodes use React Native static styles plus inline theme values. Do not attach
-  Unistyles-generated styles to those nodes; Unistyles and Reanimated patching the same Fabric node
-  has caused native crashes.
+  Unistyles-generated styles to those nodes; Unistyles and an animation library patching the same
+  Fabric node has caused native crashes.
 - `FORCE_REACT_RENDER_FOR_SETTLED_ANIMATIONS` stays off in `packages/app/package.json`. It is a
   compile-time flag; changing it needs a native rebuild. With it on, Reanimated 4.3 hands settled
   animated props back to React through a collector that forgets entries older than two seconds. A JS
-  stall across a panel settle loses the final position, and the next React commit reverts the overlay
-  to its last synced props: a backdrop over the workspace while the store says closed. Upstream fixed
-  the collector in 4.4.3, which needs React Native 0.83.
+  stall across an animation's end loses the final value, and the next React commit reverts the view
+  to its last synced props. Upstream fixed the collector in 4.4.3, which needs React Native 0.83.
 - Gesture start and progress must not update React state. The retained overlay is already mounted and
-  offscreen; only the shared position and its derived native styles move during a drag.
+  offscreen; only the position and the views the driver moves change during a drag.
 - Hidden tabs and workspaces use `RetainedPanel`. It owns a non-collapsible native root, visibility,
   pointer events, and the active signal consumed by `useRetainedPanelActive`.
 - Panels whose gesture wrapper already owns visibility use `RetainedPanelActivity` to provide the
@@ -190,4 +213,6 @@ definition, no longer eligible to begin.
 
 `packages/app/src/mobile-panels/model.test.ts` exercises command, drag, cancellation, interruption,
 rapid-command, position-settlement, and width-projection sequences through the transition model. Add
-a sequence there whenever ownership or ordering changes.
+a sequence there whenever ownership or ordering changes. `position.test.ts` covers slide sampling and
+the order positions reach a driver, and `provider.browser.test.tsx` runs real swipes through the web
+driver. No automated test runs the native driver; check drawer motion on a device.
