@@ -131,7 +131,9 @@ function isAudioOutput(message: SessionOutboundMessage): boolean {
 }
 
 async function waitForAudioOutput(host: FakeVoiceHost): Promise<void> {
-  await vi.waitFor(() => expect(host.emitted.filter(isAudioOutput).length).toBeGreaterThanOrEqual(1));
+  await vi.waitFor(() =>
+    expect(host.emitted.filter(isAudioOutput).length).toBeGreaterThanOrEqual(1),
+  );
 }
 
 async function settle(): Promise<void> {

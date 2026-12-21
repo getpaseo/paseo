@@ -234,7 +234,7 @@ export class TTSManager {
           isVoiceMode,
         });
         const confirmed = played.then(() => {
-          this.logger.info(
+          return this.logger.info(
             {
               segmentIndex: segment.index,
               emitAndPlayMs: Date.now() - emitStart,
@@ -445,7 +445,6 @@ export class TTSManager {
         this.rememberClosedAudioId(audioId);
         playbackResolve();
       }
-
     } catch (error) {
       if (onAbort) {
         abortSignal.removeEventListener("abort", onAbort);
@@ -471,6 +470,7 @@ export class TTSManager {
         if (!abortSignal.aborted) {
           this.logger.debug({ audioId, textLength: text.length }, "Audio playback confirmed");
         }
+        return;
       },
       (error: unknown) => {
         if (onAbort) {

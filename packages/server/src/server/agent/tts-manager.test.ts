@@ -295,103 +295,96 @@ describe("TTSManager", () => {
 
     expect(warnSpy).not.toHaveBeenCalled();
   });
+});
 
-  describe("playback pipelining", () => {
-    const threeSentences = "One. Two. Three.";
+describe("TTSManager playback pipelining", () => {
+  const threeSentences = "One. Two. Three.";
 
-    async function run(isVoiceMode: boolean) {
-      const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
-      const abort = new AbortController();
-      const emittedIds: string[] = [];
-      const maxUnconfirmed = { value: 0 };
-      const unconfirmed = new Set<string>();
+  async function run(isVoiceMode: boolean) {
+    const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
+    const abort = new AbortController();
+    const emittedIds: string[] = [];
+    const maxUnconfirmed = { value: 0 };
+    const unconfirmed = new Set<string>();
 
-      const task = manager.generateAndWaitForPlayback(
-        threeSentences,
-        (msg) => {
-          if (msg.type !== "audio_output") return;
-          emittedIds.push(msg.payload.id);
-          unconfirmed.add(msg.payload.id);
-          maxUnconfirmed.value = Math.max(maxUnconfirmed.value, unconfirmed.size);
-        },
-        abort.signal,
-        isVoiceMode,
-      );
+    const task = manager.generateAndWaitForPlayback(
+      threeSentences,
+      (msg) => {
+        if (msg.type !== "audio_output") return;
+        emittedIds.push(msg.payload.id);
+        unconfirmed.add(msg.payload.id);
+        maxUnconfirmed.value = Math.max(maxUnconfirmed.value, unconfirmed.size);
+      },
+      abort.signal,
+      isVoiceMode,
+    );
 
-      // The app confirms each segment only after a delay; confirm in emission order.
-      let confirmed = 0;
-      let done = false;
-      void task.then(() => {
-        done = true;
-      });
-      while (!done) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        if (confirmed < emittedIds.length) {
-          const id = emittedIds[confirmed];
-          confirmed += 1;
-          unconfirmed.delete(id);
-          manager.confirmAudioPlayed(id);
-        }
-      }
-      return { emittedIds, maxUnconfirmed: maxUnconfirmed.value };
+    // The app confirms each segment only after a delay; confirm in emission order.
+    for (let index = 0; index < 3; index++) {
+      await vi.waitFor(() => expect(emittedIds.length).toBeGreaterThan(index));
+      const id = emittedIds[index];
+      unconfirmed.delete(id);
+      manager.confirmAudioPlayed(id);
     }
+    await task;
+    return { emittedIds, maxUnconfirmed: maxUnconfirmed.value };
+  }
 
-    it("voice mode sends the next sentence before the previous one is confirmed", async () => {
-      const { emittedIds, maxUnconfirmed } = await run(true);
-      expect(emittedIds).toHaveLength(3);
-      expect(maxUnconfirmed).toBe(2);
-    });
+  it("voice mode sends the next sentence before the previous one is confirmed", async () => {
+    const { emittedIds, maxUnconfirmed } = await run(true);
+    expect(emittedIds).toHaveLength(3);
+    expect(maxUnconfirmed).toBe(2);
+  });
 
-    it("non-voice mode still waits for each confirmation", async () => {
-      const { emittedIds, maxUnconfirmed } = await run(false);
-      expect(emittedIds).toHaveLength(3);
-      expect(maxUnconfirmed).toBe(1);
-    });
+  it("non-voice mode still waits for each confirmation", async () => {
+    const { emittedIds, maxUnconfirmed } = await run(false);
+    expect(emittedIds).toHaveLength(3);
+    expect(maxUnconfirmed).toBe(1);
+  });
 
-    it("does not resolve until every outstanding segment is confirmed", async () => {
-      const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
-      const abort = new AbortController();
-      const ids: string[] = [];
-      let resolved = false;
-      const task = manager
-        .generateAndWaitForPlayback(
-          "One. Two.",
-          (msg) => {
-            if (msg.type === "audio_output") ids.push(msg.payload.id);
-          },
-          abort.signal,
-          true,
-        )
-        .then(() => {
-          resolved = true;
-        });
-
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(ids).toHaveLength(2);
-      manager.confirmAudioPlayed(ids[0]);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(resolved).toBe(false);
-      manager.confirmAudioPlayed(ids[1]);
-      await task;
-      expect(resolved).toBe(true);
-    });
-
-    it("cancelPendingPlaybacks releases every outstanding segment", async () => {
-      const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
-      const abort = new AbortController();
-      let emitted = 0;
-      const task = manager.generateAndWaitForPlayback(
+  it("does not resolve until every outstanding segment is confirmed", async () => {
+    const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
+    const abort = new AbortController();
+    const ids: string[] = [];
+    let resolved = false;
+    const task = manager
+      .generateAndWaitForPlayback(
         "One. Two.",
         (msg) => {
-          if (msg.type === "audio_output") emitted += 1;
+          if (msg.type === "audio_output") ids.push(msg.payload.id);
         },
         abort.signal,
         true,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(emitted).toBe(2);
-      manager.cancelPendingPlaybacks("interrupt");
-      await task;
-    });
+      )
+      .finally(() => {
+        resolved = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ids).toHaveLength(2);
+    manager.confirmAudioPlayed(ids[0]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(resolved).toBe(false);
+    manager.confirmAudioPlayed(ids[1]);
+    await task;
+    expect(resolved).toBe(true);
+  });
+
+  it("cancelPendingPlaybacks releases every outstanding segment", async () => {
+    const manager = new TTSManager("s1", pino({ level: "silent" }), new FakeTts());
+    const abort = new AbortController();
+    let emitted = 0;
+    const task = manager.generateAndWaitForPlayback(
+      "One. Two.",
+      (msg) => {
+        if (msg.type === "audio_output") emitted += 1;
+      },
+      abort.signal,
+      true,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(emitted).toBe(2);
+    manager.cancelPendingPlaybacks("interrupt");
+    await task;
   });
 });
