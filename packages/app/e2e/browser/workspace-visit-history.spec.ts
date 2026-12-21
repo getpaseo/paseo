@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import { openSettings as openGeneralSettings } from "../support/helpers/app";
 import {
@@ -19,11 +21,21 @@ import {
   openArchivedAgentsMenu,
 } from "../support/helpers/archived-agents";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { runCommand } from "../support/helpers/command-center";
 import { clickNewTerminal } from "../support/helpers/launcher";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { withInstalledDirectoryPlugins } from "../support/helpers/plugin-fixture";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { openSettingsHost } from "../support/helpers/settings";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
+import { createTempGitRepo } from "../support/helpers/workspace";
+import {
+  connectWorkspaceSetupClient,
+  createWorkspaceThroughDaemon,
+  seedProjectForWorkspaceSetup,
+  waitForWorkspaceSetupProgress,
+} from "../support/helpers/workspace-setup";
 import {
   dragTabIntoExplorer,
   ensureExplorerSidebar,
@@ -215,6 +227,101 @@ test("keeps Forward when the restored active tab is archived", async ({ page }) 
   } finally {
     await second.cleanup();
     await first.cleanup();
+  }
+});
+
+test("keeps Forward when failed setup replaces the restored New Tab", async ({ page }) => {
+  const client = await connectWorkspaceSetupClient();
+  const second = await seedWorkspace({ repoPrefix: "setup-history-second-" });
+  const gate = path.join(second.repoPath, "fail-setup");
+  const repo = await createTempGitRepo("setup-history-first-", {
+    paseoConfig: {
+      worktree: {
+        setup: [
+          `sh -c 'I=0; until test -f "$1" || test "$I" -ge 45; do sleep 1; I=$((I+1)); done; exit 1' sh "${gate}"`,
+        ],
+      },
+    },
+  });
+  const workspace = (workspaceId: string) => ({ page, serverId: getServerId(), workspaceId });
+  try {
+    await seedProjectForWorkspaceSetup(client, repo.path);
+    const failed = waitForWorkspaceSetupProgress(client, (payload) => payload.status === "failed");
+    const first = await createWorkspaceThroughDaemon(client, {
+      cwd: repo.path,
+      worktreeSlug: "setup-history-first",
+    });
+    const agent = await createMockIdleAgent(second.client, {
+      cwd: second.repoPath,
+      workspaceId: second.workspaceId,
+      title: "Gamma",
+    });
+    await openWorkspaceWithAgents(page, [agent]);
+    const secondUrl = page.url();
+    await switchWorkspaceViaSidebar(workspace(first.id));
+    const firstUrl = page.url();
+    await switchWorkspaceViaSidebar(workspace(second.workspaceId));
+    await writeFile(gate, "");
+    await failed;
+
+    await page.keyboard.press("Alt+[");
+    await expect(page).toHaveURL(firstUrl);
+    await expect(
+      page.getByTestId(`workspace-tab-setup_${first.id}`).filter({ visible: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Alt+]");
+    await expect(page).toHaveURL(secondUrl);
+  } finally {
+    await writeFile(gate, "");
+    await client.close();
+    await repo.cleanup();
+    await second.cleanup();
+  }
+});
+
+test("skips a retained workspace panel after its plugin is removed", async ({ page }) => {
+  const workspace = await seedWorkspace({ repoPrefix: "panel-history-" });
+  const pluginId = "workspace-panel-history";
+  const source = `
+import React from "react";
+import { Text } from "react-native";
+function HistoryPanel() { return <Text>History panel content</Text>; }
+export default function contribute(client) {
+  client.addWorkspacePanel({ id: "history", title: "History panel", icon: "Blocks", context: "workspace", Component: HistoryPanel });
+  client.addCommandCenterItem({ id: "history", title: "Open history panel", icon: "Blocks", context: "workspace", onSelect({ openPanel }) { openPanel("history"); } });
+  return () => {};
+}`;
+  try {
+    await withInstalledDirectoryPlugins([{ id: pluginId, source }], async ({ removePlugin }) => {
+      const agent = (title: string) =>
+        createMockIdleAgent(workspace.client, {
+          cwd: workspace.repoPath,
+          workspaceId: workspace.workspaceId,
+          title,
+        });
+      const beta = await agent("Beta");
+      const alpha = await agent("Alpha");
+      const tab = ({ id }: ArchiveTabAgent) =>
+        page.getByTestId(`workspace-tab-agent_${id}`).filter({ visible: true });
+      await openWorkspaceWithAgents(page, [beta, alpha]);
+      await approveClientPluginsInUi(page, [pluginId]);
+      await expect(tab(alpha)).toHaveAttribute("aria-selected", "true");
+      await runCommand(page, "Open history panel");
+      await expect(page.getByText("History panel content", { exact: true })).toBeVisible();
+      await tab(beta).click({ position: { x: 12, y: 13 } });
+      await expect(tab(beta)).toHaveAttribute("aria-selected", "true");
+      await removePlugin(pluginId);
+      await expect(
+        page.getByLabel("This plugin panel is unavailable", { exact: true }),
+      ).toBeVisible();
+
+      await page.keyboard.press("Alt+[");
+      await expect(tab(alpha)).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Alt+]");
+      await expect(tab(beta)).toHaveAttribute("aria-selected", "true");
+    });
+  } finally {
+    await workspace.cleanup();
   }
 });
 

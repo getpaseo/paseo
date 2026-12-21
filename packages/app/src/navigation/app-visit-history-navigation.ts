@@ -4,6 +4,7 @@ import { confirmRouteLeaveIfDirty } from "./route-leave-guard";
 import { pluginRegistry } from "@/plugins/registry";
 import { parsePluginSurfaceRoute } from "@/plugins/routes";
 import { resolvePluginSurfaceContribution } from "@/plugins/surface-contribution";
+import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resolution";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   navigateToWorkspace,
@@ -61,7 +62,7 @@ export function useRecordWorkspaceVisit({
   pane,
   workspaceKey,
   layout,
-  reconciledSelectionLayout,
+  automaticSelectionLayout,
   routeFocused,
   workspaceExists,
   layoutHydrated,
@@ -70,7 +71,7 @@ export function useRecordWorkspaceVisit({
   pane: Pick<WorkspacePaneState, "activeTab" | "activeTabId">;
   workspaceKey: string;
   layout: WorkspaceLayout | null;
-  reconciledSelectionLayout: RefObject<WorkspaceLayout | undefined>;
+  automaticSelectionLayout: RefObject<WorkspaceLayout | undefined>;
   routeFocused: boolean;
   workspaceExists: boolean;
   layoutHydrated: boolean;
@@ -82,9 +83,9 @@ export function useRecordWorkspaceVisit({
       // Reconciliation runs in an earlier layout effect and may have selected a tab.
       const reconciledLayout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
       if ((reconciledLayout ?? null) !== layout) return;
-      const selectedByReconciliation = layout === reconciledSelectionLayout.current;
-      if (selectedByReconciliation) reconciledSelectionLayout.current = undefined;
-      recordAppVisit({ kind: "workspace", serverId, workspaceId, tabId }, selectedByReconciliation);
+      const automaticSelection = layout === automaticSelectionLayout.current;
+      if (automaticSelection) automaticSelectionLayout.current = undefined;
+      recordAppVisit({ kind: "workspace", serverId, workspaceId, tabId }, automaticSelection);
     }
   }, [
     routeFocused,
@@ -96,7 +97,7 @@ export function useRecordWorkspaceVisit({
     tabId,
     workspaceKey,
     layout,
-    reconciledSelectionLayout,
+    automaticSelectionLayout,
   ]);
 }
 
@@ -143,6 +144,12 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
     const target = layout
       .getWorkspaceTabs(key)
       .find((tab) => tab.tabId === candidate.tabId)?.target;
+    if (target?.kind === "plugin") {
+      const plugin = pluginRegistry
+        .getSnapshot()
+        .find(({ serverId, id }) => serverId === candidate.serverId && id === target.pluginId);
+      return Boolean(resolvePluginWorkspacePanel(plugin ?? null, target));
+    }
     if (target?.kind !== "agent") return true;
     return canRestoreWorkspaceAgentTab({
       workspaceId: candidate.workspaceId,

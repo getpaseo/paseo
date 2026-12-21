@@ -32,7 +32,6 @@ import {
   useLabelOpenAgentTabs,
   useOpenPendingWorkspaceTab,
   useReconcileWorkspaceTabs,
-  useSeedSetupTab,
 } from "./tab-sync";
 
 export interface WorkspaceSyncProps {
@@ -102,7 +101,6 @@ export function WorkspaceSync({
     agentVisibility,
     agentsHydrated,
   });
-  useSeedSetupTab(workspace, { isFocused, uiTabs });
   useDesktopBrowserNewTabRequests({
     enabled: true,
     workspaceLayout,
