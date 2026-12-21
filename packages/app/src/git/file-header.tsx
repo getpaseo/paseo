@@ -21,6 +21,7 @@ import type { WorkingDiffWorkspaceFileDragScope } from "@/git/diff-document";
 import { useFileHeaderInteraction } from "@/git/file-header-interaction";
 import {
   diffFileChangeKind,
+  diffFileOldPathLabel,
   directorySuffix,
   fileNameForPath,
   formatDiffCount,
@@ -126,8 +127,40 @@ function fileHeaderNameStyle(showsBodyState: boolean, isHovered: boolean) {
   ];
 }
 
-function fileChange(file: DiffFileHeader): "added" | "deleted" | "modified" {
+function fileChange(file: DiffFileHeader): "added" | "deleted" | "renamed" | "modified" {
   return diffFileChangeKind(file);
+}
+
+function FileHeaderSecondary({
+  oldPathLabel,
+  path,
+  showDir,
+  testID,
+}: {
+  oldPathLabel: string | null;
+  path: string;
+  showDir: boolean;
+  testID?: string;
+}) {
+  if (oldPathLabel) {
+    return (
+      <Text
+        style={styles.oldPath}
+        numberOfLines={1}
+        testID={testID ? `${testID}-old-path` : undefined}
+      >
+        {oldPathLabel}
+      </Text>
+    );
+  }
+  if (showDir) {
+    return (
+      <Text style={styles.directory} numberOfLines={1}>
+        {directorySuffix(path)}
+      </Text>
+    );
+  }
+  return <View style={styles.directorySpacer} />;
 }
 
 function FileHeaderMenu({
@@ -251,6 +284,7 @@ export const FileHeader = memo(function FileHeader({
     [bodyVisible, isSelected, showsBodyState],
   );
   const fileName = fileNameForPath(file.path);
+  const oldPathLabel = diffFileOldPathLabel(file);
   const nameStyle = fileHeaderNameStyle(showsBodyState, hover.isHovered);
   const changeIcon = <FileChangeIcon change={fileChange(file)} />;
   const content = (
@@ -267,13 +301,12 @@ export const FileHeader = memo(function FileHeader({
         <Text style={nameStyle} numberOfLines={1} testID={testID ? `${testID}-name` : undefined}>
           {fileName}
         </Text>
-        {showDir ? (
-          <Text style={styles.directory} numberOfLines={1}>
-            {directorySuffix(file.path)}
-          </Text>
-        ) : (
-          <View style={styles.directorySpacer} />
-        )}
+        <FileHeaderSecondary
+          oldPathLabel={oldPathLabel}
+          path={file.path}
+          showDir={showDir}
+          testID={testID}
+        />
       </View>
       <View style={styles.right}>
         <DiffStat
@@ -448,6 +481,14 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
     flex: 1,
+    minWidth: 0,
+    userSelect: "none",
+  },
+  oldPath: {
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+    color: theme.colors.foregroundMuted,
+    flexShrink: 1,
     minWidth: 0,
     userSelect: "none",
   },

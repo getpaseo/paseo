@@ -1233,6 +1233,7 @@ export const ptBR: TranslationResources = {
         newFile: "Novo",
         deletedFile: "Excluído",
         modifiedFile: "Modificado",
+        renamedFile: "Renomeado",
         commits: {
           title: "Commits",
           countLabel: "{{count}} commits do espaço de trabalho",

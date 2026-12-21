@@ -1220,6 +1220,7 @@ export const en = {
         newFile: "New",
         deletedFile: "Deleted",
         modifiedFile: "Modified",
+        renamedFile: "Renamed",
         commits: {
           title: "Commits",
           countLabel: "{{count}} workspace commits",

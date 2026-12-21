@@ -72,6 +72,18 @@ describe("GPUI DiffSurface", () => {
     expect(markup).toMatch(/color:rgba\(255,0,255,1\.00\)[^>]*>return</);
   });
 
+  it("shows a renamed file with its old path and renamed icon", () => {
+    const renamed: ParsedDiffFile = {
+      ...GREETING_FILE,
+      path: "src/new-name.ts",
+      oldPath: "src/old-name.ts",
+    };
+    const markup = renderSurface({ files: [renamed] });
+
+    expect(markup).toContain("← src/old-name.ts");
+    expect(markup).toContain('data-icon="ArrowRightLeft"');
+  });
+
   it("renders every file in the document", () => {
     const other: ParsedDiffFile = {
       ...GREETING_FILE,

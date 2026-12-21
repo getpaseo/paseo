@@ -1223,6 +1223,7 @@ export const ja: TranslationResources = {
         newFile: "新規",
         deletedFile: "削除済み",
         modifiedFile: "変更済み",
+        renamedFile: "名前変更",
         commits: {
           title: "コミット",
           countLabel: "ワークスペースのコミット数: {{count}}",

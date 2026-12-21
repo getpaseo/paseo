@@ -1216,6 +1216,7 @@ export const ko: TranslationResources = {
         newFile: "신규",
         deletedFile: "삭제됨",
         modifiedFile: "수정됨",
+        renamedFile: "이름 변경됨",
         commits: {
           title: "커밋",
           countLabel: "워크스페이스 커밋 {{count}}개",
