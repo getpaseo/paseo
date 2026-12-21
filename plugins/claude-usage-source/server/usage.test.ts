@@ -650,6 +650,30 @@ describe("Claude usage source scoped weekly limits", () => {
     ]);
   });
 
+  // Regression for #13735: the card vanished from the sidebar summary when the response
+  // carried the session and weekly windows only in limits[].
+  it("reads the session and weekly windows from limits[] when the top-level keys are null", async () => {
+    const { provider } = claudeProvider({
+      five_hour: null,
+      seven_day: null,
+      limits: [
+        { kind: "session", percent: 6, resets_at: "2026-06-01T21:00:00Z", scope: null },
+        { kind: "weekly_all", percent: 23, resets_at: "2026-06-04T00:00:00Z", scope: null },
+        fableLimit(),
+      ],
+    });
+
+    const usage = await provider.fetchUsage();
+
+    expect(
+      usage.windows.map((window) => [window.id, window.usedPct, window.summary ?? false]),
+    ).toEqual([
+      ["five_hour", 6, true],
+      ["weekly", 23, true],
+      ["weekly_model_fable", 0, false],
+    ]);
+  });
+
   it("labels a surface-scoped limit from its surface name", async () => {
     const { provider } = claudeProvider({
       seven_day: { utilization: 23, resets_at: "2026-06-04T00:00:00Z" },
