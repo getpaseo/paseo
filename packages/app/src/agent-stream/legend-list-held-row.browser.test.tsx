@@ -1,7 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import React, { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { disclosureAnchor } from "./native-disclosure-hold";
 
@@ -39,6 +39,10 @@ function wait(ms: number): Promise<void> {
   return act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 }
 
+function nextScrollEvent(element: HTMLElement): Promise<Event> {
+  return new Promise((resolve) => element.addEventListener("scroll", resolve, { once: true }));
+}
+
 const LIST_STYLE = { flex: 1 };
 const ESTIMATED_LIST_SIZE = { width: 300, height: VIEWPORT_HEIGHT };
 const rowStyles = new Map<number, { height: number }>();
@@ -71,7 +75,7 @@ function RowView({ row }: { row: Row }) {
     subscribeToHeights,
     () => grownHeights.get(row.id) ?? row.height,
   );
-  return <View style={rowStyle(height)} />;
+  return <View testID={`row-${row.id}`} style={rowStyle(height)} />;
 }
 
 function renderRow({ item }: { item: Row }) {
@@ -122,10 +126,27 @@ function mountList(heldRowId: string) {
   };
   // Small steps: a large jump suspends LegendList's anchoring until the rows re-measure.
   const scrollTo = async (offset: number) => {
-    for (let step = 20; step <= offset; step += 20) {
-      scrollElement().scrollTop = step;
-      await wait(150);
+    // react-native-web reports the offset again from a timer after a scroll event. That report
+    // carries the DOM's offset, so one that arrives after a row grows overwrites LegendList's
+    // adjustment. Each step fires the timer itself, so none is pending when this returns.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (let step = 20; step <= offset; step += 20) {
+        const scroller = scrollElement();
+        const scrolled = nextScrollEvent(scroller);
+        scroller.scrollTop = step;
+        await scrolled;
+        act(() => {
+          vi.runOnlyPendingTimers();
+        });
+        await expect
+          .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
+          .toBeLessThanOrEqual(1);
+      }
+    } finally {
+      vi.useRealTimers();
     }
+    await expect.poll(() => listRef.current?.getState().scrollVelocity ?? 1).toBe(0);
   };
   const heldRowTop = () => {
     const state = listRef.current?.getState();
@@ -145,7 +166,14 @@ function mountList(heldRowId: string) {
     }
     return position + size - state.scroll;
   };
-  return { render, scrollTo, heldRowTop, rowSize, rowBottom };
+  return {
+    render,
+    scrollTo,
+    heldRowTop,
+    rowSize,
+    rowBottom,
+    getState: () => listRef.current?.getState(),
+  };
 }
 
 it("anchors a data change on a held row whose top is above the viewport", async () => {
@@ -407,4 +435,300 @@ it("reveals buffered rows when the scroll view takes over initial end positionin
   expect(state.endBuffered).toBe(rows.length - 1);
   expect(state.sizeAtIndex(rows.length - 1)).toBe(rowSize);
   expect(onReady).toHaveBeenCalledTimes(1);
+});
+
+async function mountEndPinnedList(initialRows: Row[]) {
+  const listRef = React.createRef<LegendListRef>();
+  const onReady = vi.fn();
+  const expectedInitialTotalSize = initialRows.reduce((sum, row) => sum + row.height, 0);
+  const expectedInitialScroll = Math.max(0, expectedInitialTotalSize - VIEWPORT_HEIGHT);
+  const lastInitialId = initialRows[initialRows.length - 1]?.id;
+
+  const render = (data: Row[], projectWindowToEnd = true) => {
+    act(() => {
+      root.render(
+        <LegendList
+          ref={listRef}
+          data={data}
+          renderItem={renderRow}
+          keyExtractor={keyExtractor}
+          estimatedListSize={ESTIMATED_LIST_SIZE}
+          getEstimatedItemSize={rowHeight}
+          drawDistance={120}
+          recycleItems={false}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          maintainVisibleContentPosition={false}
+          projectWindowToEnd={projectWindowToEnd}
+          onReady={onReady}
+          style={LIST_STYLE}
+        />,
+      );
+    });
+  };
+
+  render(initialRows, false);
+  await expect
+    .poll(() => {
+      const state = listRef.current?.getState();
+      return (
+        onReady.mock.calls.length === 1 &&
+        state !== undefined &&
+        state.contentLength === expectedInitialTotalSize &&
+        Math.abs(state.scroll - expectedInitialScroll) <= 1 &&
+        (lastInitialId === undefined ||
+          host.querySelector(`[data-testid="row-${lastInitialId}"]`) !== null)
+      );
+    })
+    .toBe(true);
+
+  render(initialRows, true);
+  return {
+    list: listRef.current!,
+    render,
+  };
+}
+
+it("projects the virtual window to the new end on growth beyond drawDistance when projectWindowToEnd is true", async () => {
+  const rowSize = 40;
+  const initialRows: Row[] = Array.from({ length: 16 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  const { list, render } = await mountEndPinnedList(initialRows);
+
+  const beforeScroll = list.getState().scroll;
+  const scroller = list.getScrollableNode() as HTMLElement;
+  const beforeScrollTop = scroller.scrollTop;
+
+  // Grow by +40 rows (+1600px, >13x drawDistance) without emitting any scroll event.
+  const grownRows: Row[] = Array.from({ length: 56 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  render(grownRows);
+
+  // Synchronous assertion immediately after replacement so no later scroll can mask a regression.
+  const after = list.getState();
+  expect(after.endBuffered).toBe(grownRows.length - 1);
+  expect(after.startBuffered).toBeLessThanOrEqual(grownRows.length - 3);
+  expect(host.querySelector('[data-testid="row-row-55"]')).not.toBeNull();
+  // EndPinnedScrollView owns native scrolling; LegendList must not call scrollToEnd() itself.
+  expect(after.scroll).toBe(beforeScroll);
+  expect(scroller.scrollTop).toBe(beforeScrollTop);
+});
+
+it("projects the virtual window to the new end on tail replacement (both shrink and growth) when projectWindowToEnd is true", async () => {
+  const rowSize = 40;
+  const initialRows: Row[] = Array.from({ length: 56 }, (_, index) => ({
+    id: `old-${index}`,
+    height: rowSize,
+  }));
+  const { list, render } = await mountEndPinnedList(initialRows);
+
+  // 1. Tail replacement that shrinks total height below the stale scroll offset (56 -> 40 new IDs).
+  const shorterReplacement: Row[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `short-${index}`,
+    height: rowSize,
+  }));
+  render(shorterReplacement);
+
+  const afterShrink = list.getState();
+  expect(afterShrink.endBuffered).toBe(39);
+  expect(afterShrink.startBuffered).toBeLessThanOrEqual(37);
+  expect(host.querySelector('[data-testid="row-short-39"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="row-short-38"]')).not.toBeNull();
+
+  // 2. Tail replacement that grows total height well beyond drawDistance (40 -> 80 new IDs).
+  const tallerReplacement: Row[] = Array.from({ length: 80 }, (_, index) => ({
+    id: `tall-${index}`,
+    height: rowSize,
+  }));
+  render(tallerReplacement);
+
+  const afterGrow = list.getState();
+  expect(afterGrow.endBuffered).toBe(79);
+  expect(afterGrow.startBuffered).toBeLessThanOrEqual(77);
+  expect(host.querySelector('[data-testid="row-tall-79"]')).not.toBeNull();
+});
+
+it("keeps the last row mounted when an already-mounted row grows beyond drawDistance with stable data", async () => {
+  const rowSize = 40;
+  const stableRows: Row[] = Array.from({ length: 16 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  const { list } = await mountEndPinnedList(stableRows);
+
+  const beforeScroll = list.getState().scroll;
+  const scroller = list.getScrollableNode() as HTMLElement;
+  const beforeScrollTop = scroller.scrollTop;
+
+  // Grow row-12 by +600px (>5x drawDistance) without changing the `data` reference or scrolling.
+  act(() => {
+    growRow("row-12", 640);
+  });
+
+  // Wait for LegendList to record the measured height of row-12; no scroll event occurs.
+  await expect.poll(() => list.getState().sizeAtIndex(12)).toBe(640);
+
+  const after = list.getState();
+  expect(after.scroll).toBe(beforeScroll);
+  expect(scroller.scrollTop).toBe(beforeScrollTop);
+  expect(after.endBuffered).toBe(stableRows.length - 1);
+  expect(host.querySelector('[data-testid="row-row-15"]')).not.toBeNull();
+});
+
+it("keeps detached scroll anchored when projectWindowToEnd is false and data grows beyond drawDistance", async () => {
+  const rowSize = 40;
+  const initialRows: Row[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  const list = mountList("row-5");
+  list.render(initialRows);
+  await expect.poll(() => list.getState()?.contentLength).toBe(20 * rowSize);
+  await list.scrollTo(200);
+  const topBefore = list.heldRowTop();
+
+  const grownRows: Row[] = Array.from({ length: 70 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  list.render(grownRows);
+  await expect.poll(() => list.getState()?.contentLength).toBe(70 * rowSize);
+
+  expect(list.heldRowTop()).toBe(topBefore);
+  expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
+});
+
+let mismatchedReadyCapture: (() => void) | null = null;
+let footerReadyCapture: (() => void) | null = null;
+let initialFooterLayoutCapture: ((height: number) => void) | null = null;
+function handleMismatchedReady() {
+  mismatchedReadyCapture?.();
+}
+function handleFooterReady() {
+  footerReadyCapture?.();
+}
+function handleInitialFooterLayout(event: { nativeEvent: { layout: { height: number } } }) {
+  initialFooterLayoutCapture?.(event.nativeEvent.layout.height);
+}
+
+function NativeFooterInitial() {
+  return <View testID="async-footer" style={rowStyle(0)} onLayout={handleInitialFooterLayout} />;
+}
+function NativeFooterGrown() {
+  return <View testID="async-footer" style={rowStyle(120)} />;
+}
+
+function readScrollTop(listRef: React.RefObject<LegendListRef | null>): number {
+  const scroller = listRef.current?.getScrollableNode() as HTMLElement | null;
+  if (!scroller) {
+    throw new Error("Expected LegendList scroll element to be mounted");
+  }
+  return scroller.scrollTop;
+}
+
+it("settles Android initialScrollAtEnd at the true end when observed offset mismatches or a footer grows", async () => {
+  const originalOS = Platform.OS;
+  (Platform as { OS: string }).OS = "android";
+  try {
+    const rows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `native-${index}`,
+      height: 40,
+    }));
+    const listRef = React.createRef<LegendListRef>();
+    let scrollTopAtReady: number | null = null;
+    mismatchedReadyCapture = () => {
+      scrollTopAtReady = readScrollTop(listRef);
+    };
+
+    // 1. Mismatched native scroll offset (0 vs 300): assert actual DOM scrollTop inside onReady
+    // so finishing early with state.scroll set to target while the viewport stays at 0 fails.
+    act(() => {
+      root.render(
+        <LegendList
+          ref={listRef}
+          data={rows}
+          renderItem={renderRow}
+          keyExtractor={keyExtractor}
+          estimatedListSize={ESTIMATED_LIST_SIZE}
+          estimatedItemSize={40}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          onReady={handleMismatchedReady}
+          style={LIST_STYLE}
+        />,
+      );
+    });
+    const scroller = listRef.current?.getScrollableNode() as HTMLElement;
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new Event("scroll"));
+
+    await expect.poll(() => scrollTopAtReady).not.toBeNull();
+    const expectedRowEnd = rows.length * 40 - VIEWPORT_HEIGHT;
+    expect(Math.abs((scrollTopAtReady ?? -1) - expectedRowEnd)).toBeLessThanOrEqual(1);
+
+    // 2. Footer growing after an observed 0 px layout changes the target offset: check the actual
+    // DOM scrollTop at reveal (inside onReady), not after post-reveal polling.
+    const footerRows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `footer-native-${index}`,
+      height: 40,
+    }));
+    const footerListRef = React.createRef<LegendListRef>();
+    const footerHost = document.createElement("div");
+    footerHost.style.cssText = `display:flex;flex-direction:column;width:300px;height:${VIEWPORT_HEIGHT}px`;
+    document.body.appendChild(footerHost);
+    const footerRoot = createRoot(footerHost);
+    let initialFooterHeight: number | null = null;
+    let footerScrollAtZeroLayout: number | null = null;
+    let footerScrollTopAtReady: number | null = null;
+    const renderWithFooter = (Footer: React.ComponentType) => {
+      act(() => {
+        footerRoot.render(
+          <LegendList
+            ref={footerListRef}
+            data={footerRows}
+            renderItem={renderRow}
+            keyExtractor={keyExtractor}
+            estimatedListSize={ESTIMATED_LIST_SIZE}
+            estimatedItemSize={40}
+            alignItemsAtEnd
+            initialScrollAtEnd
+            ListFooterComponent={Footer}
+            onReady={handleFooterReady}
+            style={LIST_STYLE}
+          />,
+        );
+      });
+    };
+    initialFooterLayoutCapture = (height) => {
+      if (height === 0 && initialFooterHeight === null) {
+        initialFooterHeight = height;
+        footerScrollAtZeroLayout = footerScrollTopAtReady;
+        queueMicrotask(() => renderWithFooter(NativeFooterGrown));
+      }
+    };
+    footerReadyCapture = () => {
+      footerScrollTopAtReady = readScrollTop(footerListRef);
+    };
+    try {
+      renderWithFooter(NativeFooterInitial);
+      await expect.poll(() => initialFooterHeight).toBe(0);
+      expect(footerScrollAtZeroLayout).toBeNull();
+
+      await expect.poll(() => footerScrollTopAtReady).not.toBeNull();
+      const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
+      expect(Math.abs((footerScrollTopAtReady ?? -1) - expectedFooterEnd)).toBeLessThanOrEqual(1);
+    } finally {
+      act(() => footerRoot.unmount());
+      footerHost.remove();
+    }
+  } finally {
+    mismatchedReadyCapture = null;
+    footerReadyCapture = null;
+    initialFooterLayoutCapture = null;
+    (Platform as { OS: string }).OS = originalOS;
+  }
 });

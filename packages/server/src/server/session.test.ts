@@ -63,6 +63,7 @@ import {
 } from "./workspace-registry.js";
 import { deriveProjectKey } from "./project-key.js";
 import type { SessionOptions } from "./session.js";
+import { SessionOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "./messages.js";
 import {
   asSessionInternals as asSessionInternalsHelper,
@@ -492,6 +493,22 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
+    getPluginRpcCaller: () => ({
+      account: {
+        id: "owner",
+        service: false,
+        label: "Owner",
+        permissions: options.permissions ?? OWNER_PERMISSIONS,
+        metadata: {},
+      },
+      origin: { transport: "local_ipc" },
+      scopedSession: {
+        principalId: "owner",
+        accountId: "owner",
+        authMethod: "local_credential",
+        transport: "local_ipc",
+      },
+    }),
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
@@ -578,7 +595,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
       return () => releasePluginSubscription(listener);
     },
     catalog: () => [{ id: "example", clientBundle: "bundle" }],
-    invokePluginRpc: async () => ({ ok: true }),
+    invokePluginRpc: async () => ({ output: { ok: true }, requiredPermissions: ["daemon.manage"] }),
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
   };
@@ -690,7 +707,12 @@ test("losing daemon.manage releases the session's plugin subscriptions", async (
   const release = vi.fn();
   const pluginRuntime = {
     subscribe: () => () => {},
-    subscribePluginRpc: () => ({ ready: Promise.resolve(), attach: () => {}, release }),
+    subscribePluginRpc: () => ({
+      ready: Promise.resolve(),
+      requiredPermissions: ["daemon.manage"] as const,
+      attach: () => {},
+      release,
+    }),
   } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
   const session = createSessionForTest({ messages, pluginRuntime });
 
@@ -708,14 +730,22 @@ test("losing daemon.manage releases the session's plugin subscriptions", async (
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
 });
 
-test("losing daemon.manage during a plugin RPC withholds its JSON and binary results", async () => {
+test("losing daemon.manage during a plugin RPC returns access_denied and emits access.denied.after", async () => {
   const messages: SessionOutboundMessage[] = [];
   const binaryMessages: Uint8Array[] = [];
+  const emittedAudit: Array<{ name: string; event: unknown }> = [];
   const outputs = new Map<string, (output: unknown) => void>();
   const pluginRuntime = {
     subscribe: () => () => {},
+    emit: (name: string, event: unknown) => {
+      emittedAudit.push({ name, event });
+    },
     invokePluginRpc: (_pluginId: string, method: string) =>
-      new Promise((resolve) => outputs.set(method, resolve)),
+      new Promise((resolve) =>
+        outputs.set(method, (output) =>
+          resolve({ output, requiredPermissions: ["daemon.manage"] }),
+        ),
+      ),
   } as unknown as NonNullable<SessionOptions["pluginRuntime"]>;
   const session = createSessionForTest({
     messages,
@@ -741,6 +771,40 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
 
   expect(messages.filter((message) => message.type === "plugin.rpc.invoke.response")).toEqual([]);
   expect(binaryMessages).toEqual([]);
+  expect(messages.filter((message) => message.type === "rpc_error")).toEqual([
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({
+        requestId: "capture.json",
+        requestType: "plugin.rpc.invoke.request",
+        code: "access_denied",
+      }),
+    }),
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({
+        requestId: "capture.bytes",
+        requestType: "plugin.rpc.invoke.request",
+        code: "access_denied",
+      }),
+    }),
+  ]);
+  expect(emittedAudit).toEqual([
+    expect.objectContaining({
+      name: "access.denied.after",
+      event: expect.objectContaining({
+        operation: "plugin.rpc:example.capture.json",
+        requirement: { kind: "any_permission", permissions: ["daemon.manage"] },
+      }),
+    }),
+    expect.objectContaining({
+      name: "access.denied.after",
+      event: expect.objectContaining({
+        operation: "plugin.rpc:example.capture.bytes",
+        requirement: { kind: "any_permission", permissions: ["daemon.manage"] },
+      }),
+    }),
+  ]);
 });
 
 test("leaves out the client bundles a catalog request already holds", async () => {
@@ -774,7 +838,7 @@ test("leaves out the client bundles a catalog request already holds", async () =
       { id: "changed", clientBundle: "new bundle", clientBundleHash: "hash-new" },
       { id: "added", clientBundle: "added bundle", clientBundleHash: "hash-added" },
     ],
-    invokePluginRpc: async () => null,
+    invokePluginRpc: async () => ({ output: null, requiredPermissions: ["daemon.manage"] }),
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
   };
@@ -1679,11 +1743,11 @@ function createStoredAgentRecord(
     features: overrides.features,
     persistence: overrides.persistence ?? null,
     lastError: overrides.lastError,
+    lastSettledTurnId: overrides.lastSettledTurnId,
     requiresAttention: overrides.requiresAttention,
     attentionReason: overrides.attentionReason,
     attentionTimestamp: overrides.attentionTimestamp,
     internal: overrides.internal,
-    launchEnv: overrides.launchEnv,
     archivedAt: overrides.archivedAt ?? null,
   };
 }
@@ -4288,11 +4352,10 @@ describe("session checkout refresh handling", () => {
     });
 
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
-    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
-      force: true,
-      includeForge: true,
-      reason: "manual-refresh",
-    });
+    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      expect.anything(),
+    );
     expect(checkoutDiffManager.scheduleRefreshForCwd).toHaveBeenCalledWith("/tmp/request-worktree");
     expect(messages).toContainEqual({
       type: "checkout.refresh.response",
@@ -6643,8 +6706,58 @@ test("passes the automation grant to the dormant background work stop operation"
   await session.cleanup();
 });
 
-test("projects dormant heartbeat counts in directory snapshots and live updates", async () => {
+function createStoredAgentSessionFixture(options: {
+  records: StoredAgentRecord[];
+  workspaceId: string;
+  projectId: string;
+  displayName?: string;
+  projectName?: string;
+  agentManager?: SessionForTestOptions["agentManager"];
+}) {
+  const { records, workspaceId, projectId } = options;
+  const first = records[0];
   const messages: SessionOutboundMessage[] = [];
+  const storedById = new Map(records.map((record) => [record.id, record]));
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId,
+    cwd: first.cwd,
+    kind: "directory",
+    displayName: options.displayName ?? "Workspace",
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+  });
+  const project = createPersistedProjectRecord({
+    projectId: workspace.projectId,
+    rootPath: workspace.cwd,
+    kind: "non_git",
+    displayName: options.projectName ?? "Project",
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+  });
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue([
+    ...new Set(records.map((record) => record.provider)),
+  ]);
+  const session = createSessionForTest({
+    messages,
+    providerSnapshotManager: providers.manager,
+    permissions: ["workspace.read"],
+    agentManager: {
+      getAgent: () => undefined,
+      ...options.agentManager,
+    },
+    agentStorage: {
+      get: async (agentId: string) => storedById.get(agentId) ?? null,
+      listAll: async () => [...storedById.values()],
+    },
+    workspaceRegistry: { get: async () => workspace },
+    projectRegistry: { get: async () => project },
+  });
+  return { messages, session };
+}
+
+test("projects dormant heartbeat counts in directory snapshots and live updates", async () => {
   let listener: ((event: AgentManagerEvent) => void) | undefined;
   let count = 1;
   const record = createStoredAgentRecord({
@@ -6652,40 +6765,17 @@ test("projects dormant heartbeat counts in directory snapshots and live updates"
     workspaceId: "workspace-a",
     cwd: "/tmp/repo",
   });
-  const workspace = createPersistedWorkspaceRecord({
+  const { messages, session } = createStoredAgentSessionFixture({
+    records: [record],
     workspaceId: "workspace-a",
     projectId: "project-a",
-    cwd: record.cwd,
-    kind: "directory",
-    displayName: "Workspace",
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  });
-  const project = createPersistedProjectRecord({
-    projectId: workspace.projectId,
-    rootPath: workspace.cwd,
-    kind: "non_git",
-    displayName: "Project",
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-  });
-  const providers = createProviderSnapshotManagerStub();
-  providers.listRegisteredProviderIds.mockReturnValue([record.provider]);
-  const session = createSessionForTest({
-    messages,
-    providerSnapshotManager: providers.manager,
-    permissions: ["workspace.read"],
     agentManager: {
-      getAgent: () => undefined,
       getAgentBackgroundWorkSummary: () => (count ? { count } : undefined),
       subscribe: (callback: (event: AgentManagerEvent) => void) => {
         listener = callback;
         return () => {};
       },
     },
-    agentStorage: { get: async () => record, listAll: async () => [record] },
-    workspaceRegistry: { get: vi.fn(async () => workspace) },
-    projectRegistry: { get: async () => project },
   });
 
   await session.handleMessage({
@@ -7004,8 +7094,6 @@ test("deduplicates repeated command names in list_commands_response for live age
   const draftSession = createSessionForTest({
     messages: draftMessages,
     agentManager: {
-      waitForAgentClose: async () => undefined,
-      reconcilePendingProviderSwitch: async () => undefined,
       getAgent: () => undefined,
       listDraftCommands: async () => duplicateCommands,
     },
@@ -7027,34 +7115,35 @@ test("deduplicates repeated command names in list_commands_response for live age
   });
 });
 
-test("lists commands for a stored agent without resuming its provider session", async () => {
+test("resumes an unloaded unarchived stored agent to list commands instead of using draft listing", async () => {
   const commands = [
     {
-      name: "goal",
-      description: "Run until goal is finished",
+      name: "plan",
+      description: "Plan carefully",
       argumentHint: "",
       kind: "command" as const,
     },
   ];
   const record = createStoredAgentRecord({
-    id: "idle-agent",
+    id: "idle-commands-agent",
     cwd: "/tmp/repo",
-    provider: "claude",
-    config: { model: "claude-haiku-5-5", modeId: "default" },
-    persistence: { provider: "claude", sessionId: "session-idle" },
+    provider: "opencode",
+    lastModeId: "build",
+    config: { model: "test-model", modeId: "build" },
+    persistence: { provider: "opencode", sessionId: "session-idle" },
   });
   const resumeAgentFromPersistence = vi.fn(async () => ({
-    id: "idle-agent",
+    id: "idle-commands-agent",
     session: { listCommands: async () => commands },
   }));
-  const listDraftCommands = vi.fn(async () => commands);
+  const listDraftCommands = vi.fn(async () => []);
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
     messages,
     agentManager: {
       waitForAgentClose: async () => undefined,
       getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["claude"],
+      getRegisteredProviderIds: () => ["opencode"],
       reconcilePendingProviderSwitch: async () => undefined,
       resumeAgentFromPersistence,
       listDraftCommands,
@@ -7064,157 +7153,19 @@ test("lists commands for a stored agent without resuming its provider session", 
 
   await session.handleMessage({
     type: "list_commands_request",
-    agentId: "idle-agent",
+    agentId: "idle-commands-agent",
     requestId: "req-idle",
   });
 
   expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: { agentId: "idle-agent", requestId: "req-idle", error: null, commands },
-  });
-  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
-  expect(listDraftCommands).toHaveBeenCalledWith(
-    expect.objectContaining({ provider: "claude", cwd: "/tmp/repo", model: "claude-haiku-5-5" }),
-  );
-});
-
-test("resumes a stored agent to list commands when its record names no model", async () => {
-  const commands = [
-    {
-      name: "goal",
-      description: "Run until goal is finished",
-      argumentHint: "",
-      kind: "command" as const,
+    payload: {
+      agentId: "idle-commands-agent",
+      requestId: "req-idle",
+      error: null,
+      commands,
     },
-  ];
-  const record = createStoredAgentRecord({
-    id: "imported-agent",
-    cwd: "/tmp/repo",
-    provider: "claude",
-    persistence: { provider: "claude", sessionId: "session-imported" },
   });
-  const listDraftCommands = vi.fn(async () => []);
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      waitForAgentClose: async () => undefined,
-      getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["claude"],
-      reconcilePendingProviderSwitch: async () => undefined,
-      resumeAgentFromPersistence: async () =>
-        ({ id: "imported-agent", session: { listCommands: async () => commands } }) as never,
-      listDraftCommands,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "imported-agent",
-    requestId: "req-imported",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: { agentId: "imported-agent", error: null, commands },
-  });
-  expect(listDraftCommands).not.toHaveBeenCalled();
-});
-
-test("lists commands from the record repaired after a crash mid provider switch", async () => {
-  const commands = [
-    {
-      name: "goal",
-      description: "Goal",
-      argumentHint: "",
-      kind: "command" as const,
-    },
-  ];
-  let record = createStoredAgentRecord({
-    id: "switch-agent",
-    cwd: "/tmp/repo",
-    provider: "claude",
-    config: { model: "claude-haiku-5-5", modeId: "default" },
-    persistence: { provider: "claude", sessionId: "session-switch" },
-  });
-  const repaired = createStoredAgentRecord({
-    id: "switch-agent",
-    cwd: "/tmp/repo",
-    provider: "codex",
-    config: { model: "gpt-5", modeId: "default" },
-    persistence: { provider: "codex", sessionId: "session-switch" },
-  });
-  const listDraftCommands = vi.fn(async () => commands);
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      waitForAgentClose: async () => undefined,
-      getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["claude", "codex"],
-      reconcilePendingProviderSwitch: async () => {
-        record = repaired;
-      },
-      listDraftCommands,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "switch-agent",
-    requestId: "req-switch",
-  });
-
-  expect(listDraftCommands).toHaveBeenCalledWith(
-    expect.objectContaining({ provider: "codex", model: "gpt-5" }),
-  );
-});
-
-test("resumes a stored agent to list commands when its record carries a launch env", async () => {
-  const commands = [
-    {
-      name: "goal",
-      description: "Goal",
-      argumentHint: "",
-      kind: "command" as const,
-    },
-  ];
-  const record = createStoredAgentRecord({
-    id: "env-agent",
-    cwd: "/tmp/repo",
-    provider: "claude",
-    config: { model: "claude-haiku-5-5", modeId: "default" },
-    persistence: { provider: "claude", sessionId: "session-env" },
-    launchEnv: { CLAUDE_CONFIG_DIR: "/tmp/cfg" },
-  });
-  const listDraftCommands = vi.fn(async () => []);
-  const messages: SessionOutboundMessage[] = [];
-  const session = createSessionForTest({
-    messages,
-    agentManager: {
-      waitForAgentClose: async () => undefined,
-      getAgent: () => undefined,
-      getRegisteredProviderIds: () => ["claude"],
-      reconcilePendingProviderSwitch: async () => undefined,
-      resumeAgentFromPersistence: async () =>
-        ({
-          id: "env-agent",
-          session: { listCommands: async () => commands },
-        }) as never,
-      listDraftCommands,
-    },
-    agentStorage: { get: async () => record },
-  });
-
-  await session.handleMessage({
-    type: "list_commands_request",
-    agentId: "env-agent",
-    requestId: "req-env",
-  });
-
-  expect(findByType(messages, "list_commands_response")).toMatchObject({
-    payload: { agentId: "env-agent", error: null, commands },
-  });
+  expect(resumeAgentFromPersistence).toHaveBeenCalledTimes(1);
   expect(listDraftCommands).not.toHaveBeenCalled();
 });
 
@@ -8917,6 +8868,75 @@ describe("session agent_update and agent_stream ordering", () => {
           error: "Unknown agent 'internal-live'",
         },
       });
+    } finally {
+      await session.cleanup();
+    }
+  });
+});
+
+describe("session snapshot lastSettledTurnId round-trip", () => {
+  test("carries lastSettledTurnId across fetch_agent and wait_for_finish_response.final for stored agents", async () => {
+    const storedSettled = createStoredAgentRecord({
+      id: "agent-stored-settled",
+      cwd: "/tmp/settle-repo",
+      workspaceId: "ws-settle",
+      provider: "codex",
+      title: "Stored Settled",
+      lastSettledTurnId: "turn-stored-7",
+    });
+    const storedUnsettled = createStoredAgentRecord({
+      id: "agent-stored-unsettled",
+      cwd: "/tmp/settle-repo",
+      workspaceId: "ws-settle",
+      provider: "codex",
+      title: "Stored Unsettled",
+    });
+    const { messages, session } = createStoredAgentSessionFixture({
+      records: [storedSettled, storedUnsettled],
+      workspaceId: "ws-settle",
+      projectId: "proj-settle",
+      displayName: "Settle Workspace",
+      projectName: "settle-repo",
+      agentManager: {
+        getLastAssistantMessage: async () => "done",
+        waitForProviderSwitchUnlessAborted: async () => {},
+      },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+
+      const cases: Array<{ label: string; agentId: string; expected: string | null }> = [
+        { label: "stored-settled", agentId: storedSettled.id, expected: "turn-stored-7" },
+        { label: "stored-unsettled", agentId: storedUnsettled.id, expected: null },
+      ];
+      for (const { label, agentId, expected } of cases) {
+        messages.length = 0;
+        await session.handleMessage({
+          type: "fetch_agent_request",
+          requestId: `fetch-${label}`,
+          agentId,
+        });
+        await session.handleMessage({
+          type: "wait_for_finish_request",
+          requestId: `wait-${label}`,
+          agentId,
+        });
+        const fetched = SessionOutboundMessageSchema.parse(
+          findByType(messages, "fetch_agent_response"),
+        );
+        const waited = SessionOutboundMessageSchema.parse(
+          findByType(messages, "wait_for_finish_response"),
+        );
+        expect(
+          fetched.type === "fetch_agent_response" ? fetched.payload.agent?.lastSettledTurnId : null,
+        ).toBe(expected);
+        expect(
+          waited.type === "wait_for_finish_response"
+            ? waited.payload.final?.lastSettledTurnId
+            : null,
+        ).toBe(expected);
+      }
     } finally {
       await session.cleanup();
     }

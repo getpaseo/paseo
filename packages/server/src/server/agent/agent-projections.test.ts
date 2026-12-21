@@ -496,6 +496,48 @@ describe("toAgentPayload", () => {
     ).not.toHaveProperty("lastError");
   });
 
+  it("projects lastSettledTurnId from live and stored agents, defaulting to null", () => {
+    const settled = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      lastSettledTurnId: "turn-settled-1",
+    });
+    const settledRecord = toStoredAgentRecord(settled);
+    expect(toAgentPayload(settled).lastSettledTurnId).toBe("turn-settled-1");
+    expect(settledRecord.lastSettledTurnId).toBe("turn-settled-1");
+    expect(
+      buildStoredAgentPayload(settledRecord, ["codex"], ownOptionsOnly).lastSettledTurnId,
+    ).toBe("turn-settled-1");
+    expect(
+      buildStoredAgentPayload(
+        { ...settledRecord, archivedAt: "2026-12-21T00:00:00.000Z" },
+        ["codex"],
+        ownOptionsOnly,
+      ).lastSettledTurnId,
+    ).toBe("turn-settled-1");
+
+    const unsettled = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      lastSettledTurnId: null,
+    });
+    const unsettledRecord = toStoredAgentRecord(unsettled);
+    expect(toAgentPayload(unsettled).lastSettledTurnId).toBeNull();
+    expect(
+      toAgentPayload(createManagedAgent({ lastSettledTurnId: undefined })).lastSettledTurnId,
+    ).toBeNull();
+    expect(
+      buildStoredAgentPayload(unsettledRecord, ["codex"], ownOptionsOnly).lastSettledTurnId,
+    ).toBeNull();
+    expect(
+      buildStoredAgentPayload(
+        { ...unsettledRecord, lastSettledTurnId: null },
+        ["codex"],
+        ownOptionsOnly,
+      ).lastSettledTurnId,
+    ).toBeNull();
+  });
+
   it("shows session metrics on a live agent and on the same agent once it is closed", () => {
     const sessionMetrics = [
       { label: "Cost", value: "$1.23" },

@@ -82,7 +82,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
-import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
@@ -412,7 +412,9 @@ function surfaceShowsComposer(surface: ConversationSurface): boolean {
  * first prompt creates the agent and the tab retargets. The agent gates are idle for a draft.
  */
 export function AgentConversationPanel() {
-  const { workspace, target, openFileInWorkspace, tabId, host } = usePaneContext();
+  const { workspace, commands, tabId, host } = usePaneContext();
+  const { openFileInWorkspace } = commands;
+  const target = usePaneTarget();
   const { isInteractive } = usePaneFocus();
   const isCompact = useIsCompactFormFactor();
   const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
@@ -1374,9 +1376,23 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     !showHistorySyncError;
   const {
     isHidden: isInitialHistoryHidden,
-    onVisibilityChange: handleInitialHistoryVisibilityChange,
+    waitForVisibility: waitsForInitialHistoryVisibility,
+    onVisibilityChange: onInitialHistoryOverlayVisibilityChange,
   } = useInitialHistoryOverlay(agentId, { isInitialHistoryLoading, draft, showHistorySyncError });
   const switchDestination = useSwitchDestination();
+  const handleInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
+    onInitialHistoryOverlayVisibilityChange(visible);
+    if (!switchDestination) return;
+    const nextContent = resolveReadyChatSwitchContent({
+      showHistorySyncOverlay,
+      isInitialHistoryHidden: waitsForInitialHistoryVisibility && !visible,
+      showHistorySyncError,
+      hasDraft: draft !== null,
+    });
+    if (nextContent.kind === "usable") {
+      switchDestination.present(nextContent);
+    }
+  });
   const readySwitchContent = resolveReadyChatSwitchContent({
     showHistorySyncOverlay,
     isInitialHistoryHidden,
@@ -1523,6 +1539,7 @@ function useInitialHistoryOverlay(
   );
   return {
     isHidden: waitForVisibility && revealedAgentId !== agentId,
+    waitForVisibility,
     onVisibilityChange,
   };
 }
@@ -1803,7 +1820,8 @@ function DraftComposerSection({
   isPaneFocused: boolean;
   editingSession: ComposerEditingSession;
 }) {
-  const { workspace, openImportSheet, retargetCurrentTab } = usePaneContext();
+  const { workspace, commands } = usePaneContext();
+  const { openImportSheet, retargetCurrentTab } = commands;
   const handleCreated = useCallback(
     (agentSnapshot: Parameters<typeof normalizeAgentSnapshot>[0]) => {
       const normalized = normalizeAgentSnapshot(agentSnapshot, serverId);
@@ -1989,7 +2007,8 @@ function AgentComposer({
 function PaneAgentComposer(props: AgentComposerProps) {
   const { agentId, serverId, cwd } = props;
   const isCompactFormFactor = useIsCompactFormFactor();
-  const { workspace, tabId, retargetCurrentTab } = usePaneContext();
+  const { workspace, tabId, commands } = usePaneContext();
+  const { retargetCurrentTab } = commands;
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const { archiveAgent } = useArchiveAgent();
   const closeWorkspaceTab = useWorkspaceLayoutStore((state) => state.closeTab);

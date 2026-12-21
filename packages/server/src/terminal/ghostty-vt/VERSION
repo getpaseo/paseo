@@ -1,0 +1,7 @@
+{
+  "version": "1.1.0",
+  "releaseUrl": "https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.wasm",
+  "signatureUrl": "https://release.files.ghostty.org/libghostty-vt/1.1.0/ghostty-vt-1.1.0.wasm.minisig",
+  "sha256": "9f8d64ca39a1a74391dcf3bfff0eb4f6899c51a613b499581b5566ba64120acf",
+  "minisignPublicKey": "RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV"
+}

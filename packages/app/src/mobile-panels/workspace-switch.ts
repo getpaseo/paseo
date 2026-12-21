@@ -47,6 +47,8 @@ export interface WorkspaceSwitchController {
   isCovering(): boolean;
   getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null;
   subscribe(listener: () => void): () => void;
+  /** Notifies when active state flips between idle and active (covers both closing and opening). */
+  subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
   begin(next: ActiveWorkspaceSelection, close: () => number): number;
@@ -81,9 +83,16 @@ export function createWorkspaceSwitch(deps: {
   let presentation: SwitchPresentation = IDLE_PRESENTATION;
   let navigatingSelf = false;
   const listeners = new Set<() => void>();
+  const activityListeners = new Set<() => void>();
 
   function emit(): void {
     for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  function emitActivity(): void {
+    for (const listener of activityListeners) {
       listener();
     }
   }
@@ -107,7 +116,7 @@ export function createWorkspaceSwitch(deps: {
     release();
   }
 
-  function clearActive(options?: { syncPresentation?: boolean }): void {
+  function clearActive(options?: { syncPresentation?: boolean; notifyActivity?: boolean }): void {
     if (!active) return;
     const previous = active;
     active = null;
@@ -119,6 +128,9 @@ export function createWorkspaceSwitch(deps: {
     // during "closing" never exposes a destination handle, so outgoing screens skip rerendering.
     if (previous.stage === "opening") {
       emit();
+    }
+    if (options?.notifyActivity !== false) {
+      emitActivity();
     }
   }
 
@@ -200,13 +212,20 @@ export function createWorkspaceSwitch(deps: {
         listeners.delete(listener);
       };
     },
+    subscribeActivity(listener: () => void) {
+      activityListeners.add(listener);
+      return () => {
+        activityListeners.delete(listener);
+      };
+    },
     cancel() {
       clearActive();
     },
     select,
     begin(next: ActiveWorkspaceSelection, close: () => number): number {
       // Drop prior attempt without flashing the mask/indicator off before re-presenting.
-      clearActive({ syncPresentation: false });
+      const wasActive = active !== null;
+      clearActive({ syncPresentation: false, notifyActivity: false });
       const id = ++nextId;
       applyPresentation(COVER_PRESENTATION);
       try {
@@ -225,7 +244,13 @@ export function createWorkspaceSwitch(deps: {
       } catch (error) {
         active = null;
         applyPresentation(IDLE_PRESENTATION);
+        if (wasActive) {
+          emitActivity();
+        }
         throw error;
+      }
+      if (!wasActive) {
+        emitActivity();
       }
       return id;
     },

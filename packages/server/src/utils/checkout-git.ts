@@ -1406,9 +1406,13 @@ export function parseWorktreeList(output: string): GitWorktreeEntry[] {
   return entries;
 }
 
+function localBranchRef(branchName: string): string {
+  return branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+}
+
 async function getWorktreePathForBranch(cwd: string, branchName: string): Promise<string | null> {
   try {
-    const ref = branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+    const ref = localBranchRef(branchName);
     const { stdout } = await runGitCommand(
       ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref],
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
@@ -1965,50 +1969,51 @@ async function resolveQualifiedComparisonBaseRef(
   return resolveCommitComparisonRef(cwd, ref, context);
 }
 
-async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<string> {
-  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef);
+interface SelectedBaseRef {
+  ref: string;
+  name: string;
+}
+
+async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<SelectedBaseRef> {
+  if (isExactCommitBaseRef(baseRef)) {
+    const ref = await resolveCommitComparisonRef(cwd, baseRef);
+    return { ref, name: ref };
+  }
   if (isQualifiedBranchRef(baseRef)) {
     if (await doesGitRefExist(cwd, baseRef)) {
-      return baseRef;
+      return { ref: baseRef, name: baseRef };
     }
     throw new Error(`Base ref not found: ${baseRef}`);
   }
-  const normalizedBaseRef = branchNameFromRef(baseRef);
+  // Keep short names for display only. Git resolves a same-named tag before either branch.
+  const name = branchNameFromRef(baseRef);
+  const local = { ref: `refs/heads/${name}`, name };
+  const origin = { ref: `refs/remotes/origin/${name}`, name: `origin/${name}` };
   const [tracked, hasLocal, hasOrigin] = await Promise.all([
     resolveBareBaseTrackedRef(cwd, baseRef),
-    doesGitRefExist(cwd, `refs/heads/${normalizedBaseRef}`),
-    doesGitRefExist(cwd, `refs/remotes/origin/${normalizedBaseRef}`),
+    doesGitRefExist(cwd, local.ref),
+    doesGitRefExist(cwd, origin.ref),
   ]);
   // Origin keeps the local-vs-origin choice below; another remote is the base the user tracks.
-  if (tracked && tracked !== `refs/remotes/origin/${normalizedBaseRef}`) {
-    return tracked;
+  if (tracked && tracked !== origin.ref) {
+    return { ref: tracked, name: tracked };
   }
 
-  if (hasLocal && !hasOrigin) {
-    return normalizedBaseRef;
-  }
-  if (!hasLocal && hasOrigin) {
-    return `origin/${normalizedBaseRef}`;
-  }
   if (!hasLocal && !hasOrigin) {
-    return resolveUnmatchedBareBaseRef(cwd, baseRef);
+    const ref = await resolveUnmatchedBareBaseRef(cwd, baseRef);
+    return { ref, name: ref };
   }
+  if (!hasOrigin) return local;
+  if (!hasLocal) return origin;
 
   const { stdout } = await runGitCommand(
-    ["rev-list", "--left-right", "--count", `${normalizedBaseRef}...origin/${normalizedBaseRef}`],
+    ["rev-list", "--left-right", "--count", `${local.ref}...${origin.ref}`],
     { cwd, envOverlay: READ_ONLY_GIT_ENV },
   );
   const [localOnlyRaw, originOnlyRaw] = stdout.trim().split(/\s+/);
   const localOnly = Number.parseInt(localOnlyRaw ?? "0", 10);
   const originOnly = Number.parseInt(originOnlyRaw ?? "0", 10);
-  if (Number.isNaN(localOnly) || Number.isNaN(originOnly)) {
-    return normalizedBaseRef;
-  }
-  if (originOnly > localOnly) {
-    return `origin/${normalizedBaseRef}`;
-  }
-
-  return normalizedBaseRef;
+  return originOnly > localOnly ? origin : local;
 }
 
 function normalizeObjectId(value: string | null | undefined): string | null {
@@ -3462,9 +3467,11 @@ async function getCheckoutCommitRecords({
   const args = [
     "log",
     revision,
+    "--root",
     "--diff-merges=first-parent",
     // Signature diagnostics would prefix the NUL-delimited commit header.
     "--no-show-signature",
+    "--no-relative",
     "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",
@@ -3491,7 +3498,7 @@ async function tryResolveCheckoutCommitsBaseRef(
   cwd: string,
   baseRef: string | null,
   currentBranch: string,
-): Promise<string | null> {
+): Promise<SelectedBaseRef | null> {
   if (!baseRef) {
     return null;
   }
@@ -3549,8 +3556,8 @@ export async function listCheckoutCommits({
   let baseRevision = "HEAD";
   if (comparisonBaseRef) {
     const [records, mergeBase] = await Promise.all([
-      getCheckoutCommitRecords({ cwd, revision: `${comparisonBaseRef}..HEAD` }),
-      tryResolveMergeBase(cwd, comparisonBaseRef),
+      getCheckoutCommitRecords({ cwd, revision: `${comparisonBaseRef.ref}..HEAD` }),
+      tryResolveMergeBase(cwd, comparisonBaseRef.ref),
     ]);
     workspaceRecords = records;
     baseRevision = mergeBase ?? "";
@@ -3565,7 +3572,7 @@ export async function listCheckoutCommits({
     : [];
   const records = [...workspaceRecords, ...baseRecords];
   if (records.length === 0) {
-    return { baseRef: comparisonBaseRef, commits: [] };
+    return { baseRef: comparisonBaseRef?.name ?? null, commits: [] };
   }
 
   const unpushedShas = await getUnpushedCommitShas(cwd);
@@ -3582,7 +3589,7 @@ export async function listCheckoutCommits({
     files: record.files,
   }));
 
-  return { baseRef: comparisonBaseRef, commits };
+  return { baseRef: comparisonBaseRef?.name ?? null, commits };
 }
 
 const commitRenamesCache = new TTLCache<string, Promise<ReadonlyMap<string, string>>>({
@@ -5193,17 +5200,17 @@ export async function mergeFromBase(
   }
 
   const bestBaseRef = await resolveMostAheadBaseRef(cwd, updateBaseRef(resolution, baseRef));
-  if (bestBaseRef === currentBranch) {
+  if (bestBaseRef.ref === localBranchRef(currentBranch)) {
     return;
   }
 
   try {
-    await runGitCommand(["merge", bestBaseRef], { cwd, timeout: 120_000 });
+    await runGitCommand(["merge", bestBaseRef.ref], { cwd, timeout: 120_000 });
   } catch (error) {
     await detectAndThrowMergeFromBaseConflict({
       cwd,
       error,
-      baseRef: bestBaseRef,
+      baseRef: bestBaseRef.name,
       currentBranch,
     });
     throw error;
@@ -5333,7 +5340,7 @@ export async function pushCurrentBranch(
       });
       break;
     case "publish":
-      await runGitCommand(["push", "-u", target.remoteName, currentBranch], {
+      await runGitCommand(["push", "-u", target.remoteName, `refs/heads/${storedBranchName}`], {
         cwd,
         timeout: 120_000,
       });
@@ -5700,7 +5707,8 @@ export async function createPullRequest(
   // the forge resolver has already matched the origin remote to a forge. If the
   // adapter still fails after the push, retrying is safe — the non-force push
   // of the head branch is idempotent.
-  await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
+  const headRef = localBranchRef(head);
+  await runGitCommand(["push", "-u", "origin", headRef], { cwd, timeout: 120_000 });
 
   const result = await forgeService.createPullRequest({
     cwd,

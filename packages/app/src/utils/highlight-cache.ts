@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HighlightToken } from "@getpaseo/highlight/themes";
+import { loadHighlightEngine } from "./highlight-engine";
 
 // Shared, theme-independent tokenization + lazy engine loader for syntax highlighting.
-// Used by markdown code blocks, tool-call detail blocks (Edit diff / Write / Read),
-// and the settings syntax preview. The @getpaseo/highlight engine (CodeMirror/Lezer)
-// loads asynchronously on the first highlighted block of a session and is cached
+// Used by markdown code blocks and tool-call detail blocks (Edit diff / Write / Read).
+// The engine loads asynchronously on the first highlighted block of a session and is cached
 // synchronously afterwards so subsequent blocks highlight on their very first render.
+// Each platform's `highlight-engine` file says which engine that is.
 
 export interface KeyedToken {
   key: string;
@@ -17,15 +18,23 @@ export interface KeyedLine {
   tokens: KeyedToken[];
 }
 
+/**
+ * One step of a stepped highlight: work done (`undefined`), lines to show so far, or work going on
+ * off the JavaScript thread, to be waited for before the next step.
+ */
+export type HighlightStep = HighlightToken[][] | Promise<void> | undefined;
+
 export interface HighlightEngine {
   highlightCode: typeof import("@getpaseo/highlight").highlightCode;
-  highlightCodeInSteps: typeof import("@getpaseo/highlight").highlightCodeInSteps;
+  highlightCodeInSteps: (
+    code: string,
+    filename: string,
+    options?: { firstLines?: number },
+  ) => Generator<HighlightStep, HighlightToken[][], void>;
   isLanguageSupported: typeof import("@getpaseo/highlight").isLanguageSupported;
-  getLanguageForFile: typeof import("@getpaseo/highlight").getLanguageForFile;
-  createCodeMirrorHighlightStyle: typeof import("@getpaseo/highlight").createCodeMirrorHighlightStyle;
 }
 
-interface HighlightEngineLoader {
+export interface HighlightEngineLoader {
   isReady: () => boolean;
   getEngine: () => HighlightEngine | null;
   ensureLoaded: () => Promise<HighlightEngine | null>;
@@ -167,28 +176,19 @@ function returnNull(): HighlightEngine | null {
   return null;
 }
 
-const defaultHighlightLoader = createHighlightEngineLoader(async () => {
-  const mod = await import("@getpaseo/highlight");
-  return {
-    highlightCode: mod.highlightCode,
-    highlightCodeInSteps: mod.highlightCodeInSteps,
-    isLanguageSupported: mod.isLanguageSupported,
-    getLanguageForFile: mod.getLanguageForFile,
-    createCodeMirrorHighlightStyle: mod.createCodeMirrorHighlightStyle,
-  };
-});
+export const highlightEngineLoader = createHighlightEngineLoader(loadHighlightEngine);
 
 export function useHighlightEngine({
   enabled = true,
 }: { enabled?: boolean } = {}): HighlightEngine | null {
   const subscribe =
-    enabled && !defaultHighlightLoader.isReady() ? defaultHighlightLoader.subscribe : noopSubscribe;
-  const getSnapshot = enabled ? defaultHighlightLoader.getEngine : returnNull;
+    enabled && !highlightEngineLoader.isReady() ? highlightEngineLoader.subscribe : noopSubscribe;
+  const getSnapshot = enabled ? highlightEngineLoader.getEngine : returnNull;
   const engine = useSyncExternalStore(subscribe, getSnapshot, returnNull);
 
   useEffect(() => {
-    if (enabled && !defaultHighlightLoader.isReady()) {
-      void defaultHighlightLoader.ensureLoaded();
+    if (enabled && !highlightEngineLoader.isReady()) {
+      void highlightEngineLoader.ensureLoaded();
     }
   }, [enabled]);
 
@@ -203,10 +203,8 @@ export function useKeyedHighlightedLines(
   const engine = useHighlightEngine({ enabled: eligible });
   return useMemo(() => {
     if (!engine || !eligible) return null;
-    return defaultHighlightLoader.highlightToKeyedLines(code, filename);
+    return highlightEngineLoader.highlightToKeyedLines(code, filename);
   }, [code, eligible, engine, filename]);
 }
 
-export const getHighlightEngine = defaultHighlightLoader.getEngine;
-export const ensureHighlightEngineLoaded = defaultHighlightLoader.ensureLoaded;
-export const tokenizeToLines = defaultHighlightLoader.tokenizeToLines;
+export const tokenizeToLines = highlightEngineLoader.tokenizeToLines;
