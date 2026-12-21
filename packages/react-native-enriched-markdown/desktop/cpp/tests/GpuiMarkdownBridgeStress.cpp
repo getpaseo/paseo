@@ -31,8 +31,6 @@ extern "C" size_t __sanitizer_get_current_allocated_bytes();
 
 #include <atomic>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <thread>
@@ -74,9 +72,7 @@ bool snapshotHasUrl(const char* snapshotJson, const std::string& url) {
 }
 
 uint64_t snapshotContentHash(const char* snapshotJson) {
-  const std::string key = "\"contentHash\":";
-  const char* at = std::strstr(snapshotJson, key.c_str());
-  return at == nullptr ? 0 : std::strtoull(at + key.size(), nullptr, 10);
+  return folly::parseJson(snapshotJson)["contentHash"].asInt();
 }
 
 void measureFn(
