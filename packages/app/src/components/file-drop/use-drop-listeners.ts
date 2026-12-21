@@ -3,14 +3,11 @@ import type { RefObject } from "react";
 import type { SharedValue } from "react-native-reanimated";
 import type { ImageAttachment } from "@/composer/types";
 import { getDesktopHost } from "@/desktop/host";
-import { persistAttachmentFromBlob, persistAttachmentFromFileUri } from "@/attachments/service";
-import {
-  isRasterImageFile,
-  isRasterImagePath,
-  resolveRasterImageMimeType,
-} from "@/attachments/file-types";
+import { persistAttachmentFromBlob } from "@/attachments/service";
+import { isRasterImageFile, resolveRasterImageMimeType } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
-import type { DroppedItem, DroppedPathItem, FileDropSink } from "./types";
+import { deliverDroppedPaths } from "./deliver-dropped-paths";
+import type { DroppedItem, FileDropSink } from "./types";
 import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
@@ -24,14 +21,6 @@ type DesktopDragDropPayload =
 
 interface DesktopDragDropEvent {
   payload: DesktopDragDropPayload;
-}
-
-async function filePathToImageAttachment(path: string): Promise<ImageAttachment> {
-  const mimeType = resolveRasterImageMimeType({ path });
-  if (!mimeType) {
-    throw new Error(`Unsupported image type for '${path}'.`);
-  }
-  return await persistAttachmentFromFileUri({ uri: path, mimeType });
 }
 
 async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
@@ -139,36 +128,13 @@ export function useDropListeners({
           const sink = getSink();
           if (!sink) return;
 
-          const items: DroppedPathItem[] = payload.paths.map((path) => ({
-            kind: "desktop-path",
-            path,
-          }));
-
-          if (sink.onGenericFiles && items.length > 0) {
-            sink.onGenericFiles(items);
-          }
-
-          const onFiles = sink.onFiles;
-          const imagePaths = onFiles ? payload.paths.filter(isRasterImagePath) : [];
-          if (!onFiles || imagePaths.length === 0) {
-            return;
-          }
-
-          void Promise.all(imagePaths.map(filePathToImageAttachment))
-            .then((attachments) => {
-              if (attachments.length === 0) {
-                return;
-              }
-              // Use the sink captured at drop time, not a fresh getSink() — routing belongs to the
-              // composer the user dropped on (matches the web path below). No post-persist busy
-              // re-check: a mixed drop's own generic upload flips the busy flag, and re-checking
-              // would discard the image from the same drop.
-              onFiles(attachments);
-              return;
-            })
-            .catch((error) => {
+          void deliverDroppedPaths({
+            items: payload.paths.map((path) => ({ path })),
+            sink,
+            onError: (error) => {
               console.error("[useDropListeners] Failed to persist dropped files:", error);
-            });
+            },
+          });
         });
 
         if (disposed) {
