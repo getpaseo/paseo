@@ -1,6 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { PhotonImage } from "@silvia-odwyer/photon-node";
 import type { Logger } from "pino";
+import type decodeHeicDefault from "heic-decode";
 import { applyExifOrientation } from "./exif-orientation.js";
 import {
   isAnimatedContainer,
@@ -10,6 +11,8 @@ import {
 } from "./image-dimensions.js";
 
 type Photon = typeof import("@silvia-odwyer/photon-node");
+type HeicDecode = typeof decodeHeicDefault;
+type HeicImages = Awaited<ReturnType<typeof decodeHeicDefault.all>>;
 
 export const MAX_IMAGE_DIMENSION = 2000;
 // Base64 length budget under the 5 MB provider ceiling.
@@ -23,6 +26,8 @@ const JPEG_QUALITIES = [80, 70, 55, 40];
 const SCALE_STEP = 0.75;
 const MIN_DIMENSION = 320;
 const PASSTHROUGH_MIME_TYPES = new Set(["image/gif", "image/svg+xml"]);
+const HEIF_MIME_TYPES = new Set(["image/heic", "image/heif"]);
+const HEIF_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "mif1", "msf1"]);
 
 export interface ImageAttachment {
   data: string;
@@ -80,6 +85,23 @@ export class ImageDecodeError extends Error {
   }
 }
 
+export interface ImageConversionErrorOptions {
+  mimeType: string;
+  cause: unknown;
+}
+
+export class ImageConversionError extends Error {
+  readonly mimeType: string;
+
+  constructor(options: ImageConversionErrorOptions) {
+    super(`Could not convert ${options.mimeType} attachment to JPEG`, {
+      cause: options.cause,
+    });
+    this.name = "ImageConversionError";
+    this.mimeType = options.mimeType;
+  }
+}
+
 export interface TooManyImagesErrorOptions {
   count: number;
   limit: number;
@@ -105,6 +127,24 @@ function isPassthrough(mimeType: string, bytes: Uint8Array): boolean {
   return PASSTHROUGH_MIME_TYPES.has(normalizeMimeTypeLabel(mimeType)) || isAnimatedContainer(bytes);
 }
 
+function isHeifContainer(bytes: Uint8Array): boolean {
+  if (
+    bytes.length < 12 ||
+    bytes[4] !== 0x66 || // f
+    bytes[5] !== 0x74 || // t
+    bytes[6] !== 0x79 || // y
+    bytes[7] !== 0x70 // p
+  ) {
+    return false;
+  }
+  const brand = String.fromCharCode(bytes[8]!, bytes[9]!, bytes[10]!, bytes[11]!).toLowerCase();
+  return HEIF_BRANDS.has(brand);
+}
+
+function isHeifMimeType(mimeType: string): boolean {
+  return HEIF_MIME_TYPES.has(normalizeMimeTypeLabel(mimeType));
+}
+
 function withCorrectedMimeType(
   image: ImageAttachment,
   sniffedMimeType: string | null,
@@ -125,6 +165,16 @@ function loadPhoton(): Promise<Photon> {
   return photonLoad;
 }
 
+let heicDecodeLoad: Promise<HeicDecode> | undefined;
+
+// Pure-WASM HEIF decoder; lazy-loaded only when a HEIC/HEIF attachment arrives.
+function loadHeicDecode(): Promise<HeicDecode> {
+  heicDecodeLoad ??= import("heic-decode").then(
+    (mod) => (mod as { default?: HeicDecode }).default ?? (mod as unknown as HeicDecode),
+  );
+  return heicDecodeLoad;
+}
+
 function base64Length(byteLength: number): number {
   return Math.ceil(byteLength / 3) * 4;
 }
@@ -141,10 +191,16 @@ interface Clamped extends Encoded {
 
 type EncodeAttempt = { fits: true; encoded: Encoded } | { fits: false; smallest: Encoded };
 
-function encodeWithinBudget(image: PhotonImage, maxBytes: number): EncodeAttempt {
-  const png = image.get_bytes();
-  if (base64Length(png.byteLength) <= maxBytes) {
-    return { fits: true, encoded: { bytes: png, mimeType: "image/png" } };
+function encodeWithinBudget(
+  image: PhotonImage,
+  maxBytes: number,
+  preferJpeg = false,
+): EncodeAttempt {
+  if (!preferJpeg) {
+    const png = image.get_bytes();
+    if (base64Length(png.byteLength) <= maxBytes) {
+      return { fits: true, encoded: { bytes: png, mimeType: "image/png" } };
+    }
   }
   let jpeg: Uint8Array | undefined;
   for (const quality of JPEG_QUALITIES) {
@@ -170,6 +226,7 @@ function clampToBudget(options: {
   target: [number, number];
   maxBytes: number;
   logger?: Logger;
+  preferJpeg?: boolean;
 }): Clamped {
   const { photon, decoded, maxBytes, logger } = options;
   let [targetWidth, targetHeight] = options.target;
@@ -187,7 +244,7 @@ function clampToBudget(options: {
       source = scaled;
       const width = scaled.get_width();
       const height = scaled.get_height();
-      const attempt = encodeWithinBudget(scaled, maxBytes);
+      const attempt = encodeWithinBudget(scaled, maxBytes, options.preferJpeg);
       if (attempt.fits) {
         return { ...attempt.encoded, width, height };
       }
@@ -250,6 +307,59 @@ function decodeAndClamp(options: {
   }
 }
 
+async function convertHeifToJpeg(options: {
+  input: Buffer;
+  mimeType: string;
+  maxDimension: number;
+  maxBytes: number;
+  logger?: Logger;
+}): Promise<Clamped> {
+  const { input } = options;
+  let images: HeicImages | undefined;
+  try {
+    const [decodeHeic, photon] = await Promise.all([loadHeicDecode(), loadPhoton()]);
+    images = await decodeHeic.all({ buffer: input });
+    const first = images[0];
+    if (!first) {
+      throw new Error("HEIF image not found");
+    }
+    if (first.width * first.height > MAX_SOURCE_PIXELS) {
+      throw new ImageTooLargeError({
+        reason: `it declares ${first.width}x${first.height} pixels, over the ${MAX_SOURCE_PIXELS} pixel decode ceiling`,
+        mimeType: options.mimeType,
+        encodedBytes: input.byteLength,
+        dimensions: { width: first.width, height: first.height },
+      });
+    }
+    const decoded = await first.decode();
+    const pixels = new Uint8Array(
+      decoded.data.buffer,
+      decoded.data.byteOffset,
+      decoded.data.byteLength,
+    );
+    const source = new photon.PhotonImage(pixels, decoded.width, decoded.height);
+    try {
+      return clampToBudget({
+        photon,
+        decoded: source,
+        target: fitWithin(decoded.width, decoded.height, options.maxDimension),
+        maxBytes: options.maxBytes,
+        logger: options.logger,
+        preferJpeg: true,
+      });
+    } finally {
+      source.free();
+    }
+  } catch (error) {
+    if (error instanceof ImageTooLargeError) {
+      throw error;
+    }
+    throw new ImageConversionError({ mimeType: options.mimeType, cause: error });
+  } finally {
+    images?.dispose();
+  }
+}
+
 function assertPassthroughWithinLimits(params: {
   dimensions: ImageDimensions | null;
   encodedBytes: number;
@@ -309,6 +419,29 @@ export async function preprocessImage(options: PreprocessImageOptions): Promise<
       overBudget,
     });
     return withCorrectedMimeType(image, sniffedMimeType);
+  }
+
+  if (isHeifContainer(input) || isHeifMimeType(effectiveMimeType)) {
+    const converted = await convertHeifToJpeg({
+      input,
+      mimeType: isHeifMimeType(effectiveMimeType)
+        ? normalizeMimeTypeLabel(effectiveMimeType)
+        : "image/heic",
+      maxDimension,
+      maxBytes,
+      logger,
+    });
+    logger?.info(
+      {
+        toWidth: converted.width,
+        toHeight: converted.height,
+        fromBytes: input.byteLength,
+        toBytes: converted.bytes.byteLength,
+        toMimeType: converted.mimeType,
+      },
+      "Converted HEIF image attachment to JPEG before dispatching to agent provider",
+    );
+    return { data: Buffer.from(converted.bytes).toString("base64"), mimeType: converted.mimeType };
   }
 
   if (!dimensions) {

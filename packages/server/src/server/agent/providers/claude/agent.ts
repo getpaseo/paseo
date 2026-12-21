@@ -4883,6 +4883,11 @@ class ClaudeAgentSession implements AgentSession {
                 data: chunk.data,
               },
             });
+          } else {
+            this.logger.warn(
+              { mimeType: chunk.mimeType },
+              "Skipping image attachment with unsupported MIME type",
+            );
           }
         } else {
           content.push({ type: "text", text: renderPromptAttachmentAsText(chunk) });
