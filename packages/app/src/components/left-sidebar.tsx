@@ -18,7 +18,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { BackHandler, Platform, ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
@@ -94,6 +94,7 @@ import {
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
@@ -150,24 +151,12 @@ interface SidebarLabels {
   closeSidebar: string;
 }
 
-export interface BackPressSource {
-  addListener(handler: () => boolean): () => void;
-}
-
-const defaultBackPressSource: BackPressSource = {
-  addListener(handler) {
-    if (Platform.OS !== "android") return () => {};
-    const subscription = BackHandler.addEventListener("hardwareBackPress", handler);
-    return () => subscription.remove();
-  },
-};
-
 export function useCompactSidebarBackHandler(input: {
   enabled: boolean;
   closeSidebar: () => void;
   backPressSource?: BackPressSource;
 }): void {
-  const { enabled, closeSidebar, backPressSource = defaultBackPressSource } = input;
+  const { enabled, closeSidebar, backPressSource = systemBackPress } = input;
   const isCompactSidebarOpen = usePanelStore(
     (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
   );
@@ -175,7 +164,7 @@ export function useCompactSidebarBackHandler(input: {
     if (!isCompactSidebarOpen) {
       return;
     }
-    return backPressSource.addListener(() => {
+    return backPressSource.subscribe(() => {
       if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
         // Consume Back throughout the entire close slide (before and after laidOut()) so it
         // neither strips the switch mask off already-navigated destination UI nor pops the stack.

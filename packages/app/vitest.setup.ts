@@ -147,10 +147,3 @@ vi.mock("expo-router", () => ({
     setParams: vi.fn(),
   })),
 }));
-
-vi.mock("expo-router/react-navigation", async () => {
-  const { createContext } = await import("react");
-  return {
-    NavigationContainerRefContext: createContext(undefined),
-  };
-});

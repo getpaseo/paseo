@@ -1,11 +1,8 @@
 import {
   CommonActions,
   createNavigationContainerRef,
-  createNavigatorFactory,
   NavigationContainer,
   StackActions,
-  StackRouter,
-  useNavigationBuilder,
 } from "expo-router/react-navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect, type ReactNode } from "react";
@@ -15,12 +12,14 @@ import { Keyboard, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useCompactSidebarBackHandler, type BackPressSource } from "@/components/left-sidebar";
+import { useCompactSidebarBackHandler } from "@/components/left-sidebar";
+import type { BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import {
   createNativePointerCapabilitiesSource,
   PointerCapabilitiesProvider,
 } from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
+import { createRealStack } from "@/navigation/route-location/testing";
 import {
   getFocusedWorkspaceSelection,
   registerWorkspaceRouteNavigationRef,
@@ -63,30 +62,8 @@ const COMPACT_INTENT: ShellIntent = {
 };
 const touchCapabilities = createNativePointerCapabilitiesSource();
 
-function TestStack({
-  initialRouteName,
-  children,
-}: {
-  initialRouteName?: string;
-  children: ReactNode;
-}) {
-  const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, {
-    initialRouteName,
-    children,
-  });
-  return (
-    <NavigationContent>
-      {state.routes.map((route) => {
-        const descriptor = descriptors[route.key];
-        return descriptor ? <View key={route.key}>{descriptor.render()}</View> : null;
-      })}
-    </NavigationContent>
-  );
-}
-
-const createTestStack = createNavigatorFactory(TestStack);
-const RootStack = createTestStack();
-const HostStack = createTestStack();
+const RootStack = createRealStack();
+const HostStack = createRealStack();
 
 interface TestBackPressSource extends BackPressSource {
   pressBack(): boolean;
@@ -95,7 +72,7 @@ interface TestBackPressSource extends BackPressSource {
 function createFakeBackPressSource(): TestBackPressSource {
   const listeners: Array<() => boolean> = [];
   return {
-    addListener(handler) {
+    subscribe(handler) {
       listeners.push(handler);
       return () => {
         const index = listeners.indexOf(handler);
@@ -243,7 +220,6 @@ function dispatchWorkspaceRoute(
 }
 
 function createHarnessOverrides(
-  navRef: ReturnType<typeof createNavigationContainerRef<ReactNavigation.RootParamList>>,
   openedDestinations: ActiveWorkspaceSelection[],
   releasedLeases: string[],
 ) {
@@ -253,10 +229,9 @@ function createHarnessOverrides(
     },
     navigate(dest: ActiveWorkspaceSelection) {
       openedDestinations.push(dest);
-      // Execute the real navigateToWorkspace() reveal path and drive the isolated container
-      // from the exact route string returned by production code.
-      const route = navigateToWorkspace({ serverId: dest.serverId, workspaceId: dest.workspaceId });
-      dispatchWorkspaceRoute(navRef as ReturnType<typeof createNavigationContainerRef>, route);
+      // Production navigateToWorkspace() dispatches synchronous REPLACE_PARAMS on our registered
+      // NavigationContainer ref (via PR #14316).
+      navigateToWorkspace({ serverId: dest.serverId, workspaceId: dest.workspaceId });
     },
   };
 }
@@ -330,7 +305,7 @@ async function mountSwitchNavigationHarness(options?: {
       <HarnessProviders queryClient={queryClient}>
         <HarnessNavigator
           navRef={navRef}
-          overrides={createHarnessOverrides(navRef, openedDestinations, releasedLeases)}
+          overrides={createHarnessOverrides(openedDestinations, releasedLeases)}
           closeSidebar={closeSidebar}
           backPressSource={options?.backPressSource}
         />
