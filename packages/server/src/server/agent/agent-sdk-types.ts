@@ -580,6 +580,19 @@ export function getAgentStreamEventTurnId(event: AgentStreamEvent): string | und
   return "turnId" in event ? event.turnId : undefined;
 }
 
+export function isTerminalTurnStreamEvent(
+  event: AgentStreamEvent | undefined,
+): event is Extract<
+  AgentStreamEvent,
+  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
+> {
+  return (
+    event?.type === "turn_completed" ||
+    event?.type === "turn_canceled" ||
+    event?.type === "turn_failed"
+  );
+}
+
 export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
 
 export type AgentPermissionUpdate = AgentMetadata;

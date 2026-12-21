@@ -1,5 +1,9 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  isTerminalTurnStreamEvent,
+  type AgentStreamEvent,
+} from "../../agent-sdk-types.js";
 import { isRemoteSnapshotActive, type HostObservation } from "../../host-operations/index.js";
 import type { SubscriptionObservationSession } from "../index.js";
 import type { AgentSubscription } from "../store.js";
@@ -28,34 +32,28 @@ function isToolCallStreamEvent(event: AgentStreamEvent | undefined): event is Ex
   return event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage;
 }
 
-function isTerminalTurnStreamEvent(
-  event: AgentStreamEvent | undefined,
-): event is Extract<
-  AgentStreamEvent,
-  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
-> {
-  return (
-    event?.type === "turn_completed" ||
-    event?.type === "turn_canceled" ||
-    event?.type === "turn_failed"
-  );
-}
-
-function recordToolActivity(
+/** Records live stream activity once on ingress so report attribution never reorders behind initial snapshot reads. */
+function recordIngressActivity(
   event: AgentStreamEvent | undefined,
   reportTracker?: ObservationReportTracker,
-): boolean {
+): void {
+  if (!reportTracker || !event) return;
   if (isToolCallStreamEvent(event)) {
-    reportTracker?.onActivity({
+    reportTracker.onActivity({
       type: "tool_call",
       callId: event.item.callId,
       name: event.item.name,
       status: event.item.status,
       turnId: getAgentStreamEventTurnId(event),
     });
-    return true;
+    return;
   }
-  return false;
+  if (event.type === "turn_started") {
+    reportTracker.onActivity({
+      type: "turn_started",
+      turnId: getAgentStreamEventTurnId(event),
+    });
+  }
 }
 
 function extractTurnError(
@@ -78,23 +76,46 @@ function isSnapshotActive(snapshot: AgentSnapshotPayload, isRemote: boolean): bo
   );
 }
 
+function isNextTurnPendingHandoff(
+  event: AgentStreamEvent | undefined,
+): event is Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" }> {
+  return (
+    (event?.type === "turn_completed" || event?.type === "turn_canceled") &&
+    event.nextTurnPending === true
+  );
+}
+
+interface FrameIdentityOverride {
+  notificationKey?: string;
+  turnId?: string;
+}
+
+function isHandingOffSnapshot(
+  event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" | "turn_failed" }>,
+  snapshot: AgentSnapshotPayload,
+): boolean {
+  if (event.type === "turn_failed") return false;
+  return Boolean(
+    event.nextTurnPending || snapshot.status === "running" || snapshot.status === "initializing",
+  );
+}
+
 function observeTurnTerminalFrame(input: {
   buffer: ReturnType<typeof createObservationBuffer>;
   snapshot: AgentSnapshotPayload;
   event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" | "turn_failed" }>;
   reportTracker?: ObservationReportTracker;
+  identity?: FrameIdentityOverride;
 }): void {
-  const { buffer, snapshot, event, reportTracker } = input;
-  const turnId = getAgentStreamEventTurnId(event) ?? snapshot.lastSettledTurnId ?? undefined;
-  const handingOffToNextTurn =
-    (event.type === "turn_completed" || event.type === "turn_canceled") &&
-    (event.nextTurnPending || snapshot.status === "running" || snapshot.status === "initializing");
-  if (handingOffToNextTurn) {
-    reportTracker?.onActivity({ type: "turn_completed", turnId });
+  const { buffer, snapshot, event, reportTracker, identity } = input;
+  const turnId =
+    identity?.turnId ?? getAgentStreamEventTurnId(event) ?? snapshot.lastSettledTurnId ?? undefined;
+  const notificationKey = identity?.notificationKey ?? turnId;
+  reportTracker?.onActivity({ type: "turn_completed", turnId });
+  if (isHandingOffSnapshot(event, snapshot)) {
     buffer.push({ kind: "activity", snapshot, turnId });
     return;
   }
-  reportTracker?.onActivity({ type: "turn_completed", turnId });
   const cleanCompletion = snapshot.status === "idle" && event.type === "turn_completed";
   const reportedToCaller =
     reportTracker && cleanCompletion ? reportTracker.isReported(turnId) : undefined;
@@ -106,6 +127,7 @@ function observeTurnTerminalFrame(input: {
     lastMessage: null,
     error: extractTurnError(snapshot, event),
     ...(event.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
+    notificationKey,
     turnId,
     ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
   });
@@ -116,12 +138,15 @@ function observeSnapshotFrame(input: {
   snapshot: AgentSnapshotPayload;
   reportTracker?: ObservationReportTracker;
   isRemote: boolean;
+  identity?: FrameIdentityOverride;
 }): void {
-  const { buffer, snapshot, reportTracker, isRemote } = input;
+  const { buffer, snapshot, reportTracker, isRemote, identity } = input;
   if (snapshot.archivedAt) {
     buffer.push({ kind: "state_change", snapshot, lastMessage: null });
     return;
   }
+  const turnId = identity?.turnId ?? snapshot.lastSettledTurnId ?? undefined;
+  const notificationKey = identity?.notificationKey ?? turnId;
   if (snapshot.status === "error") {
     buffer.push({
       kind: "outcome",
@@ -129,7 +154,8 @@ function observeSnapshotFrame(input: {
       final: snapshot,
       lastMessage: null,
       error: snapshot.lastError ?? null,
-      turnId: snapshot.lastSettledTurnId ?? undefined,
+      notificationKey,
+      turnId,
     });
     return;
   }
@@ -137,18 +163,17 @@ function observeSnapshotFrame(input: {
     buffer.push({ kind: "activity", snapshot });
     return;
   }
-  if (snapshot.lastSettledTurnId) {
-    reportTracker?.onActivity({ type: "turn_completed", turnId: snapshot.lastSettledTurnId });
-    const reportedToCaller = reportTracker
-      ? reportTracker.isReported(snapshot.lastSettledTurnId)
-      : undefined;
+  if (notificationKey) {
+    reportTracker?.onActivity({ type: "turn_completed", turnId });
+    const reportedToCaller = reportTracker ? reportTracker.isReported(turnId) : undefined;
     buffer.push({
       kind: "outcome",
       status: "idle",
       final: snapshot,
       lastMessage: null,
       error: null,
-      turnId: snapshot.lastSettledTurnId,
+      notificationKey,
+      turnId,
       ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
     });
     return;
@@ -158,7 +183,7 @@ function observeSnapshotFrame(input: {
       kind: "state_change",
       snapshot,
       lastMessage: null,
-      ...(reportTracker ? { reportedToCaller: reportTracker.isReported() } : {}),
+      ...(reportTracker ? { reportedToCaller: reportTracker.isReported(turnId) } : {}),
     });
   }
 }
@@ -169,24 +194,25 @@ function observeFrame(input: {
   event?: AgentStreamEvent;
   reportTracker?: ObservationReportTracker;
   isRemote: boolean;
-  skipAlreadyRecordedActivity?: boolean;
+  identity?: FrameIdentityOverride;
 }): void {
-  const { buffer, snapshot, event, reportTracker, isRemote, skipAlreadyRecordedActivity } = input;
-  if (isToolCallStreamEvent(event)) {
-    if (!skipAlreadyRecordedActivity) recordToolActivity(event, reportTracker);
-    return;
-  }
+  const { buffer, snapshot, event, reportTracker, isRemote, identity } = input;
+  if (isToolCallStreamEvent(event)) return;
 
   if (event?.type === "turn_started") {
-    const turnId = getAgentStreamEventTurnId(event);
-    if (!skipAlreadyRecordedActivity) {
-      reportTracker?.onActivity({ type: "turn_started", turnId });
-    }
-    buffer.push({ kind: "activity", snapshot, turnId });
+    buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
     return;
   }
   if (event?.type === "permission_resolved") {
     buffer.resolved(event.requestId);
+    return;
+  }
+  // A queued follow-up handoff can arrive before any snapshot upsert is cached; never let a
+  // missing snapshot look like target removal.
+  if (isNextTurnPendingHandoff(event)) {
+    const turnId = identity?.turnId ?? getAgentStreamEventTurnId(event);
+    reportTracker?.onActivity({ type: "turn_completed", turnId });
+    buffer.push({ kind: "activity", snapshot, turnId });
     return;
   }
   if (!snapshot) {
@@ -202,27 +228,27 @@ function observeFrame(input: {
     return;
   }
   if (event?.type === "background_work") {
+    const turnId = identity?.turnId ?? snapshot.lastSettledTurnId ?? undefined;
     buffer.push({
       kind: "state_change",
       snapshot,
       lastMessage: null,
-      ...(reportTracker
-        ? { reportedToCaller: reportTracker.isReported(snapshot.lastSettledTurnId ?? undefined) }
-        : {}),
+      ...(reportTracker ? { reportedToCaller: reportTracker.isReported(turnId) } : {}),
     });
     return;
   }
   if (isTerminalTurnStreamEvent(event)) {
-    observeTurnTerminalFrame({ buffer, snapshot, event, reportTracker });
+    observeTurnTerminalFrame({ buffer, snapshot, event, reportTracker, identity });
     return;
   }
-  observeSnapshotFrame({ buffer, snapshot, reportTracker, isRemote });
+  observeSnapshotFrame({ buffer, snapshot, reportTracker, isRemote, identity });
 }
 
 function snapshotToInitialEvent(
   snapshot: AgentSnapshotPayload | null,
   isRemote: boolean,
   isInitialActive?: () => boolean,
+  identity?: FrameIdentityOverride,
 ): SubscriptionObservationEvent {
   if (!snapshot) {
     return {
@@ -243,6 +269,8 @@ function snapshotToInitialEvent(
   if (isSnapshotActive(snapshot, isRemote) || isInitialActive?.()) {
     return { kind: "activity", snapshot };
   }
+  const turnId = identity?.turnId ?? snapshot.lastSettledTurnId ?? undefined;
+  const notificationKey = identity?.notificationKey ?? turnId;
   if (snapshot.status === "error") {
     return {
       kind: "outcome",
@@ -250,7 +278,8 @@ function snapshotToInitialEvent(
       final: snapshot,
       lastMessage: null,
       error: snapshot.lastError ?? null,
-      turnId: snapshot.lastSettledTurnId ?? undefined,
+      notificationKey,
+      turnId,
       fromInitial: true,
     };
   }
@@ -260,9 +289,15 @@ function snapshotToInitialEvent(
     final: snapshot,
     lastMessage: null,
     error: null,
-    turnId: snapshot.lastSettledTurnId ?? undefined,
+    notificationKey,
+    turnId,
     fromInitial: true,
   };
+}
+
+function legacyNotificationKey(snapshot: AgentSnapshotPayload | null): string | undefined {
+  if (!snapshot || snapshot.archivedAt || isRemoteSnapshotActive(snapshot)) return undefined;
+  return snapshot.updatedAt ? `remote:${snapshot.updatedAt}` : undefined;
 }
 
 /**
@@ -270,106 +305,101 @@ function snapshotToInitialEvent(
  * floor projects `lastSettledTurnId` on snapshots.
  *
  * Isolated legacy adapter for older remote daemons whose snapshots omit `lastSettledTurnId`
- * (`undefined`). Synthesizes `remote:<updatedAt>` tokens and uses the legacy blocking initial wait
- * so mixed-version hosts continue working without leaking legacy branches into the unified path.
+ * (`undefined`). Keeps `notificationKey` (`remote:<updatedAt>`) separate from the real stream
+ * `turnId` so direct-report attribution and reply reads never see synthetic timestamp tokens.
  */
-function attachLegacyRemoteCompat(input: {
+function createLegacyRemoteCompat(input: {
   host: HostObservation;
   agentId: string;
   initialSnapshot: AgentSnapshotPayload;
   buffer: ReturnType<typeof createObservationBuffer>;
   lifetime: AbortSignal;
   reportTracker?: ObservationReportTracker;
-  pendingLive: Array<{ snapshot: AgentSnapshotPayload | null; event?: AgentStreamEvent }>;
-}): (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void {
-  const { host, agentId, initialSnapshot, buffer, lifetime, reportTracker, pendingLive } = input;
+}): {
+  forward: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void;
+  startInitialWait: () => void;
+} {
+  const { host, agentId, initialSnapshot, buffer, lifetime, reportTracker } = input;
   const resolvedPermissions = new Set<string>();
   let liveOutcomeSeen = false;
+  let lastActiveStreamTurnId: string | undefined;
 
-  const stampLegacySnapshot = (
-    snapshot: AgentSnapshotPayload | null,
-  ): AgentSnapshotPayload | null => {
-    if (!snapshot || snapshot.lastSettledTurnId !== undefined) return snapshot;
-    if (isRemoteSnapshotActive(snapshot) || snapshot.archivedAt) return snapshot;
-    return {
-      ...snapshot,
-      lastSettledTurnId: snapshot.updatedAt ? `remote:${snapshot.updatedAt}` : null,
-    };
-  };
-
-  const forward = (
-    snapshot: AgentSnapshotPayload | null,
-    event?: AgentStreamEvent,
-    skipAlreadyRecordedActivity = false,
-  ) => {
+  const forward = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
+    const streamTurnId = event ? getAgentStreamEventTurnId(event) : undefined;
+    if (event?.type === "turn_started" || isToolCallStreamEvent(event)) {
+      if (streamTurnId) lastActiveStreamTurnId = streamTurnId;
+    }
     if (event?.type === "permission_resolved") {
       resolvedPermissions.add(event.requestId);
     }
-    const adapted = stampLegacySnapshot(snapshot);
-    const isTerminal =
-      event?.type === "turn_completed" ||
-      event?.type === "turn_canceled" ||
-      event?.type === "turn_failed";
-    if (
-      isTerminal ||
-      (adapted !== null && !adapted.archivedAt && !isRemoteSnapshotActive(adapted))
-    ) {
+    const isTerminal = isTerminalTurnStreamEvent(event);
+    const isQuietSnapshot =
+      snapshot !== null && !snapshot.archivedAt && !isRemoteSnapshotActive(snapshot);
+    if (isTerminal || isQuietSnapshot) {
       liveOutcomeSeen = true;
     }
-    // Older remote daemons use remote:<updatedAt> tokens on both initial and live frames so
-    // restart recovery matches live completions identically.
-    const legacyEvent =
-      isTerminal && adapted?.lastSettledTurnId
-        ? { ...event, turnId: adapted.lastSettledTurnId }
-        : event;
+
+    const turnId =
+      streamTurnId ?? (isTerminal || isQuietSnapshot ? lastActiveStreamTurnId : undefined);
+    const notificationKey = legacyNotificationKey(snapshot) ?? turnId;
+    if (isTerminal || isQuietSnapshot) {
+      lastActiveStreamTurnId = undefined;
+    }
+
     observeFrame({
       buffer,
-      snapshot: adapted,
-      event: legacyEvent,
+      snapshot,
+      event,
       reportTracker,
       isRemote: true,
-      skipAlreadyRecordedActivity,
+      identity: { notificationKey, turnId },
     });
   };
 
-  for (const frame of pendingLive) {
-    forward(frame.snapshot, frame.event, true);
-  }
-
-  if (host.legacyWaitForFinish) {
+  const startInitialWait = () => {
+    if (!host.legacyWaitForFinish) {
+      buffer.push(
+        snapshotToInitialEvent(initialSnapshot, true, undefined, {
+          notificationKey: legacyNotificationKey(initialSnapshot),
+          turnId: undefined,
+        }),
+      );
+      return;
+    }
     void host
       .legacyWaitForFinish(agentId, lifetime)
       .then((result) => {
         if (lifetime.aborted) return undefined;
-        const adaptedFinal = stampLegacySnapshot(result.final);
-        if (result.status === "permission" && adaptedFinal) {
-          const pending = adaptedFinal.pendingPermissions.filter(
+        const final = result.final;
+        if (result.status === "permission" && final) {
+          const pending = final.pendingPermissions.filter(
             (request) => !resolvedPermissions.has(request.id),
           );
           if (pending.length > 0) {
             buffer.push({
               kind: "permission",
-              snapshot: { ...adaptedFinal, pendingPermissions: pending },
+              snapshot: { ...final, pendingPermissions: pending },
               lastMessage: result.lastMessage,
             });
           }
           return undefined;
         }
-        if (adaptedFinal && isRemoteSnapshotActive(adaptedFinal)) {
-          buffer.push({ kind: "activity", snapshot: adaptedFinal });
+        if (final && isRemoteSnapshotActive(final)) {
+          buffer.push({ kind: "activity", snapshot: final });
           return undefined;
         }
         if (liveOutcomeSeen) return undefined;
         buffer.push({
           kind: "outcome",
           status: result.status === "error" ? "error" : "idle",
-          final: adaptedFinal,
+          final,
           lastMessage: result.lastMessage,
-          error: result.error ?? adaptedFinal?.lastError ?? null,
-          turnId: adaptedFinal?.lastSettledTurnId ?? undefined,
+          error: result.error ?? final?.lastError ?? null,
+          notificationKey: legacyNotificationKey(final),
+          turnId: undefined,
           fromInitial: true,
-          ...(reportTracker && result.status === "idle" && adaptedFinal?.status === "idle"
-            ? { reportedToCaller: reportTracker.isReported() }
+          ...(reportTracker && result.status === "idle" && final?.status === "idle"
+            ? { reportedToCaller: reportTracker.isReported(lastActiveStreamTurnId) }
             : {}),
         });
         return undefined;
@@ -377,11 +407,9 @@ function attachLegacyRemoteCompat(input: {
       .catch((error) => {
         if (!lifetime.aborted) buffer.fail(error);
       });
-  } else {
-    buffer.push(snapshotToInitialEvent(stampLegacySnapshot(initialSnapshot), true));
-  }
+  };
 
-  return (snapshot, event) => forward(snapshot, event, false);
+  return { forward, startInitialWait };
 }
 
 /** Opens one continuous observation session feeding an ordered buffer. */
@@ -425,17 +453,8 @@ export async function openSubscriptionObservation(input: {
         const release = await host.observe(
           record.targetAgentId,
           (snapshot, event) => {
+            recordIngressActivity(event, reportTracker);
             if (initializing) {
-              // Record tool and turn-start activity synchronously on arrival so report attribution
-              // never reorders behind the initial snapshot read.
-              if (event?.type === "turn_started") {
-                reportTracker?.onActivity({
-                  type: "turn_started",
-                  turnId: getAgentStreamEventTurnId(event),
-                });
-              } else {
-                recordToolActivity(event, reportTracker);
-              }
               pendingLive.push({ snapshot, event });
               return;
             }
@@ -463,27 +482,24 @@ export async function openSubscriptionObservation(input: {
             isRemote && initialSnapshot !== null && initialSnapshot.lastSettledTurnId === undefined;
 
           if (isLegacyRemote) {
-            forwardLive = attachLegacyRemoteCompat({
+            const legacy = createLegacyRemoteCompat({
               host,
               agentId: record.targetAgentId,
               initialSnapshot,
               buffer,
               lifetime,
               reportTracker,
-              pendingLive,
             });
+            forwardLive = legacy.forward;
+            for (const frame of pendingLive) {
+              forwardLive(frame.snapshot, frame.event);
+            }
             initializing = false;
+            legacy.startInitialWait();
           } else {
             buffer.push(snapshotToInitialEvent(initialSnapshot, isRemote, isInitialActive));
             for (const frame of pendingLive) {
-              observeFrame({
-                buffer,
-                snapshot: frame.snapshot,
-                event: frame.event,
-                reportTracker,
-                isRemote,
-                skipAlreadyRecordedActivity: true,
-              });
+              forwardLive(frame.snapshot, frame.event);
             }
             initializing = false;
           }
@@ -523,6 +539,7 @@ export async function openSubscriptionObservation(input: {
         turnId,
         AbortSignal.any([lifetime, readSignal]),
       ),
+    isCanceled: (notificationKey) => buffer.isCanceled(notificationKey),
     async close() {
       controller.abort();
       buffer.dispose();

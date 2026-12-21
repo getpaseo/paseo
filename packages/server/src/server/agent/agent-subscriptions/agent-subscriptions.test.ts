@@ -60,7 +60,10 @@ class FakeObservationStream implements SubscriptionObservationSession {
   private rejectWaiter: ((error: unknown) => void) | null = null;
   private failure: unknown;
   closed = false;
-  readTurnReply?: (turnId: string | undefined, signal: AbortSignal) => Promise<string | null>;
+  readTurnReply: (turnId: string | undefined, signal: AbortSignal) => Promise<string | null> =
+    async () => null;
+  canceledKeys = new Set<string>();
+  isCanceled = (notificationKey: string) => this.canceledKeys.has(notificationKey);
 
   push(event: SubscriptionObservationEvent): void {
     if (this.waiter) {
@@ -1409,6 +1412,75 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(h.delivered[0]?.text).toContain("Post-upgrade Turn 2");
     const persisted = await h.store.get("parent", "remote-child", "srv_remote");
     expect(persisted?.lastNotifiedTurnId).toBe("turn-after-upgrade-2");
+  });
+
+  test("ordered remote idle upsert followed by turn_canceled delivers one cancellation instead of a successful finish", async () => {
+    const replyRead = Promise.withResolvers<string | null>();
+    const replyReadStarted = Promise.withResolvers<void>();
+    const stream = new FakeObservationStream();
+    stream.readTurnReply = async () => {
+      replyReadStarted.resolve();
+      return replyRead.promise;
+    };
+    const h = createHarness({ openHook: () => stream });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+
+    // 1. agent_update (idle, lastSettledTurnId: "t-cancel") arrives first and begins enrichment read.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-cancel" }),
+      lastMessage: null,
+      error: null,
+      notificationKey: "t-cancel",
+      turnId: "t-cancel",
+    });
+    await replyReadStarted.promise;
+
+    // 2. turn_canceled arrives on the FIFO stream before the timeline response returns.
+    stream.canceledKeys.add("t-cancel");
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-cancel" }),
+      lastMessage: null,
+      error: null,
+      reason: "was canceled",
+      notificationKey: "t-cancel",
+      turnId: "t-cancel",
+    });
+
+    replyRead.resolve(null);
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0]?.text).toContain("was canceled.");
+    expect(h.delivered[0]?.source).toMatchObject({
+      kind: "agent-notification",
+      event: "errored",
+    });
+
+    // Follow with a subsequent normal turn to confirm no duplicate delivery for t-cancel.
+    stream.readTurnReply = async () => "Turn 2 finished";
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "t-after" }),
+      lastMessage: null,
+      error: null,
+      notificationKey: "t-after",
+      turnId: "t-after",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+    expect(h.delivered[1]?.text).toContain("Turn 2 finished");
   });
 
   test("retries the same event when notification delivery throws transiently instead of dropping it", async () => {

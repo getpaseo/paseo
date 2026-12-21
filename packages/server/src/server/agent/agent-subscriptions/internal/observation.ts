@@ -8,23 +8,10 @@ import {
   resolveAgentTitle,
   toAgentPayload,
 } from "../../agent-projections.js";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { isTerminalTurnStreamEvent, type AgentStreamEvent } from "../../agent-sdk-types.js";
 import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
 import type { SubscriptionMessages, SubscriptionObservation } from "../index.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
-
-function isTerminalTurnStreamEvent(
-  event: AgentStreamEvent,
-): event is Extract<
-  AgentStreamEvent,
-  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
-> {
-  return (
-    event.type === "turn_completed" ||
-    event.type === "turn_canceled" ||
-    event.type === "turn_failed"
-  );
-}
 
 export function createSubscriptionObservation(input: {
   agentManager: AgentManager;

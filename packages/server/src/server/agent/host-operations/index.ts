@@ -1,4 +1,8 @@
-import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  isTerminalTurnStreamEvent,
+  type AgentStreamEvent,
+} from "../agent-sdk-types.js";
 import { selectLastAssistantMessage } from "../assistant-message.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
@@ -844,8 +848,12 @@ function remoteObservation(client: DaemonClient): HostObservation {
         signal,
       });
       let lastAgentSnapshot: AgentSnapshotPayload | null = null;
+      const pendingPermissionFetches = new Set<string>();
       const fetchAndForward = (event: AgentStreamEvent) => {
         const beforeSnapshot = lastAgentSnapshot;
+        const permissionRequestId =
+          event.type === "permission_requested" ? event.request.id : undefined;
+        if (permissionRequestId) pendingPermissionFetches.add(permissionRequestId);
         void client
           .fetchAgent(agentId)
           .then((response) => {
@@ -854,10 +862,17 @@ function remoteObservation(client: DaemonClient): HostObservation {
             if (lastAgentSnapshot === beforeSnapshot) {
               lastAgentSnapshot = snapshot;
             }
+            if (permissionRequestId) {
+              const stillPendingInStream = pendingPermissionFetches.delete(permissionRequestId);
+              const stillPendingInSnapshot =
+                snapshot?.pendingPermissions.some((req) => req.id === permissionRequestId) ?? false;
+              if (!stillPendingInStream || !stillPendingInSnapshot) return undefined;
+            }
             handler(snapshot, event);
             return undefined;
           })
           .catch((error) => {
+            if (permissionRequestId) pendingPermissionFetches.delete(permissionRequestId);
             if (!signal.aborted && !disconnectError) onError(error);
           });
       };
@@ -891,7 +906,12 @@ function remoteObservation(client: DaemonClient): HostObservation {
             handler(null, event);
             return;
           }
-          if (event.type === "turn_started" || event.type === "permission_resolved") {
+          if (event.type === "turn_started") {
+            handler(null, event);
+            return;
+          }
+          if (event.type === "permission_resolved") {
+            pendingPermissionFetches.delete(event.requestId);
             handler(null, event);
             return;
           }
@@ -903,11 +923,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
             }
             return;
           }
-          if (
-            event.type === "turn_completed" ||
-            event.type === "turn_canceled" ||
-            event.type === "turn_failed"
-          ) {
+          if (isTerminalTurnStreamEvent(event)) {
             const eventTurnId = getAgentStreamEventTurnId(event);
             const handingOff =
               (event.type === "turn_completed" || event.type === "turn_canceled") &&

@@ -46,7 +46,10 @@ class Host implements HostObservation {
   snapshotGate?: ReturnType<typeof Promise.withResolvers<AgentSnapshotPayload | null>>;
   legacyWaitCalls = 0;
   legacyBaseline = Promise.withResolvers<WaitForFinishResult>();
-  replyByTurn = new Map<string | undefined, string | null>([[undefined, "Last response"]]);
+  replyByTurn = new Map<string | undefined, string | null>([
+    ["turn-7", "Turn 7 reply"],
+    [undefined, "Last response"],
+  ]);
 
   async readSnapshot(): Promise<AgentSnapshotPayload | null> {
     if (this.snapshotGate) return this.snapshotGate.promise;
@@ -57,7 +60,7 @@ class Host implements HostObservation {
     return this.replyByTurn.get(turnId) ?? this.replyByTurn.get(undefined) ?? null;
   }
 
-  async legacyWaitForFinish(): Promise<WaitForFinishResult> {
+  legacyWaitForFinish(): Promise<WaitForFinishResult> {
     this.legacyWaitCalls += 1;
     return this.legacyBaseline.promise;
   }
@@ -147,8 +150,8 @@ test("modern remote watch uses non-blocking readSnapshot without calling legacyW
       turnId: "turn-7",
       fromInitial: true,
     });
-    expect(await observation.readTurnReply?.("turn-7", new AbortController().signal)).toBe(
-      "Last response",
+    expect(await observation.readTurnReply("turn-7", new AbortController().signal)).toBe(
+      "Turn 7 reply",
     );
   } finally {
     await observation.close();
@@ -257,8 +260,8 @@ test("older remote daemon omitting lastSettledTurnId falls back via COMPAT witho
       lastMessage: null,
       error: null,
     });
-    await host.legacyBaseline.promise;
-    await Promise.resolve();
+    // Wait for the adapter's FIFO .then() handler registered on legacyBaseline.promise.
+    await host.legacyBaseline.promise.then(() => undefined);
 
     host.emit(
       "idle",
@@ -268,7 +271,7 @@ test("older remote daemon omitting lastSettledTurnId falls back via COMPAT witho
     expect(await observation.next()).toMatchObject({
       kind: "outcome",
       status: "idle",
-      turnId: "remote:2026-01-01T00:05:00.000Z",
+      notificationKey: "remote:2026-01-01T00:05:00.000Z",
     });
   } finally {
     await observation.close();
@@ -293,7 +296,7 @@ test("older remote daemon COMPAT ignores late initial wait after a live turn alr
     expect(ended).toMatchObject({
       kind: "outcome",
       status: "idle",
-      turnId: "remote:2026-01-01T00:05:00.000Z",
+      notificationKey: "remote:2026-01-01T00:05:00.000Z",
     });
 
     const legacyFinal = makePayload("idle", { updatedAt: "2026-01-01T00:05:00.000Z" });
@@ -304,8 +307,8 @@ test("older remote daemon COMPAT ignores late initial wait after a live turn alr
       lastMessage: "Last response",
       error: null,
     });
-    await host.legacyBaseline.promise;
-    await Promise.resolve();
+    // Wait for the adapter's FIFO .then() handler registered on legacyBaseline.promise.
+    await host.legacyBaseline.promise.then(() => undefined);
 
     // Next live turn arrives cleanly without a duplicate from the late legacy initial wait.
     host.emit(
@@ -316,7 +319,120 @@ test("older remote daemon COMPAT ignores late initial wait after a live turn alr
     expect(await observation.next()).toMatchObject({
       kind: "outcome",
       status: "idle",
-      turnId: "remote:2026-01-01T00:06:00.000Z",
+      notificationKey: "remote:2026-01-01T00:06:00.000Z",
+    });
+  } finally {
+    await observation.close();
+  }
+});
+
+test("queued follow-up handoff (nextTurnPending) before any cached snapshot emits activity instead of removal", async () => {
+  const { host, observation } = await scenario();
+  try {
+    host.handler!(null, {
+      type: "turn_completed",
+      provider: "codex",
+      turnId: "t1",
+      nextTurnPending: true,
+    });
+    expect(await observation.next()).toEqual({
+      kind: "activity",
+      snapshot: null,
+      turnId: "t1",
+    });
+  } finally {
+    await observation.close();
+  }
+});
+
+test("ordered idle upsert followed by turn_canceled upgrades the queued outcome to was canceled", async () => {
+  const { host, observation } = await scenario();
+  try {
+    host.emit("idle", undefined, { lastSettledTurnId: "t-cancel" });
+    host.emit(
+      "idle",
+      { type: "turn_canceled", provider: "codex", turnId: "t-cancel" },
+      { lastSettledTurnId: "t-cancel" },
+    );
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      reason: "was canceled",
+      notificationKey: "t-cancel",
+      turnId: "t-cancel",
+    });
+    expect(observation.isCanceled?.("t-cancel")).toBe(true);
+  } finally {
+    await observation.close();
+  }
+});
+
+test("older remote daemon COMPAT preserves stream turnId for report attribution alongside remote:<updatedAt> dedup key", async () => {
+  const host = new Host();
+  const legacyInitial = makePayload("running");
+  delete legacyInitial.lastSettledTurnId;
+  host.initialSnapshot = legacyInitial;
+  const tracker = createReportTracker({ remote: true });
+  const controller = new AbortController();
+  const observation = await openSubscriptionObservation({
+    resolver: { use: async (_server, action) => action(host) },
+    record: makeRecord(),
+    signal: controller.signal,
+    reportTracker: tracker,
+  });
+  try {
+    host.handler!(null, { type: "turn_started", provider: "codex", turnId: "stream-turn-1" });
+    tracker.markReported();
+    // Idle upsert arrives without lastSettledTurnId (legacy daemon) before turn_completed.
+    host.emit("idle", undefined, {
+      updatedAt: "2026-01-01T00:07:00.000Z",
+      lastSettledTurnId: undefined,
+    });
+    expect((await observation.next()).kind).toBe("activity");
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      notificationKey: "remote:2026-01-01T00:07:00.000Z",
+      turnId: "stream-turn-1",
+      reportedToCaller: true,
+    });
+  } finally {
+    await observation.close();
+  }
+});
+
+test("live activity arriving while readSnapshot is in flight records once and flushes after the initial frame", async () => {
+  const host = new Host();
+  host.snapshotGate = Promise.withResolvers<AgentSnapshotPayload | null>();
+  const tracker = createReportTracker({ remote: true });
+  const controller = new AbortController();
+  const opening = openSubscriptionObservation({
+    resolver: { use: async (_server, action) => action(host) },
+    record: makeRecord(),
+    signal: controller.signal,
+    reportTracker: tracker,
+  });
+  await vi.waitFor(() => expect(host.handler).toBeDefined());
+
+  // Deliver turn_started, direct report, and turn_completed while readSnapshot is still pending.
+  host.handler!(null, { type: "turn_started", provider: "codex", turnId: "t-inflight" });
+  tracker.markReported();
+  host.emit(
+    "idle",
+    { type: "turn_completed", provider: "codex", turnId: "t-inflight" },
+    { lastSettledTurnId: "t-inflight" },
+  );
+
+  host.snapshotGate.resolve(makePayload("running", { lastSettledTurnId: "t-prev" }));
+  const observation = await opening;
+  try {
+    expect((await observation.next()).kind).toBe("activity"); // initial running snapshot
+    expect((await observation.next()).kind).toBe("activity"); // live turn_started
+    expect(await observation.next()).toMatchObject({
+      kind: "outcome",
+      status: "idle",
+      turnId: "t-inflight",
+      reportedToCaller: true,
     });
   } finally {
     await observation.close();

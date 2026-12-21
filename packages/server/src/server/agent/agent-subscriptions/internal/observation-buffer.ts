@@ -24,6 +24,9 @@ export type SubscriptionObservationEvent =
       lastMessage: string | null;
       error: string | null;
       reason?: "was canceled";
+      /** Deduplication/persistence key for this settlement (real turn ID on modern hosts; legacy token only in COMPAT). */
+      notificationKey?: string;
+      /** Real provider turn ID for report-tracker attribution and turn-scoped reply lookup. */
       turnId?: string;
       reportedToCaller?: boolean;
       fromInitial?: true;
@@ -32,10 +35,19 @@ export type SubscriptionObservationEvent =
 /** How long a target's permission request is held back while a plugin may answer it. */
 export const PERMISSION_NOTICE_GRACE_MS = 20_000;
 
+const MAX_TRACKED_CANCELED_KEYS = 64;
+
+function outcomeKey(
+  event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
+): string | undefined {
+  return event.notificationKey ?? event.turnId ?? event.final?.lastSettledTurnId ?? undefined;
+}
+
 /**
  * Buffers live observation events and permission checkpoints while a durable subscription watch
  * delivers notifications. Preserves ordered turn transitions (`activity` / `outcome`), coalesces
- * redundant consecutive `state_change` frames, and applies the plugin permission grace window.
+ * redundant consecutive `state_change` frames, upgrades a queued idle outcome when its matching
+ * cancellation arrives right behind it, and applies the plugin permission grace window.
  */
 export function createObservationBuffer(
   signal: AbortSignal,
@@ -47,6 +59,7 @@ export function createObservationBuffer(
     string,
     Extract<SubscriptionObservationEvent, { kind: "permission" }>
   >();
+  const canceledKeys = new Set<string>();
   const queue: SubscriptionObservationEvent[] = [];
   let failure: unknown;
   let wake: (() => void) | undefined;
@@ -56,6 +69,35 @@ export function createObservationBuffer(
     wake?.();
   };
   signal.addEventListener("abort", abort, { once: true });
+
+  function recordCanceledKey(key: string): void {
+    canceledKeys.add(key);
+    if (canceledKeys.size > MAX_TRACKED_CANCELED_KEYS) {
+      const oldest = canceledKeys.values().next().value;
+      if (oldest !== undefined) canceledKeys.delete(oldest);
+    }
+  }
+
+  function tryUpgradeQueuedIdleOutcome(
+    event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
+  ): boolean {
+    if (event.reason !== "was canceled" && event.status !== "error") return false;
+    const key = outcomeKey(event);
+    if (!key) return false;
+    for (let i = queue.length - 1; i >= 0; i--) {
+      const existing = queue[i]!;
+      if (
+        existing.kind === "outcome" &&
+        existing.status === "idle" &&
+        existing.reason === undefined &&
+        outcomeKey(existing) === key
+      ) {
+        queue[i] = event;
+        return true;
+      }
+    }
+    return false;
+  }
 
   function enqueueEvent(event: SubscriptionObservationEvent): void {
     if (event.kind === "permission") {
@@ -68,6 +110,17 @@ export function createObservationBuffer(
       }
       wake?.();
       return;
+    }
+
+    if (event.kind === "outcome") {
+      if (event.reason === "was canceled") {
+        const key = outcomeKey(event);
+        if (key) recordCanceledKey(key);
+      }
+      if (tryUpgradeQueuedIdleOutcome(event)) {
+        wake?.();
+        return;
+      }
     }
 
     const last = queue[queue.length - 1];
@@ -89,6 +142,10 @@ export function createObservationBuffer(
       permissions.delete(requestId);
       holdUntil.delete(requestId);
       wake?.();
+    },
+
+    isCanceled(key: string): boolean {
+      return canceledKeys.has(key);
     },
 
     fail(error: unknown) {

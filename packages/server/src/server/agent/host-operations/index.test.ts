@@ -1473,23 +1473,21 @@ test.each([
 );
 
 function remoteObservationHarness(
-  options:
-    | boolean
-    | {
-        holdTimelineSubscription?: boolean;
-        agent?: Record<string, unknown>;
-        timelinePages?: Record<
-          string,
-          {
-            entries: Array<{ seq: number; turnId?: string; item: Record<string, unknown> }>;
-            hasOlder: boolean;
-            startCursor: { epoch: string; seq: number } | null;
-          }
-        >;
-      } = {},
+  options: {
+    holdTimelineSubscription?: boolean;
+    holdFetchAgent?: boolean;
+    agent?: Record<string, unknown>;
+    timelinePages?: Record<
+      string,
+      {
+        entries: Array<{ seq: number; turnId?: string; item: Record<string, unknown> }>;
+        hasOlder: boolean;
+        startCursor: { epoch: string; seq: number } | null;
+      }
+    >;
+  } = {},
 ) {
-  const opts = typeof options === "boolean" ? { holdTimelineSubscription: options } : options;
-  const holdTimelineSubscription = opts.holdTimelineSubscription ?? false;
+  const holdTimelineSubscription = options.holdTimelineSubscription ?? false;
   let directoryReads = 0;
   const unexpectedLocal = () => {
     throw new Error("Unexpected local observation");
@@ -1497,9 +1495,14 @@ function remoteObservationHarness(
   let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
   let dropRoute: () => void = () => {};
   let pushFrame: (message: object) => void = () => {};
+  const pendingFetchAgents: Array<{
+    requestId: unknown;
+    resolve: (agent: Record<string, unknown> | null) => void;
+  }> = [];
+  const fetchAgentRequested = Promise.withResolvers<void>();
   const sentMessages: Array<Record<string, unknown>> = [];
   const timelineRequested = Promise.withResolvers<void>();
-  let currentAgent: Record<string, unknown> = opts.agent ?? {
+  const currentAgent: Record<string, unknown> = options.agent ?? {
     ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
     lastSettledTurnId: null,
   };
@@ -1571,19 +1574,31 @@ function remoteObservationHarness(
             } else if (msg.type === "fetch_agents_request") {
               reply(agentsResponse(msg.requestId, [], "sub_agents_1"));
             } else if (msg.type === "fetch_agent_request") {
-              reply({
-                type: "fetch_agent_response",
-                payload: {
+              fetchAgentRequested.resolve();
+              if (options.holdFetchAgent) {
+                pendingFetchAgents.push({
                   requestId: msg.requestId,
-                  agent: currentAgent,
-                  project: null,
-                  error: null,
-                },
-              });
+                  resolve: (agent) =>
+                    reply({
+                      type: "fetch_agent_response",
+                      payload: { requestId: msg.requestId, agent, project: null, error: null },
+                    }),
+                });
+              } else {
+                reply({
+                  type: "fetch_agent_response",
+                  payload: {
+                    requestId: msg.requestId,
+                    agent: currentAgent,
+                    project: null,
+                    error: null,
+                  },
+                });
+              }
             } else if (msg.type === "fetch_agent_timeline_request") {
               const cursor = msg.cursor as { seq?: number } | undefined;
               const key = cursor?.seq !== undefined ? `before:${cursor.seq}` : "tail";
-              const page = opts.timelinePages?.[key] ?? {
+              const page = options.timelinePages?.[key] ?? {
                 entries: [],
                 hasOlder: false,
                 startCursor: null,
@@ -1661,11 +1676,14 @@ function remoteObservationHarness(
     directoryReads: () => directoryReads,
     sentMessages: () => sentMessages,
     timelineRequested: timelineRequested.promise,
+    fetchAgentRequested: fetchAgentRequested.promise,
+    resolveNextFetchAgent: (agent: Record<string, unknown> | null) => {
+      const next = pendingFetchAgents.shift();
+      if (!next) throw new Error("No pending fetch_agent_request");
+      next.resolve(agent);
+    },
     setHostStatus: (next: typeof hostStatus) => {
       hostStatus = next;
-    },
-    setAgent: (next: Record<string, unknown>) => {
-      currentAgent = next;
     },
     pushFrame: (message: object) => pushFrame(message),
     dropRoute: () => dropRoute(),
@@ -1840,8 +1858,90 @@ test("remote readTurnReply pages backward to read turn 1's reply even after turn
   });
 });
 
+test("remote observation drops a permission_requested whose permission_resolved arrives while fetchAgent is in flight", async () => {
+  const h = remoteObservationHarness({ holdFetchAgent: true });
+  const lifetime = new AbortController();
+  const forwarded: Array<{ eventType?: string }> = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        (_snapshot, event) => {
+          forwarded.push({ eventType: event?.type });
+        },
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+
+      // No cached snapshot yet: permission_requested triggers an async fetchAgent.
+      h.pushFrame({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "sub_timeline_1",
+          agentId: "ag_remote_1",
+          timestamp: "2026-05-01T00:00:00.000Z",
+          event: {
+            type: "permission_requested",
+            provider: "claude",
+            request: {
+              id: "perm-race-1",
+              provider: "claude",
+              name: "Bash",
+              kind: "tool",
+              input: {},
+            },
+          },
+        },
+      });
+      await h.fetchAgentRequested;
+
+      // User resolves the permission before fetchAgent returns.
+      h.pushFrame({
+        type: "agent_stream",
+        payload: {
+          subscriptionId: "sub_timeline_1",
+          agentId: "ag_remote_1",
+          timestamp: "2026-05-01T00:00:01.000Z",
+          event: {
+            type: "permission_resolved",
+            provider: "claude",
+            requestId: "perm-race-1",
+            resolution: { behavior: "allow" },
+          },
+        },
+      });
+
+      // Late fetchAgent returns (even if stale snapshot still carried perm-race-1).
+      h.resolveNextFetchAgent({
+        ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+        lastSettledTurnId: null,
+        pendingPermissions: [
+          {
+            id: "perm-race-1",
+            provider: "claude",
+            name: "Bash",
+            kind: "tool",
+            input: {},
+          },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(forwarded).toEqual([{ eventType: "permission_resolved" }]);
+});
+
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
-  const h = remoteObservationHarness(true);
+  const h = remoteObservationHarness({ holdTimelineSubscription: true });
   const lifetime = new AbortController();
 
   const outcome = await h.resolver.use(
