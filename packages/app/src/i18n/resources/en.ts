@@ -2466,6 +2466,7 @@ export const en = {
       pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
+      openSignIn: "Sign in",
     },
     passwordSheet: {
       title: "Password for {{hostName}}",

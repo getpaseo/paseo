@@ -10,6 +10,7 @@ import {
   createMobilePanelMotionState,
   getMobilePanelFrame,
   getMobilePanelGesturePosition,
+  getMobilePanelSlideStart,
   shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
@@ -651,15 +652,14 @@ describe("mobile panel ownership", () => {
       type: "command",
       selection: { target: "agent-list", revision: 1 },
     }).state;
-    expect(isMobilePanelOverlayInteractive(opening, "agent-list", 0)).toBe(false);
-    expect(isMobilePanelOverlayInteractive(opening, "agent-list", -0.25)).toBe(true);
-    expect(isMobilePanelOverlayInteractive(opening, "file-explorer", -0.25)).toBe(false);
+    expect(isMobilePanelOverlayInteractive(opening, "agent-list")).toBe(true);
+    expect(isMobilePanelOverlayInteractive(opening, "file-explorer")).toBe(false);
 
     const closing = transitionMobilePanel(opening, {
       type: "command",
       selection: { target: "agent", revision: 2 },
     }).state;
-    expect(isMobilePanelOverlayInteractive(closing, "agent-list", -0.6)).toBe(false);
+    expect(isMobilePanelOverlayInteractive(closing, "agent-list")).toBe(false);
   });
 
   it("projects mid-slide gesture positions without jumping and clamps to the active side", () => {
@@ -909,6 +909,15 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   expect(cancelledReverse.state.gesture).toBeNull();
   expect(cancelledReverse.state.motionTarget).toBe("agent-list");
   expect(cancelledReverse.state.pendingCommits).toEqual([{ revision: 3, target: "agent-list" }]);
+});
+
+describe("mobile panel slide start", () => {
+  it("slides from where the drawer is, and snaps under reduced motion", () => {
+    const slide = { position: -0.4, target: "agent-list" as const };
+
+    expect(getMobilePanelSlideStart({ ...slide, reducedMotion: false })).toBe(-0.4);
+    expect(getMobilePanelSlideStart({ ...slide, reducedMotion: true })).toBe(-1);
+  });
 });
 
 describe("mobile workspace switch", () => {
@@ -1258,4 +1267,53 @@ it("prepares the first compact explorer swipe without waiting for a settled open
   expect(shouldMountExplorerContent({ ...overlay, previewReady: true })).toBe(true);
   expect(shouldMountExplorerContent({ ...overlay, requested: true })).toBe(true);
   expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
+});
+
+it("notifies activity subscribers across closing transitions without waking opening subscribers", () => {
+  let revision = 0;
+  let throwOnPrepare = false;
+  const activity: boolean[] = [];
+  const opening: number[] = [];
+
+  const controller = createWorkspaceSwitch({
+    present() {},
+    prepare() {
+      if (throwOnPrepare) throw new Error("prepare failed");
+      return () => {};
+    },
+    exists: () => true,
+    navigate() {},
+  });
+
+  const stopActivity = controller.subscribeActivity(() => {
+    activity.push(controller.getSnapshot() !== null);
+  });
+  const stopOpening = controller.subscribe(() => {
+    opening.push(controller.getSnapshot()?.stage === "opening" ? 1 : 0);
+  });
+
+  controller.begin({ serverId: "srv", workspaceId: "ws-a" }, () => ++revision);
+  expect(activity).toEqual([true]);
+  expect(opening).toEqual([]);
+
+  // Replacing an active switch stays active without emitting a false -> true flicker.
+  controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => ++revision);
+  expect(activity).toEqual([true]);
+  expect(opening).toEqual([]);
+
+  // Cancelling during closing notifies activity subscribers only.
+  controller.cancel();
+  expect(activity).toEqual([true, false]);
+  expect(opening).toEqual([]);
+
+  // If prepare throws during replacement, subscribers learn the switch went idle.
+  controller.begin({ serverId: "srv", workspaceId: "ws-a" }, () => ++revision);
+  throwOnPrepare = true;
+  expect(() =>
+    controller.begin({ serverId: "srv", workspaceId: "ws-c" }, () => ++revision),
+  ).toThrow("prepare failed");
+  expect(activity).toEqual([true, false, true, false]);
+
+  stopActivity();
+  stopOpening();
 });

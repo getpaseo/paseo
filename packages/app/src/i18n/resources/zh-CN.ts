@@ -2424,6 +2424,7 @@ export const zhCN: TranslationResources = {
       pairLink: "粘贴邀请链接",
       scanQr: "扫描二维码",
       checkForUpdates: "检查更新",
+      openSignIn: "登录",
     },
     passwordSheet: {
       title: "{{hostName}} 的密码",

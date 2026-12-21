@@ -68,6 +68,7 @@ import type {
   AccessInvitationSummary,
   AccessMode,
   AccessPolicy,
+  SessionScope,
 } from "@getpaseo/protocol/access";
 import {
   attachAccessAccountsListener,
@@ -114,7 +115,9 @@ export type {
   AccessPolicy,
   AccessPolicySetResponse,
   AccessSessionEvictResponse,
+  AccessSessionSetScopeResponse,
   AccessStatusGetResponse,
+  SessionScope,
 } from "@getpaseo/protocol/access";
 export {
   AgentQueueCollection,
@@ -800,6 +803,10 @@ export interface PaseoAccessActions {
   sessions: {
     list(options?: { includeInternal?: boolean }): Promise<DaemonSessionSummary[]>;
     evict(target: AccessSessionEvictTarget): Promise<{ evicted: number }>;
+    setScope(
+      sessionId: string,
+      scope: SessionScope | null,
+    ): Promise<{ sessionId: string; updated: boolean; scope: SessionScope | null }>;
   };
 }
 
@@ -1198,6 +1205,10 @@ export function createPaseoApi(
         evict: async (target) => ({
           evicted: (await daemonClient.evictAccessSessions(target)).evicted,
         }),
+        setScope: async (sessionId, scope) => {
+          const result = await daemonClient.setAccessSessionScope(sessionId, scope);
+          return { sessionId: result.sessionId, updated: result.updated, scope: result.scope };
+        },
       },
     },
   };

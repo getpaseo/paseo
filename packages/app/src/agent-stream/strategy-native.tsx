@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 import {
-  Dimensions,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -34,6 +33,7 @@ import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
 import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
 import { useRevisedHistoryRows } from "./history-row-revision";
@@ -79,9 +79,13 @@ const historyStartSlotStyle: ViewStyle = {
   flexShrink: 0,
 };
 const HISTORY_START_SETTLE_FRAMES = 2;
-// Rendered distance on each side of the viewport. Smaller values blank the viewport while a fling
-// crosses rows that were never measured (docs/agent-stream-disclosure.md).
+// Start with a viewport-only buffer so LegendList mounts fewer Markdown rows before first paint,
+// then expand to the full scroll reserve once onReady fires.
+const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
 const NATIVE_STREAM_DRAW_DISTANCE = 2000;
+// Match the average rendered stream row height so doInitialAllocateContainers avoids allocating
+// 2-3x too many containers before layout measurements arrive.
+const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
 // Following resumes after a disclosure or a user scroll only from the end, so resuming never moves
 // the rows the user is looking at. Web resumes within the same distance (strategy-web.tsx).
 const AT_END_OFFSET_PX = 1;
@@ -152,6 +156,21 @@ export function resolveNativeReplacementIndex(
   return replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
 }
 
+export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometry): {
+  width: number;
+  height: number;
+} {
+  // solveShellLayout already includes centerLayout.insets.top in chrome.headerHeight when the
+  // header is not floating, so subtract only one of the two.
+  const topOccupied = centerLayout.chrome.floatingHeader
+    ? centerLayout.insets.top
+    : centerLayout.chrome.headerHeight;
+  return {
+    width: Math.max(0, centerLayout.width),
+    height: Math.max(0, centerLayout.height - topOccupied - centerLayout.insets.bottom),
+  };
+}
+
 function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
   const {
     readingRowReplacements,
@@ -179,13 +198,18 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     strategy,
   } = props;
   const isActive = useRetainedPanelActive();
-  // Keep a screenful in reserve for a fling that starts before the full buffer mounts.
-  const [drawDistance, setDrawDistance] = useState(() =>
-    Math.min(Dimensions.get("window").height, NATIVE_STREAM_DRAW_DISTANCE),
+  const centerLayout = useCenterRegionLayout();
+  const estimatedListSize = useMemo(
+    () => computeEstimatedNativeListSize(centerLayout),
+    [centerLayout],
   );
+  const [drawDistance, setDrawDistance] = useState(INITIAL_NATIVE_STREAM_DRAW_DISTANCE);
   const [drawDistanceExpansion] = useState(() =>
     createInitialDrawDistanceExpansion(
-      { requestFrame: requestAnimationFrame, cancelFrame: cancelAnimationFrame },
+      {
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (id) => cancelAnimationFrame(id),
+      },
       () => setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE),
     ),
   );
@@ -280,12 +304,18 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const lastReportedVisibilityRef = useRef<{ agentId: string; visible: boolean } | null>(null);
   const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    const previous = lastReportedVisibilityRef.current;
+    if (previous && previous.agentId === agentId && previous.visible === visible) {
+      return;
+    }
+    lastReportedVisibilityRef.current = { agentId, visible };
     onInitialHistoryVisibilityChange?.(visible);
   });
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(
-      isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
+      isNativeHistoryVisible(isListPlacedRef.current, historyStartPaginationState.visible),
     );
   }, [agentId, isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
@@ -524,6 +554,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   // offset can trail content growth for a frame, so the controller's wider threshold keeps the
   // button from flashing.
   const publishNearBottom = useStableEvent(() => {
+    // Before initial placement finishes, offsetY is still 0 while contentHeight is full; reporting
+    // that transient state flashes the scroll-to-bottom button for a frame on reveal.
+    if (!isListPlacedRef.current) return;
     const metrics = streamViewportMetricsRef.current;
     onNearBottomChange(
       bottomAnchorController.mode === "detached"
@@ -748,6 +781,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
     bottomAnchorController.handleContentSizeChange();
     evaluateHistoryStart();
+    // Report readiness immediately when the list finishes placing rows so compact switches lift
+    // their cover without waiting on extra layout-effect commits.
+    if (isNativeHistoryVisible(true, historyStartPagination.state.visible)) {
+      reportInitialHistoryVisibility(true);
+    }
   });
 
   useEffect(() => {
@@ -863,6 +901,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         recycleItems={false}
         alignItemsAtEnd
         initialScrollAtEnd
+        estimatedListSize={estimatedListSize}
+        estimatedItemSize={ESTIMATED_NATIVE_STREAM_ITEM_SIZE}
         drawDistance={drawDistance}
         getEstimatedItemSize={getEstimatedItemSize}
         scrollEnabled={scrollEnabled}

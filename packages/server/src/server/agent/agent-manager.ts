@@ -205,17 +205,6 @@ const FORCE_INTERRUPT_MIN_ELAPSED_MS = 2_000;
 const FORCE_INTERRUPT_RESCUE_TIMEOUT_MS = 10_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
-const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
-  supportsStreaming: false,
-  supportsSessionPersistence: true,
-  supportsDynamicModes: false,
-  supportsMcpServers: false,
-  supportsReasoningStream: false,
-  supportsToolInvocations: true,
-  supportsRewindConversation: false,
-  supportsRewindFiles: false,
-  supportsRewindBoth: false,
-};
 
 type TimeoutResult = "completed" | "timed_out";
 
@@ -445,33 +434,6 @@ function formatProviderList(providers: readonly string[]): string {
   return providers.length > 0 ? providers.join(", ") : "none";
 }
 
-function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
-  const config: AgentSessionConfig = {
-    provider: record.provider,
-    cwd: record.cwd,
-  };
-  // lastModeId is the last live mode — it also covers provider-side switches
-  // that never reach record.config.modeId.
-  const modeId = record.lastModeId ?? record.config?.modeId;
-  if (modeId != null) config.modeId = modeId;
-  if (!record.config) {
-    return config;
-  }
-  if (record.config.model != null) config.model = record.config.model;
-  if (record.config.thinkingOptionId != null) {
-    config.thinkingOptionId = record.config.thinkingOptionId;
-  }
-  if (record.config.providerOptions != null) {
-    config.providerOptions = record.config.providerOptions;
-  }
-  if (record.config.toolPolicy != null) config.toolPolicy = record.config.toolPolicy;
-  if (record.config.systemPrompt != null) {
-    config.systemPrompt = record.config.systemPrompt;
-  }
-  if (record.config.mcpServers != null) config.mcpServers = record.config.mcpServers;
-  return stripInternalPaseoMcpServer(config);
-}
-
 export { AGENT_LIFECYCLE_STATUSES, type AgentLifecycleStatus };
 export type {
   AgentTimelineCursor,
@@ -489,6 +451,7 @@ export type UsageObservedListener = (
 
 export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
+  | { type: "stored_agent_updated"; record: StoredAgentRecord }
   | {
       type: "agent_removed";
       agentId: string;
@@ -1483,6 +1446,7 @@ export class AgentManager {
     { token: string; promise: Promise<void>; resolve: () => void; onRelease?: () => void }
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
+  private readonly pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
   private readonly timedOutStopRuns = new WeakSet<object>();
@@ -1655,6 +1619,48 @@ export class AgentManager {
 
   getSessionStoreProviders(provider: AgentProvider): readonly AgentProvider[] {
     return this.sessionStoreProviders.get(provider) ?? [provider];
+  }
+
+  /**
+   * Deduplicates concurrent storage-backed loads for one agent on this manager instance.
+   * Owns both close barriers, the pending lookup, and the live lookup ordering.
+   */
+  async ensureAgentInitialized(
+    agentId: string,
+    initialize: () => Promise<ManagedAgent>,
+  ): Promise<ManagedAgent> {
+    await this.waitForAgentClose(agentId);
+
+    const inflight = this.pendingAgentInitializations.get(agentId);
+    if (inflight) {
+      return inflight;
+    }
+
+    const existing = this.getAgent(agentId);
+    if (existing) {
+      return existing;
+    }
+
+    // A close may have started after the first barrier observed no in-flight
+    // work. Once the live lookup is empty, this second barrier closes that gap
+    // before storage-backed resume begins.
+    await this.waitForAgentClose(agentId);
+
+    const laterInflight = this.pendingAgentInitializations.get(agentId);
+    if (laterInflight) {
+      return laterInflight;
+    }
+
+    let promise!: Promise<ManagedAgent>;
+    promise = Promise.resolve()
+      .then(initialize)
+      .finally(() => {
+        if (this.pendingAgentInitializations.get(agentId) === promise) {
+          this.pendingAgentInitializations.delete(agentId);
+        }
+      });
+    this.pendingAgentInitializations.set(agentId, promise);
+    return promise;
   }
 
   getRegisteredProviderIds(): AgentProvider[] {
@@ -4373,7 +4379,7 @@ export class AgentManager {
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
           const detached = await this.detachAgentUnlocked(currentChild.id);
           if (!detached.live) {
-            this.dispatchStoredAgentState(detached.record);
+            this.dispatchStoredAgentUpdated(detached.record);
           }
         } else if (this.agents.has(currentChild.id)) {
           await this.archiveAgentUnlocked(currentChild.id, parent.archivedAt, childOptions);
@@ -4421,7 +4427,7 @@ export class AgentManager {
     if (this.agents.has(record.id)) {
       this.notifyAgentState(record.id);
     } else if (!archivedRecord.internal) {
-      this.dispatchStoredAgentState(archivedRecord);
+      this.dispatchStoredAgentUpdated(archivedRecord);
     }
 
     await this.fireAgentArchived(record.id, {
@@ -4500,57 +4506,8 @@ export class AgentManager {
     }
   }
 
-  private dispatchStoredAgentState(record: StoredAgentRecord): void {
-    const updatedAt = new Date(record.updatedAt);
-    const attention = extractAttention(record);
-    this.dispatch({
-      type: "agent_state",
-      agent: {
-        id: record.id,
-        provider: record.provider,
-        cwd: record.cwd,
-        workspaceId: record.workspaceId,
-        owner: record.owner,
-        ...(record.profile ? { profile: record.profile } : {}),
-        session: null,
-        capabilities: STORED_AGENT_CAPABILITIES,
-        config: buildStoredAgentConfig(record),
-        runtimeInfo: record.runtimeInfo,
-        lifecycle: "closed",
-        createdAt: new Date(record.createdAt),
-        updatedAt,
-        availableModes: [],
-        controls: record.controls,
-        effectiveOptions: this.effectiveOptionsFor(
-          record.provider,
-          record.config?.providerOptions ?? undefined,
-        ),
-        currentModeId: record.lastModeId ?? null,
-        pendingPermissions: new Map(),
-        bufferedPermissionResolutions: new Map(),
-        inFlightPermissionResponses: new Set(),
-        policyAnsweredPermissions: new Set(),
-        pendingTurnClaim: null,
-        activeForegroundTurnId: null,
-        activeTurnId: null,
-        activeTurnStartedAt: null,
-        turnCallers: new Map(),
-        permissionCallers: new Map(),
-        foregroundTurnWaiters: new Set(),
-        finalizedForegroundTurnIds: new Set(),
-        unsubscribeSession: null,
-        persistence: record.persistence ?? null,
-        lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-        lastUsage: undefined,
-        sessionMetrics: record.sessionMetrics,
-        lastError: record.lastError ?? undefined,
-        attention,
-        internal: record.internal,
-        background: record.background,
-        labels: record.labels,
-        metadata: record.metadata,
-      },
-    });
+  private dispatchStoredAgentUpdated(record: StoredAgentRecord): void {
+    this.dispatch({ type: "stored_agent_updated", record });
   }
 
   // Mode, model, thinking and options change inside the agent's lifecycle lane, like every other
@@ -4871,6 +4828,25 @@ export class AgentManager {
     return client ? this.launchOptionsFor({ client, own: converted }) : (converted ?? {});
   }
 
+  private resolveClientCapabilities(
+    client: AgentClient,
+    effectiveOptions: ProviderOptions,
+  ): AgentCapabilityFlags {
+    return client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
+  }
+
+  /** Resolves provider capabilities for a stored/asleep agent using already-resolved options. */
+  resolveCapabilitiesFor(
+    provider: AgentProvider,
+    effectiveOptions: ProviderOptions,
+  ): AgentCapabilityFlags | null {
+    const client = this.clients.get(provider);
+    if (!client) {
+      return null;
+    }
+    return { ...this.resolveClientCapabilities(client, effectiveOptions) };
+  }
+
   private convertStoredOptions(
     provider: AgentProvider,
     own: ProviderOptions | undefined,
@@ -4923,7 +4899,7 @@ export class AgentManager {
         return liveAgent.metadata;
       }
       const record = await this.writeStoredMetadata(agentId, { metadata: patch });
-      if (!record.internal) this.dispatchStoredAgentState(record);
+      if (!record.internal) this.dispatchStoredAgentUpdated(record);
       return record.metadata;
     });
   }
@@ -5066,7 +5042,7 @@ export class AgentManager {
       attentionTimestamp: null,
     };
     await registry.upsert(nextRecord);
-    this.dispatchStoredAgentState(nextRecord);
+    this.dispatchStoredAgentUpdated(nextRecord);
   }
 
   async markAgentUnread(agentId: string): Promise<void> {
@@ -5106,7 +5082,7 @@ export class AgentManager {
       attentionTimestamp: updatedAt,
     };
     await registry.upsert(nextRecord);
-    this.dispatchStoredAgentState(nextRecord);
+    this.dispatchStoredAgentUpdated(nextRecord);
   }
 
   async archiveSnapshot(
@@ -5159,7 +5135,7 @@ export class AgentManager {
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.mcpTokenRegistry.revoke(agentId);
-    if (!nextRecord.internal) this.dispatchStoredAgentState(nextRecord);
+    if (!nextRecord.internal) this.dispatchStoredAgentUpdated(nextRecord);
 
     await this.fireAgentArchived(agentId, {
       actorAgentId: options?.actorAgentId,
@@ -5222,7 +5198,7 @@ export class AgentManager {
       this.notifyAgentState(agentId);
     } else if (!nextRecord.internal) {
       // Same publication archiveSnapshot makes, so a stored-only agent reappears for every client.
-      this.dispatchStoredAgentState(nextRecord);
+      this.dispatchStoredAgentUpdated(nextRecord);
     }
     return true;
   }
@@ -5301,7 +5277,7 @@ export class AgentManager {
     }
 
     const record = await this.writeStoredMetadata(agentId, updates);
-    if (!record.internal) this.dispatchStoredAgentState(record);
+    if (!record.internal) this.dispatchStoredAgentUpdated(record);
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
@@ -5524,7 +5500,7 @@ export class AgentManager {
       await this.persistSnapshot(agent);
     } else if (stored) {
       const updated = await this.writeStoredMetadata(agentId, {});
-      this.dispatchStoredAgentState(updated);
+      this.dispatchStoredAgentUpdated(updated);
     }
     return { seq: result.row.seq, epoch: result.epoch, retirementCount: result.retirementCount };
   }
@@ -8052,9 +8028,12 @@ export class AgentManager {
     }
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "pending") {
-      // A question raised mid-rewind blocks the provider until answered, and the rewind ends only
-      // after that, so it must reach the client now instead of waiting for a turn that never starts.
-      if (pendingRun.holdsRewind && event.type === "permission_requested") {
+      // Rewinds never start a turn. Permission requests can block the rewind, and
+      // subagent updates belong to children of turns that already started.
+      if (
+        pendingRun.holdsRewind &&
+        (event.type === "permission_requested" || event.type === "provider_subagent")
+      ) {
         this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
         return;
       }
@@ -8946,6 +8925,11 @@ export class AgentManager {
       flags.shouldNotifyWaiters = false;
       return;
     }
+    if (!options?.fromHistory && (await this.answerWithPermissionHook(agent, event.request))) {
+      flags.shouldDispatchEvent = false;
+      flags.shouldNotifyWaiters = false;
+      return;
+    }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
@@ -8954,6 +8938,74 @@ export class AgentManager {
       this.broadcastAgentAttention(agent, "permission");
     }
     this.emitState(agent);
+  }
+
+  private async applyAutomaticPermissionResponse(
+    agent: ActiveManagedAgent,
+    request: AgentPermissionRequest,
+    response: AgentPermissionResponse,
+    sourceLabel: string,
+    details: Record<string, unknown>,
+  ): Promise<boolean> {
+    agent.policyAnsweredPermissions.add(request.id);
+    try {
+      // Not `respondToPermission`: it republishes the provider's pending requests, which would show
+      // clients the other requests still queued behind this one.
+      const result = await agent.session.respondToPermission(request.id, response);
+      this.logger.info(details, `Answered permission request from ${sourceLabel}`);
+      if (request.kind === "plan" || request.kind === "mode") {
+        this.applyObservedMode(agent, await agent.session.getCurrentMode());
+        this.emitState(agent);
+      }
+      if (result?.followUpPrompt) {
+        void startAgentRun(this, agent.id, result.followUpPrompt, this.logger, {
+          replaceRunning: true,
+        }).catch((error) => this.logger.warn({ ...details, err: error }, "Follow-up failed"));
+      }
+      return true;
+    } catch (error) {
+      agent.policyAnsweredPermissions.delete(request.id);
+      this.logger.warn(
+        { ...details, err: error },
+        `Failed to answer permission request from ${sourceLabel}`,
+      );
+      // A closed agent has nobody left to ask.
+      return this.agents.get(agent.id) !== agent;
+    }
+  }
+
+  private async answerWithPermissionHook(
+    agent: ActiveManagedAgent,
+    request: AgentPermissionRequest,
+  ): Promise<boolean> {
+    if (agent.internal || !this.pluginLifecycle?.evaluatePermissionBefore) {
+      return false;
+    }
+    const caller = agent.permissionCallers.get(request.id) ?? SYSTEM_PLUGIN_CALLER;
+    const combined = await this.pluginLifecycle.evaluatePermissionBefore(
+      {
+        agent: describeHookAgent({ ...agent, title: agent.config.title }),
+        request,
+      },
+      caller,
+    );
+    if (combined.type === "passthrough") {
+      return false;
+    }
+    const response: AgentPermissionResponse =
+      combined.type === "allow"
+        ? { behavior: "allow" }
+        : {
+            behavior: "deny",
+            ...(combined.message !== undefined ? { message: combined.message } : {}),
+          };
+    return this.applyAutomaticPermissionResponse(
+      agent,
+      request,
+      response,
+      "agent.permission.before hook",
+      { agentId: agent.id, requestId: request.id, behavior: response.behavior },
+    );
   }
 
   /**
@@ -8975,31 +9027,7 @@ export class AgentManager {
       mcp: request.mcp,
       behavior: response.behavior,
     };
-    agent.policyAnsweredPermissions.add(request.id);
-    try {
-      // Not `respondToPermission`: it republishes the provider's pending requests, which would show
-      // clients the other requests still queued behind this one.
-      const result = await agent.session.respondToPermission(request.id, response);
-      this.logger.info(details, "Answered permission request from tool policy");
-      if (request.kind === "plan" || request.kind === "mode") {
-        this.applyObservedMode(agent, await agent.session.getCurrentMode());
-        this.emitState(agent);
-      }
-      if (result?.followUpPrompt) {
-        void startAgentRun(this, agent.id, result.followUpPrompt, this.logger, {
-          replaceRunning: true,
-        }).catch((error) => this.logger.warn({ ...details, err: error }, "Follow-up failed"));
-      }
-      return true;
-    } catch (error) {
-      agent.policyAnsweredPermissions.delete(request.id);
-      this.logger.warn(
-        { ...details, err: error },
-        "Failed to answer permission request from tool policy",
-      );
-      // A closed agent has nobody left to ask.
-      return this.agents.get(agent.id) !== agent;
-    }
+    return this.applyAutomaticPermissionResponse(agent, request, response, "tool policy", details);
   }
 
   /**
@@ -9620,37 +9648,29 @@ export class AgentManager {
     }
   }
 
+  private eventTargetAgentId(event: AgentManagerEvent): string | null {
+    switch (event.type) {
+      case "agent_stream":
+      case "agent_removed":
+      case "background_work":
+      case "waiting_on":
+      case "timeline_retirement":
+        return event.agentId;
+      case "agent_state":
+        return event.agent.id;
+      case "stored_agent_updated":
+        return event.record.id;
+      case "provider_subagent":
+        return event.event.type === "upsert"
+          ? event.event.subagent.parentAgentId
+          : event.event.parentAgentId;
+    }
+  }
+
   private dispatch(event: AgentManagerEvent): void {
+    const targetAgentId = this.eventTargetAgentId(event);
     for (const subscriber of this.subscribers) {
-      if (
-        subscriber.agentId &&
-        (event.type === "agent_stream" || event.type === "agent_removed") &&
-        subscriber.agentId !== event.agentId
-      ) {
-        continue;
-      }
-      if (
-        subscriber.agentId &&
-        (event.type === "background_work" || event.type === "waiting_on") &&
-        subscriber.agentId !== event.agentId
-      ) {
-        continue;
-      }
-      if (
-        subscriber.agentId &&
-        event.type === "agent_state" &&
-        subscriber.agentId !== event.agent.id
-      ) {
-        continue;
-      }
-      if (
-        subscriber.agentId &&
-        event.type === "provider_subagent" &&
-        subscriber.agentId !==
-          (event.event.type === "upsert"
-            ? event.event.subagent.parentAgentId
-            : event.event.parentAgentId)
-      ) {
+      if (subscriber.agentId && targetAgentId !== null && subscriber.agentId !== targetAgentId) {
         continue;
       }
       // Global subscribers (no agentId) skip internal agents unless they opted in.
@@ -9667,6 +9687,7 @@ export class AgentManager {
 
   private eventBelongsToInternalAgent(event: AgentManagerEvent): boolean {
     if (event.type === "agent_state") return event.agent.internal === true;
+    if (event.type === "stored_agent_updated") return event.record.internal === true;
     if (event.type === "agent_removed") return event.internal;
     if (event.type === "agent_stream") return this.agents.get(event.agentId)?.internal === true;
     if (event.type === "background_work" || event.type === "waiting_on")
@@ -9897,8 +9918,7 @@ export class AgentManager {
       client,
       own: storedConfig.providerOptions,
     });
-    const clientCapabilities =
-      client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
+    const clientCapabilities = this.resolveClientCapabilities(client, effectiveOptions);
     const toolSupport = this.resolveSessionToolSupport({
       clientCapabilities,
       paseoToolPolicy,

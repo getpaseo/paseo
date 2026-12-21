@@ -1,7 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import React, { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { disclosureAnchor } from "./native-disclosure-hold";
 
@@ -600,4 +600,135 @@ it("keeps detached scroll anchored when projectWindowToEnd is false and data gro
 
   expect(list.heldRowTop()).toBe(topBefore);
   expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
+});
+
+let mismatchedReadyCapture: (() => void) | null = null;
+let footerReadyCapture: (() => void) | null = null;
+let initialFooterLayoutCapture: ((height: number) => void) | null = null;
+function handleMismatchedReady() {
+  mismatchedReadyCapture?.();
+}
+function handleFooterReady() {
+  footerReadyCapture?.();
+}
+function handleInitialFooterLayout(event: { nativeEvent: { layout: { height: number } } }) {
+  initialFooterLayoutCapture?.(event.nativeEvent.layout.height);
+}
+
+function NativeFooterInitial() {
+  return <View testID="async-footer" style={rowStyle(0)} onLayout={handleInitialFooterLayout} />;
+}
+function NativeFooterGrown() {
+  return <View testID="async-footer" style={rowStyle(120)} />;
+}
+
+function readScrollTop(listRef: React.RefObject<LegendListRef | null>): number {
+  const scroller = listRef.current?.getScrollableNode() as HTMLElement | null;
+  if (!scroller) {
+    throw new Error("Expected LegendList scroll element to be mounted");
+  }
+  return scroller.scrollTop;
+}
+
+it("settles Android initialScrollAtEnd at the true end when observed offset mismatches or a footer grows", async () => {
+  const originalOS = Platform.OS;
+  (Platform as { OS: string }).OS = "android";
+  try {
+    const rows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `native-${index}`,
+      height: 40,
+    }));
+    const listRef = React.createRef<LegendListRef>();
+    let scrollTopAtReady: number | null = null;
+    mismatchedReadyCapture = () => {
+      scrollTopAtReady = readScrollTop(listRef);
+    };
+
+    // 1. Mismatched native scroll offset (0 vs 300): assert actual DOM scrollTop inside onReady
+    // so finishing early with state.scroll set to target while the viewport stays at 0 fails.
+    act(() => {
+      root.render(
+        <LegendList
+          ref={listRef}
+          data={rows}
+          renderItem={renderRow}
+          keyExtractor={keyExtractor}
+          estimatedListSize={ESTIMATED_LIST_SIZE}
+          estimatedItemSize={40}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          onReady={handleMismatchedReady}
+          style={LIST_STYLE}
+        />,
+      );
+    });
+    const scroller = listRef.current?.getScrollableNode() as HTMLElement;
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new Event("scroll"));
+
+    await expect.poll(() => scrollTopAtReady).not.toBeNull();
+    const expectedRowEnd = rows.length * 40 - VIEWPORT_HEIGHT;
+    expect(Math.abs((scrollTopAtReady ?? -1) - expectedRowEnd)).toBeLessThanOrEqual(1);
+
+    // 2. Footer growing after an observed 0 px layout changes the target offset: check the actual
+    // DOM scrollTop at reveal (inside onReady), not after post-reveal polling.
+    const footerRows: Row[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `footer-native-${index}`,
+      height: 40,
+    }));
+    const footerListRef = React.createRef<LegendListRef>();
+    const footerHost = document.createElement("div");
+    footerHost.style.cssText = `display:flex;flex-direction:column;width:300px;height:${VIEWPORT_HEIGHT}px`;
+    document.body.appendChild(footerHost);
+    const footerRoot = createRoot(footerHost);
+    let initialFooterHeight: number | null = null;
+    let footerScrollAtZeroLayout: number | null = null;
+    let footerScrollTopAtReady: number | null = null;
+    const renderWithFooter = (Footer: React.ComponentType) => {
+      act(() => {
+        footerRoot.render(
+          <LegendList
+            ref={footerListRef}
+            data={footerRows}
+            renderItem={renderRow}
+            keyExtractor={keyExtractor}
+            estimatedListSize={ESTIMATED_LIST_SIZE}
+            estimatedItemSize={40}
+            alignItemsAtEnd
+            initialScrollAtEnd
+            ListFooterComponent={Footer}
+            onReady={handleFooterReady}
+            style={LIST_STYLE}
+          />,
+        );
+      });
+    };
+    initialFooterLayoutCapture = (height) => {
+      if (height === 0 && initialFooterHeight === null) {
+        initialFooterHeight = height;
+        footerScrollAtZeroLayout = footerScrollTopAtReady;
+        queueMicrotask(() => renderWithFooter(NativeFooterGrown));
+      }
+    };
+    footerReadyCapture = () => {
+      footerScrollTopAtReady = readScrollTop(footerListRef);
+    };
+    try {
+      renderWithFooter(NativeFooterInitial);
+      await expect.poll(() => initialFooterHeight).toBe(0);
+      expect(footerScrollAtZeroLayout).toBeNull();
+
+      await expect.poll(() => footerScrollTopAtReady).not.toBeNull();
+      const expectedFooterEnd = footerRows.length * 40 + 120 - VIEWPORT_HEIGHT;
+      expect(Math.abs((footerScrollTopAtReady ?? -1) - expectedFooterEnd)).toBeLessThanOrEqual(1);
+    } finally {
+      act(() => footerRoot.unmount());
+      footerHost.remove();
+    }
+  } finally {
+    mismatchedReadyCapture = null;
+    footerReadyCapture = null;
+    initialFooterLayoutCapture = null;
+    (Platform as { OS: string }).OS = originalOS;
+  }
 });

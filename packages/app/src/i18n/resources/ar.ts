@@ -2470,6 +2470,7 @@ export const ar: TranslationResources = {
       pairLink: "لصق رابط الدعوة",
       scanQr: "مسح رمز QR",
       checkForUpdates: "التحقق من التحديثات",
+      openSignIn: "تسجيل الدخول",
     },
     passwordSheet: {
       title: "كلمة مرور {{hostName}}",

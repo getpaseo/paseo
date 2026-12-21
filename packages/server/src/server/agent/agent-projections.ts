@@ -13,14 +13,14 @@ import type {
   AgentMode,
   AgentPermissionRequest,
   AgentPersistenceHandle,
-  AgentProvider,
   AgentSessionConfig,
   AgentRuntimeInfo,
   AgentUsage,
   ImportableProviderSession,
 } from "./agent-sdk-types.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
-import type { ManagedAgent } from "./agent-manager.js";
+import type { AgentManager, AttentionState, ManagedAgent } from "./agent-manager.js";
+import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import type { JsonValue } from "../json-utils.js";
 import {
@@ -172,6 +172,7 @@ export function toAgentPayload(
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
     ...projectAgentStatusAndTurn(agent),
+    lastSettledTurnId: agent.lastSettledTurnId ?? null,
     capabilities: projectCapabilities(agent),
     currentModeId: agent.currentModeId,
     availableModes: cloneAvailableModes(agent.availableModes),
@@ -207,14 +208,7 @@ export function toAgentPayload(
   }
 
   // Handle attention state
-  payload.requiresAttention = agent.attention.requiresAttention;
-  if (agent.attention.requiresAttention) {
-    payload.attentionReason = agent.attention.attentionReason;
-    payload.attentionTimestamp = agent.attention.attentionTimestamp.toISOString();
-  } else {
-    payload.attentionReason = null;
-    payload.attentionTimestamp = null;
-  }
+  Object.assign(payload, serializeAttention(agent.attention));
 
   return payload;
 }
@@ -241,16 +235,6 @@ function buildStoredRuntimeInfo(record: StoredAgentRecord): AgentRuntimeInfo | u
   return runtimeInfo;
 }
 
-function buildStoredPersistenceHandle(
-  record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-): AgentPersistenceHandle | null {
-  if (!isStoredAgentProviderAvailable(record, validProviders)) {
-    return null;
-  }
-  return toAgentPersistenceHandle(validProviders, record.persistence);
-}
-
 /** The wire carries `internal` and `background` only when set. */
 function visibilityFlags(agent: {
   internal?: boolean;
@@ -262,20 +246,12 @@ function visibilityFlags(agent: {
   };
 }
 
-/** The options an agent runs with, given the options it owns; see `toAgentPayload`. */
-export type EffectiveOptionsResolver = (
-  provider: AgentProvider,
-  own: ProviderOptions | undefined,
-) => ProviderOptions;
-
 function buildStoredOptionControls(
   record: StoredAgentRecord,
-  effectiveOptionsFor: EffectiveOptionsResolver,
+  effectiveOptions: ProviderOptions,
 ): Pick<AgentSnapshotPayload, "features" | "options" | "controls"> {
   const controls = normalizeControls(record.controls);
-  const options = sanitizeEffectiveOptions(
-    effectiveOptionsFor(record.provider, record.config?.providerOptions ?? undefined),
-  );
+  const options = sanitizeEffectiveOptions(effectiveOptions);
   return {
     // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
     features: featuresFromControls({ controls, options }),
@@ -298,36 +274,134 @@ function visibleStoredActivity(
   };
 }
 
-export function buildStoredAgentPayload(
-  record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-  effectiveOptionsFor: EffectiveOptionsResolver,
-  backgroundWork?: AgentSnapshotPayload["backgroundWork"],
-  waitingOn?: number,
-  localWaitingOn?: number,
-): AgentSnapshotPayload {
-  const defaultCapabilities = {
-    supportsStreaming: false,
-    supportsSessionPersistence: true,
-    supportsDynamicModes: false,
-    supportsMcpServers: false,
-    supportsReasoningStream: false,
-    supportsToolInvocations: true,
-    supportsRewindConversation: false,
-    supportsRewindFiles: false,
-    supportsRewindBoth: false,
-  } as const;
+const DEFAULT_STORED_CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: false,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: true,
+  supportsRewindConversation: false,
+  supportsRewindFiles: false,
+  supportsRewindBoth: false,
+};
 
+export interface AgentProjectorDeps {
+  agentManager: Pick<
+    AgentManager,
+    | "effectiveOptionsFor"
+    | "resolveCapabilitiesFor"
+    | "getAgentBackgroundWorkSummary"
+    | "getAgentWaitingOn"
+    | "getAgentLocalWaitingOn"
+  >;
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "listRegisteredProviderIds" | "peek">;
+}
+
+export interface ProjectStoredAgentOptions {
+  waitingOn?: number;
+}
+
+/** Projects stored agent records into wire payloads with resolved provider capabilities and modes. */
+export class AgentProjector {
+  constructor(private readonly deps: AgentProjectorDeps) {}
+
+  projectStored(
+    record: StoredAgentRecord,
+    options?: ProjectStoredAgentOptions,
+  ): AgentSnapshotPayload {
+    const registeredProviders = new Set(
+      this.deps.providerSnapshotManager.listRegisteredProviderIds(),
+    );
+    const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
+    const ownOptions = record.config?.providerOptions ?? undefined;
+    const effectiveOptions = this.deps.agentManager.effectiveOptionsFor(
+      record.provider,
+      ownOptions,
+    );
+    const capabilities = providerAvailable
+      ? (this.deps.agentManager.resolveCapabilitiesFor(record.provider, effectiveOptions) ??
+        DEFAULT_STORED_CAPABILITIES)
+      : DEFAULT_STORED_CAPABILITIES;
+    const availableModes = providerAvailable
+      ? this.deps.providerSnapshotManager.peek(record.cwd, record.provider).modes
+      : [];
+    const persistence = providerAvailable
+      ? toAgentPersistenceHandle(registeredProviders, record.persistence)
+      : null;
+    return buildStoredAgentPayload(record, {
+      providerAvailable,
+      effectiveOptions,
+      capabilities,
+      availableModes,
+      persistence,
+      backgroundWork: this.deps.agentManager.getAgentBackgroundWorkSummary(record.id),
+      waitingOn: options?.waitingOn ?? this.deps.agentManager.getAgentWaitingOn(record.id),
+      localWaitingOn: this.deps.agentManager.getAgentLocalWaitingOn(record.id),
+    });
+  }
+}
+
+interface ProjectedAttention {
+  requiresAttention: boolean;
+  attentionReason: NonNullable<AgentSnapshotPayload["attentionReason"]> | null;
+  attentionTimestamp: string | null;
+}
+
+/**
+ * Normalizes persisted attention fields without dropping unread status when
+ * `attentionTimestamp` is missing (unlike `extractAttention` for live agents).
+ */
+export function projectStoredAttention(
+  record: Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp">,
+): ProjectedAttention {
+  if (!record.requiresAttention) {
+    return {
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+    };
+  }
+  return {
+    requiresAttention: true,
+    attentionReason: record.attentionReason ?? null,
+    attentionTimestamp: record.attentionTimestamp ?? null,
+  };
+}
+
+function serializeAttention(attention: AttentionState): ProjectedAttention {
+  return projectStoredAttention(
+    attention.requiresAttention
+      ? {
+          requiresAttention: true,
+          attentionReason: attention.attentionReason,
+          attentionTimestamp: attention.attentionTimestamp.toISOString(),
+        }
+      : { requiresAttention: false },
+  );
+}
+
+function buildStoredAgentPayload(
+  record: StoredAgentRecord,
+  resolved: {
+    providerAvailable: boolean;
+    effectiveOptions: ProviderOptions;
+    capabilities: AgentCapabilityFlags;
+    availableModes: AgentMode[];
+    persistence: AgentPersistenceHandle | null;
+    backgroundWork: AgentSnapshotPayload["backgroundWork"] | undefined;
+    waitingOn: number | undefined;
+    localWaitingOn: number | undefined;
+  },
+): AgentSnapshotPayload {
   const createdAt = new Date(record.createdAt);
   const updatedAt = new Date(resolveStoredAgentUpdatedAt(record));
   const lastUserMessageAt = record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null;
 
   const runtimeInfo = buildStoredRuntimeInfo(record);
-  const optionControls = buildStoredOptionControls(record, effectiveOptionsFor);
-  const providerAvailable = isStoredAgentProviderAvailable(record, validProviders);
-  const persistence = projectPersistenceHandleForWire(
-    buildStoredPersistenceHandle(record, validProviders),
-  );
+  const optionControls = buildStoredOptionControls(record, resolved.effectiveOptions);
+  const persistence = projectPersistenceHandleForWire(resolved.persistence);
+  const configuredThinkingOptionId = record.config?.thinkingOptionId ?? null;
 
   return {
     id: record.id,
@@ -335,35 +409,34 @@ export function buildStoredAgentPayload(
     cwd: record.cwd,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     model: record.config?.model ?? null,
-    thinkingOptionId: record.config?.thinkingOptionId ?? null,
+    thinkingOptionId: configuredThinkingOptionId,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
-      configuredThinkingOptionId: record.config?.thinkingOptionId ?? null,
+      configuredThinkingOptionId,
     }),
     ...(runtimeInfo ? { runtimeInfo } : {}),
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
-    ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
-    capabilities: defaultCapabilities,
+    lastSettledTurnId: record.lastSettledTurnId ?? null,
+    ...visibleStoredActivity(record, resolved),
+    capabilities: { ...resolved.capabilities },
     currentModeId: record.lastModeId ?? null,
-    availableModes: [],
+    availableModes: resolved.availableModes,
     ...optionControls,
     pendingPermissions: [],
     persistence,
     title: record.title ?? null,
     ...(record.profile ? { profile: record.profile } : {}),
-    requiresAttention: record.requiresAttention ?? false,
-    attentionReason: record.attentionReason ?? null,
-    attentionTimestamp: record.attentionTimestamp ?? null,
+    ...projectStoredAttention(record),
     archivedAt: record.archivedAt ?? null,
     ...visibilityFlags(record),
     labels: normalizeLabels(record.labels),
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
     ...projectSessionMetrics(record.sessionMetrics),
-    ...(providerAvailable ? {} : { providerUnavailable: true }),
+    ...(resolved.providerAvailable ? {} : { providerUnavailable: true }),
   };
 }
 

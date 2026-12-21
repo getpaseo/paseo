@@ -86,7 +86,7 @@ export class SessionDelivery {
     private readonly project: (
       source: object,
       message: SessionOutboundMessage,
-    ) => SessionOutboundMessage = (_source, message) => message,
+    ) => SessionOutboundMessage | null = (_source, message) => message,
     private readonly unexpectedReply: (
       request: SessionInboundMessage,
       message: SessionOutboundMessage,
@@ -168,24 +168,36 @@ export class SessionDelivery {
     await this.releaseMatching((owner) => owner.family === family);
   }
 
-  async releaseDisallowed(
-    family: string,
+  async releaseDisallowed(options?: {
+    family?: string;
     onRevoke?: (owner: {
+      family: string;
       responseId: string;
-      emitTerminal: (message: SessionOutboundMessage) => void;
-    }) => void,
-  ): Promise<void> {
+      emitTerminal: (
+        message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>,
+      ) => void;
+    }) => void;
+  }): Promise<void> {
+    const family = options?.family;
+    const onRevoke = options?.onRevoke;
     await this.releaseMatching((owner) => {
-      if (owner.family !== family || owner.allow === undefined || owner.allow()) return false;
+      if (
+        (family !== undefined && owner.family !== family) ||
+        owner.allow === undefined ||
+        owner.allow()
+      ) {
+        return false;
+      }
       if (owner.active && owner.source.active && onRevoke) {
         onRevoke({
+          family: owner.family,
           responseId: owner.responseId,
           emitTerminal: (message) => {
             if (!owner.active || !owner.source.active) return;
             // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
             const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
             try {
-              this.sendOwned(terminalOwner, message);
+              this.sendOwned(terminalOwner, message, { bypassProjection: true });
             } finally {
               terminalOwner.active = false;
             }
@@ -281,17 +293,18 @@ export class SessionDelivery {
     }
   }
 
-  authorizeReply(message: SessionOutboundMessage, socket: object): SessionOutboundMessage {
-    message = this.project(socket, message);
+  authorizeReply(message: SessionOutboundMessage, socket: object): SessionOutboundMessage | null {
+    const projected = this.project(socket, message);
+    if (!projected) return null;
     const owner = this.currentRequest;
     if (
       owner?.active &&
       owner.source.active &&
       owner.source.socket === socket &&
-      isReply(owner.request, message)
+      isReply(owner.request, projected)
     )
-      this.proofs.set(message, owner);
-    return message;
+      this.proofs.set(projected, owner);
+    return projected;
   }
 
   reply(message: SessionOutboundMessage): boolean {
@@ -389,6 +402,7 @@ export class SessionDelivery {
       emitAndWait: async (message) => {
         if (!this.canDeliver(owner)) throw new Error("Subscription source is closed");
         const projected = this.project(source.socket, tagForSource(message));
+        if (!projected) return;
         this.proofs.set(projected, owner);
         await this.send(source.socket, projected);
       },
@@ -488,8 +502,15 @@ export class SessionDelivery {
     return owner !== undefined && owner.source === source && this.canDeliver(owner);
   }
 
-  private sendOwned(owner: DeliveryOwner, message: SessionOutboundMessage): void {
-    const projected = this.project(owner.source.socket, message);
+  private sendOwned(
+    owner: DeliveryOwner,
+    message: SessionOutboundMessage,
+    options?: { bypassProjection?: boolean },
+  ): void {
+    const projected = options?.bypassProjection
+      ? message
+      : this.project(owner.source.socket, message);
+    if (!projected) return;
     this.proofs.set(projected, owner);
     void Promise.resolve(this.send(owner.source.socket, projected)).catch(() => {});
   }
