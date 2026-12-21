@@ -22,16 +22,9 @@ function normalizeSource(source) {
 }
 
 function extractUri(source) {
-  if (typeof source === "string") return source;
-  if (Array.isArray(source)) {
-    for (const entry of source) {
-      const uri = extractUri(entry);
-      if (uri) return uri;
-    }
-    return null;
-  }
-  if (source && typeof source === "object" && typeof source.uri === "string") {
-    return source.uri;
+  const normalized = normalizeSource(source);
+  if (normalized && typeof normalized === "object" && typeof normalized.uri === "string") {
+    return normalized.uri;
   }
   return null;
 }
@@ -159,10 +152,6 @@ ExpoImageAdapter.prefetch = async function prefetch(urls) {
     return false;
   }
 };
-
-ExpoImageAdapter.clearDiskCache = async () => true;
-ExpoImageAdapter.clearMemoryCache = async () => true;
-ExpoImageAdapter.getCachePathAsync = async () => null;
 
 export const Image = ExpoImageAdapter;
 export default ExpoImageAdapter;

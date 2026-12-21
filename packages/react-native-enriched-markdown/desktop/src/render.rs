@@ -329,29 +329,24 @@ pub fn render_document(
     // Add invisible cursor hotspots over link and interactive image rects so
     // hovering shows a pointer cursor instead of the selectable I-beam.
     for link in &doc.links {
-        root = root.child(
-            div()
-                .absolute()
-                .left(px(link.x))
-                .top(px(link.y))
-                .w(px(link.width.max(1.0)))
-                .h(px(link.height.max(1.0)))
-                .cursor(CursorStyle::PointingHand),
-        );
+        root = root.child(pointer_hotspot(link.x, link.y, link.width, link.height));
     }
     for image in &doc.images {
-        root = root.child(
-            div()
-                .absolute()
-                .left(px(image.x))
-                .top(px(image.y))
-                .w(px(image.width.max(1.0)))
-                .h(px(image.height.max(1.0)))
-                .cursor(CursorStyle::PointingHand),
-        );
+        root = root.child(pointer_hotspot(image.x, image.y, image.width, image.height));
     }
 
     root.into_any_element()
+}
+
+fn pointer_hotspot(x: f32, y: f32, width: f32, height: f32) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width.max(1.0)))
+        .h(px(height.max(1.0)))
+        .cursor(CursorStyle::PointingHand)
+        .into_any_element()
 }
 
 /// `content` in a sideways scroller whose offset hit testing reads. The guard

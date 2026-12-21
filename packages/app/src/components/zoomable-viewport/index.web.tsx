@@ -2,21 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
-  FIT_TRANSFORM,
-  canPanContent,
-  fitContentSize,
   isPointInsideTransformedContent,
   panContent,
   zoomContentAtPoint,
   type ViewportPoint,
-  type ViewportSize,
   type ViewportTransform,
 } from "./geometry";
 import { ViewportToolbar } from "./toolbar";
 import type { ZoomableViewportProps } from "./types";
-
-const DEFAULT_MAX_SCALE = 8;
-const DEFAULT_MIN_SCALE = 0.25;
+import {
+  DEFAULT_MAX_SCALE,
+  DEFAULT_MIN_SCALE,
+  useDesktopViewport,
+  wheelZoomFactor,
+} from "./use-desktop-viewport";
 
 interface DragGesture {
   type: "drag";
@@ -65,24 +64,25 @@ export function ZoomableViewport({
   const pointersRef = useRef(new Map<number, ViewportPoint>());
   const gestureRef = useRef<ActiveGesture | null>(null);
   const suppressClickRef = useRef(false);
-  const transformRef = useRef<ViewportTransform>(FIT_TRANSFORM);
-  const [viewport, setViewport] = useState<ViewportSize | null>(null);
-  const [transform, setTransform] = useState<ViewportTransform>(FIT_TRANSFORM);
+  const {
+    viewport,
+    setViewport,
+    fittedContent,
+    limits,
+    transform,
+    transformRef,
+    commitTransform,
+    reset,
+    zoomAt,
+    zoomIn,
+    zoomOut,
+    canPan,
+    canPanAtCurrentTransform,
+  } = useDesktopViewport({ contentSize, fit, maxScale, minScale });
   const [isDragging, setIsDragging] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusWithin, setIsFocusWithin] = useState(false);
   const [hasTouchInput, setHasTouchInput] = useState(false);
-  const fittedContent = useMemo(
-    () => (viewport ? fitContentSize(contentSize, viewport, fit) : null),
-    [contentSize, fit, viewport],
-  );
-  const limits = useMemo(() => ({ minScale, maxScale }), [maxScale, minScale]);
-
-  const commitTransform = useCallback((next: ViewportTransform) => {
-    transformRef.current = next;
-    setTransform(next);
-  }, []);
-  const reset = useCallback(() => commitTransform(FIT_TRANSFORM), [commitTransform]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -93,38 +93,7 @@ export function ZoomableViewport({
     });
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => reset(), [contentSize.height, contentSize.width, reset, viewport]);
-
-  const zoomAt = useCallback(
-    (scale: number, focalPoint: ViewportPoint) => {
-      if (!fittedContent || !viewport) return;
-      commitTransform(
-        zoomContentAtPoint({
-          transform: transformRef.current,
-          scale,
-          focalPoint,
-          fittedContent,
-          viewport,
-          limits,
-        }),
-      );
-    },
-    [commitTransform, fittedContent, limits, viewport],
-  );
-  const zoomFromCenter = useCallback(
-    (factor: number) => {
-      if (!viewport) return;
-      zoomAt(transformRef.current.scale * factor, {
-        x: viewport.width / 2,
-        y: viewport.height / 2,
-      });
-    },
-    [viewport, zoomAt],
-  );
-  const zoomIn = useCallback(() => zoomFromCenter(1.25), [zoomFromCenter]);
-  const zoomOut = useCallback(() => zoomFromCenter(0.8), [zoomFromCenter]);
+  }, [setViewport]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -135,23 +104,14 @@ export function ZoomableViewport({
       if (wheelActivation === "modifier" && !hasModifier) return;
       event.preventDefault();
       const bounds = activeCanvas.getBoundingClientRect();
-      const factor = Math.min(1.25, Math.max(0.8, Math.exp(-event.deltaY * 0.01)));
-      zoomAt(transformRef.current.scale * factor, {
+      zoomAt(transformRef.current.scale * wheelZoomFactor(event.deltaY), {
         x: event.clientX - bounds.left,
         y: event.clientY - bounds.top,
       });
     }
     activeCanvas.addEventListener("wheel", zoomWithWheel, { passive: false });
     return () => activeCanvas.removeEventListener("wheel", zoomWithWheel);
-  }, [wheelActivation, zoomAt]);
-
-  const canPanAtCurrentTransform = useCallback(
-    () =>
-      fittedContent !== null &&
-      viewport !== null &&
-      canPanContent(transformRef.current.scale, fittedContent, viewport),
-    [fittedContent, viewport],
-  );
+  }, [transformRef, wheelActivation, zoomAt]);
 
   const beginPointer = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -178,7 +138,7 @@ export function ZoomableViewport({
       };
       setIsDragging(canPanAtCurrentTransform());
     },
-    [canPanAtCurrentTransform],
+    [canPanAtCurrentTransform, transformRef],
   );
 
   const movePointer = useCallback(
@@ -232,7 +192,7 @@ export function ZoomableViewport({
         }),
       );
     },
-    [commitTransform, fittedContent, limits, viewport],
+    [commitTransform, fittedContent, limits, transformRef, viewport],
   );
 
   const endPointer = useCallback(
@@ -256,7 +216,7 @@ export function ZoomableViewport({
       gestureRef.current = null;
       setIsDragging(false);
     },
-    [canPanAtCurrentTransform],
+    [canPanAtCurrentTransform, transformRef],
   );
 
   const handleCanvasClick = useCallback(
@@ -275,18 +235,14 @@ export function ZoomableViewport({
       });
       if (!isInside) onPressOutsideContent();
     },
-    [fittedContent, onPressOutsideContent, viewport],
+    [fittedContent, onPressOutsideContent, transformRef, viewport],
   );
 
   const renderedCanvasStyle = useMemo<React.CSSProperties>(() => {
     let cursor: React.CSSProperties["cursor"] = "default";
-    const canPan =
-      fittedContent !== null &&
-      viewport !== null &&
-      canPanContent(transform.scale, fittedContent, viewport);
     if (canPan) cursor = isDragging ? "grabbing" : "grab";
     return { ...canvasDomStyle, cursor };
-  }, [fittedContent, isDragging, transform.scale, viewport]);
+  }, [canPan, isDragging]);
   const renderedContentStyle = useMemo<React.CSSProperties>(
     () => ({
       ...contentDomStyle,

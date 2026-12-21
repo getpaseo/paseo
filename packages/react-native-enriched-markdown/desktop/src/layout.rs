@@ -2564,6 +2564,7 @@ mod tests {
             "isGFM": true,
             "enableImagePress": true,
             "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 20, "marginTop": 0, "marginBottom": 0 },
                 "image": {
                     "height": 320,
                     "aspectRatio": 2.0,
@@ -2575,13 +2576,28 @@ mod tests {
                 "type": "Document",
                 "children": [
                     { "type": "Paragraph", "children": [{ "type": "Text", "content": "Above" }] },
-                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Aspect" } }
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Aspect" } },
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Below" }] }
                 ]
             }
         }))
         .expect("aspect snapshot");
         let aspect_doc = layout_document(&aspect_snapshot, Some(500.0));
-        let LaidOutItem::Image { width, height, .. } = aspect_doc
+        let paragraphs: Vec<_> = aspect_doc
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                LaidOutItem::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paragraphs.len(), 2);
+        let LaidOutItem::Image {
+            y: image_y,
+            width,
+            height,
+            ..
+        } = aspect_doc
             .items
             .iter()
             .find(|item| matches!(item, LaidOutItem::Image { .. }))
@@ -2593,6 +2609,16 @@ mod tests {
         assert_eq!(
             *height, 250.0,
             "aspectRatio must take precedence over height"
+        );
+        assert_eq!(
+            *image_y,
+            paragraphs[0].y + paragraphs[0].height,
+            "zero marginTop must not inject extra spacing above the image"
+        );
+        assert_eq!(
+            paragraphs[1].y,
+            *image_y + *height,
+            "zero marginBottom must not inject extra spacing below the image"
         );
     }
 }

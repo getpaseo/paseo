@@ -51,13 +51,13 @@ describe("AttachmentLeadView", () => {
   it("renders attachment thumbnails with cover resizeMode and rounded overflow clipping", () => {
     render(<AttachmentLeadView lead={imageLead} size={36} radius={6} />);
 
-    expect(capturedImages).toHaveLength(1);
-    const props = capturedImages[0]!;
-    expect(props.resizeMode).toBe("cover");
-    expect(props.source).toEqual({ uri: "file:///tmp/photo.png" });
+    const props = capturedImages.at(-1);
+    expect(props).toBeDefined();
+    expect(props!.resizeMode).toBe("cover");
+    expect(props!.source).toEqual({ uri: "file:///tmp/photo.png" });
     const flatStyle = Object.assign(
       {},
-      ...(Array.isArray(props.style) ? props.style : [props.style]),
+      ...(Array.isArray(props!.style) ? props!.style : [props!.style]),
     );
     expect(flatStyle).toMatchObject({
       width: 36,

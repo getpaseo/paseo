@@ -1,53 +1,40 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, type LayoutChangeEvent, type ViewProps, type ViewStyle } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
-  FIT_TRANSFORM,
-  canPanContent,
-  fitContentSize,
-  isPointInsideTransformedContent,
-  panContent,
-  zoomContentAtPoint,
-  type ViewportPoint,
-  type ViewportSize,
-  type ViewportTransform,
-} from "./geometry";
+  View,
+  type LayoutChangeEvent,
+  type NativeSyntheticEvent,
+  type PointerEvent,
+  type ViewProps,
+  type ViewStyle,
+} from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { isPointInsideTransformedContent, panContent, type ViewportTransform } from "./geometry";
 import { ViewportToolbar } from "./toolbar";
 import type { ZoomableViewportProps } from "./types";
+import {
+  DEFAULT_MAX_SCALE,
+  DEFAULT_MIN_SCALE,
+  useDesktopViewport,
+  wheelZoomFactor,
+} from "./use-desktop-viewport";
 
-const DEFAULT_MAX_SCALE = 8;
-const DEFAULT_MIN_SCALE = 0.25;
 const DRAG_THRESHOLD_PX = 3;
 const DOUBLE_CLICK_MS = 300;
 const DOUBLE_CLICK_DISTANCE_PX = 6;
 const LINE_WHEEL_PX = 16;
 
-interface GpuiWheelNativeEvent {
-  deltaY: number;
-  deltaMode?: number;
-  ctrlKey?: boolean;
-  metaKey?: boolean;
-  isPinch?: boolean;
-  offsetX: number;
-  offsetY: number;
+// Matches `DesktopWheelEventData` published by `@react-native-gpui/core/types.d.ts`.
+interface GpuiWheelEventData {
+  readonly deltaY: number;
+  readonly deltaMode: 0 | 1;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly isPinch: boolean;
+  readonly offsetX: number;
+  readonly offsetY: number;
 }
 
-interface GpuiWheelEvent {
-  nativeEvent: GpuiWheelNativeEvent;
-  preventDefault?: () => void;
-}
-
-interface GpuiPointerNativeEvent {
-  button?: number;
-  pageX: number;
-  pageY: number;
-  offsetX: number;
-  offsetY: number;
-}
-
-interface GpuiPointerEvent {
-  nativeEvent: GpuiPointerNativeEvent;
-}
+type GpuiWheelHandler = (event: NativeSyntheticEvent<GpuiWheelEventData>) => void;
 
 interface ActiveDrag {
   startPageX: number;
@@ -75,105 +62,68 @@ export function ZoomableViewport({
   testID,
   wheelActivation = "modifier",
 }: ZoomableViewportProps) {
-  const [viewport, setViewport] = useState<ViewportSize | null>(null);
-  const [transform, setTransform] = useState<ViewportTransform>(FIT_TRANSFORM);
+  const {
+    viewport,
+    setViewport,
+    fittedContent,
+    limits,
+    transform,
+    transformRef,
+    commitTransform,
+    reset,
+    zoomAt,
+    zoomIn,
+    zoomOut,
+    canPan,
+    canPanAtCurrentTransform,
+  } = useDesktopViewport({ contentSize, fit, maxScale, minScale });
+
   const [isDragging, setIsDragging] = useState(false);
-  const transformRef = useRef<ViewportTransform>(FIT_TRANSFORM);
   const dragRef = useRef<ActiveDrag | null>(null);
   const lastClickRef = useRef<LastClick | null>(null);
 
-  const fittedContent = useMemo(
-    () => (viewport ? fitContentSize(contentSize, viewport, fit) : null),
-    [contentSize, fit, viewport],
-  );
-  const limits = useMemo(() => ({ minScale, maxScale }), [maxScale, minScale]);
-
-  const commitTransform = useCallback((next: ViewportTransform) => {
-    transformRef.current = next;
-    setTransform(next);
-  }, []);
-
-  const reset = useCallback(() => {
-    commitTransform(FIT_TRANSFORM);
-  }, [commitTransform]);
-
-  useEffect(() => reset(), [contentSize.height, contentSize.width, reset, viewport]);
-
-  const zoomAt = useCallback(
-    (scale: number, focalPoint: ViewportPoint) => {
-      if (!fittedContent || !viewport) return;
-      commitTransform(
-        zoomContentAtPoint({
-          transform: transformRef.current,
-          scale,
-          focalPoint,
-          fittedContent,
-          viewport,
-          limits,
-        }),
-      );
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (width > 0 && height > 0) setViewport({ width, height });
     },
-    [commitTransform, fittedContent, limits, viewport],
+    [setViewport],
   );
 
-  const zoomFromCenter = useCallback(
-    (factor: number) => {
-      if (!viewport) return;
-      zoomAt(transformRef.current.scale * factor, {
-        x: viewport.width / 2,
-        y: viewport.height / 2,
-      });
-    },
-    [viewport, zoomAt],
-  );
-
-  const zoomIn = useCallback(() => zoomFromCenter(1.25), [zoomFromCenter]);
-  const zoomOut = useCallback(() => zoomFromCenter(0.8), [zoomFromCenter]);
-
-  const handleLayout = useCallback((event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    if (width > 0 && height > 0) setViewport({ width, height });
-  }, []);
-
-  const handleWheel = useCallback(
-    (event: GpuiWheelEvent) => {
+  const handleWheel = useCallback<GpuiWheelHandler>(
+    (event) => {
       const native = event.nativeEvent;
-      const hasModifier = Boolean(native.ctrlKey || native.metaKey || native.isPinch);
+      const hasModifier = native.ctrlKey || native.metaKey || native.isPinch;
       if (wheelActivation === "modifier" && !hasModifier) return;
-      event.preventDefault?.();
+      event.preventDefault();
       const pixelDeltaY = native.deltaMode === 1 ? native.deltaY * LINE_WHEEL_PX : native.deltaY;
-      const factor = Math.min(1.25, Math.max(0.8, Math.exp(-pixelDeltaY * 0.01)));
-      zoomAt(transformRef.current.scale * factor, {
+      zoomAt(transformRef.current.scale * wheelZoomFactor(pixelDeltaY), {
         x: native.offsetX,
         y: native.offsetY,
       });
     },
-    [wheelActivation, zoomAt],
+    [transformRef, wheelActivation, zoomAt],
   );
 
   const handlePointerDown = useCallback(
-    (event: GpuiPointerEvent) => {
+    (event: PointerEvent) => {
       const native = event.nativeEvent;
-      if (native.button !== undefined && native.button !== 0) return;
+      if (native.button !== 0) return;
       dragRef.current = {
         startPageX: native.pageX,
         startPageY: native.pageY,
         startTransform: transformRef.current,
         moved: false,
       };
-      if (
-        fittedContent &&
-        viewport &&
-        canPanContent(transformRef.current.scale, fittedContent, viewport)
-      ) {
+      if (canPanAtCurrentTransform()) {
         setIsDragging(true);
       }
     },
-    [fittedContent, viewport],
+    [canPanAtCurrentTransform, transformRef],
   );
 
   const handlePointerMove = useCallback(
-    (event: GpuiPointerEvent) => {
+    (event: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || !fittedContent || !viewport) return;
       const native = event.nativeEvent;
@@ -197,7 +147,7 @@ export function ZoomableViewport({
   );
 
   const handlePointerUp = useCallback(
-    (event: GpuiPointerEvent) => {
+    (event: PointerEvent) => {
       const drag = dragRef.current;
       dragRef.current = null;
       setIsDragging(false);
@@ -230,18 +180,13 @@ export function ZoomableViewport({
         lastClickRef.current = { time: now, x: point.x, y: point.y };
       }
     },
-    [fittedContent, onPressOutsideContent, reset, viewport],
+    [fittedContent, onPressOutsideContent, reset, transformRef, viewport],
   );
 
   const handlePointerCancel = useCallback(() => {
     dragRef.current = null;
     setIsDragging(false);
   }, []);
-
-  const canPan =
-    fittedContent !== null &&
-    viewport !== null &&
-    canPanContent(transform.scale, fittedContent, viewport);
 
   const canvasStyle = useMemo(() => {
     let cursor = "default";
@@ -268,17 +213,10 @@ export function ZoomableViewport({
     [transform.scale],
   );
 
-  // GPUI's desktop View delivers onWheel and pointer events that React Native's core ViewProps omit.
-  const desktopHandlers = useMemo(
-    () =>
-      ({
-        onWheel: handleWheel,
-        onPointerDown: handlePointerDown,
-        onPointerMove: handlePointerMove,
-        onPointerUp: handlePointerUp,
-        onPointerCancel: handlePointerCancel,
-      }) as unknown as ViewProps,
-    [handlePointerCancel, handlePointerDown, handlePointerMove, handlePointerUp, handleWheel],
+  // GPUI's desktop View delivers `onWheel`, which core React Native ViewProps do not list.
+  const wheelProps = useMemo(
+    () => ({ onWheel: handleWheel }) satisfies Record<"onWheel", GpuiWheelHandler> as ViewProps,
+    [handleWheel],
   );
 
   return (
@@ -286,14 +224,20 @@ export function ZoomableViewport({
       <View
         accessibilityLabel={accessibilityLabel}
         accessibilityRole={accessibilityLabel ? "image" : undefined}
+        onPointerCancel={handlePointerCancel}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
         pointerEvents="box-only"
         style={canvasStyle}
         testID={testID ? `${testID}-canvas` : undefined}
-        {...desktopHandlers}
+        {...wheelProps}
       >
         {fittedContent ? (
-          <View style={frameStyle}>
-            <View style={contentStyle}>{children}</View>
+          <View style={frameStyle} testID={testID ? `${testID}-frame` : undefined}>
+            <View style={contentStyle} testID={testID ? `${testID}-content` : undefined}>
+              {children}
+            </View>
           </View>
         ) : null}
       </View>
