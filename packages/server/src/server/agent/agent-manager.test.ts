@@ -22721,7 +22721,7 @@ describe("AgentManager.applyAgentConfig", () => {
       }),
     ).rejects.toBeInstanceOf(AgentModeUnavailableError);
     // Confirm the resident history session was upgraded before validation (not treated as asleep).
-    expect(fixture.createdSessions.at(-2)?.closeCalls).toBe(historyCloseCountBefore + 1);
+    expect(historySession.closeCalls).toBe(historyCloseCountBefore + 1);
     expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).not.toBe("history");
     // Stored record must not be poisoned by the rejected mode.
     expect((await fixture.storage.get(created.id))?.lastModeId).toBe("default");

@@ -4408,17 +4408,18 @@ export class AgentManager {
       },
       "agent.manager.close.start",
     );
-    const closedAgent = await this.shutdownAgentRuntimeUnlocked(agentId, canClose);
-    if (!closedAgent) return null;
-
     let persistError: unknown;
-    try {
-      await this.persistSnapshot(closedAgent);
-    } catch (error) {
-      persistError = error;
-    }
-    this.detachPluginTools(agentId);
-    this.mcpTokenRegistry.revoke(agentId);
+    const closedAgent = await this.shutdownAgentRuntimeUnlocked(agentId, {
+      canClose,
+      beforeRelease: async (closed) => {
+        try {
+          await this.persistSnapshot(closed);
+        } catch (error) {
+          persistError = error;
+        }
+      },
+    });
+    if (!closedAgent) return null;
     this.emitClosedAgent(closedAgent, {
       persist: false,
       emitState: persistError !== undefined ? true : options?.emitState,
@@ -4441,11 +4442,14 @@ export class AgentManager {
 
   private async shutdownAgentRuntimeUnlocked(
     agentId: string,
-    canClose?: () => boolean,
+    options?: {
+      canClose?: () => boolean;
+      beforeRelease?: (closedAgent: ManagedAgentClosed) => Promise<void>;
+    },
   ): Promise<ManagedAgentClosed | null> {
     const agent = this.requireAgent(agentId);
     await this.drainSessionEvents(agentId);
-    if (canClose && !canClose()) return null;
+    if (options?.canClose && !options.canClose()) return null;
     this.runtimeClosingSessions.add(agent.session);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
@@ -4459,7 +4463,14 @@ export class AgentManager {
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
     this.clearProviderBackgroundWork(agentId);
-    return this.prepareAgentForClosure(agent, "agent closed");
+    const closedAgent = await this.prepareAgentForClosure(agent, "agent closed");
+    try {
+      await options?.beforeRelease?.(closedAgent);
+    } finally {
+      this.detachPluginTools(agentId);
+      this.mcpTokenRegistry.revoke(agentId);
+    }
+    return closedAgent;
   }
 
   /**
@@ -5102,14 +5113,6 @@ export class AgentManager {
     this.updateEffectiveOptions({ agent, sent, reported: ended });
   }
 
-  /** Closes a resident history-only session without persisting, emitting state, or firing `agent.close.after`. */
-  private async evictHistorySessionUnlocked(agentId: string): Promise<void> {
-    const closedAgent = await this.shutdownAgentRuntimeUnlocked(agentId);
-    if (!closedAgent) return;
-    this.detachPluginTools(agentId);
-    this.mcpTokenRegistry.revoke(agentId);
-  }
-
   private async applyAsleepAgentConfigUnlocked(input: {
     agentId: string;
     target: { hasResidentHistorySession: boolean; record: StoredAgentRecord };
@@ -5125,7 +5128,8 @@ export class AgentManager {
       ? this.convertLegacyOptions(record.provider, definedOptions)
       : {};
     if (target.hasResidentHistorySession) {
-      await this.evictHistorySessionUnlocked(agentId);
+      // Evict without persisting, emitting state, or firing `agent.close.after`.
+      await this.shutdownAgentRuntimeUnlocked(agentId);
       const refreshed = await registry.get(agentId);
       if (!refreshed) {
         throw new AgentNotFoundError(agentId);
