@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
+import type { SessionAgentIndex } from "@/stores/session-agent-index";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
   isScheduleListForHost,
@@ -23,17 +24,17 @@ export function mountHeartbeatSync({
   queryClient: QueryClient;
 }): () => void {
   return useSessionStore.subscribe((state, previous) => {
-    const agents = state.sessions[serverId]?.agents;
-    const before = previous.sessions[serverId]?.agents;
-    if (!agents || agents === before) return;
+    const session = state.sessions[serverId];
+    const before = previous.sessions[serverId];
+    if (!session || session.agents === before?.agents) return;
 
     let heartbeatAgents: Set<string> | null = null;
     const hasHeartbeat = (agentId: string) => {
       heartbeatAgents ??= cachedHeartbeatAgents(queryClient, serverId);
       return heartbeatAgents.has(agentId);
     };
-    const changed = [...agents.values()].some((agent) => {
-      const old = before?.get(agent.id);
+    const changed = changedAgents(session.agentIndex, before?.agentIndex).some((agent) => {
+      const old = before?.agents.get(agent.id);
       if (agent === old) return false;
       if (waitingWork(agent) !== waitingWork(old)) return true;
       return (
@@ -47,6 +48,17 @@ export function mountHeartbeatSync({
       predicate: (query) => isScheduleListForHost(query.queryKey, serverId),
     });
   });
+}
+
+/** The agents of the workspaces where any agent changed. */
+function changedAgents(index: SessionAgentIndex, previous: SessionAgentIndex | undefined): Agent[] {
+  const agents: Agent[] = [];
+  for (const [workspaceId, bucket] of index.byWorkspaceId) {
+    if (bucket !== previous?.byWorkspaceId.get(workspaceId)) {
+      agents.push(...bucket.values());
+    }
+  }
+  return agents;
 }
 
 /** Background work that is alive without running. Heartbeats are always among it. */
