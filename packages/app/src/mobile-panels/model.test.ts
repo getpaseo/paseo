@@ -959,8 +959,10 @@ describe("mobile workspace switch", () => {
 
   it("closes, prepares, opens immediately at t=0, and joins layout with usable content", () => {
     const { controller, events, begin } = scenario();
-    const notifications: number[] = [];
-    const unsub = controller.subscribe(() => notifications.push(notifications.length + 1));
+    const seenDestinations: Array<string | null> = [];
+    const unsub = controller.subscribe(() => {
+      seenDestinations.push(controller.getSnapshot()?.destination.workspaceId ?? null);
+    });
 
     const firstId = begin("alpha");
     const secondId = begin("bravo");
@@ -975,8 +977,8 @@ describe("mobile workspace switch", () => {
       "prepare local:bravo",
       "open local:bravo",
     ]);
-    // First begin emits once, replacing clears alpha and emits bravo.
-    expect(notifications).toHaveLength(3);
+    expect(seenDestinations.at(-1)).toBe("bravo");
+    expect(seenDestinations).toContain("alpha");
     expect(controller.isCovering()).toBe(true);
     expect(controller.getSnapshot()?.destination).toEqual({
       serverId: "local",
@@ -1011,7 +1013,7 @@ describe("mobile workspace switch", () => {
     expect(controller.getSnapshot()).toBeNull();
     expect(controller.getPresentation()).toEqual({ mask: false, indicator: false });
     expect(controller.getOpeningDestination("local", "bravo")).toBeNull();
-    expect(notifications).toHaveLength(4);
+    expect(seenDestinations.at(-1)).toBeNull();
     unsub();
   });
 

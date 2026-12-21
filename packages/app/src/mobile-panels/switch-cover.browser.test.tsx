@@ -39,6 +39,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 
 const SERVER_ID = "srv-t0";
 const FILL = { flex: 1 } as const;
@@ -224,6 +225,26 @@ function HarnessNavigator({
   );
 }
 
+function dispatchWorkspaceRoute(
+  navRef: ReturnType<typeof createNavigationContainerRef>,
+  route: string,
+): void {
+  const parsed = parseHostWorkspaceRouteFromPathname(route);
+  if (!parsed) {
+    throw new Error(`Expected host workspace route, received: ${route}`);
+  }
+  navRef.dispatch(
+    CommonActions.navigate({
+      name: "h/[serverId]",
+      params: {
+        serverId: parsed.serverId,
+        screen: "workspace/[workspaceId]/index",
+        params: { serverId: parsed.serverId, workspaceId: parsed.workspaceId },
+      },
+    }),
+  );
+}
+
 function createHarnessOverrides(
   navRef: ReturnType<typeof createNavigationContainerRef<ReactNavigation.RootParamList>>,
   openedDestinations: ActiveWorkspaceSelection[],
@@ -232,20 +253,10 @@ function createHarnessOverrides(
     prepare: () => () => {},
     navigate(dest: ActiveWorkspaceSelection) {
       openedDestinations.push(dest);
-      // Execute the real navigateToWorkspace() reveal path (including showMobileAgent()).
-      navigateToWorkspace({ serverId: dest.serverId, workspaceId: dest.workspaceId });
-      // Standalone NavigationContainer does not drain Expo Router's global routingQueue, so
-      // dispatch the same destination directly to move the navigator state.
-      navRef.dispatch(
-        CommonActions.navigate({
-          name: "h/[serverId]",
-          params: {
-            serverId: dest.serverId,
-            screen: "workspace/[workspaceId]/index",
-            params: { serverId: dest.serverId, workspaceId: dest.workspaceId },
-          },
-        }),
-      );
+      // Execute the real navigateToWorkspace() reveal path and drive the isolated container
+      // from the exact route string returned by production code.
+      const route = navigateToWorkspace({ serverId: dest.serverId, workspaceId: dest.workspaceId });
+      dispatchWorkspaceRoute(navRef as ReturnType<typeof createNavigationContainerRef>, route);
     },
   };
 }
@@ -402,31 +413,13 @@ describe("t=0 compact mobile workspace switch cover", () => {
     {
       label: "another workspace (ws-3)",
       dispatch: (navRef: ReturnType<typeof createNavigationContainerRef>) =>
-        navRef.dispatch(
-          CommonActions.navigate({
-            name: "h/[serverId]",
-            params: {
-              serverId: SERVER_ID,
-              screen: "workspace/[workspaceId]/index",
-              params: { serverId: SERVER_ID, workspaceId: "ws-3" },
-            },
-          }),
-        ),
+        dispatchWorkspaceRoute(navRef, buildHostWorkspaceRoute(SERVER_ID, "ws-3")),
       expectedFocused: { serverId: SERVER_ID, workspaceId: "ws-3" },
     },
     {
       label: "the outgoing workspace (ws-1)",
       dispatch: (navRef: ReturnType<typeof createNavigationContainerRef>) =>
-        navRef.dispatch(
-          CommonActions.navigate({
-            name: "h/[serverId]",
-            params: {
-              serverId: SERVER_ID,
-              screen: "workspace/[workspaceId]/index",
-              params: { serverId: SERVER_ID, workspaceId: "ws-1" },
-            },
-          }),
-        ),
+        dispatchWorkspaceRoute(navRef, buildHostWorkspaceRoute(SERVER_ID, "ws-1")),
       expectedFocused: { serverId: SERVER_ID, workspaceId: "ws-1" },
     },
     {
@@ -510,10 +503,12 @@ describe("t=0 compact mobile workspace switch cover", () => {
     });
     await expect.poll(() => h.getSettledPanel().target).toBe("agent-list");
 
+    // Open ws-3, then verify focus, lift the mask, and press Back synchronously after commit
+    // (no async poll that could race the 220 ms drawer slide).
     act(() => {
       h.openWorkspace("ws-3");
     });
-    await expect.poll(() => getFocusedWorkspaceSelection()?.workspaceId).toBe("ws-3");
+    expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-3" });
     act(() => {
       h.laidOut("ws-3");
     });

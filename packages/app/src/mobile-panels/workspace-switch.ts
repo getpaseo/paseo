@@ -59,7 +59,7 @@ interface ActiveSwitch {
   laidOut: boolean;
   content: FirstContent;
   release: (() => void) | null;
-  handle: SwitchDestination | null;
+  handle: SwitchDestination;
 }
 
 const IDLE_PRESENTATION: SwitchPresentation = { mask: false, indicator: false };
@@ -127,28 +127,40 @@ export function createWorkspaceSwitch(deps: {
     clearActive();
   }
 
-  function createScopedDestination(attempt: ActiveSwitch): SwitchDestination {
-    return {
-      id: attempt.id,
+  function createAttempt(
+    id: number,
+    destination: ActiveWorkspaceSelection,
+    release: () => void,
+  ): ActiveSwitch {
+    const handle: SwitchDestination = {
+      id,
       laidOut() {
-        if (active !== attempt || attempt.laidOut) return;
-        attempt.laidOut = true;
-        releaseLease(attempt);
-        if (attempt.content.kind === "usable") {
+        if (!active || active.id !== id || active.laidOut) return;
+        active.laidOut = true;
+        releaseLease(active);
+        if (active.content.kind === "usable") {
           clearActive();
         } else {
           applyPresentation(desiredPresentation());
         }
       },
       present(content: FirstContent) {
-        if (active !== attempt) return;
-        attempt.content = content;
-        finishIfReady(attempt);
+        if (!active || active.id !== id) return;
+        active.content = content;
+        finishIfReady(active);
       },
       relinquish() {
-        if (active !== attempt) return;
+        if (!active || active.id !== id) return;
         clearActive();
       },
+    };
+    return {
+      id,
+      destination,
+      laidOut: false,
+      content: { kind: "waiting", reason: "workspace" },
+      release,
+      handle,
     };
   }
 
@@ -208,15 +220,7 @@ export function createWorkspaceSwitch(deps: {
         // runs showMobileAgent() (which becomes a no-op preserving the close flag and revision).
         close();
         const release = deps.prepare(next);
-        const attempt: ActiveSwitch = {
-          id,
-          destination: next,
-          laidOut: false,
-          content: { kind: "waiting", reason: "workspace" },
-          release,
-          handle: null,
-        };
-        attempt.handle = createScopedDestination(attempt);
+        const attempt = createAttempt(id, next, release);
         active = attempt;
         emit();
         if (!wasActive) {
