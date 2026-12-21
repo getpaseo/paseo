@@ -1,0 +1,7 @@
+Added
+- Added a built-in Mistral Vibe provider powered by vibe-acp with approval modes, per-model thinking levels, and setup and sign-in diagnostics
+- Added Mistral Vibe plan usage and extra usage tracking to the Usage modal
+- Added client.addSidebarFooterIcon and SidebarFooterIcon so plugins can add compact icon buttons with badges to the sidebar footer
+- Added support for workflow_v2 and future Hub trigger formats in paseo hub export and paseo hub run
+
+Full notes: https://paseo.sh/changelog
