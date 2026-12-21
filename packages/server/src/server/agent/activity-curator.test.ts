@@ -510,6 +510,47 @@ second line'`,
     expect(result.attachment.text).not.toContain("Later answer.");
   });
 
+  it("keeps chat history inherited from an earlier fork in fork context", async () => {
+    const earlierHistory =
+      "<chat-history-summary>\nChat history from a previous Paseo agent.\n\n[User] Original topic\n[Assistant] Original reply\n</chat-history-summary>";
+    const store = new AgentTimeline();
+    const scope = { agentId: "agent-1" };
+    await store.create(scope);
+    await store.append(scope, [
+      {
+        item: { type: "user_message", text: "Second fork topic", messageId: "user-2" },
+        promptAttachments: [
+          {
+            type: "text",
+            mimeType: "text/plain",
+            contextKind: "chat_history",
+            title: "Chat history",
+            text: earlierHistory,
+          },
+        ],
+      },
+      { item: { type: "assistant_message", text: "Second reply.", messageId: "assistant-2" } },
+    ]);
+    const { rows } = await store.fetch(scope, { limit: 0 });
+
+    const result = buildAgentForkContextAttachment({
+      boundaryMessageId: "assistant-2",
+      rows,
+      agentTitle: "Second fork",
+      cwd: "/repo",
+    });
+
+    expect(result.itemCount).toBe(2);
+    expect(result.attachment.text).toContain("[User] Original topic");
+    expect(result.attachment.text).toContain("[Assistant] Original reply");
+    expect(result.attachment.text).toContain("[User] Second fork topic");
+    expect(result.attachment.text).toContain("[Assistant] Second reply.");
+    const inherited = result.attachment.text.indexOf("[User] Original topic");
+    const parent = result.attachment.text.indexOf("[User] Second fork topic");
+    expect(inherited).toBeGreaterThan(-1);
+    expect(inherited).toBeLessThan(parent);
+  });
+
   it("does not cap fork context to the generic recent activity limit", () => {
     const messageRows = Array.from({ length: 25 }, (_, index) =>
       row(index + 1, {

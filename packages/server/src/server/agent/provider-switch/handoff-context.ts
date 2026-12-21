@@ -9,6 +9,7 @@ import type { ProjectedTimelineRow } from "../timeline-projection.js";
 import {
   curateProjectedActivityEntries,
   MAX_FORK_CONTEXT_CHARS,
+  promptAttachmentsByItem,
   type ActivityEntry,
 } from "../activity-curator.js";
 
@@ -24,6 +25,10 @@ const HANDOFF_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
 ];
 
 type TextAgentAttachment = Extract<AgentAttachment, { type: "text" }>;
+
+// Provider-switch handoffs are prepended to a prompt for one provider call; the rows they
+// summarize stay in the timeline, so they must not be recorded as inherited fork history.
+const handoffAttachments = new WeakSet<object>();
 
 export interface ProviderSwitchHandoffResult {
   attachment: TextAgentAttachment | null;
@@ -116,6 +121,7 @@ export function buildProviderSwitchHandoff(input: {
       labelAssistantMessages: true,
       includeKinds: HANDOFF_CONTEXT_KINDS,
       includeExternalToolInput: false,
+      promptAttachmentsByItem: promptAttachmentsByItem(boundedRows),
     },
   );
 
@@ -183,11 +189,16 @@ export function promptHasChatHistoryAttachment(prompt: AgentPromptInput): boolea
   );
 }
 
+export function isProviderSwitchHandoffAttachment(attachment: object): boolean {
+  return handoffAttachments.has(attachment);
+}
+
 export function prependHandoffAttachment(
   prompt: AgentPromptInput,
   attachment: TextAgentAttachment | null,
 ): AgentPromptInput {
   if (!attachment) return prompt;
+  handoffAttachments.add(attachment);
   if (typeof prompt === "string") {
     return [attachment, { type: "text", text: prompt }];
   }

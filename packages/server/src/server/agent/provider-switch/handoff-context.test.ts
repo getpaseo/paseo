@@ -12,6 +12,7 @@ function row(
   seq: number,
   item: ProjectedTimelineRow["item"],
   provider = "claude",
+  promptAttachments?: ProjectedTimelineRow["promptAttachments"],
 ): ProjectedTimelineRow {
   return {
     seq,
@@ -22,6 +23,7 @@ function row(
     provider,
     item,
     collapsed: [],
+    ...(promptAttachments ? { promptAttachments } : {}),
   };
 }
 
@@ -92,6 +94,34 @@ describe("buildProviderSwitchHandoff", () => {
     expect(handoff.summary.truncated).toBe(false);
     expect(handoff.summary.omittedReasons).toBeUndefined();
     expect(handoff.summary.charCount).toBe(handoff.attachment?.text.length);
+  });
+
+  it("keeps inherited fork chat history in the provider switch handoff", () => {
+    const handoff = buildProviderSwitchHandoff({
+      rows: [
+        row(1, { type: "user_message", text: "Switch prompt", messageId: "m1" }, "claude", [
+          {
+            type: "text",
+            mimeType: "text/plain",
+            contextKind: "chat_history",
+            title: "Chat history",
+            text: "<chat-history-summary>\n[User] Original topic\n[Assistant] Original reply\n</chat-history-summary>",
+          },
+        ]),
+        row(2, { type: "assistant_message", text: "Switch reply." }),
+      ],
+      hasOlder: false,
+      fromProvider: "claude",
+      toProvider: "codex",
+    });
+
+    const text = handoff.attachment?.text ?? "";
+    expect(text).toContain("[User] Original topic");
+    expect(text).toContain("[Assistant] Original reply");
+    expect(text).toContain("[User] Switch prompt");
+    expect(text.indexOf("[User] Original topic")).toBeLessThan(
+      text.indexOf("[User] Switch prompt"),
+    );
   });
 
   it("marks tail_window_limit when hasOlder is true and char_budget when history exceeds budgetChars", () => {

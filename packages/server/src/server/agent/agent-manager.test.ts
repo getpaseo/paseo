@@ -40,6 +40,7 @@ import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
+import { buildAgentForkContextAttachment } from "./activity-curator.js";
 import { toAgentPayload } from "./agent-projections.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
 import { createChangeRequestWatches } from "./change-request-watches/index.js";
@@ -20737,6 +20738,73 @@ test("a provider question raised during a conversation rewind reaches the agent 
     await rewind;
   } finally {
     await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("forks inherit chat history attached to an earlier fork prompt", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-fork-history-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class ReplySession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-fork-history";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: { type: "assistant_message", text: "Second reply." },
+        });
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+  }
+  class ReplyClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new ReplySession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ReplyClient() },
+    registry: storage,
+    logger,
+  });
+  const earlierHistory =
+    "<chat-history-summary>\nChat history from a previous Paseo agent.\n\n[User] Original topic\n[Assistant] Original reply\n</chat-history-summary>";
+  const chatHistory = {
+    type: "text" as const,
+    mimeType: "text/plain" as const,
+    contextKind: "chat_history" as const,
+    title: "Chat history",
+    text: earlierHistory,
+  };
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.runAgent(
+      snapshot.id,
+      [chatHistory, { type: "text", text: "Second fork topic" }],
+      { clientMessageId: "fork-2" },
+    );
+    await manager.flush();
+    const rows = (await manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 })).rows;
+    const userRow = rows.find((row) => row.item.type === "user_message");
+    const fork = buildAgentForkContextAttachment({
+      rows,
+      agentTitle: "Second fork",
+      cwd: workdir,
+    });
+    expect(fork.attachment.text).toContain("[User] Original topic");
+    expect(fork.attachment.text).toContain("[Assistant] Original reply");
+    expect(fork.attachment.text).toContain("[User] Second fork topic");
+    expect(fork.attachment.text).toContain("[Assistant] Second reply.");
+    expect(userRow?.promptAttachments).toEqual([chatHistory]);
+  } finally {
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

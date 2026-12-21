@@ -27,6 +27,7 @@ import type {
   ConversationRewindResult,
 } from "../agent-sdk-types.js";
 import { renderProviderPromptText } from "./index.js";
+import { buildAgentForkContextAttachment } from "../activity-curator.js";
 
 const BASE_CAPABILITIES = {
   supportsStreaming: true,
@@ -498,6 +499,46 @@ describe("AgentManager provider switching", () => {
     expect(switched.agent.provider).toBe("pi");
     expect(pi.createdSessions).toHaveLength(1);
     expect(manager.getAgent(created.id)?.config.toolPolicy).toEqual(toolPolicy);
+  });
+
+  it("keeps inherited fork history once after a provider switch", async () => {
+    const { cwd, manager, timeline } = createHarness();
+    const earlierHistory =
+      "<chat-history-summary>\nChat history from a previous Paseo agent.\n\n[User] Earlier fork topic\n[Assistant] Earlier fork reply\n</chat-history-summary>";
+    const forkAttachment = {
+      type: "text" as const,
+      mimeType: "text/plain" as const,
+      contextKind: "chat_history" as const,
+      title: "Chat history",
+      text: earlierHistory,
+    };
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {
+      workspaceId: undefined,
+    });
+    await runAndWaitIdle(
+      manager,
+      created.id,
+      [forkAttachment, { type: "text", text: "Forked topic" }],
+      "msg-fork",
+    );
+    const switched = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Continue after switch",
+      messageId: "msg-switch",
+    });
+    await runAndWaitIdle(manager, created.id, switched.handoffPrompt, "msg-switch");
+
+    const rows = await timeline.readRows({ agentId: created.id });
+    const fork = buildAgentForkContextAttachment({
+      rows,
+      agentTitle: "Switched fork",
+      cwd,
+    });
+    const text = fork.attachment.text;
+    expect(text.split("[User] Earlier fork topic")).toHaveLength(2);
+    expect(text).toContain("[User] Forked topic");
+    expect(text).toContain("[User] Continue after switch");
+    expect(text).toContain("[Assistant] codex reply 1");
   });
 
   it("switches a closed agent directly from SQLite history without booting the old provider", async () => {

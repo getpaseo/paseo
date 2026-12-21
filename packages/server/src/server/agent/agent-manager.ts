@@ -121,6 +121,7 @@ import {
 import {
   buildProviderSwitchHandoff,
   HANDOFF_TAIL_LIMIT,
+  isProviderSwitchHandoffAttachment,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
   renderProviderPromptText,
@@ -130,6 +131,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  ChatHistoryAttachment,
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
@@ -234,6 +236,26 @@ function submittedPromptText(prompt: AgentPromptInput): string {
     .flatMap((block) => (block.type === "text" && !("mimeType" in block) ? [block.text] : []))
     .join("\n")
     .trim();
+}
+
+function submittedPromptChatHistoryAttachments(prompt: AgentPromptInput): ChatHistoryAttachment[] {
+  if (!Array.isArray(prompt)) {
+    return [];
+  }
+  const attachments: ChatHistoryAttachment[] = [];
+  for (const block of prompt) {
+    if (block.type !== "text" || !("mimeType" in block)) continue;
+    if (block.contextKind !== "chat_history") continue;
+    if (isProviderSwitchHandoffAttachment(block)) continue;
+    attachments.push({
+      type: "text",
+      mimeType: "text/plain",
+      contextKind: "chat_history",
+      ...(block.title !== undefined ? { title: block.title } : {}),
+      text: block.text,
+    });
+  }
+  return attachments;
 }
 
 function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgentConfig {
@@ -9312,6 +9334,7 @@ export class AgentManager {
     options?: {
       providerMessageId?: string;
       providerPromptText?: string;
+      promptAttachments?: readonly ChatHistoryAttachment[];
       rejected?: boolean;
       notifyWaiters?: boolean;
       onRecorded?: () => void;
@@ -9333,6 +9356,9 @@ export class AgentManager {
         ...(options?.providerMessageId ? { providerMessageId: options.providerMessageId } : {}),
         ...(options?.providerPromptText !== undefined
           ? { providerPromptText: options.providerPromptText }
+          : {}),
+        ...(options?.promptAttachments?.length
+          ? { promptAttachments: options.promptAttachments }
           : {}),
         ...(options?.rejected ? { rejected: true } : {}),
       },
@@ -9471,6 +9497,8 @@ export class AgentManager {
   ): Promise<void> {
     const images = options?.uploadedImages ? [...options.uploadedImages] : [];
     const perMessageImages = options?.uploadedImagesByMessageId;
+    const promptAttachments = submittedPromptChatHistoryAttachments(prompt);
+    let promptAttachmentsPending = promptAttachments.length > 0;
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
@@ -9489,10 +9517,16 @@ export class AgentManager {
         perMessageImages,
         authorsByMessageId: options?.authorsByMessageId,
       });
+      const rowPromptAttachments =
+        promptAttachmentsPending && submittedItem.type === "user_message"
+          ? promptAttachments
+          : undefined;
+      if (rowPromptAttachments) promptAttachmentsPending = false;
       writes.push(
         this.recordSubmittedPromptItem(agent, submittedItem, {
           ...options,
           ...(submittedItem.type === "user_message" ? { providerPromptText } : {}),
+          ...(rowPromptAttachments ? { promptAttachments: rowPromptAttachments } : {}),
           ...(outcome === "rejected" ? { rejected: true } : {}),
         }),
       );
@@ -9507,6 +9541,7 @@ export class AgentManager {
     options?: {
       providerMessageId?: string;
       providerPromptText?: string;
+      promptAttachments?: readonly ChatHistoryAttachment[];
       rejected?: boolean;
       turnId?: string;
     },
@@ -9516,6 +9551,7 @@ export class AgentManager {
       ...(options?.providerPromptText !== undefined
         ? { providerPromptText: options.providerPromptText }
         : {}),
+      ...(options?.promptAttachments ? { promptAttachments: options.promptAttachments } : {}),
       ...(options?.rejected ? { rejected: true } : {}),
       onRecorded: () => {
         this.touchUpdatedAt(agent);

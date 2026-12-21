@@ -17,6 +17,7 @@ export function buildSourceRow(
     ...(entry.providerPromptText !== undefined
       ? { providerPromptText: entry.providerPromptText }
       : {}),
+    ...(entry.promptAttachments ? { promptAttachments: entry.promptAttachments } : {}),
     ...(entry.rejected ? { rejected: true } : {}),
     ...(entry.turnMetrics ? { turnMetrics: entry.turnMetrics } : {}),
   };

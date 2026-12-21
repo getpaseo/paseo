@@ -1,6 +1,6 @@
 import type { AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import type { AgentTimelineRow, ChatHistoryAttachment } from "./agent-timeline-store-types.js";
 import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normalization";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
@@ -26,6 +26,7 @@ interface ActivityCuratorOptions {
   labelAssistantMessages?: boolean;
   includeKinds?: readonly AgentTimelineItem["type"][];
   includeExternalToolInput?: boolean;
+  promptAttachmentsByItem?: ReadonlyMap<AgentTimelineItem, readonly ChatHistoryAttachment[]>;
 }
 
 export interface ActivityEntry {
@@ -161,6 +162,16 @@ function appendToolCallEntries(
     appendBody(entries, call.detail.text);
 }
 
+function appendPromptAttachments(
+  entries: ActivityEntry[],
+  item: AgentTimelineItem,
+  options?: ActivityCuratorOptions,
+) {
+  for (const attachment of options?.promptAttachmentsByItem?.get(item) ?? []) {
+    appendBody(entries, attachment.text);
+  }
+}
+
 export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
@@ -181,6 +192,7 @@ export function curateProjectedActivityEntries(
 
     switch (item.type) {
       case "user_message":
+        appendPromptAttachments(entries, item, options);
         entries.push(activityEntry(`[User] ${item.text.trim()}`));
         break;
       case "assistant_message":
@@ -261,21 +273,36 @@ interface ForkCursorBoundary {
   cursor: { epoch: string; seq: number };
 }
 
+export function promptAttachmentsByItem(
+  rows: readonly Pick<AgentTimelineRow, "item" | "promptAttachments">[],
+): ReadonlyMap<AgentTimelineItem, readonly ChatHistoryAttachment[]> {
+  const attachments = new Map<AgentTimelineItem, readonly ChatHistoryAttachment[]>();
+  for (const row of rows) {
+    if (row.item.type === "user_message" && row.promptAttachments?.length) {
+      attachments.set(row.item, row.promptAttachments);
+    }
+  }
+  return attachments;
+}
+
 function selectForkContextRows(input: {
   rows: readonly AgentTimelineRow[];
   cursorBoundary?: ForkCursorBoundary | null;
   boundaryMessageId?: string | null;
 }): {
   items: AgentTimelineItem[];
+  promptAttachmentsByItem: ReadonlyMap<AgentTimelineItem, readonly ChatHistoryAttachment[]>;
   boundaryCursor: { epoch: string; seq: number } | null;
   boundaryMessageId: string | null;
 } {
   const projectedRows = projectTimelineRows({ rows: input.rows, mode: "projected" });
+  const attachmentsByItem = promptAttachmentsByItem(projectedRows);
   const boundaryCursor = input.cursorBoundary?.cursor ?? null;
   const boundaryMessageId = input.boundaryMessageId?.trim() || null;
   if (!boundaryCursor && !boundaryMessageId) {
     return {
       items: projectedRows.map((entry) => entry.item),
+      promptAttachmentsByItem: attachmentsByItem,
       boundaryCursor: null,
       boundaryMessageId: null,
     };
@@ -309,7 +336,7 @@ function selectForkContextRows(input: {
     return [toolCallAtCheckpoint(row.item)];
   });
 
-  return { items, boundaryCursor, boundaryMessageId };
+  return { items, promptAttachmentsByItem: attachmentsByItem, boundaryCursor, boundaryMessageId };
 }
 
 /**
@@ -389,6 +416,7 @@ export function buildAgentForkContextAttachment(input: {
     labelAssistantMessages: true,
     includeKinds: FORK_CONTEXT_KINDS,
     includeExternalToolInput: false,
+    promptAttachmentsByItem: selected.promptAttachmentsByItem,
   });
   const metadata = { agentTitle: input.agentTitle, cwd: input.cwd };
   const budget = MAX_FORK_CONTEXT_CHARS - buildForkContextText({ body: "", ...metadata }).length;

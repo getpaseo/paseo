@@ -11,6 +11,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  ChatHistoryAttachment,
 } from "../../agent-timeline-store-types.js";
 import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
@@ -35,6 +36,7 @@ export interface TimelineEntry {
   turnId?: string;
   providerMessageId?: string;
   providerPromptText?: string;
+  promptAttachments?: readonly ChatHistoryAttachment[];
   rejected?: boolean;
   turnMetrics?: AgentMetric[];
 }

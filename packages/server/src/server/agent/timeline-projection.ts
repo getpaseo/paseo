@@ -12,7 +12,7 @@ import type {
 } from "./agent-sdk-types.js";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
-import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import type { AgentTimelineRow, ChatHistoryAttachment } from "./agent-timeline-store-types.js";
 import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
@@ -35,6 +35,7 @@ export interface TimelineProjectionEntry {
   turnId?: string;
   providerMessageId?: string;
   providerPromptText?: string;
+  promptAttachments?: readonly ChatHistoryAttachment[];
   rejected?: boolean;
   turnMetrics?: AgentMetric[];
   timestamp: string;
@@ -155,6 +156,7 @@ function makeCanonicalEntries(rows: readonly AgentTimelineRow[]): WorkingEntry[]
       ...(row.providerPromptText !== undefined
         ? { providerPromptText: row.providerPromptText }
         : {}),
+      ...(row.promptAttachments ? { promptAttachments: row.promptAttachments } : {}),
       ...(row.rejected ? { rejected: true } : {}),
       ...(row.turnMetrics ? { turnMetrics: row.turnMetrics } : {}),
       seqStart: row.seq,

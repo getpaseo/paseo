@@ -1,6 +1,15 @@
 import type { ProjectedTimelineRow, TimelineRetirement } from "./timeline-projection.js";
 import type { AgentMetric, AgentProvider, AgentTimelineItem } from "./agent-sdk-types.js";
 
+/** A chat-history attachment submitted with a prompt, kept so a later fork can inherit it. */
+export interface ChatHistoryAttachment {
+  type: "text";
+  mimeType: "text/plain";
+  contextKind: "chat_history";
+  title?: string | null;
+  text: string;
+}
+
 export interface AgentTimelineRow {
   seq: number;
   timestamp: string;
@@ -14,6 +23,8 @@ export interface AgentTimelineRow {
    * Used for reload reconciliation; never emitted over the wire.
    */
   readonly providerPromptText?: string;
+  /** Chat-history attachments submitted with this prompt; never emitted over the wire. */
+  readonly promptAttachments?: readonly ChatHistoryAttachment[];
   /** True when a submitted prompt was rejected before the provider accepted any turn; never emitted over the wire. */
   readonly rejected?: boolean;
   /** Metrics of the turn this row carries the footer for. */
