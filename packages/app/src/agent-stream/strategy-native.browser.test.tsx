@@ -410,15 +410,22 @@ describe("NativeStreamViewport", () => {
 
   it("renders paseo-initial-end-pin before placement and swaps to paseo-end-pin once ready", async () => {
     const strategy = createNativeStreamStrategy();
-    const seenPinIds: string[] = [];
-    const observer = new MutationObserver(() => {
-      for (const id of ["paseo-initial-end-pin", "paseo-end-pin"]) {
-        if (host.querySelector(`#${id}`) && seenPinIds.at(-1) !== id) {
-          seenPinIds.push(id);
+    const idTransitions: Array<{ from: string | null; to: string | null }> = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type !== "attributes" || record.attributeName !== "id") continue;
+        const target = record.target as Element;
+        if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-end-pin") {
+          idTransitions.push({ from: record.oldValue, to: target.getAttribute("id") });
         }
       }
     });
-    observer.observe(host, { childList: true, subtree: true, attributes: true });
+    observer.observe(host, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["id"],
+      attributeOldValue: true,
+    });
 
     await renderMountedHistory({
       strategy,
@@ -428,7 +435,7 @@ describe("NativeStreamViewport", () => {
 
     await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
     observer.disconnect();
-    expect(seenPinIds).toEqual(["paseo-initial-end-pin", "paseo-end-pin"]);
+    expect(idTransitions).toEqual([{ from: "paseo-initial-end-pin", to: "paseo-end-pin" }]);
     expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
   });
 });

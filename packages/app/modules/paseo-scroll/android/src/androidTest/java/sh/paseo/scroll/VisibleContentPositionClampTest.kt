@@ -166,9 +166,10 @@ class VisibleContentPositionClampTest {
         startAtEnd = false,
       )
 
+    assertEquals("Initial pin starts at the end", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
     timeline.beginDrag()
     val dragged = timeline.scrollY()
-    assertTrue("The drag owns the viewport", dragged < CONTENT_HEIGHT - VIEWPORT)
+    assertTrue("The drag moved away from the end", dragged > 0 && dragged < CONTENT_HEIGHT - VIEWPORT)
     timeline.growInOneMount()
 
     assertEquals("Offset after the mount", dragged, timeline.scrollY())
