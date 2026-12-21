@@ -630,6 +630,7 @@ function createConformanceDeps(options?: {
 
   const agentMessages = {
     hasPending: () => false,
+    cancelPending: () => false,
     sendDirect: async (direct, send) =>
       send({
         prompt: direct.prompt,
@@ -638,6 +639,8 @@ function createConformanceDeps(options?: {
         messageId: direct.messageId,
         sessionMode: direct.sessionMode,
         unarchive: direct.unarchive ?? false,
+        admit: () => !direct.isCanceled?.(),
+        isCanceled: direct.isCanceled ?? (() => false),
       }),
     enqueue: async () => ({
       status: "queued" as const,
@@ -648,7 +651,7 @@ function createConformanceDeps(options?: {
     }),
   } satisfies Pick<
     AgentMessageDelivery,
-    "hasPending" | "sendDirect" | "enqueue"
+    "hasPending" | "cancelPending" | "sendDirect" | "enqueue"
   > as unknown as AgentMessageDelivery;
 
   return {

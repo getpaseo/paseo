@@ -49,6 +49,8 @@ export interface LifecycleAgentStorage {
 export interface AgentLifecycleCommandDependencies {
   agentManager: LifecycleAgentManager;
   agentStorage: LifecycleAgentStorage;
+  /** Cancels any pre-admission pending dispatch or startup recovery for `agentId`. */
+  cancelPendingDispatch?: (agentId: string) => boolean;
   logger: Logger;
 }
 
@@ -56,9 +58,14 @@ export async function cancelAgentRunCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
 ): Promise<{ cancelled: boolean }> {
-  const { agentManager, agentStorage, logger } = dependencies;
+  const { agentManager, agentStorage, cancelPendingDispatch, logger } = dependencies;
+  const cancelledPending = cancelPendingDispatch?.(agentId) ?? false;
   const agent = agentManager.getAgent(agentId);
   if (!agent) {
+    if (cancelledPending) {
+      logger.debug({ agentId }, "cancelAgentRunCommand: cancelled pending dispatch before load");
+      return { cancelled: true };
+    }
     const record = await agentStorage.get(agentId);
     if (!record) {
       logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
@@ -69,6 +76,13 @@ export async function cancelAgentRunCommand(
 
   const hasInFlightRun = agentManager.hasInFlightRun(agentId);
   if (!hasInFlightRun) {
+    if (cancelledPending) {
+      logger.debug(
+        { agentId, lifecycle: agent.lifecycle },
+        "cancelAgentRunCommand: cancelled pending dispatch before turn start",
+      );
+      return { cancelled: true };
+    }
     logger.trace(
       { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
       "cancelAgentRunCommand: skipping because agent is not running",
@@ -95,7 +109,7 @@ export async function cancelAgentRunCommand(
     throw new AgentRunCancellationError(agentId, "stop");
   }
 
-  return { cancelled: cancellation.status === "settled" };
+  return { cancelled: cancellation.status === "settled" || cancelledPending };
 }
 
 export interface ArchiveAgentResult {

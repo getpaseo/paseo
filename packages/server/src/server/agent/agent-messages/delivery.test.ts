@@ -4351,6 +4351,107 @@ test("clearRecipient still announces in-memory removals without stale replay whe
   await delivery.close();
 });
 
+test("cancelPending aborts a pending direct send before admission and leaves subsequent sends runnable", async () => {
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => false,
+    dispatch: async () => "turn_started",
+    onError: () => {},
+  });
+  let resumed!: () => void;
+  const loadGate = new Promise<void>((resolve) => {
+    resumed = resolve;
+  });
+  let loadEntered!: () => void;
+  const loadStarted = new Promise<void>((resolve) => {
+    loadEntered = resolve;
+  });
+  const admittedPrompts: unknown[] = [];
+
+  const first = delivery.sendDirect(
+    { recipientId: "saved-agent", prompt: "First canceled send" },
+    async (joined) => {
+      loadEntered();
+      await loadGate;
+      if (joined.isCanceled() || !joined.admit()) {
+        throw new Error("Canceled before admission");
+      }
+      admittedPrompts.push(joined.prompt);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+  );
+  const firstOutcome = first.then(
+    () => ({ ok: true as const }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
+  await loadStarted;
+
+  expect(delivery.cancelPending("saved-agent")).toBe(true);
+  expect(delivery.cancelPending("saved-agent")).toBe(false);
+  resumed();
+  expect((await firstOutcome).ok).toBe(false);
+  expect(admittedPrompts).toEqual([]);
+
+  const second = await delivery.sendDirect(
+    { recipientId: "saved-agent", prompt: "Second allowed send" },
+    async (joined) => {
+      expect(joined.isCanceled()).toBe(false);
+      expect(joined.admit()).toBe(true);
+      admittedPrompts.push(joined.prompt);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+  );
+  expect(second.disposition).toBe("turn_started");
+  expect(admittedPrompts).toEqual(["Second allowed send"]);
+
+  // Pre-reserved direct sends are canceled before sendDirect even runs, and release() cleans up.
+  const reserved = delivery.reserveDirectSend("saved-agent");
+  expect(delivery.cancelPending("saved-agent")).toBe(true);
+  expect(reserved.isCanceled()).toBe(true);
+  await expect(
+    delivery.sendDirect(
+      {
+        recipientId: "saved-agent",
+        prompt: "Canceled during async prep",
+        isCanceled: () => reserved.isCanceled(),
+      },
+      async () => {
+        throw new Error("send callback must not run after pre-reserved cancellation");
+      },
+    ),
+  ).rejects.toThrow("canceled before its turn started");
+  reserved.release();
+  expect(delivery.cancelPending("saved-agent")).toBe(false);
+
+  // Stop arriving after an initial admit() while `started` is still pending (for example during
+  // stale-session reload) keeps cancellation active for retries until `started` settles.
+  let settleStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    settleStarted = resolve;
+  });
+  let admitCallback!: () => boolean;
+  let isCanceledCallback!: () => boolean;
+  const retrying = await delivery.sendDirect(
+    { recipientId: "saved-agent", prompt: "Stale retry target" },
+    async (joined) => {
+      expect(joined.admit()).toBe(true);
+      admitCallback = joined.admit;
+      isCanceledCallback = joined.isCanceled;
+      return { disposition: "turn_started", started };
+    },
+  );
+  expect(retrying.disposition).toBe("turn_started");
+  expect(delivery.cancelPending("saved-agent")).toBe(true);
+  expect(isCanceledCallback()).toBe(true);
+  expect(admitCallback()).toBe(false);
+  settleStarted();
+  await started;
+  await Promise.resolve();
+  expect(delivery.cancelPending("saved-agent")).toBe(false);
+
+  await delivery.close();
+});
+
 test("queued synthetic schedule sender preserves account and origin when access lookup returns null, while plugin senders downgrade to system", async () => {
   const store = createMemoryAgentMessageQueueStore();
   const callers: Array<{
