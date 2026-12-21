@@ -86,17 +86,23 @@ export interface SubscriptionObservation {
   subscribeLocalActivity?(listener: (agentId: string, kind?: "settled") => void): () => void;
 }
 
+/** What the target is doing when it is subscribed to. */
+export type InitialTargetState =
+  /** Created with a prompt whose turn has not started yet. */
+  | { kind: "starting" }
+  /** Running or waiting, so its next finish is announced. */
+  | { kind: "active" }
+  /** Already finished. The turn it settled on is not announced. */
+  | { kind: "idle"; settled: SettledAgent }
+  /** Created without a prompt. */
+  | { kind: "created" };
+
 export interface SubscribeAgentInput {
   subscriberAgentId: string;
   targetAgentId: string;
   targetServerId?: string | null;
   boundToParent?: boolean;
-  /** True when target is known active (e.g., freshly created with initialPrompt or currently running/waiting). */
-  initiallyActive?: boolean;
-  /** True only when subscribing before an initial turn has started (e.g., `create_agent`). */
-  awaitingInitialRun?: boolean;
-  /** The state of a target that is already idle, so the turn it settled on is not announced. */
-  idleTarget?: SettledAgent;
+  initialState: InitialTargetState;
 }
 
 export interface AgentSubscriptionView {
@@ -1212,7 +1218,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (closed) throw new Error("Agent subscriptions are closed");
         ensureEventHooks();
         const targetServerId = normalizeServerId(input.targetServerId);
-        const initiallyActive = input.initiallyActive ?? false;
+        const { initialState } = input;
         const existing =
           input.boundToParent === undefined
             ? await deps.store.get(input.subscriberAgentId, input.targetAgentId, targetServerId)
@@ -1223,13 +1229,13 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           targetAgentId: input.targetAgentId,
           targetServerId,
           boundToParent,
-          ...(input.idleTarget
-            ? { lastNotifiedTurnId: remoteSettledToken(input.idleTarget) ?? NO_SETTLED_TURN }
+          ...(initialState.kind === "idle"
+            ? { lastNotifiedTurnId: remoteSettledToken(initialState.settled) ?? NO_SETTLED_TURN }
             : {}),
         });
         attachWatch(record, {
-          initiallyActive,
-          awaitingInitialRun: input.awaitingInitialRun ?? false,
+          initiallyActive: initialState.kind === "active" || initialState.kind === "starting",
+          awaitingInitialRun: initialState.kind === "starting",
         });
         return record;
       }).finally(() => {

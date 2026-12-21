@@ -11,7 +11,12 @@ type HostStatus = "online" | "offline" | "connecting";
 /** A connected host with one agent, speaking the wire protocol in the order a daemon emits it. */
 export function createRemoteHost(options: { legacy?: boolean } = {}) {
   let clock = Date.parse("2026-12-14T10:00:00.000Z");
-  let link: { reply(message: object): void; drop(): void } | null = null;
+  let link: {
+    reply(message: object): void;
+    drop(): void;
+    /** The host sends agent updates only to a connection that subscribed to its directory. */
+    receivesUpdates: boolean;
+  } | null = null;
   let hostStatus: HostStatus | "removed" = "online";
   let directoryReads = 0;
   let promptQueued = false;
@@ -39,6 +44,7 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
         directoryFails = false;
         return { type: "rpc_error", payload: { requestType: type, error: "Directory failed" } };
       }
+      if (link) link.receivesUpdates = true;
       const pageInfo = { nextCursor: null, prevCursor: null, hasMore: false };
       const payload = { subscriptionId: "agents", entries: [], pageInfo };
       return { type: "fetch_agents_response", payload };
@@ -94,7 +100,7 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
           closed = true;
           ended("host_offline", "Host disconnected");
         };
-        link = { reply, drop };
+        link = { reply, drop, receivesUpdates: false };
         return {
           send(data: string | Uint8Array) {
             const text = typeof data === "string" ? data : new TextDecoder().decode(data);
@@ -165,7 +171,8 @@ export function createRemoteHost(options: { legacy?: boolean } = {}) {
       clock += 1000;
       agent = { ...agent, updatedAt: new Date(clock).toISOString(), ...patch };
       if (options.legacy) agent.lastSettledTurnId = undefined;
-      link?.reply({ type: "agent_update", payload: { kind: "upsert", agent, project: null } });
+      if (!link?.receivesUpdates) return;
+      link.reply({ type: "agent_update", payload: { kind: "upsert", agent, project: null } });
     },
     stream(event: AgentStreamEvent) {
       const source = { subscriptionId: "timeline", agentId: AGENT_ID, timestamp: agent.updatedAt };

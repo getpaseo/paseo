@@ -71,11 +71,11 @@ async function watchRemote(
   }
   await subscriptions.start();
   if (!options.saved) {
-    const { initiallyActive } = options;
     await subscriptions.subscribe({
       ...edge,
-      initiallyActive,
-      idleTarget: initiallyActive ? undefined : remote.snapshot(),
+      initialState: options.initiallyActive
+        ? { kind: "active" }
+        : { kind: "idle", settled: remote.snapshot() },
     });
   }
   const waitForOpen = (times: number) => vi.waitFor(() => expect(opened).toBe(times));

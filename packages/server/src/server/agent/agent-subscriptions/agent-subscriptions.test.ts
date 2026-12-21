@@ -290,8 +290,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
-      awaitingInitialRun: true,
+      initialState: { kind: "starting" },
     });
     expect(subs.awaitedCount("parent")).toBe(1);
 
@@ -353,8 +352,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
-      awaitingInitialRun: true,
+      initialState: { kind: "starting" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     const stream = h.streamFor("parent", "child");
@@ -411,7 +409,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     const stream = h.streamFor("parent", "child");
@@ -454,13 +452,13 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await subs.subscribe({
       subscriberAgentId: "peer",
       targetAgentId: "child",
       boundToParent: false,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     expect(subs.awaitedCount("parent")).toBe(1);
     expect(subs.awaitedCount("peer")).toBe(1);
@@ -481,8 +479,16 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.start();
 
     // Mutual subscription A <-> B
-    await subs.subscribe({ subscriberAgentId: "a", targetAgentId: "b", initiallyActive: false });
-    await subs.subscribe({ subscriberAgentId: "b", targetAgentId: "a", initiallyActive: false });
+    await subs.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
+    await subs.subscribe({
+      subscriberAgentId: "b",
+      targetAgentId: "a",
+      initialState: { kind: "created" },
+    });
     expect(subs.awaitedCount("a")).toBe(0);
     expect(subs.awaitedCount("b")).toBe(0);
 
@@ -499,12 +505,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.subscribe({
       subscriberAgentId: "grandparent",
       targetAgentId: "parent",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     await subs.subscribe({
       subscriberAgentId: "parent",
       targetAgentId: "child",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     h.setRootWork("child", true);
     expect(subs.awaitedCount("parent")).toBe(1);
@@ -521,8 +527,16 @@ describe("AgentSubscriptions durable lifecycle", () => {
     activeInstances.push(subs);
     await subs.start();
 
-    await subs.subscribe({ subscriberAgentId: "a", targetAgentId: "b", initiallyActive: false });
-    await subs.subscribe({ subscriberAgentId: "c", targetAgentId: "b", initiallyActive: false });
+    await subs.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
+    await subs.subscribe({
+      subscriberAgentId: "c",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
     await vi.waitFor(() => h.streamFor("a", "b") && h.streamFor("c", "b"));
 
     // B runs a turn triggered solely by an agent-notification from A.
@@ -588,7 +602,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     const stream = h.streamFor("parent", "child");
@@ -648,12 +662,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.subscribe({
       subscriberAgentId: "parent",
       targetAgentId: "child",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await subs.subscribe({
       subscriberAgentId: "peer",
       targetAgentId: "child",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await subs.onAgentClosed({
       agentId: "child",
@@ -677,7 +691,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     // 2. Already-idle target archived by someone else -> silent for durable subscribers!
     h.delivered.length = 0;
     h.setRootWork("b", false);
-    await subs.subscribe({ subscriberAgentId: "a", targetAgentId: "b", initiallyActive: false });
+    await subs.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
     await subs.onAgentClosed({
       agentId: "b",
       reason: "archived",
@@ -712,7 +730,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     h.setRootWork("child", false);
@@ -802,7 +820,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "remote-child",
       targetServerId: "srv_remote",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
 
     // Must survive 4 consecutive unreachable failures and connect on attempt 5!
@@ -850,8 +868,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.subscribe({
       subscriberAgentId: "peer",
       targetAgentId: "b",
-      initiallyActive: false,
-      idleTarget: { lastSettledTurnId: "t0" },
+      initialState: { kind: "idle", settled: { lastSettledTurnId: "t0" } },
     });
     await vi.waitFor(() => h.streamFor("peer", "b"));
     const stream = h.streamFor("peer", "b");
@@ -885,8 +902,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "remote-child",
       targetServerId: "srv_remote",
-      initiallyActive: false,
-      idleTarget: { lastSettledTurnId: "remote-turn-1" },
+      initialState: { kind: "idle", settled: { lastSettledTurnId: "remote-turn-1" } },
     });
     await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
     const stream = h.streamFor("parent", "remote-child", "srv_remote");
@@ -927,7 +943,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     expect(created.boundToParent).toBe(true);
 
@@ -935,7 +951,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
     const resubscribed = await subs.subscribe({
       subscriberAgentId: "parent",
       targetAgentId: "child",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     expect(resubscribed.boundToParent).toBe(true);
 
@@ -961,7 +977,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     h.setRootWork("child", false);
@@ -993,13 +1009,13 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "a",
       targetAgentId: "b",
       targetServerId: "srv_2",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     await subs2.subscribe({
       subscriberAgentId: "b",
       targetAgentId: "a",
       targetServerId: "srv_1",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     await vi.waitFor(() => h1.streamFor("a", "b", "srv_2") && h2.streamFor("b", "a", "srv_1"));
     const streamAtoB = h1.streamFor("a", "b", "srv_2");

@@ -421,7 +421,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await subscriptions.subscribe({
         subscriberAgentId: callerId,
         targetAgentId: targetId,
-        initiallyActive: true,
+        initialState: { kind: "active" },
       });
       return delivery.enqueue({
         recipientId: targetId,

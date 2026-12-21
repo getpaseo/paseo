@@ -1,7 +1,7 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
-import type { AgentSubscriptions, SubscribeAgentInput } from "../agent-subscriptions/index.js";
+import type { AgentSubscriptions, InitialTargetState } from "../agent-subscriptions/index.js";
 import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -891,8 +891,7 @@ function createToolCatalog(
         targetAgentId,
         targetServerId: destination,
         boundToParent: !detached,
-        initiallyActive: hasInitialPrompt,
-        awaitingInitialRun: hasInitialPrompt,
+        initialState: { kind: hasInitialPrompt ? "starting" : "created" },
       });
     }
     return {
@@ -2657,8 +2656,7 @@ function createToolCatalog(
     resolvedAgentId: string;
     targetStatus: z.infer<typeof AgentStatusEnum>;
     targetWaitingOn: number;
-    initiallyActive: boolean;
-    idleTarget: SubscribeAgentInput["idleTarget"];
+    initialState: InitialTargetState;
   }> {
     const resolvedAgentId = await resolveToolAgentId(requestedAgentId);
     if (resolvedAgentId === subscriberId) {
@@ -2674,18 +2672,13 @@ function createToolCatalog(
     }
     const targetStatus = live ? live.lifecycle : (stored!.lastStatus ?? "closed");
     const targetWaitingOn = agentManager.getAgentWaitingOn(resolvedAgentId);
-    const initiallyActive = isLocalSubscribeTargetActive(
-      resolvedAgentId,
-      targetStatus,
-      targetWaitingOn,
-    );
+    const active = isLocalSubscribeTargetActive(resolvedAgentId, targetStatus, targetWaitingOn);
     const lastSettledTurnId = live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null;
     return {
       resolvedAgentId,
       targetStatus,
       targetWaitingOn,
-      initiallyActive,
-      idleTarget: initiallyActive ? undefined : { lastSettledTurnId },
+      initialState: active ? { kind: "active" } : { kind: "idle", settled: { lastSettledTurnId } },
     };
   }
 
@@ -2696,8 +2689,7 @@ function createToolCatalog(
     resolvedAgentId: string;
     targetStatus: z.infer<typeof AgentStatusEnum>;
     targetWaitingOn: number;
-    initiallyActive: boolean;
-    idleTarget: SubscribeAgentInput["idleTarget"];
+    initialState: InitialTargetState;
   }> {
     if (callerContext?.lockedCwd) {
       throw new PaseoToolInputError("This caller is restricted to its local working directory");
@@ -2716,13 +2708,13 @@ function createToolCatalog(
       throw new PaseoToolInputError(`Agent ${remote.id} is archived`);
     }
     const targetWaitingOn = remote.waitingOn ?? 0;
-    const initiallyActive = isRemoteSnapshotActive(remote);
     return {
       resolvedAgentId: remote.id,
       targetStatus: remote.status,
       targetWaitingOn,
-      initiallyActive,
-      idleTarget: initiallyActive ? undefined : remote,
+      initialState: isRemoteSnapshotActive(remote)
+        ? { kind: "active" }
+        : { kind: "idle", settled: remote },
     };
   }
 
@@ -2765,14 +2757,13 @@ function createToolCatalog(
         subscriberAgentId: callerAgentId,
         targetAgentId: target.resolvedAgentId,
         targetServerId: isRemote ? serverId! : null,
-        initiallyActive: target.initiallyActive,
-        awaitingInitialRun: false,
-        idleTarget: target.idleTarget,
+        initialState: target.initialState,
       });
 
-      const guidance = target.initiallyActive
-        ? "Subscribed. This agent is currently active; you will be notified when it settles, errors, needs input, or closes. Call unsubscribe_agent to stop receiving updates."
-        : "Subscribed. This agent is currently idle; you will be notified on future turns when it settles, errors, needs input, or closes while active. Call unsubscribe_agent to stop receiving updates.";
+      const guidance =
+        target.initialState.kind === "active"
+          ? "Subscribed. This agent is currently active; you will be notified when it settles, errors, needs input, or closes. Call unsubscribe_agent to stop receiving updates."
+          : "Subscribed. This agent is currently idle; you will be notified on future turns when it settles, errors, needs input, or closes while active. Call unsubscribe_agent to stop receiving updates.";
 
       return {
         content: [],
