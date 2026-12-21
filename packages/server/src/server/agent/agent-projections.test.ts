@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
@@ -526,6 +526,107 @@ describe("toAgentPayload", () => {
       "sessionMetrics",
     );
     expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
+  });
+
+  it("persists availableModes on stored records and restores them for unloaded agents", () => {
+    const modes = [
+      { id: "plan", label: "Plan" },
+      { id: "build", label: "Build" },
+      { id: "ops", label: "ops" },
+    ];
+    const agent = createManagedAgent({
+      provider: "opencode",
+      config: { provider: "opencode", modeId: "plan" },
+      currentModeId: "plan",
+      availableModes: modes,
+    });
+
+    const record = toStoredAgentRecord(agent);
+    expect(record.availableModes).toEqual(modes);
+
+    const fallback = vi.fn(() => [{ id: "build", label: "Build" }]);
+    const payload = buildStoredAgentPayload(
+      record,
+      ["opencode"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      undefined,
+      fallback,
+    );
+    expect(payload.availableModes).toEqual(modes);
+    expect(payload.availableModes).not.toBe(record.availableModes);
+    expect(fallback).not.toHaveBeenCalled();
+
+    // Mutating the projected payload does not mutate the stored record.
+    payload.availableModes[0]!.label = "Mutated";
+    expect(record.availableModes?.[0]?.label).toBe("Plan");
+  });
+
+  it("falls back to provider modes for legacy stored records without availableModes, and returns empty when provider is unavailable or has no modes", () => {
+    const legacyRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "opencode",
+        cwd: "/tmp/repo",
+        config: { provider: "opencode", modeId: "plan" },
+        currentModeId: "plan",
+        availableModes: [],
+      }),
+    );
+    expect(legacyRecord).not.toHaveProperty("availableModes");
+
+    const fallbackModes = [
+      { id: "plan", label: "Plan" },
+      { id: "build", label: "Build" },
+      { id: "ops", label: "ops" },
+    ];
+    const resolveFallbackModes = vi.fn((provider: string) =>
+      provider === "opencode" ? fallbackModes : [],
+    );
+
+    const opencodePayload = buildStoredAgentPayload(
+      legacyRecord,
+      ["opencode"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      undefined,
+      resolveFallbackModes,
+    );
+    expect(opencodePayload.availableModes).toEqual(fallbackModes);
+    expect(resolveFallbackModes).toHaveBeenCalledWith("opencode", "/tmp/repo");
+
+    const piRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "pi",
+        cwd: "/tmp/repo",
+        config: { provider: "pi" },
+        availableModes: [],
+      }),
+    );
+    const piPayload = buildStoredAgentPayload(
+      piRecord,
+      ["pi"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      undefined,
+      resolveFallbackModes,
+    );
+    expect(piPayload.availableModes).toEqual([]);
+
+    // Unavailable providers expose no modes even if the stored record persisted them.
+    const unavailablePayload = buildStoredAgentPayload(
+      { ...legacyRecord, availableModes: fallbackModes },
+      ["claude"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      undefined,
+      resolveFallbackModes,
+    );
+    expect(unavailablePayload.providerUnavailable).toBe(true);
+    expect(unavailablePayload.availableModes).toEqual([]);
   });
 
   it("omits lastUsage when not available", () => {

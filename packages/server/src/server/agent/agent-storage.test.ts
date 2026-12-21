@@ -988,4 +988,48 @@ describe("AgentStorage", () => {
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
   });
+
+  test("persists availableModes across reload, preserves during same-provider initializing, and clears on provider switch", async () => {
+    const modes = [
+      { id: "plan", label: "Plan", permissionTier: "planning" as const },
+      { id: "build", label: "Build", permissionTier: "moderate" as const },
+      { id: "ops", label: "ops" },
+    ];
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: "mode-agent",
+        provider: "opencode",
+        cwd: tmpDir,
+        lifecycle: "idle",
+        availableModes: modes,
+      }),
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    expect((await reloaded.get("mode-agent"))?.availableModes).toEqual(modes);
+
+    // Resuming starts in initializing with empty availableModes before refreshSessionState runs.
+    await reloaded.applySnapshot(
+      createManagedAgent({
+        id: "mode-agent",
+        provider: "opencode",
+        cwd: tmpDir,
+        lifecycle: "initializing",
+        availableModes: [],
+      }),
+    );
+    expect((await reloaded.get("mode-agent"))?.availableModes).toEqual(modes);
+
+    // Switching to a provider with no modes must not retain the previous provider's modes.
+    await reloaded.applySnapshot(
+      createManagedAgent({
+        id: "mode-agent",
+        provider: "pi",
+        cwd: tmpDir,
+        lifecycle: "initializing",
+        availableModes: [],
+      }),
+    );
+    expect((await reloaded.get("mode-agent"))?.availableModes).toBeUndefined();
+  });
 });

@@ -38,6 +38,7 @@ import {
   raceProviderRefreshAbort,
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
+import { cloneAvailableModes } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
 
 import type { WorkspaceGitService } from "../workspace-git-service.js";
@@ -1001,6 +1002,38 @@ export class ProviderSnapshotManager {
   async listModes(input: ProviderSnapshotProviderOptions): Promise<AgentMode[]> {
     const entry = await this.getReadyProvider(input);
     return entry.modes ?? [];
+  }
+
+  /**
+   * Synchronously resolves cached or static modes for a provider without starting a probe.
+   * Prefers a ready workspace snapshot, then a ready global snapshot, then static definition
+   * modes. Returns empty when the provider is unknown, disabled, or explicitly reports none.
+   */
+  getCachedModes(provider: AgentProvider, cwd?: string | null): AgentMode[] {
+    const definition = this.generation.definitions[provider];
+    if (!definition?.enabled) return [];
+    const target = resolveProviderSnapshotTarget(cwd);
+    const workspaceModes = this.findReadySnapshotModes(target.snapshotCwd, provider);
+    if (workspaceModes !== undefined) {
+      return cloneAvailableModes(workspaceModes);
+    }
+    if (target.snapshotCwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY) {
+      const globalModes = this.findReadySnapshotModes(GLOBAL_PROVIDER_SNAPSHOT_KEY, provider);
+      if (globalModes !== undefined) {
+        return cloneAvailableModes(globalModes);
+      }
+    }
+    return cloneAvailableModes(definition.modes);
+  }
+
+  private findReadySnapshotModes(
+    snapshotCwd: string,
+    provider: AgentProvider,
+  ): readonly AgentMode[] | undefined {
+    const entry = this.targets
+      .get(snapshotCwd)
+      ?.snapshot.records.find((record) => record.entry.provider === provider)?.entry;
+    return entry?.status === "ready" ? entry.modes : undefined;
   }
 
   classifyMode(input: {

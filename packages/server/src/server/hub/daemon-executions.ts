@@ -295,6 +295,12 @@ export class DaemonExecutions implements HubExecutionAgents {
               record,
               this.agentManager.getRegisteredProviderIds(),
               (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
+              undefined,
+              undefined,
+              undefined,
+              typeof this.agentManager.fallbackModesFor === "function"
+                ? (provider, cwd) => this.agentManager.fallbackModesFor(provider, cwd)
+                : undefined,
             ),
             status: "closed",
           },

@@ -105,6 +105,9 @@ export function toStoredAgentRecord(
     metadata: agent.metadata,
     lastStatus: agent.lifecycle,
     lastModeId: agent.currentModeId ?? config?.modeId ?? null,
+    ...(agent.availableModes.length > 0
+      ? { availableModes: cloneAvailableModes(agent.availableModes) }
+      : {}),
     config: config ?? null,
     launchEnv: agent.launchEnv ? { ...agent.launchEnv } : undefined,
     runtimeInfo,
@@ -266,6 +269,23 @@ export type EffectiveOptionsResolver = (
   own: ProviderOptions | undefined,
 ) => ProviderOptions;
 
+/** Resolves cached or static provider modes for stored records without persisted `availableModes`. */
+export type FallbackModesResolver = (provider: AgentProvider, cwd: string) => readonly AgentMode[];
+
+export function resolveStoredAvailableModes(
+  record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
+  providerAvailable: boolean,
+  resolveFallbackModes?: FallbackModesResolver,
+): AgentMode[] {
+  if (!providerAvailable) return [];
+  if (record.availableModes?.length) {
+    return cloneAvailableModes(record.availableModes);
+  }
+  return resolveFallbackModes
+    ? cloneAvailableModes(resolveFallbackModes(record.provider, record.cwd))
+    : [];
+}
+
 function buildStoredOptionControls(
   record: StoredAgentRecord,
   effectiveOptionsFor: EffectiveOptionsResolver,
@@ -303,6 +323,7 @@ export function buildStoredAgentPayload(
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
   localWaitingOn?: number,
+  resolveFallbackModes?: FallbackModesResolver,
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -346,7 +367,7 @@ export function buildStoredAgentPayload(
     ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
-    availableModes: [],
+    availableModes: resolveStoredAvailableModes(record, providerAvailable, resolveFallbackModes),
     ...optionControls,
     pendingPermissions: [],
     persistence,
@@ -570,8 +591,8 @@ function projectCapabilities(agent: ManagedAgent): AgentCapabilityFlags {
   return { ...(agent.session?.capabilities ?? agent.capabilities) };
 }
 
-function cloneAvailableModes(modes: AgentMode[]): AgentMode[] {
-  return modes.map((mode) => ({ ...mode }));
+export function cloneAvailableModes(modes: readonly AgentMode[]): AgentMode[] {
+  return modes.map((mode) => Object.assign({}, mode));
 }
 
 function normalizeControls(

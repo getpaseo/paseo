@@ -3079,6 +3079,9 @@ export class Session {
       typeof this.agentManager.getAgentLocalWaitingOn === "function"
         ? this.agentManager.getAgentLocalWaitingOn(record.id)
         : this.agentManager.getAgentWaitingOn(record.id),
+      typeof this.providerSnapshotManager.getCachedModes === "function"
+        ? (provider, cwd) => this.providerSnapshotManager.getCachedModes(provider, cwd)
+        : undefined,
     );
   }
 

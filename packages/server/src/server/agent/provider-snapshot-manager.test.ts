@@ -5236,3 +5236,76 @@ test("invalidateAuthenticationSource drops cached usage activity and ignores a p
     manager.destroy();
   }
 });
+
+test("getCachedModes returns ready workspace modes, global modes, definition fallback, and empty for no-mode or disabled providers", async () => {
+  const [workspaceA, workspaceB] = createWorkspaceDirectories(2, "cached-modes");
+  const customOpenCodeModes: AgentMode[] = [
+    { id: "plan", label: "Plan" },
+    { id: "build", label: "Build" },
+    { id: "ops", label: "ops" },
+  ];
+  const globalOpenCodeModes: AgentMode[] = [
+    { id: "plan", label: "Plan" },
+    { id: "build", label: "Build" },
+  ];
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      copilot: { enabled: false },
+      "custom-opencode": { extends: "opencode", label: "Custom OpenCode" },
+    },
+    extraClients: {
+      opencode: createExtraClient("opencode", {
+        isAvailable: async () => true,
+        fetchCatalog: async (options) => ({
+          models: [],
+          modes:
+            options.scope === "workspace" && options.cwd === workspaceA
+              ? customOpenCodeModes
+              : globalOpenCodeModes,
+        }),
+      }),
+      pi: createExtraClient("pi", {
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+      }),
+    },
+  });
+  try {
+    // Before any snapshot probe finishes, falls back to static provider definitions.
+    expect(manager.getCachedModes("opencode", workspaceA).map((m) => m.id)).toEqual([
+      "build",
+      "plan",
+    ]);
+    expect(manager.getCachedModes("custom-opencode", workspaceA).map((m) => m.id)).toEqual([
+      "build",
+      "plan",
+    ]);
+    expect(manager.getCachedModes("claude", workspaceA).length).toBeGreaterThan(0);
+    expect(manager.getCachedModes("pi", workspaceA)).toEqual([]);
+    expect(manager.getCachedModes("copilot", workspaceA)).toEqual([]);
+    expect(manager.getCachedModes("unknown-provider", workspaceA)).toEqual([]);
+
+    // Once workspaceA's OpenCode catalog is ready, returns its discovered modes (including custom ops).
+    await manager.getProvider({ provider: "opencode", cwd: workspaceA, wait: true });
+    expect(manager.getCachedModes("opencode", workspaceA).map((m) => m.id)).toEqual([
+      "plan",
+      "build",
+      "ops",
+    ]);
+
+    // Once global snapshot is ready, workspaceB (not yet probed) inherits global ready modes.
+    await manager.getProvider({ provider: "opencode", wait: true });
+    expect(manager.getCachedModes("opencode", workspaceB).map((m) => m.id)).toEqual([
+      "plan",
+      "build",
+    ]);
+
+    // A ready provider whose catalog explicitly reports empty modes stays empty.
+    await manager.getProvider({ provider: "pi", cwd: workspaceA, wait: true });
+    expect(manager.getCachedModes("pi", workspaceA)).toEqual([]);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});

@@ -1289,6 +1289,7 @@ async function assemblePaseoDaemon({
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
+    resolveFallbackModes: (provider, cwd) => providerSnapshotManager.getCachedModes(provider, cwd),
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);
       return (

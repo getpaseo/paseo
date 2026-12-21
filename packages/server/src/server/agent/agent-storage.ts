@@ -11,9 +11,9 @@ import {
   AgentOptionControlSchema,
   AgentStatusSchema,
 } from "../messages.js";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { cloneAvailableModes, toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import { AGENT_MODE_PERMISSION_TIERS, type AgentSessionConfig } from "./agent-sdk-types.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
 import { foldFeatureValues } from "./option-controls.js";
@@ -55,6 +55,16 @@ const PERSISTENCE_HANDLE_OBJECT_SCHEMA = z.object({
 
 const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().optional();
 
+const STORED_AGENT_MODE_SCHEMA = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  icon: z.string().optional(),
+  colorTier: z.string().optional(),
+  permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
+  isUnattended: z.boolean().optional(),
+});
+
 const RAW_STORED_AGENT_SCHEMA = z.object({
   id: z.string(),
   provider: z.string(),
@@ -70,6 +80,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   lastStatus: AgentStatusSchema.default("closed"),
   resumeOnStartup: z.boolean().optional(),
   lastModeId: z.string().nullable().optional(),
+  availableModes: z.array(STORED_AGENT_MODE_SCHEMA).optional(),
   config: SERIALIZABLE_CONFIG_SCHEMA,
   launchEnv: z.record(z.string(), z.string()).optional(),
   runtimeInfo: z
@@ -185,6 +196,21 @@ function resolveSnapshotFields(
   return { title, createdAt: existing?.createdAt, internal };
 }
 
+function preserveInitializingAvailableModes(
+  record: StoredAgentRecord,
+  agent: ManagedAgent,
+  existing: StoredAgentRecord | null | undefined,
+): void {
+  if (
+    !record.availableModes?.length &&
+    agent.lifecycle === "initializing" &&
+    existing?.provider === agent.provider &&
+    existing.availableModes?.length
+  ) {
+    record.availableModes = cloneAvailableModes(existing.availableModes);
+  }
+}
+
 function mergeStoredAgentSnapshot(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,
@@ -209,6 +235,7 @@ function mergeStoredAgentSnapshot(
   if (existing?.background) {
     record.background = true;
   }
+  preserveInitializingAvailableModes(record, agent, existing);
   if (!record.lastSettledTurnId && existing?.lastSettledTurnId) {
     record.lastSettledTurnId = existing.lastSettledTurnId;
   }

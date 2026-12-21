@@ -21675,3 +21675,60 @@ test("activity reads drop a closed parent while a later batch is pending", async
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
   }
 });
+
+test("clearAttention on a stored unloaded agent dispatches availableModes instead of wiping them", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "paseo-stored-modes-"));
+  try {
+    const storage = new AgentStorage(join(tmpDir, "agents"), logger);
+    const customModes = [
+      { id: "plan", label: "Plan" },
+      { id: "build", label: "Build" },
+      { id: "ops", label: "ops" },
+    ];
+    const fallbackModes = [
+      { id: "plan", label: "Plan" },
+      { id: "build", label: "Build" },
+    ];
+    const persistedId = randomUUID();
+    const legacyId = randomUUID();
+    const baseRecord = {
+      provider: "opencode",
+      cwd: tmpDir,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      lastStatus: "idle" as const,
+      lastModeId: "plan",
+      requiresAttention: true,
+      attentionReason: "finished" as const,
+      attentionTimestamp: "2026-01-01T00:00:00.000Z",
+      labels: {},
+      metadata: {},
+    };
+    await storage.upsert({ ...baseRecord, id: persistedId, availableModes: customModes });
+    await storage.upsert({ ...baseRecord, id: legacyId });
+
+    const client = new SessionRecordingAgentClient("opencode");
+    const manager = new AgentManager({
+      clients: { opencode: client },
+      registry: storage,
+      resolveFallbackModes: (provider) => (provider === "opencode" ? fallbackModes : []),
+      logger,
+    });
+    const observed = new Map<string, AgentMode[]>();
+    const unsubscribe = manager.subscribe((event) => {
+      if (event.type === "agent_state") {
+        observed.set(event.agent.id, event.agent.availableModes);
+      }
+    });
+    try {
+      await manager.clearAgentAttention(persistedId);
+      await manager.clearAgentAttention(legacyId);
+      expect(observed.get(persistedId)).toEqual(customModes);
+      expect(observed.get(legacyId)).toEqual(fallbackModes);
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

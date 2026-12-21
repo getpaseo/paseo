@@ -1737,6 +1737,7 @@ function createStoredAgentRecord(
     labels: overrides.labels ?? {},
     lastStatus: overrides.lastStatus ?? "idle",
     lastModeId: overrides.lastModeId ?? null,
+    availableModes: overrides.availableModes,
     config: overrides.config ?? null,
     runtimeInfo: overrides.runtimeInfo,
     features: overrides.features,
@@ -7278,6 +7279,109 @@ test("resumes a stored agent to list commands when its record carries a launch e
     payload: { agentId: "env-agent", error: null, commands },
   });
   expect(listDraftCommands).not.toHaveBeenCalled();
+});
+
+test("stored idle agent exposes availableModes (persisted and legacy fallback) while list_commands stays lazy", async () => {
+  const customModes = [
+    { id: "plan", label: "Plan" },
+    { id: "build", label: "Build" },
+    { id: "ops", label: "ops" },
+  ];
+  const persistedRecord = createStoredAgentRecord({
+    id: "persisted-opencode",
+    cwd: "/tmp/repo",
+    provider: "opencode",
+    lastStatus: "idle",
+    lastModeId: "plan",
+    availableModes: customModes,
+    config: { model: "openai/gpt-5", modeId: "plan" },
+    persistence: { provider: "opencode", sessionId: "oc-1" },
+  });
+  const legacyRecord = createStoredAgentRecord({
+    id: "legacy-opencode",
+    cwd: "/tmp/repo",
+    provider: "opencode",
+    lastStatus: "idle",
+    lastModeId: "plan",
+    config: { model: "openai/gpt-5", modeId: "plan" },
+    persistence: { provider: "opencode", sessionId: "oc-2" },
+  });
+  const resumeAgentFromPersistence = vi.fn();
+  const listDraftCommands = vi.fn(async () => []);
+  const snapshotStub = createProviderSnapshotManagerStub();
+  snapshotStub.listRegisteredProviderIds.mockReturnValue(["opencode", "pi"]);
+  snapshotStub.getCachedModes.mockImplementation((provider: string) =>
+    provider === "opencode" ? customModes : [],
+  );
+
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    providerSnapshotManager: snapshotStub.manager,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: () => undefined,
+      getRegisteredProviderIds: () => ["opencode", "pi"],
+      reconcilePendingProviderSwitch: async () => undefined,
+      resumeAgentFromPersistence,
+      listDraftCommands,
+      hasStoredHistory: async () => true,
+      fetchTimeline: async () => ({
+        rows: [],
+        epoch: "epoch-1",
+        retirementCount: 0,
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { oldestSeq: null, newestSeq: null, totalCount: 0 },
+        startSeq: null,
+        endSeq: null,
+        hasOlder: false,
+        hasNewer: false,
+        retirements: [],
+      }),
+    },
+    agentStorage: {
+      get: async (id: string) =>
+        new Map([
+          [persistedRecord.id, persistedRecord],
+          [legacyRecord.id, legacyRecord],
+        ]).get(id) ?? null,
+    },
+  });
+
+  // Reading timeline and listing commands on both stored idle chats keeps them unloaded
+  // while delivering populated availableModes.
+  await session.handleMessage({
+    type: "fetch_agent_timeline_request",
+    agentId: persistedRecord.id,
+    requestId: "req-tl-persisted",
+  });
+  await session.handleMessage({
+    type: "fetch_agent_timeline_request",
+    agentId: legacyRecord.id,
+    requestId: "req-tl-legacy",
+  });
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: persistedRecord.id,
+    requestId: "req-cmd-persisted",
+  });
+
+  const timelineResponses = messages.filter(
+    (m): m is Extract<SessionOutboundMessage, { type: "fetch_agent_timeline_response" }> =>
+      m.type === "fetch_agent_timeline_response",
+  );
+  expect(
+    timelineResponses.find((m) => m.payload.requestId === "req-tl-persisted")?.payload.agent
+      ?.availableModes,
+  ).toEqual(customModes);
+  expect(
+    timelineResponses.find((m) => m.payload.requestId === "req-tl-legacy")?.payload.agent
+      ?.availableModes,
+  ).toEqual(customModes);
+  expect(resumeAgentFromPersistence).not.toHaveBeenCalled();
+  expect(listDraftCommands).toHaveBeenCalledTimes(1);
 });
 
 describe("non-agent activeTurnBehavior queue in Session", () => {

@@ -96,7 +96,12 @@ import type {
   UploadedImage,
   UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import {
+  cloneAvailableModes,
+  resolveStoredAvailableModes,
+  toStoredAgentRecord,
+  type FallbackModesResolver,
+} from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -682,6 +687,8 @@ export interface AgentManagerOptions {
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
+  /** Resolves cached or static provider modes for stored agents without persisted modes. */
+  resolveFallbackModes?: FallbackModesResolver;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
   resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
   appendSystemPrompt?: string;
@@ -1506,6 +1513,7 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly resolveFallbackModes?: FallbackModesResolver;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1521,6 +1529,7 @@ export class AgentManager {
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
+    this.resolveFallbackModes = options.resolveFallbackModes;
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
@@ -4490,7 +4499,11 @@ export class AgentManager {
         lifecycle: "closed",
         createdAt: new Date(record.createdAt),
         updatedAt,
-        availableModes: [],
+        availableModes: resolveStoredAvailableModes(
+          record,
+          this.clients.has(record.provider),
+          this.resolveFallbackModes,
+        ),
         controls: record.controls,
         effectiveOptions: this.effectiveOptionsFor(
           record.provider,
@@ -4785,6 +4798,12 @@ export class AgentManager {
     const client = this.clients.get(provider);
     const converted = this.convertStoredOptions(provider, own);
     return client ? this.launchOptionsFor({ client, own: converted }) : (converted ?? {});
+  }
+
+  fallbackModesFor(provider: AgentProvider, cwd: string): AgentMode[] {
+    return this.resolveFallbackModes
+      ? cloneAvailableModes(this.resolveFallbackModes(provider, cwd))
+      : [];
   }
 
   private convertStoredOptions(
