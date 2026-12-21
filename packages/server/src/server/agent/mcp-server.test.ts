@@ -287,6 +287,7 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     resolveCapabilitiesFor: () => null,
     ensureAgentInitialized: createTestEnsureAgentInitialized(getAgent),
+    ensureInteractiveSession: vi.fn(async (agentId: string) => getAgent(agentId)),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
