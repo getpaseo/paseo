@@ -474,13 +474,13 @@ function pickDefinedOptions(patch: ProviderOptionsPatch | undefined): ProviderOp
   return Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
 }
 
-function hasConfigPatchChanges(patch: AgentConfigPatch): boolean {
-  return (
-    patch.modelId !== undefined ||
-    patch.modeId !== undefined ||
-    patch.thinkingOptionId !== undefined ||
-    Object.keys(patch.options ?? {}).length > 0
-  );
+function normalizeConfigPatch(patch: AgentConfigPatch): AgentConfigPatch {
+  const options = pickDefinedOptions(patch.options);
+  const entries = Object.entries({
+    ...patch,
+    options: Object.keys(options).length > 0 ? options : undefined,
+  }).filter(([, value]) => value !== undefined);
+  return Object.fromEntries(entries) as AgentConfigPatch;
 }
 
 function normalizeConfigIdentifier(value: string | null | undefined): string | null {
@@ -4880,11 +4880,8 @@ export class AgentManager {
     }
     return this.runLifecycleMutation(agentId, async () => {
       const target = await this.resolveConfigTargetUnlocked(agentId, options);
-      const normalizedPatch: AgentConfigPatch = {
-        ...patch,
-        options: pickDefinedOptions(patch.options),
-      };
-      if (!hasConfigPatchChanges(normalizedPatch)) {
+      const normalizedPatch = normalizeConfigPatch(patch);
+      if (Object.keys(normalizedPatch).length === 0) {
         return null;
       }
 
