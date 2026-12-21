@@ -56,12 +56,16 @@ void dropsEntriesOverTheByteBudget() {
 
 void answersOnlyForTheObjectItStored() {
   ObjectCache<std::string> cache(4);
-  auto first = std::make_shared<const int>(1);
-  auto second = std::make_shared<const int>(1);
+  // Two objects in turn at one address, as when the allocator reuses it.
+  const int slot = 0;
+  const auto keepSlot = [](const int*) {};
+  std::shared_ptr<const int> first(&slot, keepSlot);
   cache.put(first, "first");
-
   check(cache.get(first) == "first", "the stored object finds its value");
-  check(!cache.get(second), "an equal but separate object finds nothing");
+
+  first.reset();
+  const std::shared_ptr<const int> second(&slot, keepSlot);
+  check(!cache.get(second), "a new object at a reused address finds nothing");
 }
 
 void releasesDestroyedObjects() {
@@ -76,7 +80,7 @@ void releasesDestroyedObjects() {
   check(cache.size() <= 1, "a destroyed object's value is dropped");
 }
 
-void keepsWhatIsReadOverLiveObjectsNothingReads() {
+void keepsTheReadAndNewestObjectsUpToTheLimit() {
   ObjectCache<std::string> cache(4);
   auto mounted = std::make_shared<const int>(0);
   cache.put(mounted, "mounted");
@@ -89,6 +93,10 @@ void keepsWhatIsReadOverLiveObjectsNothingReads() {
   }
 
   check(cache.get(mounted) == "mounted", "the object still being measured is kept");
+  for (size_t i = 97; i < 100; i++) {
+    check(cache.get(uncollected[i]).has_value(), "the newest live objects are kept");
+  }
+  check(!cache.get(uncollected[96]), "a live object past the limit is dropped");
 }
 
 void keepsEveryLiveObjectWhileOthersAreDestroyed() {
@@ -109,7 +117,7 @@ int main() {
   dropsEntriesOverTheByteBudget();
   answersOnlyForTheObjectItStored();
   releasesDestroyedObjects();
-  keepsWhatIsReadOverLiveObjectsNothingReads();
+  keepsTheReadAndNewestObjectsUpToTheLimit();
   keepsEveryLiveObjectWhileOthersAreDestroyed();
   return gFailures == 0 ? 0 : 1;
 }
