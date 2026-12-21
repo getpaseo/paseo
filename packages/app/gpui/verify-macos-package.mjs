@@ -158,6 +158,31 @@ function version(value) {
   return (parts[0] * 256 + (parts[1] ?? 0)) * 256 + (parts[2] ?? 0);
 }
 
+/**
+ * V8 can zero-copy mmap a JS bundle as an external one-byte string only when
+ * every byte is 7-bit ASCII. Any byte >= 0x80 forces a two-byte copy into V8
+ * old space (~2x bundle size in dirty heap).
+ */
+export function verifyAsciiBundle(bundlePath) {
+  assert.ok(existsSync(bundlePath), `Missing GPUI JS bundle: ${bundlePath}`);
+  const buffer = readFileSync(bundlePath);
+  for (let offset = 0; offset < buffer.length; offset++) {
+    const byte = buffer[offset];
+    if (byte >= 0x80) {
+      const start = Math.max(0, offset - 32);
+      const end = Math.min(buffer.length, offset + 32);
+      const snippet = buffer
+        .subarray(start, end)
+        .toString("utf8")
+        .replace(/[\r\n\t]/g, " ");
+      assert.fail(
+        `GPUI JS bundle must be pure ASCII for zero-copy V8 mmap; found byte 0x${byte.toString(16).toUpperCase()} at offset ${offset} in ${bundlePath}: ${JSON.stringify(snippet)}`,
+      );
+    }
+  }
+  return buffer.length;
+}
+
 export function verifyMacosPackage(appPath, options = {}) {
   assert.equal(process.platform, "darwin", "Run package verification on macOS");
   const app = path.resolve(appPath);
@@ -172,6 +197,7 @@ export function verifyMacosPackage(appPath, options = {}) {
     : [];
 
   verifyMacosAppIcon(app, { info, ...options });
+  verifyAsciiBundle(path.join(contents, "Resources", "index.bundle"));
 
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
   const signature = spawnSync("codesign", ["-dvvv", executable], { encoding: "utf8" });
@@ -205,7 +231,7 @@ export function verifyMacosPackage(appPath, options = {}) {
   }
 
   console.log(
-    `PASS: bundle icon, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
+    `PASS: bundle icon, pure-ASCII JS bundle, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
   );
 }
 

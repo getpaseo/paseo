@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMainModule } from "./is-main-module.mjs";
+import { verifyAsciiBundle } from "../packages/app/gpui/verify-macos-package.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const project = path.join(root, "packages/app/gpui");
@@ -600,6 +601,9 @@ function bundleApp(artifacts, sourceBundle, extra) {
     if (!sources.some((source) => source.endsWith(route)))
       throw new Error(`GPUI bundle is missing Paseo route: ${route}`);
   }
+  if (isProductionBundle(extra)) {
+    verifyAsciiBundle(sourceBundle);
+  }
   compileBundle(artifacts, sourceBundle, extra);
 }
 
@@ -649,6 +653,7 @@ function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binar
       throw new Error(`Extracted Linux package missing required file: ${required}`);
     }
   }
+  verifyAsciiBundle(path.join(extracted, "lib", binaryName, "index.bundle"));
   verifyLinuxDesktopAssets(extracted, binaryName);
 
   // Verify symlinked PATH invocation (e.g. ~/.local/bin/paseo-gpui -> <extracted>/paseo-gpui).

@@ -25,6 +25,7 @@ import {
   DEFAULT_CANONICAL_ICNS_PATH,
   DEFAULT_CLI_ICON_PNG_PATH,
   readBundleInfoPlist,
+  verifyAsciiBundle,
   verifyMacosAppIcon,
   verifyMacosMicrophoneAccess,
 } from "./verify-macos-package.mjs";
@@ -395,6 +396,36 @@ test("stageLinuxDesktopAssets, verifyLinuxDesktopAssets, and symlinked Linux lau
       Buffer.from("corrupted"),
     );
     assert.throws(() => verifyLinuxDesktopAssets(pkgDir, binaryName, repoRoot), /does not match/);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("verifyAsciiBundle accepts pure-ASCII bundles and rejects non-ASCII bytes with offset and snippet", () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-ascii-bundle-"));
+  try {
+    const asciiBundle = path.join(tempDir, "ascii.bundle");
+    writeFileSync(asciiBundle, "const re = /(?:\\uC785\\uB2C8\\uB2E4|\\uC774\\uB2E4)/;\n");
+    verifyAsciiBundle(asciiBundle);
+
+    const utf8Bundle = path.join(tempDir, "utf8.bundle");
+    writeFileSync(utf8Bundle, "const re = /(?:입니다|이다)/;\n");
+    const expectedOffset = Buffer.from("const re = /(?:").length;
+    assert.throws(
+      () => verifyAsciiBundle(utf8Bundle),
+      (error) => {
+        assert.match(error.message, /pure ASCII/);
+        assert.match(error.message, new RegExp(`offset ${expectedOffset}\\b`));
+        assert.match(error.message, /0xEC/);
+        assert.match(error.message, /입니다/);
+        return true;
+      },
+    );
+
+    assert.throws(
+      () => verifyAsciiBundle(path.join(tempDir, "missing.bundle")),
+      /Missing GPUI JS bundle/,
+    );
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

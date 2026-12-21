@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
 import {
@@ -517,6 +519,10 @@ it.each([
   ["src/a.ts:12에는", ["src/a.ts:12"]],
   ["src/a.ts입니다", ["src/a.ts"]],
   ["src/a.ts이다", ["src/a.ts"]],
+  ["src/a.ts에서도입니다", ["src/a.ts"]],
+  ["docs/요약.md에는이다", ["docs/요약.md"]],
+  ["src/a.ts:12입니다", ["src/a.ts:12"]],
+  ["src/a.ts:12이다", ["src/a.ts:12"]],
   ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
@@ -539,6 +545,19 @@ it.each([
     isDisabled: false,
     isDefault: false,
   });
+});
+
+it("keeps String.raw literals in markdown source pure ASCII so minifiers cannot emit UTF-8", () => {
+  const sourcePath = fileURLToPath(new URL("./source.ts", import.meta.url));
+  const sourceText = readFileSync(sourcePath, "utf8");
+  // Terser cannot \uXXXX-escape raw template literals; a single non-ASCII byte
+  // inside String.raw defeats V8's zero-copy external one-byte bundle mmap.
+  const rawLiterals = [...sourceText.matchAll(/String\.raw`([^`]*)`/g)].map((match) => match[1]);
+  expect(rawLiterals.length).toBeGreaterThan(0);
+  for (const literal of rawLiterals) {
+    const offending = [...literal].find((char) => (char.codePointAt(0) ?? 0) >= 0x80);
+    expect(offending, `Non-ASCII character in String.raw literal: ${literal}`).toBeUndefined();
+  }
 });
 
 describe("bare URL sentence punctuation", () => {
