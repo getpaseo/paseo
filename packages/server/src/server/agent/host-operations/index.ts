@@ -1,4 +1,5 @@
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../agent-sdk-types.js";
+import { selectLastAssistantMessage } from "../assistant-message.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -92,17 +93,29 @@ export class HostObservationError extends Error {
   }
 }
 export interface HostObservation {
-  wait(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
+  /** Non-blocking snapshot of the target's current state, or `null` if the target does not exist. */
+  readSnapshot(agentId: string, signal: AbortSignal): Promise<AgentSnapshotPayload | null>;
+  /**
+   * Reads the last assistant message for a specific settled turn strictly as enrichment.
+   * Never decides whether a turn settled.
+   */
+  readTurnReply(
+    agentId: string,
+    turnId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<string | null>;
   observe(
     agentId: string,
-    handler: (
-      snapshot: AgentSnapshotPayload | null,
-      event?: AgentStreamEvent,
-      lastMessage?: string | null,
-    ) => void,
+    handler: (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
   ): Promise<() => Promise<void>>;
+  /**
+   * COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
+   * floor projects `lastSettledTurnId` on snapshots.
+   * Blocking wait used only when an older remote daemon omits `lastSettledTurnId` (`undefined`).
+   */
+  legacyWaitForFinish?(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
 }
 export interface ToolHosts {
   directory(): Promise<HostDirectory>;
@@ -688,6 +701,15 @@ function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
   return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
 }
 
+export function isRemoteSnapshotActive(snapshot: AgentSnapshotPayload): boolean {
+  return (
+    snapshot.status === "running" ||
+    snapshot.status === "initializing" ||
+    remoteSnapshotWaitingOn(snapshot) > 0 ||
+    snapshot.pendingPermissions.length > 0
+  );
+}
+
 function shouldForwardRemoteUpsert(
   prev: AgentSnapshotPayload | null,
   snapshot: AgentSnapshotPayload,
@@ -696,19 +718,105 @@ function shouldForwardRemoteUpsert(
     prev !== null &&
     (prev.labels["paseo.parent-agent-id"] !== snapshot.labels["paseo.parent-agent-id"] ||
       prev.labels["paseo.parent-server-id"] !== snapshot.labels["paseo.parent-server-id"]);
+  const activityChanged =
+    isRemoteSnapshotActive(snapshot) || (prev !== null && isRemoteSnapshotActive(prev));
+  const settledTurnChanged =
+    typeof snapshot.lastSettledTurnId === "string" &&
+    snapshot.lastSettledTurnId !== prev?.lastSettledTurnId;
   return Boolean(
     snapshot.archivedAt ||
     parentLabelsChanged ||
-    snapshot.status === "running" ||
-    snapshot.status === "initializing" ||
     snapshot.status === "error" ||
-    remoteSnapshotWaitingOn(snapshot) > 0 ||
-    snapshot.pendingPermissions.length > 0,
+    activityChanged ||
+    settledTurnChanged,
   );
+}
+
+const REMOTE_LAST_MESSAGE_PAGE_LIMIT = 20;
+const REMOTE_LAST_MESSAGE_MAX_PAGES = 10;
+
+function resolveScopedTurnId(
+  entries: readonly { turnId?: string }[],
+  turnId: string | undefined,
+): string | undefined {
+  if (!turnId) return undefined;
+  // Older destinations without turnId stamps on rows use an unscoped lookup.
+  if (entries.length > 0 && !entries.some((entry) => entry.turnId !== undefined)) {
+    return undefined;
+  }
+  return turnId;
+}
+
+function passedScopedTurn(
+  entries: readonly { turnId?: string }[],
+  scopedTurnId: string | undefined,
+  seenRequestedTurn: boolean,
+): boolean {
+  return Boolean(
+    scopedTurnId && seenRequestedTurn && entries.length > 0 && entries[0]?.turnId !== scopedTurnId,
+  );
+}
+
+async function readRemoteTurnReply(
+  client: DaemonClient,
+  agentId: string,
+  turnId: string | undefined,
+  signal: AbortSignal,
+): Promise<string | null> {
+  signal.throwIfAborted();
+  try {
+    let page = await client.fetchAgentTimeline(agentId, {
+      direction: "tail",
+      limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
+    });
+    const collected = [...page.entries];
+    const scopedTurnId = resolveScopedTurnId(page.entries, turnId);
+    let seenRequestedTurn =
+      scopedTurnId !== undefined && page.entries.some((entry) => entry.turnId === scopedTurnId);
+
+    let selected = selectLastAssistantMessage(collected, scopedTurnId);
+    let pages = 1;
+    while (
+      !selected.complete &&
+      page.hasOlder &&
+      page.startCursor &&
+      pages < REMOTE_LAST_MESSAGE_MAX_PAGES &&
+      !passedScopedTurn(page.entries, scopedTurnId, seenRequestedTurn)
+    ) {
+      signal.throwIfAborted();
+      page = await client.fetchAgentTimeline(agentId, {
+        direction: "before",
+        cursor: page.startCursor,
+        limit: REMOTE_LAST_MESSAGE_PAGE_LIMIT,
+      });
+      collected.unshift(...page.entries);
+      seenRequestedTurn ||=
+        scopedTurnId !== undefined && page.entries.some((entry) => entry.turnId === scopedTurnId);
+      selected = selectLastAssistantMessage(collected, scopedTurnId);
+      pages++;
+    }
+
+    return selected.text;
+  } catch (error) {
+    if (signal.aborted || error instanceof DaemonConnectionError) throw error;
+    // If the remote agent was deleted between settlement and enrichment read, return null cleanly.
+    const recheck = await client.fetchAgent(agentId);
+    if (!recheck?.agent) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 function remoteObservation(client: DaemonClient): HostObservation {
   return {
+    async readSnapshot(agentId, signal) {
+      signal.throwIfAborted();
+      return (await client.fetchAgent(agentId))?.agent ?? null;
+    },
+    readTurnReply(agentId, turnId, signal) {
+      return readRemoteTurnReply(client, agentId, turnId, signal);
+    },
     async observe(agentId, handler, signal, onError) {
       let ready = false;
       let disconnectError: DaemonConnectionError | null = null;
@@ -736,40 +844,28 @@ function remoteObservation(client: DaemonClient): HostObservation {
         signal,
       });
       let lastAgentSnapshot: AgentSnapshotPayload | null = null;
-      const refresh = async (event?: AgentStreamEvent) => {
-        let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
-        let lastMessage: string | null = null;
-        if (
-          snapshot &&
-          !snapshot.archivedAt &&
-          (snapshot.status === "idle" ||
-            snapshot.status === "closed" ||
-            snapshot.status === "error" ||
-            snapshot.pendingPermissions.length > 0)
-        ) {
-          // A new turn may start between the snapshot and the current-response read.
-          // Bound that wait and refresh state instead of attributing the old event to it.
-          const current = await client.waitForFinish(agentId, 100);
-          if (current.status === "timeout") {
-            // Queued delivery can leave a closed/error snapshot visible before the new turn.
-            // A timed-out wait has not established an outcome for that queued work.
-            if (event?.type === "permission_resolved") handler(snapshot, event);
-            return;
-          }
-          if (!current.final && current.error && current.error !== `Agent not found: ${agentId}`)
-            throw new Error(current.error);
-          snapshot = current.final;
-          lastMessage = current.lastMessage;
-        }
-        lastAgentSnapshot = snapshot;
-        handler(snapshot, event, lastMessage);
+      const fetchAndForward = (event: AgentStreamEvent) => {
+        const beforeSnapshot = lastAgentSnapshot;
+        void client
+          .fetchAgent(agentId)
+          .then((response) => {
+            if (signal.aborted || disconnectError) return undefined;
+            const snapshot = response?.agent ?? null;
+            if (lastAgentSnapshot === beforeSnapshot) {
+              lastAgentSnapshot = snapshot;
+            }
+            handler(snapshot, event);
+            return undefined;
+          })
+          .catch((error) => {
+            if (!signal.aborted && !disconnectError) onError(error);
+          });
       };
-      let updates = Promise.resolve();
       const unsubscribeAgentUpdates = client.on("agent_update", (message) => {
         if (message.payload.kind === "remove") {
           if (message.payload.agentId === agentId) {
             lastAgentSnapshot = null;
-            updates = updates.then(() => handler(null, undefined, null)).catch(onError);
+            handler(null, undefined);
           }
           return;
         }
@@ -778,18 +874,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
           const prev = lastAgentSnapshot;
           lastAgentSnapshot = snapshot;
           if (shouldForwardRemoteUpsert(prev, snapshot)) {
-            updates = updates.then(() => handler(snapshot, undefined, null)).catch(onError);
-            return;
-          }
-          // When an already-idle remote agent's external waits clear (waitingOn > 0 -> 0) without
-          // a new turn, refresh so the subscriber hears the settled state with lastMessage.
-          if (
-            prev &&
-            prev.status === "idle" &&
-            remoteSnapshotWaitingOn(prev) > 0 &&
-            remoteSnapshotWaitingOn(snapshot) === 0
-          ) {
-            updates = updates.then(() => refresh()).catch(onError);
+            handler(snapshot, undefined);
           }
         }
       });
@@ -806,18 +891,38 @@ function remoteObservation(client: DaemonClient): HostObservation {
             handler(null, event);
             return;
           }
-          if (event.type === "turn_started") {
-            updates = updates.then(() => handler(null, event)).catch(onError);
+          if (event.type === "turn_started" || event.type === "permission_resolved") {
+            handler(null, event);
+            return;
+          }
+          if (event.type === "permission_requested") {
+            if (lastAgentSnapshot) {
+              handler(lastAgentSnapshot, event);
+            } else {
+              fetchAndForward(event);
+            }
             return;
           }
           if (
-            event.type === "permission_requested" ||
-            event.type === "permission_resolved" ||
             event.type === "turn_completed" ||
             event.type === "turn_canceled" ||
             event.type === "turn_failed"
-          )
-            updates = updates.then(() => refresh(event)).catch(onError);
+          ) {
+            const eventTurnId = getAgentStreamEventTurnId(event);
+            const handingOff =
+              (event.type === "turn_completed" || event.type === "turn_canceled") &&
+              event.nextTurnPending === true;
+            if (
+              handingOff ||
+              (lastAgentSnapshot !== null &&
+                eventTurnId !== undefined &&
+                lastAgentSnapshot.lastSettledTurnId === eventTurnId)
+            ) {
+              handler(lastAgentSnapshot, event);
+              return;
+            }
+            fetchAndForward(event);
+          }
         },
         error: onError,
       });
@@ -832,7 +937,6 @@ function remoteObservation(client: DaemonClient): HostObservation {
           Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]),
           disconnected,
         ]);
-        if (!disconnectError) await Promise.race([refresh(), disconnected]);
         if (disconnectError) throw disconnectError;
         ready = true;
         return release;
@@ -841,7 +945,9 @@ function remoteObservation(client: DaemonClient): HostObservation {
         throw error;
       }
     },
-    wait: (agentId, signal) => {
+    // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
+    // floor projects `lastSettledTurnId` on snapshots.
+    legacyWaitForFinish: (agentId, signal) => {
       const close = () => void client.close();
       signal.addEventListener("abort", close, { once: true });
       return client
@@ -886,7 +992,10 @@ export function createHostObservationResolver(input: {
           (client) => {
             const remote = remoteObservation(client);
             return action({
-              wait: (agentId, lifetime) => remote.wait(agentId, lifetime).catch(fail),
+              readSnapshot: (agentId, lifetime) =>
+                remote.readSnapshot(agentId, lifetime).catch(fail),
+              readTurnReply: (agentId, turnId, lifetime) =>
+                remote.readTurnReply(agentId, turnId, lifetime).catch(fail),
               observe(agentId, handler, lifetime, onError) {
                 async function report(error: unknown): Promise<void> {
                   try {
@@ -897,6 +1006,12 @@ export function createHostObservationResolver(input: {
                 }
                 return remote.observe(agentId, handler, lifetime, report).catch(fail);
               },
+              ...(remote.legacyWaitForFinish
+                ? {
+                    legacyWaitForFinish: (agentId, lifetime) =>
+                      remote.legacyWaitForFinish!(agentId, lifetime).catch(fail),
+                  }
+                : {}),
             });
           },
           signal,

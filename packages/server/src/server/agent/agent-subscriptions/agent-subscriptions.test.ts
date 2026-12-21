@@ -60,6 +60,7 @@ class FakeObservationStream implements SubscriptionObservationSession {
   private rejectWaiter: ((error: unknown) => void) | null = null;
   private failure: unknown;
   closed = false;
+  readTurnReply?: (turnId: string | undefined, signal: AbortSignal) => Promise<string | null>;
 
   push(event: SubscriptionObservationEvent): void {
     if (this.waiter) {
@@ -112,6 +113,7 @@ interface DeliveredNotice {
 function createHarness(options?: {
   serverId?: string;
   retryDelayMs?: number;
+  readReplyRetryDelayMs?: number;
   openHook?: (record: AgentSubscription, attempt: number) => FakeObservationStream | Error;
   beforeEnqueue?: () => void;
 }) {
@@ -173,6 +175,7 @@ function createHarness(options?: {
       serverId,
       logger,
       retryDelayMs: options?.retryDelayMs ?? 10,
+      readReplyRetryDelayMs: options?.readReplyRetryDelayMs ?? 0,
       maxRetryDelayMs: 50,
       messages: () => messages,
       callerIsActive: async (agentId) => activeCallers.has(agentId),
@@ -937,7 +940,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(false);
   });
 
-  test("remote finish uses consistent updatedAt token across live completion and restart without replaying", async () => {
+  test("remote finish uses consistent lastSettledTurnId across live completion and restart without replaying", async () => {
     const h = createHarness();
     const first = h.makeSubscriptions();
     activeInstances.push(first);
@@ -954,7 +957,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     h.streamFor("parent", "remote-child", "srv_remote").push({
       kind: "outcome",
       status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0, updatedAt: settledAt }),
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        updatedAt: settledAt,
+        lastSettledTurnId: "provider-turn-1",
+      }),
       lastMessage: "Remote Turn 1 done",
       error: null,
       turnId: "provider-turn-1",
@@ -963,21 +971,444 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await first.close();
     activeInstances.pop();
 
-    // Restart: recovered initial snapshot has no provider turnId, only updatedAt -> must NOT replay!
+    // Restart: recovered initial snapshot carries the same lastSettledTurnId -> must NOT replay!
     const second = h.makeSubscriptions();
     activeInstances.push(second);
     await second.start();
     await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
-    h.streamFor("parent", "remote-child", "srv_remote").push({
+    const secondStream = h.streamFor("parent", "remote-child", "srv_remote");
+    secondStream.push({
       kind: "outcome",
       status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0, updatedAt: settledAt }),
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        updatedAt: settledAt,
+        lastSettledTurnId: "provider-turn-1",
+      }),
       lastMessage: "Remote Turn 1 done",
       error: null,
+      turnId: "provider-turn-1",
       fromInitial: true,
     });
-    await new Promise((r) => setTimeout(r, 40));
-    expect(h.delivered).toHaveLength(1);
+    // Follow with a distinct Turn 2 so we verify Turn 1 was skipped without a timer sleep.
+    secondStream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        updatedAt: settledAt,
+        lastSettledTurnId: "provider-turn-2",
+      }),
+      lastMessage: "Remote Turn 2 done",
+      error: null,
+      turnId: "provider-turn-2",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+    expect(h.delivered[1]?.text).toContain("Remote Turn 2 done");
+  });
+
+  test("slow readTurnReply on turn 1 while turn 2 finishes without reporting still notifies turn 2 cleanly", async () => {
+    const turn1Read = Promise.withResolvers<string | null>();
+    const turn1ReadStarted = Promise.withResolvers<void>();
+    const stream = new FakeObservationStream();
+    stream.readTurnReply = async (turnId) => {
+      if (turnId === "turn-1") {
+        turn1ReadStarted.resolve();
+        return turn1Read.promise;
+      }
+      if (turnId === "turn-2") return "Turn 2 reply";
+      return null;
+    };
+    const h = createHarness({ openHook: () => stream });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+
+    // Turn 1 settles (not reported) and triggers slow enrichment read.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        lastSettledTurnId: "turn-1",
+      }),
+      lastMessage: null,
+      error: null,
+      turnId: "turn-1",
+    });
+    await turn1ReadStarted.promise;
+
+    // While turn 1's reply read is still in flight, turn 2 finishes without reporting.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        lastSettledTurnId: "turn-2",
+      }),
+      lastMessage: null,
+      error: null,
+      turnId: "turn-2",
+    });
+
+    turn1Read.resolve("Turn 1 reply");
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+    expect(h.delivered[0]?.text).toContain("Turn 1 reply");
+    expect(h.delivered[1]?.text).toContain("Turn 2 reply");
+  });
+
+  test("readTurnReply transient failure retries and exhausted failure still delivers settlement without dropping", async () => {
+    let turn1Attempts = 0;
+    let turn2Attempts = 0;
+    const stream = new FakeObservationStream();
+    stream.readTurnReply = async (turnId) => {
+      if (turnId === "turn-1") {
+        turn1Attempts += 1;
+        if (turn1Attempts === 1) throw new Error("Transient timeline RPC timeout");
+        return "Recovered Turn 1 reply";
+      }
+      if (turnId === "turn-2") {
+        turn2Attempts += 1;
+        throw new Error("Persistent timeline RPC timeout");
+      }
+      return null;
+    };
+    const h = createHarness({ openHook: () => stream, readReplyRetryDelayMs: 0 });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        lastSettledTurnId: "turn-1",
+      }),
+      lastMessage: null,
+      error: null,
+      turnId: "turn-1",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(turn1Attempts).toBe(2);
+    expect(h.delivered[0]?.text).toContain("Recovered Turn 1 reply");
+
+    // Exhausted readTurnReply must STILL deliver Turn 2 (enrichment never gates settlement).
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        waitingOn: 0,
+        lastSettledTurnId: "turn-2",
+      }),
+      lastMessage: null,
+      error: null,
+      turnId: "turn-2",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+    expect(turn2Attempts).toBe(3);
+    expect(h.delivered[1]?.text).toContain("finished.");
+  });
+
+  test("physical link drop, offline catch-up, and subsequent live turn deliver every turn without dropping Turn 4", async () => {
+    const streams: FakeObservationStream[] = [];
+    const h = createHarness({
+      retryDelayMs: 1,
+      openHook() {
+        const s = new FakeObservationStream();
+        streams.push(s);
+        return s;
+      },
+    });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+
+    // Turn 1 live
+    streams[0]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
+      lastMessage: "TURN_1",
+      error: null,
+      turnId: "turn-1",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+
+    // Drop link while idle -> reconnect sees turn-1 (no replay), then Turn 2 runs live.
+    streams[0]!.fail(new HostObservationError("unreachable"));
+    await vi.waitFor(() => expect(streams).toHaveLength(2));
+    streams[1]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
+      lastMessage: "TURN_1",
+      error: null,
+      turnId: "turn-1",
+      fromInitial: true,
+    });
+    streams[1]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-2" }),
+      lastMessage: "TURN_2",
+      error: null,
+      turnId: "turn-2",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+
+    // Drop link, Turn 3 completes offline, reconnect catches up Turn 3, then Turn 4 runs live.
+    streams[1]!.fail(new HostObservationError("unreachable"));
+    await vi.waitFor(() => expect(streams).toHaveLength(3));
+    streams[2]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-3" }),
+      lastMessage: "TURN_3_OFFLINE",
+      error: null,
+      turnId: "turn-3",
+      fromInitial: true,
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(3));
+    expect(h.delivered[2]?.text).toContain("TURN_3_OFFLINE");
+
+    streams[2]!.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-4" }),
+      lastMessage: "TURN_4_LIVE",
+      error: null,
+      turnId: "turn-4",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(4));
+    expect(h.delivered[3]?.text).toContain("TURN_4_LIVE");
+  });
+
+  test("two distinct remote turns sharing the exact same updatedAt timestamp both deliver once", async () => {
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+    const stream = h.streamFor("parent", "remote-child", "srv_remote");
+    const sameUpdatedAt = "2026-12-14T12:00:00.000Z";
+
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        updatedAt: sameUpdatedAt,
+        lastSettledTurnId: "same-ts-1",
+      }),
+      lastMessage: "First turn",
+      error: null,
+      turnId: "same-ts-1",
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", {
+        status: "idle",
+        updatedAt: sameUpdatedAt,
+        lastSettledTurnId: "same-ts-2",
+      }),
+      lastMessage: "Second turn",
+      error: null,
+      turnId: "same-ts-2",
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+    expect(h.delivered[0]?.text).toContain("First turn");
+    expect(h.delivered[1]?.text).toContain("Second turn");
+  });
+
+  test.each(["initial-first", "live-first"] as const)(
+    "initial read and live stream arriving %s for the same lastSettledTurnId deliver strictly once",
+    async (order) => {
+      const h = createHarness();
+      const subs = h.makeSubscriptions();
+      activeInstances.push(subs);
+      await subs.start();
+
+      await subs.subscribe({
+        subscriberAgentId: "parent",
+        targetAgentId: "remote-child",
+        targetServerId: "srv_remote",
+        initiallyActive: true,
+      });
+      await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+      const stream = h.streamFor("parent", "remote-child", "srv_remote");
+
+      const initialEvent: SubscriptionObservationEvent = {
+        kind: "outcome",
+        status: "idle",
+        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-dup" }),
+        lastMessage: "Turn dup",
+        error: null,
+        turnId: "turn-dup",
+        fromInitial: true,
+      };
+      const liveEvent: SubscriptionObservationEvent = {
+        kind: "outcome",
+        status: "idle",
+        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-dup" }),
+        lastMessage: "Turn dup",
+        error: null,
+        turnId: "turn-dup",
+      };
+
+      if (order === "initial-first") {
+        stream.push(initialEvent);
+        stream.push(liveEvent);
+      } else {
+        stream.push(liveEvent);
+        stream.push(initialEvent);
+      }
+
+      // Push a sentinel Turn 2 to deterministically verify Turn 1 only delivered once.
+      stream.push({
+        kind: "outcome",
+        status: "idle",
+        final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-after" }),
+        lastMessage: "Turn after",
+        error: null,
+        turnId: "turn-after",
+      });
+
+      await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
+      expect(h.delivered[0]?.text).toContain("Turn dup");
+      expect(h.delivered[1]?.text).toContain("Turn after");
+    },
+  );
+
+  test("queued prompt during quiet window does not trigger a spurious notice for already-notified lastSettledTurnId", async () => {
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: false,
+      initialSettledTurnId: "turn-1",
+    });
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+    const stream = h.streamFor("parent", "remote-child", "srv_remote");
+
+    // During the 2s quiet window after enqueueing a prompt, idle snapshot still has turn-1.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-1" }),
+      lastMessage: "Old Turn 1",
+      error: null,
+      turnId: "turn-1",
+      fromInitial: true,
+    });
+    // Later Turn 2 runs and settles.
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", lastSettledTurnId: "turn-2" }),
+      lastMessage: "New Turn 2",
+      error: null,
+      turnId: "turn-2",
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0]?.text).toContain("New Turn 2");
+  });
+
+  test("persisted remote:<updatedAt> row silently rebaselines once on upgrade and delivers subsequent turns", async () => {
+    const h = createHarness();
+    await h.store.upsert({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      boundToParent: true,
+      lastNotifiedTurnId: "remote:2026-12-14T10:00:00.000Z",
+    });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+    const stream = h.streamFor("parent", "remote-child", "srv_remote");
+
+    // First snapshot from upgraded remote daemon carries real lastSettledTurnId -> silent rebaseline!
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeChildSnapshot("remote-child", "parent", {
+        status: "idle",
+        updatedAt: "2026-12-14T10:00:00.000Z",
+        lastSettledTurnId: "turn-legacy-1",
+        labels: { "paseo.parent-server-id": "srv_local" },
+      }),
+      lastMessage: "Already notified before upgrade",
+      error: null,
+      turnId: "turn-legacy-1",
+      fromInitial: true,
+    });
+
+    // Subsequent Turn 2 MUST deliver normally!
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeChildSnapshot("remote-child", "parent", {
+        status: "idle",
+        updatedAt: "2026-12-14T10:05:00.000Z",
+        lastSettledTurnId: "turn-after-upgrade-2",
+        labels: { "paseo.parent-server-id": "srv_local" },
+      }),
+      lastMessage: "Post-upgrade Turn 2",
+      error: null,
+      turnId: "turn-after-upgrade-2",
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0]?.text).toContain("Post-upgrade Turn 2");
+    const persisted = await h.store.get("parent", "remote-child", "srv_remote");
+    expect(persisted?.lastNotifiedTurnId).toBe("turn-after-upgrade-2");
   });
 
   test("retries the same event when notification delivery throws transiently instead of dropping it", async () => {
@@ -1095,9 +1526,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
         waitingOn: 0,
         localWaitingOn: 0,
         updatedAt: "2026-12-14T12:05:00.000Z",
+        lastSettledTurnId: "b-t1",
       }),
       lastMessage: "B finished local C",
       error: null,
+      turnId: "b-t1",
     });
     await vi.waitFor(() => expect(h1.delivered).toHaveLength(1));
     expect(h1.delivered[0]?.text).toContain("B finished local C");

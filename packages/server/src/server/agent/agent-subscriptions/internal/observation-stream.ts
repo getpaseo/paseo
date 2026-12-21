@@ -1,6 +1,6 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
-import type { HostObservation } from "../../host-operations/index.js";
+import { isRemoteSnapshotActive, type HostObservation } from "../../host-operations/index.js";
 import type { SubscriptionObservationSession } from "../index.js";
 import type { AgentSubscription } from "../store.js";
 import {
@@ -19,16 +19,39 @@ interface ObservationScope {
   ): Promise<T>;
 }
 
+function isToolCallStreamEvent(event: AgentStreamEvent | undefined): event is Extract<
+  AgentStreamEvent,
+  { type: "timeline" }
+> & {
+  item: Extract<Extract<AgentStreamEvent, { type: "timeline" }>["item"], { type: "tool_call" }>;
+} {
+  return event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage;
+}
+
+function isTerminalTurnStreamEvent(
+  event: AgentStreamEvent | undefined,
+): event is Extract<
+  AgentStreamEvent,
+  { type: "turn_completed" | "turn_canceled" | "turn_failed" }
+> {
+  return (
+    event?.type === "turn_completed" ||
+    event?.type === "turn_canceled" ||
+    event?.type === "turn_failed"
+  );
+}
+
 function recordToolActivity(
   event: AgentStreamEvent | undefined,
   reportTracker?: ObservationReportTracker,
 ): boolean {
-  if (event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage) {
+  if (isToolCallStreamEvent(event)) {
     reportTracker?.onActivity({
       type: "tool_call",
       callId: event.item.callId,
       name: event.item.name,
       status: event.item.status,
+      turnId: getAgentStreamEventTurnId(event),
     });
     return true;
   }
@@ -46,14 +69,11 @@ function extractTurnError(
 }
 
 function isSnapshotActive(snapshot: AgentSnapshotPayload, isRemote: boolean): boolean {
-  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-  const waitingOn = isRemote
-    ? (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0)
-    : (snapshot.waitingOn ?? 0);
+  if (isRemote) return isRemoteSnapshotActive(snapshot);
   return (
     snapshot.status === "running" ||
     snapshot.status === "initializing" ||
-    waitingOn > 0 ||
+    (snapshot.waitingOn ?? 0) > 0 ||
     snapshot.pendingPermissions.length > 0
   );
 }
@@ -62,31 +82,31 @@ function observeTurnTerminalFrame(input: {
   buffer: ReturnType<typeof createObservationBuffer>;
   snapshot: AgentSnapshotPayload;
   event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_canceled" | "turn_failed" }>;
-  lastMessage: string | null;
   reportTracker?: ObservationReportTracker;
 }): void {
-  const { buffer, snapshot, event, lastMessage, reportTracker } = input;
+  const { buffer, snapshot, event, reportTracker } = input;
+  const turnId = getAgentStreamEventTurnId(event) ?? snapshot.lastSettledTurnId ?? undefined;
   const handingOffToNextTurn =
     (event.type === "turn_completed" || event.type === "turn_canceled") &&
     (event.nextTurnPending || snapshot.status === "running" || snapshot.status === "initializing");
   if (handingOffToNextTurn) {
-    reportTracker?.onActivity({ type: "turn_completed" });
-    buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
+    reportTracker?.onActivity({ type: "turn_completed", turnId });
+    buffer.push({ kind: "activity", snapshot, turnId });
     return;
   }
+  reportTracker?.onActivity({ type: "turn_completed", turnId });
   const cleanCompletion = snapshot.status === "idle" && event.type === "turn_completed";
   const reportedToCaller =
-    reportTracker && cleanCompletion ? reportTracker.isReported() : undefined;
-  reportTracker?.onActivity({ type: "turn_completed" });
+    reportTracker && cleanCompletion ? reportTracker.isReported(turnId) : undefined;
   const status = event.type === "turn_failed" || snapshot.status === "error" ? "error" : "idle";
   buffer.push({
     kind: "outcome",
     status,
     final: snapshot,
-    lastMessage,
+    lastMessage: null,
     error: extractTurnError(snapshot, event),
     ...(event.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
-    turnId: getAgentStreamEventTurnId(event),
+    turnId,
     ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
   });
 }
@@ -94,13 +114,12 @@ function observeTurnTerminalFrame(input: {
 function observeSnapshotFrame(input: {
   buffer: ReturnType<typeof createObservationBuffer>;
   snapshot: AgentSnapshotPayload;
-  lastMessage: string | null;
   reportTracker?: ObservationReportTracker;
   isRemote: boolean;
 }): void {
-  const { buffer, snapshot, lastMessage, reportTracker, isRemote } = input;
+  const { buffer, snapshot, reportTracker, isRemote } = input;
   if (snapshot.archivedAt) {
-    buffer.push({ kind: "state_change", snapshot, lastMessage });
+    buffer.push({ kind: "state_change", snapshot, lastMessage: null });
     return;
   }
   if (snapshot.status === "error") {
@@ -108,8 +127,9 @@ function observeSnapshotFrame(input: {
       kind: "outcome",
       status: "error",
       final: snapshot,
-      lastMessage,
+      lastMessage: null,
       error: snapshot.lastError ?? null,
+      turnId: snapshot.lastSettledTurnId ?? undefined,
     });
     return;
   }
@@ -117,11 +137,27 @@ function observeSnapshotFrame(input: {
     buffer.push({ kind: "activity", snapshot });
     return;
   }
+  if (snapshot.lastSettledTurnId) {
+    reportTracker?.onActivity({ type: "turn_completed", turnId: snapshot.lastSettledTurnId });
+    const reportedToCaller = reportTracker
+      ? reportTracker.isReported(snapshot.lastSettledTurnId)
+      : undefined;
+    buffer.push({
+      kind: "outcome",
+      status: "idle",
+      final: snapshot,
+      lastMessage: null,
+      error: null,
+      turnId: snapshot.lastSettledTurnId,
+      ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
+    });
+    return;
+  }
   if (isRemote || snapshot.status === "idle") {
     buffer.push({
       kind: "state_change",
       snapshot,
-      lastMessage,
+      lastMessage: null,
       ...(reportTracker ? { reportedToCaller: reportTracker.isReported() } : {}),
     });
   }
@@ -131,16 +167,22 @@ function observeFrame(input: {
   buffer: ReturnType<typeof createObservationBuffer>;
   snapshot: AgentSnapshotPayload | null;
   event?: AgentStreamEvent;
-  lastMessage: string | null;
   reportTracker?: ObservationReportTracker;
   isRemote: boolean;
+  skipAlreadyRecordedActivity?: boolean;
 }): void {
-  const { buffer, snapshot, event, lastMessage, reportTracker, isRemote } = input;
-  if (recordToolActivity(event, reportTracker)) return;
+  const { buffer, snapshot, event, reportTracker, isRemote, skipAlreadyRecordedActivity } = input;
+  if (isToolCallStreamEvent(event)) {
+    if (!skipAlreadyRecordedActivity) recordToolActivity(event, reportTracker);
+    return;
+  }
 
   if (event?.type === "turn_started") {
-    reportTracker?.onActivity({ type: "turn_started" });
-    buffer.push({ kind: "activity", snapshot, turnId: getAgentStreamEventTurnId(event) });
+    const turnId = getAgentStreamEventTurnId(event);
+    if (!skipAlreadyRecordedActivity) {
+      reportTracker?.onActivity({ type: "turn_started", turnId });
+    }
+    buffer.push({ kind: "activity", snapshot, turnId });
     return;
   }
   if (event?.type === "permission_resolved") {
@@ -155,7 +197,7 @@ function observeFrame(input: {
     buffer.push({
       kind: "permission",
       snapshot: { ...snapshot, pendingPermissions: [event.request] },
-      lastMessage,
+      lastMessage: null,
     });
     return;
   }
@@ -163,20 +205,183 @@ function observeFrame(input: {
     buffer.push({
       kind: "state_change",
       snapshot,
-      lastMessage,
-      ...(reportTracker ? { reportedToCaller: reportTracker.isReported() } : {}),
+      lastMessage: null,
+      ...(reportTracker
+        ? { reportedToCaller: reportTracker.isReported(snapshot.lastSettledTurnId ?? undefined) }
+        : {}),
     });
     return;
   }
-  if (
-    event?.type === "turn_completed" ||
-    event?.type === "turn_canceled" ||
-    event?.type === "turn_failed"
-  ) {
-    observeTurnTerminalFrame({ buffer, snapshot, event, lastMessage, reportTracker });
+  if (isTerminalTurnStreamEvent(event)) {
+    observeTurnTerminalFrame({ buffer, snapshot, event, reportTracker });
     return;
   }
-  observeSnapshotFrame({ buffer, snapshot, lastMessage, reportTracker, isRemote });
+  observeSnapshotFrame({ buffer, snapshot, reportTracker, isRemote });
+}
+
+function snapshotToInitialEvent(
+  snapshot: AgentSnapshotPayload | null,
+  isRemote: boolean,
+  isInitialActive?: () => boolean,
+): SubscriptionObservationEvent {
+  if (!snapshot) {
+    return {
+      kind: "outcome",
+      status: "idle",
+      final: null,
+      lastMessage: null,
+      error: null,
+      fromInitial: true,
+    };
+  }
+  if (snapshot.archivedAt) {
+    return { kind: "state_change", snapshot, lastMessage: null };
+  }
+  if (snapshot.pendingPermissions.length > 0) {
+    return { kind: "permission", snapshot, lastMessage: null };
+  }
+  if (isSnapshotActive(snapshot, isRemote) || isInitialActive?.()) {
+    return { kind: "activity", snapshot };
+  }
+  if (snapshot.status === "error") {
+    return {
+      kind: "outcome",
+      status: "error",
+      final: snapshot,
+      lastMessage: null,
+      error: snapshot.lastError ?? null,
+      turnId: snapshot.lastSettledTurnId ?? undefined,
+      fromInitial: true,
+    };
+  }
+  return {
+    kind: "outcome",
+    status: "idle",
+    final: snapshot,
+    lastMessage: null,
+    error: null,
+    turnId: snapshot.lastSettledTurnId ?? undefined,
+    fromInitial: true,
+  };
+}
+
+/**
+ * COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once connected-host
+ * floor projects `lastSettledTurnId` on snapshots.
+ *
+ * Isolated legacy adapter for older remote daemons whose snapshots omit `lastSettledTurnId`
+ * (`undefined`). Synthesizes `remote:<updatedAt>` tokens and uses the legacy blocking initial wait
+ * so mixed-version hosts continue working without leaking legacy branches into the unified path.
+ */
+function attachLegacyRemoteCompat(input: {
+  host: HostObservation;
+  agentId: string;
+  initialSnapshot: AgentSnapshotPayload;
+  buffer: ReturnType<typeof createObservationBuffer>;
+  lifetime: AbortSignal;
+  reportTracker?: ObservationReportTracker;
+  pendingLive: Array<{ snapshot: AgentSnapshotPayload | null; event?: AgentStreamEvent }>;
+}): (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => void {
+  const { host, agentId, initialSnapshot, buffer, lifetime, reportTracker, pendingLive } = input;
+  const resolvedPermissions = new Set<string>();
+  let liveOutcomeSeen = false;
+
+  const stampLegacySnapshot = (
+    snapshot: AgentSnapshotPayload | null,
+  ): AgentSnapshotPayload | null => {
+    if (!snapshot || snapshot.lastSettledTurnId !== undefined) return snapshot;
+    if (isRemoteSnapshotActive(snapshot) || snapshot.archivedAt) return snapshot;
+    return {
+      ...snapshot,
+      lastSettledTurnId: snapshot.updatedAt ? `remote:${snapshot.updatedAt}` : null,
+    };
+  };
+
+  const forward = (
+    snapshot: AgentSnapshotPayload | null,
+    event?: AgentStreamEvent,
+    skipAlreadyRecordedActivity = false,
+  ) => {
+    if (event?.type === "permission_resolved") {
+      resolvedPermissions.add(event.requestId);
+    }
+    const adapted = stampLegacySnapshot(snapshot);
+    const isTerminal =
+      event?.type === "turn_completed" ||
+      event?.type === "turn_canceled" ||
+      event?.type === "turn_failed";
+    if (
+      isTerminal ||
+      (adapted !== null && !adapted.archivedAt && !isRemoteSnapshotActive(adapted))
+    ) {
+      liveOutcomeSeen = true;
+    }
+    // Older remote daemons use remote:<updatedAt> tokens on both initial and live frames so
+    // restart recovery matches live completions identically.
+    const legacyEvent =
+      isTerminal && adapted?.lastSettledTurnId
+        ? { ...event, turnId: adapted.lastSettledTurnId }
+        : event;
+    observeFrame({
+      buffer,
+      snapshot: adapted,
+      event: legacyEvent,
+      reportTracker,
+      isRemote: true,
+      skipAlreadyRecordedActivity,
+    });
+  };
+
+  for (const frame of pendingLive) {
+    forward(frame.snapshot, frame.event, true);
+  }
+
+  if (host.legacyWaitForFinish) {
+    void host
+      .legacyWaitForFinish(agentId, lifetime)
+      .then((result) => {
+        if (lifetime.aborted) return undefined;
+        const adaptedFinal = stampLegacySnapshot(result.final);
+        if (result.status === "permission" && adaptedFinal) {
+          const pending = adaptedFinal.pendingPermissions.filter(
+            (request) => !resolvedPermissions.has(request.id),
+          );
+          if (pending.length > 0) {
+            buffer.push({
+              kind: "permission",
+              snapshot: { ...adaptedFinal, pendingPermissions: pending },
+              lastMessage: result.lastMessage,
+            });
+          }
+          return undefined;
+        }
+        if (adaptedFinal && isRemoteSnapshotActive(adaptedFinal)) {
+          buffer.push({ kind: "activity", snapshot: adaptedFinal });
+          return undefined;
+        }
+        if (liveOutcomeSeen) return undefined;
+        buffer.push({
+          kind: "outcome",
+          status: result.status === "error" ? "error" : "idle",
+          final: adaptedFinal,
+          lastMessage: result.lastMessage,
+          error: result.error ?? adaptedFinal?.lastError ?? null,
+          turnId: adaptedFinal?.lastSettledTurnId ?? undefined,
+          fromInitial: true,
+          ...(reportTracker && result.status === "idle" && adaptedFinal?.status === "idle"
+            ? { reportedToCaller: reportTracker.isReported() }
+            : {}),
+        });
+        return undefined;
+      })
+      .catch((error) => {
+        if (!lifetime.aborted) buffer.fail(error);
+      });
+  } else {
+    buffer.push(snapshotToInitialEvent(stampLegacySnapshot(initialSnapshot), true));
+  }
+
+  return (snapshot, event) => forward(snapshot, event, false);
 }
 
 /** Opens one continuous observation session feeding an ordered buffer. */
@@ -186,18 +391,18 @@ export async function openSubscriptionObservation(input: {
   signal: AbortSignal;
   reportTracker?: ObservationReportTracker;
   holdPermissionNotices?: () => boolean;
-  readInitial?: (signal: AbortSignal) => Promise<SubscriptionObservationEvent | null>;
+  isInitialActive?: () => boolean;
 }): Promise<SubscriptionObservationSession> {
-  const { resolver, record, signal, reportTracker, holdPermissionNotices, readInitial } = input;
+  const { resolver, record, signal, reportTracker, holdPermissionNotices, isInitialActive } = input;
   signal.throwIfAborted();
   const isRemote = record.targetServerId !== null;
   const controller = new AbortController();
   const lifetime = AbortSignal.any([signal, controller.signal]);
   const buffer = createObservationBuffer(lifetime, holdPermissionNotices);
 
-  let opened!: () => void;
+  let opened!: (host: HostObservation) => void;
   let failed!: (error: unknown) => void;
-  const ready = new Promise<void>((resolve, reject) => {
+  const ready = new Promise<HostObservation>((resolve, reject) => {
     opened = resolve;
     failed = reject;
   });
@@ -206,69 +411,84 @@ export async function openSubscriptionObservation(input: {
     .use(
       record.targetServerId ?? undefined,
       async (host) => {
+        let initializing = true;
+        const pendingLive: Array<{
+          snapshot: AgentSnapshotPayload | null;
+          event?: AgentStreamEvent;
+        }> = [];
+        let forwardLive: (
+          snapshot: AgentSnapshotPayload | null,
+          event?: AgentStreamEvent,
+        ) => void = (snapshot, event) =>
+          observeFrame({ buffer, snapshot, event, reportTracker, isRemote });
+
         const release = await host.observe(
           record.targetAgentId,
-          (snapshot, event, lastMessage = null) =>
-            observeFrame({
-              buffer,
-              snapshot,
-              event,
-              lastMessage,
-              reportTracker,
-              isRemote,
-            }),
+          (snapshot, event) => {
+            if (initializing) {
+              // Record tool and turn-start activity synchronously on arrival so report attribution
+              // never reorders behind the initial snapshot read.
+              if (event?.type === "turn_started") {
+                reportTracker?.onActivity({
+                  type: "turn_started",
+                  turnId: getAgentStreamEventTurnId(event),
+                });
+              } else {
+                recordToolActivity(event, reportTracker);
+              }
+              pendingLive.push({ snapshot, event });
+              return;
+            }
+            forwardLive(snapshot, event);
+          },
           lifetime,
           (error) => buffer.fail(error),
         );
-        opened();
-
-        if (readInitial && !isRemote) {
-          void readInitial(lifetime)
-            .then((initial) => {
-              if (initial) buffer.pushInitial(initial);
-              return undefined;
-            })
-            .catch((error) => {
-              if (!lifetime.aborted) buffer.fail(error);
-            });
-        } else if (isRemote) {
-          void host
-            .wait(record.targetAgentId, lifetime)
-            .then((result) => {
-              if (result.status === "permission" && result.final) {
-                buffer.pushInitial({
-                  kind: "permission",
-                  snapshot: result.final,
-                  lastMessage: result.lastMessage,
-                });
-                return undefined;
-              }
-              if (result.final && isSnapshotActive(result.final, true)) {
-                buffer.pushInitial({
-                  kind: "activity",
-                  snapshot: result.final,
-                });
-                return undefined;
-              }
-              buffer.pushInitial({
-                kind: "outcome",
-                status: result.status === "error" ? "error" : "idle",
-                final: result.final,
-                lastMessage: result.lastMessage,
-                error: result.error ?? result.final?.lastError ?? null,
-                fromInitial: true,
-                ...(reportTracker && result.status === "idle" && result.final?.status === "idle"
-                  ? { reportedToCaller: reportTracker.isReported() }
-                  : {}),
-              });
-              return undefined;
-            })
-            .catch((error) => {
-              if (!lifetime.aborted) buffer.fail(error);
-            });
-        }
 
         try {
+          const aborted = new Promise<never>((_resolve, reject) => {
+            if (lifetime.aborted) reject(lifetime.reason);
+            else lifetime.addEventListener("abort", () => reject(lifetime.reason), { once: true });
+          });
+          void aborted.catch(() => undefined);
+          const initialSnapshot = await Promise.race([
+            host.readSnapshot(record.targetAgentId, lifetime),
+            aborted,
+          ]);
+          lifetime.throwIfAborted();
+
+          // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once
+          // connected-host floor projects `lastSettledTurnId` on snapshots.
+          const isLegacyRemote =
+            isRemote && initialSnapshot !== null && initialSnapshot.lastSettledTurnId === undefined;
+
+          if (isLegacyRemote) {
+            forwardLive = attachLegacyRemoteCompat({
+              host,
+              agentId: record.targetAgentId,
+              initialSnapshot,
+              buffer,
+              lifetime,
+              reportTracker,
+              pendingLive,
+            });
+            initializing = false;
+          } else {
+            buffer.push(snapshotToInitialEvent(initialSnapshot, isRemote, isInitialActive));
+            for (const frame of pendingLive) {
+              observeFrame({
+                buffer,
+                snapshot: frame.snapshot,
+                event: frame.event,
+                reportTracker,
+                isRemote,
+                skipAlreadyRecordedActivity: true,
+              });
+            }
+            initializing = false;
+          }
+          opened(host);
+
           if (!lifetime.aborted) {
             await new Promise<void>((resolve) =>
               lifetime.addEventListener("abort", () => resolve(), { once: true }),
@@ -285,8 +505,9 @@ export async function openSubscriptionObservation(input: {
       buffer.fail(error);
     });
 
+  let activeHost: HostObservation;
   try {
-    await ready;
+    activeHost = await ready;
   } catch (error) {
     controller.abort();
     buffer.dispose();
@@ -296,6 +517,12 @@ export async function openSubscriptionObservation(input: {
 
   return {
     next: () => buffer.next(),
+    readTurnReply: (turnId, readSignal) =>
+      activeHost.readTurnReply(
+        record.targetAgentId,
+        turnId,
+        AbortSignal.any([lifetime, readSignal]),
+      ),
     async close() {
       controller.abort();
       buffer.dispose();

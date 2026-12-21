@@ -11,6 +11,7 @@ import {
 } from "../agent-messages/guidance.js";
 import {
   createHostResolver,
+  isRemoteSnapshotActive,
   type HostOperation,
   type HostOperations,
   type ToolHosts,
@@ -2721,16 +2722,16 @@ function createToolCatalog(
       throw new PaseoToolInputError(`Agent ${remote.id} is archived`);
     }
     const targetWaitingOn = remote.waitingOn ?? 0;
-    // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-    const remoteLocalWaitingOn = remote.localWaitingOn ?? targetWaitingOn;
-    const initiallyActive =
-      remote.status === "running" ||
-      remote.status === "initializing" ||
-      remoteLocalWaitingOn > 0 ||
-      remote.pendingPermissions.length > 0;
+    const initiallyActive = isRemoteSnapshotActive(remote);
     let initialSettledTurnId: string | undefined;
     if (!initiallyActive) {
-      initialSettledTurnId = remote.updatedAt ? `remote:${remote.updatedAt}` : "settled:initial";
+      if (remote.lastSettledTurnId !== undefined) {
+        initialSettledTurnId = remote.lastSettledTurnId ?? "settled:initial";
+      } else {
+        // COMPAT(remoteSettledTurnId): added in v0.23.0, remove after 2027-02-01 once
+        // connected-host floor projects `lastSettledTurnId` on snapshots.
+        initialSettledTurnId = remote.updatedAt ? `remote:${remote.updatedAt}` : "settled:initial";
+      }
     }
     return {
       resolvedAgentId: remote.id,

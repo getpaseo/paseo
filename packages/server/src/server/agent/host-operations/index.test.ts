@@ -1472,15 +1472,37 @@ test.each([
   },
 );
 
-function remoteObservationHarness(holdTimelineSubscription = false) {
+function remoteObservationHarness(
+  options:
+    | boolean
+    | {
+        holdTimelineSubscription?: boolean;
+        agent?: Record<string, unknown>;
+        timelinePages?: Record<
+          string,
+          {
+            entries: Array<{ seq: number; turnId?: string; item: Record<string, unknown> }>;
+            hasOlder: boolean;
+            startCursor: { epoch: string; seq: number } | null;
+          }
+        >;
+      } = {},
+) {
+  const opts = typeof options === "boolean" ? { holdTimelineSubscription: options } : options;
+  const holdTimelineSubscription = opts.holdTimelineSubscription ?? false;
   let directoryReads = 0;
   const unexpectedLocal = () => {
     throw new Error("Unexpected local observation");
   };
   let hostStatus: "online" | "offline" | "connecting" | "removed" = "online";
   let dropRoute: () => void = () => {};
+  let pushFrame: (message: object) => void = () => {};
+  const sentMessages: Array<Record<string, unknown>> = [];
   const timelineRequested = Promise.withResolvers<void>();
-  const agent = makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" });
+  let currentAgent: Record<string, unknown> = opts.agent ?? {
+    ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+    lastSettledTurnId: null,
+  };
 
   const toolHosts = createToolHosts(
     {
@@ -1513,6 +1535,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
         const reply = (message: object) => {
           if (!closed) void frame(JSON.stringify({ type: "session", message }));
         };
+        pushFrame = reply;
         dropRoute = () => {
           if (closed) return;
           closed = true;
@@ -1532,6 +1555,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
             }
             const msg = envelope.message;
             if (!msg) return;
+            sentMessages.push(msg);
             if (msg.type === "agent.timeline.set_subscription.request") {
               timelineRequested.resolve();
               if (!holdTimelineSubscription) {
@@ -1549,7 +1573,53 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
             } else if (msg.type === "fetch_agent_request") {
               reply({
                 type: "fetch_agent_response",
-                payload: { requestId: msg.requestId, agent, project: null, error: null },
+                payload: {
+                  requestId: msg.requestId,
+                  agent: currentAgent,
+                  project: null,
+                  error: null,
+                },
+              });
+            } else if (msg.type === "fetch_agent_timeline_request") {
+              const cursor = msg.cursor as { seq?: number } | undefined;
+              const key = cursor?.seq !== undefined ? `before:${cursor.seq}` : "tail";
+              const page = opts.timelinePages?.[key] ?? {
+                entries: [],
+                hasOlder: false,
+                startCursor: null,
+              };
+              reply({
+                type: "fetch_agent_timeline_response",
+                payload: {
+                  requestId: msg.requestId,
+                  agentId: msg.agentId,
+                  agent: currentAgent,
+                  direction: msg.direction ?? "tail",
+                  projection: "projected",
+                  epoch: "ep-1",
+                  reset: false,
+                  staleCursor: false,
+                  gap: false,
+                  window: { minSeq: 1, maxSeq: 10, nextSeq: 11 },
+                  startCursor: page.startCursor,
+                  endCursor: null,
+                  hasOlder: page.hasOlder,
+                  hasNewer: false,
+                  entries: page.entries.map((entry) => {
+                    const row: Record<string, unknown> = {
+                      timestamp: "2026-05-01T00:00:00.000Z",
+                      provider: "claude",
+                      seqStart: entry.seq,
+                      seqEnd: entry.seq,
+                      sourceSeqRanges: [{ startSeq: entry.seq, endSeq: entry.seq }],
+                      collapsed: [],
+                      item: entry.item,
+                    };
+                    if (entry.turnId !== undefined) row.turnId = entry.turnId;
+                    return row;
+                  }),
+                  error: null,
+                },
               });
             } else if (msg.type === "wait_for_finish_request") {
               reply({
@@ -1557,7 +1627,7 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
                 payload: {
                   requestId: msg.requestId,
                   status: "idle",
-                  final: agent,
+                  final: currentAgent,
                   error: null,
                   lastMessage: "Initial idle",
                 },
@@ -1581,14 +1651,23 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
   return {
     resolver: createHostObservationResolver({
       serverId: "origin",
-      local: { wait: unexpectedLocal, observe: unexpectedLocal },
+      local: {
+        readSnapshot: unexpectedLocal,
+        readTurnReply: unexpectedLocal,
+        observe: unexpectedLocal,
+      },
       hosts: () => toolHosts,
     }),
     directoryReads: () => directoryReads,
+    sentMessages: () => sentMessages,
     timelineRequested: timelineRequested.promise,
     setHostStatus: (next: typeof hostStatus) => {
       hostStatus = next;
     },
+    setAgent: (next: Record<string, unknown>) => {
+      currentAgent = next;
+    },
+    pushFrame: (message: object) => pushFrame(message),
     dropRoute: () => dropRoute(),
   };
 }
@@ -1617,7 +1696,7 @@ test.each([
             firstError.resolve(observed);
           },
         );
-        expect((await host.wait("ag_remote_1", lifetime.signal)).status).toBe("idle");
+        expect((await host.readSnapshot("ag_remote_1", lifetime.signal))?.status).toBe("idle");
         h.setHostStatus(status);
         h.dropRoute();
         const result = await firstError.promise;
@@ -1630,8 +1709,136 @@ test.each([
     expect(error).toBeInstanceOf(HostObservationError);
     expect(error).toMatchObject({ reason });
     expect(errors).toHaveLength(1);
+    expect(h.sentMessages().map((m) => m.type)).not.toContain("wait_for_finish_request");
   },
 );
+
+test("remote observation forwards agent_update upserts when lastSettledTurnId changes without wait_for_finish probes", async () => {
+  const sharedUpdatedAt = "2026-05-01T00:00:00.000Z";
+  const baseAgent = {
+    ...makeCompatAgentRecord({ id: "ag_remote_1", title: "Remote Worker" }),
+    updatedAt: sharedUpdatedAt,
+    lastSettledTurnId: "t0",
+  };
+  const h = remoteObservationHarness({ agent: baseAgent });
+  const lifetime = new AbortController();
+  const seen: Array<{ status?: string; lastSettledTurnId?: string | null }> = [];
+
+  await h.resolver.use(
+    "srv_remote",
+    async (host) => {
+      const release = await host.observe(
+        "ag_remote_1",
+        (snapshot) => {
+          if (snapshot) {
+            seen.push({
+              status: snapshot.status,
+              lastSettledTurnId: snapshot.lastSettledTurnId,
+            });
+          }
+        },
+        lifetime.signal,
+        (error) => {
+          throw error;
+        },
+      );
+
+      // Two distinct turns sharing the exact same updatedAt timestamp must both forward.
+      h.pushFrame({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            ...baseAgent,
+            status: "idle",
+            updatedAt: sharedUpdatedAt,
+            lastSettledTurnId: "t1",
+          },
+        },
+      });
+      h.pushFrame({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            ...baseAgent,
+            status: "idle",
+            updatedAt: sharedUpdatedAt,
+            lastSettledTurnId: "t1",
+          },
+        },
+      });
+      h.pushFrame({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            ...baseAgent,
+            status: "idle",
+            updatedAt: sharedUpdatedAt,
+            lastSettledTurnId: "t2",
+          },
+        },
+      });
+
+      await release();
+    },
+    lifetime.signal,
+  );
+
+  expect(seen).toEqual([
+    { status: "idle", lastSettledTurnId: "t1" },
+    { status: "idle", lastSettledTurnId: "t2" },
+  ]);
+  expect(h.sentMessages().map((m) => m.type)).not.toContain("wait_for_finish_request");
+});
+
+test("remote readTurnReply pages backward to read turn 1's reply even after turn 2 has appended newer rows", async () => {
+  const h = remoteObservationHarness({
+    timelinePages: {
+      tail: {
+        hasOlder: true,
+        startCursor: { epoch: "ep-1", seq: 4 },
+        entries: [
+          { seq: 4, turnId: "t2", item: { type: "user_message", text: "Turn 2 prompt" } },
+          { seq: 5, turnId: "t2", item: { type: "assistant_message", text: "Turn 2 reply" } },
+        ],
+      },
+      "before:4": {
+        hasOlder: false,
+        startCursor: { epoch: "ep-1", seq: 1 },
+        entries: [
+          { seq: 1, turnId: "t1", item: { type: "user_message", text: "Turn 1 prompt" } },
+          {
+            seq: 2,
+            turnId: "t1",
+            item: { type: "assistant_message", messageId: "m1", text: "Turn 1 " },
+          },
+          {
+            seq: 3,
+            turnId: "t1",
+            item: { type: "assistant_message", messageId: "m1", text: "reply" },
+          },
+        ],
+      },
+    },
+  });
+  const lifetime = new AbortController();
+
+  const replies = await h.resolver.use(
+    "srv_remote",
+    async (host) => ({
+      turn1: await host.readTurnReply("ag_remote_1", "t1", lifetime.signal),
+      turn2: await host.readTurnReply("ag_remote_1", "t2", lifetime.signal),
+    }),
+    lifetime.signal,
+  );
+
+  expect(replies).toEqual({
+    turn1: "Turn 1 reply",
+    turn2: "Turn 2 reply",
+  });
+});
 
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
   const h = remoteObservationHarness(true);

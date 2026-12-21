@@ -18,6 +18,17 @@ export function lastAssistantMessageText(
   rows: readonly MessageRow[],
   turnId?: string,
 ): string | null {
+  return selectLastAssistantMessage(rows, turnId).text;
+}
+
+/**
+ * Selects the last assistant message from a chronological page buffer and reports whether an
+ * earlier row in the buffer already bounded the reply so older pages cannot add more chunks.
+ */
+export function selectLastAssistantMessage(
+  rows: readonly MessageRow[],
+  turnId?: string,
+): { text: string | null; complete: boolean } {
   function* newestFirst() {
     const start =
       turnId === undefined
@@ -27,16 +38,16 @@ export function lastAssistantMessageText(
           );
     for (let index = start; index >= 0; index--) yield rows[index];
   }
-  return readLastAssistantMessage(newestFirst());
+  return scanLastAssistantMessage(newestFirst(), (_row, item) => item.text);
 }
 
-/** The row order lets durable backends load text only for chunks in the selected reply. */
-export function readLastAssistantMessage<Row extends MessageRow>(
+function scanLastAssistantMessage<Row extends MessageRow>(
   newestFirst: Iterable<Row>,
-  readText: (row: Row, item: AssistantMessage) => string = (_row, item) => item.text,
-): string | null {
+  readText: (row: Row, item: AssistantMessage) => string,
+): { text: string | null; complete: boolean } {
   const chunks: string[] = [];
   let next: { item: AssistantMessage; turnId: string | undefined } | undefined;
+  let bounded = false;
 
   for (const row of newestFirst) {
     const { item, turnId } = row;
@@ -49,6 +60,7 @@ export function readLastAssistantMessage<Row extends MessageRow>(
       ) {
         continue;
       }
+      bounded = true;
       break;
     }
     if (item.type === "assistant_message") {
@@ -56,5 +68,16 @@ export function readLastAssistantMessage<Row extends MessageRow>(
       next = { item, turnId };
     }
   }
-  return chunks.length ? chunks.toReversed().join("") : null;
+  return {
+    text: chunks.length ? chunks.toReversed().join("") : null,
+    complete: bounded,
+  };
+}
+
+/** The row order lets durable backends load text only for chunks in the selected reply. */
+export function readLastAssistantMessage<Row extends MessageRow>(
+  newestFirst: Iterable<Row>,
+  readText: (row: Row, item: AssistantMessage) => string = (_row, item) => item.text,
+): string | null {
+  return scanLastAssistantMessage(newestFirst, readText).text;
 }
