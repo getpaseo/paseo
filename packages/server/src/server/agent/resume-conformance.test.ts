@@ -79,6 +79,19 @@ async function clearStoredConfigOnDisk(
   await disk.flush();
 }
 
+function withAvailableClient(client: AgentClient): AgentClient {
+  return {
+    provider: client.provider,
+    capabilities: client.capabilities,
+    createSession: (config, launch, options) => client.createSession(config, launch, options),
+    resumeSession: (handle, overrides, launch, options) =>
+      client.resumeSession(handle, overrides, launch, options),
+    fetchCatalog: (options, context) => client.fetchCatalog(options, context),
+    isAvailable: async () => true,
+    checkAvailability: async () => ({ status: "available" }),
+  };
+}
+
 function findResumedLaunch<T extends { session?: string; noSession?: boolean }>(
   launches: readonly T[],
 ): T {
@@ -691,21 +704,23 @@ describe("Provider disk round-trip resume conformance", () => {
           },
         });
         let spawnCount = 0;
-        const client = new CodexAppServerAgentClient(
-          logger,
-          {
-            // Resolves goalsEnabled / autoReviewEnabled through the public command version probe.
-            command: {
-              mode: "replace",
-              argv: [process.execPath, "-e", "console.log('codex-cli 0.100.0')"],
+        const client = withAvailableClient(
+          new CodexAppServerAgentClient(
+            logger,
+            {
+              // Resolves goalsEnabled / autoReviewEnabled through the public command version probe.
+              command: {
+                mode: "replace",
+                argv: [process.execPath, "-e", "console.log('codex-cli 0.100.0')"],
+              },
             },
-          },
-          {
-            appServerProcess: {
-              resolvePrefix: async () => ({ command: "codex", args: [] }),
-              spawn: () => (spawnCount++ === 0 ? createAppServer.child : resumeAppServer.child),
+            {
+              appServerProcess: {
+                resolvePrefix: async () => ({ command: "codex", args: [] }),
+                spawn: () => (spawnCount++ === 0 ? createAppServer.child : resumeAppServer.child),
+              },
             },
-          },
+          ),
         );
         const manager = new AgentManager({
           clients: { codex: client },
@@ -804,7 +819,7 @@ describe("Provider disk round-trip resume conformance", () => {
         const oldModel = { ...defaultModel, id: "old-model", name: "Old" };
         setupPiConformanceSessions(pi, root, defaultModel, oldModel);
 
-        const client = new PiRpcAgentClient({ logger, runtime: pi });
+        const client = withAvailableClient(new PiRpcAgentClient({ logger, runtime: pi }));
         const manager = new AgentManager({
           clients: { pi: client },
           registry: storage,
@@ -852,7 +867,7 @@ describe("Provider disk round-trip resume conformance", () => {
         const oldModel = { provider: "openrouter", id: "old-model" };
         const getResumedSession = setupOmpConformanceSessions(omp, root, defaultModel, oldModel);
 
-        const client = new OmpAgentClient({ logger, runtime: omp });
+        const client = withAvailableClient(new OmpAgentClient({ logger, runtime: omp }));
         const manager = new AgentManager({
           clients: { omp: client },
           registry: storage,

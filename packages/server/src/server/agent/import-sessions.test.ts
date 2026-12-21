@@ -926,6 +926,15 @@ class ProviderImportHarness {
       createAgentFromRecord: async () => {
         throw new Error("Stored provider imports must resume their persisted session");
       },
+      resumeAgentFromRecord: async () => {
+        this.resumeAttempts += 1;
+        if (this.resumeError) {
+          this.activeAgent = this.snapshot;
+          throw this.resumeError;
+        }
+        this.activeAgent = this.snapshot;
+        return this.snapshot;
+      },
       resumeAgentFromPersistence: async (
         _handle: unknown,
         _overrides: unknown,
