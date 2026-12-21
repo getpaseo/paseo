@@ -131,6 +131,7 @@ import {
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
+  resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
@@ -216,7 +217,6 @@ import {
   AgentProjector,
   dedupeSlashCommands,
   projectStoredAttention,
-  resolveAgentTitle,
   toAgentPayload,
 } from "./agent/agent-projections.js";
 import {
@@ -12093,9 +12093,10 @@ export class Session {
                   agentId: msg.sourceAgentId,
                   serverId: msg.sourceAgentServerId,
                   title: !msg.sourceAgentServerId
-                    ? resolveAgentTitle(
-                        await this.agentStorage.get(msg.sourceAgentId),
-                        this.agentManager.getAgent(msg.sourceAgentId),
+                    ? await resolveLocalSenderTitle(
+                        msg.sourceAgentId,
+                        this.agentManager,
+                        this.agentStorage,
                       )
                     : undefined,
                 },

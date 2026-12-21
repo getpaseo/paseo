@@ -486,16 +486,23 @@ function createStartAbortError(reason: unknown): Error {
   return Object.assign(new Error(message), { name: "AbortError" });
 }
 
+export async function resolveLocalSenderTitle(
+  agentId: string,
+  manager: Pick<AgentManager, "getAgent">,
+  storage: AgentStorage,
+): Promise<string | undefined> {
+  return (
+    resolveAgentTitle(await storage.get(agentId), manager.getAgent(agentId))?.trim() || undefined
+  );
+}
+
 async function resolvePromptSource(
   source: AgentPromptSource | undefined,
   manager: Pick<AgentManager, "getAgent">,
   storage: AgentStorage,
 ): Promise<AgentPromptSource | undefined> {
   if (!source || source.kind === "change-request-update" || source.title) return source;
-  const title = resolveAgentTitle(
-    await storage.get(source.agentId),
-    manager.getAgent(source.agentId),
-  )?.trim();
+  const title = await resolveLocalSenderTitle(source.agentId, manager, storage);
   return title ? { ...source, title } : source;
 }
 

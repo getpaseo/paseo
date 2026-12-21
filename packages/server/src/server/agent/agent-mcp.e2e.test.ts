@@ -1813,19 +1813,23 @@ describe("queued send_agent_prompt closure notifications", () => {
       });
       expect(child.isError).not.toBe(true);
       const id = String(getStructuredContent(child)?.agentId);
-      const received = (text: string) => env.prompts.find((prompt) => prompt.includes(text));
-      await expect
-        .poll(() => received("First task"), { timeout: 10000 })
-        .toContain("Renamed sender");
+      const sourceFor = (text: string) =>
+        env.prompts
+          .flatMap((prompt) => parseAgentMessages(prompt) ?? [])
+          .find((message) => message.text === text)?.source;
+      const expectSender = async (text: string) => {
+        await expect
+          .poll(() => sourceFor(text), { timeout: 10000 })
+          .toMatchObject({ agentId: sender.id, title: "Renamed sender" });
+      };
+      await expectSender("First task");
       await waitForAgentFinish({ client: mcp, agentId: id });
       await env.queuePrompt(mcp, id, "Second task");
-      await expect.poll(() => received("Second task"), { timeout: 10000 }).toBeDefined();
-      expect.soft(received("Second task")).toContain("Renamed sender");
+      await expectSender("Second task");
       await env.wsClient.sendAgentMessage(id, "Third task", {
         sourceAgentId: sender.id,
       });
-      await expect.poll(() => received("Third task"), { timeout: 10000 }).toBeDefined();
-      expect(received("Third task")).toContain("Renamed sender");
+      await expectSender("Third task");
     } finally {
       await env.stop();
     }
