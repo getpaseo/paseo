@@ -400,16 +400,20 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     });
   };
 
+  // cancel() and pause() can take an attempt away while the engine awaits a runner or a mint.
+  const isAttemptRunning = async (runId: string, attemptId: string): Promise<boolean> => {
+    const run = await store.loadRun(runId);
+    const attempt = run?.attempts.find((item) => item.id === attemptId);
+    return run?.status === "running" && attempt?.status === "running";
+  };
+
   const parkAgentStep = async (
     runId: string,
     attemptId: string,
     reason: string,
     retryAfterMs: number | undefined,
   ): Promise<void> => {
-    // The run can be cancelled or paused while we await the runner. Leave it that way.
-    const run = await store.loadRun(runId);
-    const attempt = run?.attempts.find((item) => item.id === attemptId);
-    if (run?.status !== "running" || attempt?.status !== "running") {
+    if (!(await isAttemptRunning(runId, attemptId))) {
       return;
     }
     const now = clock.now();
@@ -438,6 +442,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
       const authResult = await mintStepAuth(attempt.id, step.auth);
       mintedLeases = authResult.leases;
+
+      if (!(await isAttemptRunning(run.id, attempt.id))) {
+        await revokeLeases(attempt.id, mintedLeases);
+        return { done: false };
+      }
 
       const startResult = await runner.start({
         runId: run.id,
@@ -831,19 +840,39 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
   };
 
-  // Same attempt, so a retry consumes neither a loop nor an attempt number.
-  const retryParkedAttempt = async (
+  /** Routes past a step that must not run: a false `when`, or spent loops. */
+  const bypassStep = async (
     workflow: WorkflowIR,
-    runId: string,
+    run: WorkflowRunSnapshot,
     step: StepIR,
-    attemptId: string,
-  ): Promise<{ readonly done: boolean }> => {
-    const attempt = await store.resumeStepAttempt(attemptId);
-    if (attempt === undefined) {
-      return { done: false };
+  ): Promise<boolean> => {
+    if (
+      step.when !== undefined &&
+      !isTruthyJson(evaluateExpression(step.when, buildExpressionContext(workflow, run)))
+    ) {
+      const skippedAttempt = await store.beginStepAttempt({
+        runId: run.id,
+        stepId: step.id,
+        incrementLoop: false,
+        now: clock.now(),
+      });
+      await store.completeStepAttempt({
+        runId: run.id,
+        attemptId: skippedAttempt.id,
+        status: "skipped",
+        outcome: "skipped",
+        now: clock.now(),
+      });
+      await transitionAfterStepOutcome(workflow, run.id, step.id, "skipped");
+      return true;
     }
-    const run = await store.transitionRun({ runId, status: "running", now: clock.now() });
-    return dispatchStepExecution(workflow, run, step, attempt);
+
+    const executedCount = run.loopCounts[step.id] ?? 0;
+    if (step.maxLoops !== undefined && executedCount >= step.maxLoops) {
+      await transitionAfterStepOutcome(workflow, run.id, step.id, "max_loops_exceeded");
+      return true;
+    }
+    return false;
   };
 
   const advanceRun = async (runId: string): Promise<WorkflowRunSnapshot> => {
@@ -876,55 +905,32 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
           );
         }
 
-        if (parked !== undefined) {
-          const retried = await retryParkedAttempt(workflow, run.id, step, parked.id);
-          if (retried.done) {
+        if (parked === undefined) {
+          const activeAttempt = run.attempts.find(
+            (item) =>
+              item.stepId === step.id && (item.status === "running" || item.status === "waiting"),
+          );
+          if (activeAttempt !== undefined) {
+            return run;
+          }
+          if (await bypassStep(workflow, run, step)) {
             continue;
           }
+        }
+
+        // A parked attempt is reused, so a retry consumes neither a loop nor an attempt number.
+        const attempt =
+          parked === undefined
+            ? await store.beginStepAttempt({
+                runId: run.id,
+                stepId: step.id,
+                incrementLoop: true,
+                now: clock.now(),
+              })
+            : await store.resumeStepAttempt(parked.id);
+        if (attempt === undefined) {
           return (await store.loadRun(run.id)) ?? run;
         }
-
-        const activeAttempt = run.attempts.find(
-          (item) =>
-            item.stepId === step.id && (item.status === "running" || item.status === "waiting"),
-        );
-        if (activeAttempt !== undefined) {
-          return run;
-        }
-
-        if (
-          step.when !== undefined &&
-          !isTruthyJson(evaluateExpression(step.when, buildExpressionContext(workflow, run)))
-        ) {
-          const skippedAttempt = await store.beginStepAttempt({
-            runId: run.id,
-            stepId: step.id,
-            incrementLoop: false,
-            now: clock.now(),
-          });
-          await store.completeStepAttempt({
-            runId: run.id,
-            attemptId: skippedAttempt.id,
-            status: "skipped",
-            outcome: "skipped",
-            now: clock.now(),
-          });
-          await transitionAfterStepOutcome(workflow, run.id, step.id, "skipped");
-          continue;
-        }
-
-        const executedCount = run.loopCounts[step.id] ?? 0;
-        if (step.maxLoops !== undefined && executedCount >= step.maxLoops) {
-          await transitionAfterStepOutcome(workflow, run.id, step.id, "max_loops_exceeded");
-          continue;
-        }
-
-        const attempt = await store.beginStepAttempt({
-          runId: run.id,
-          stepId: step.id,
-          incrementLoop: true,
-          now: clock.now(),
-        });
 
         const freshRun = (await store.loadRun(run.id)) ?? run;
         const result = await dispatchStepExecution(workflow, freshRun, step, attempt);

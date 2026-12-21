@@ -492,9 +492,14 @@ export function createMemoryWorkflowStore(): WorkflowStore {
 
     async resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined> {
       const attempt = attemptsById.get(attemptId);
-      if (attempt === undefined || attempt.status !== "waiting") {
+      const run = attempt === undefined ? undefined : runs.get(attempt.runId);
+      if (
+        attempt?.status !== "waiting" ||
+        (run?.status !== "waiting" && run?.status !== "running")
+      ) {
         return undefined;
       }
+      run.status = "running";
       attempt.status = "running";
       attempt.wait = undefined;
       return cloneAttempt(attempt);

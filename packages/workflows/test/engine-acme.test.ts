@@ -1118,11 +1118,14 @@ function createUnreachableTargetHarness(workflow: WorkflowIR = makeAuthedAgentWo
   const acme = createAcmeIntegration();
   const clock = createFakeClock();
   const fake = createFakeAgentRunner(() => ({ status: "running" }));
-  const target = { online: true };
+  const target = { online: true, onProbe: async (): Promise<unknown> => undefined };
   const runner: AgentRunner = {
     start: (request) => fake.start(request),
     cancel: (executionId, reason) => fake.cancel(executionId, reason),
-    canStart: async () => target.online,
+    canStart: async () => {
+      await target.onProbe();
+      return target.online;
+    },
   };
   const store = createMemoryWorkflowStore();
   const engine = createWorkflowEngine({
@@ -1197,6 +1200,7 @@ describe("agent step auth and temporarily unavailable targets", () => {
     expect(parked.attempts[0]?.activeLeases).toEqual([]);
     expect(acme.revokedLeases).toEqual(["acme_lease_1"]);
     expect(acme.activeLeases.size).toBe(0);
+    const { id, executionId } = parked.attempts[0]!;
 
     clock.advance(4_999);
     expect((await engine.tick()).wokenRuns).toHaveLength(0);
@@ -1212,14 +1216,16 @@ describe("agent step auth and temporarily unavailable targets", () => {
 
     expect(running?.status).toBe("running");
     expect(running?.loopCounts).toEqual({ work: 1 });
-    expect(running?.attempts.map((a) => [a.attempt, a.status])).toEqual([[1, "running"]]);
+    expect(running?.attempts.map((a) => [a.id, a.attempt, a.status])).toEqual([[id, 1, "running"]]);
+    expect(fake.requests.map((r) => r.executionId)).toEqual([
+      executionId,
+      executionId,
+      executionId,
+    ]);
     expect(fake.requests[2]?.secrets).toEqual({ ACME_TOKEN: "secret_acme_lease_3" });
     expect([...acme.activeLeases]).toEqual(["acme_lease_3"]);
 
-    const done = await engine.completeAgentStep({
-      runId: parked.id,
-      executionId: fake.requests[2]!.executionId,
-    });
+    const done = await engine.completeAgentStep({ runId: parked.id, executionId });
     expect(done.status).toBe("done");
     expect(acme.activeLeases.size).toBe(0);
   });
@@ -1253,6 +1259,8 @@ describe("agent step auth and temporarily unavailable targets", () => {
     const run = await engine.start({ workflowId: "two-auths" });
 
     expect(run.status).toBe("waiting");
+    expect(acme.mintedLeases).toHaveLength(1);
+    expect(beta.mintedLeases).toHaveLength(1);
     expect(acme.revokedLeases).toEqual(acme.mintedLeases);
     expect(beta.revokedLeases).toEqual(beta.mintedLeases);
     expect(acme.activeLeases.size + beta.activeLeases.size).toBe(0);
@@ -1316,6 +1324,20 @@ describe("agent step auth and temporarily unavailable targets", () => {
     expect(acme.activeLeases.size).toBe(0);
   });
 
+  it("does not launch when the run is cancelled while a retry probes the target", async () => {
+    const { acme, fake, target, engine, start } = createUnreachableTargetHarness();
+    target.online = false;
+    const parked = await start();
+
+    target.online = true;
+    target.onProbe = () => engine.cancel(parked.id, "user_stop");
+    const advanced = await engine.advance(parked.id);
+
+    expect(advanced?.status).toBe("cancelled");
+    expect(fake.requests).toHaveLength(0);
+    expect(acme.activeLeases.size).toBe(0);
+  });
+
   it("retries a parked run when it is resumed from pause", async () => {
     const { acme, fake, engine, start } = createUnreachableTargetHarness();
     fake.setHandler(() => ({ status: "pending", reason: "daemon_offline" }));
@@ -1374,6 +1396,50 @@ describe("integration auth grantSchema", () => {
   });
 });
 
+describe("integration auth grantSchema and mint", () => {
+  it("passes mint the authored grant, not the schema's parsed copy", async () => {
+    const grants: unknown[] = [];
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "extra-grant-field",
+        on: { "manual.run": {} },
+        initial: "work",
+        steps: {
+          work: step.agent({
+            auth: { acme: { connection: "acme-main", duration: "1h" } },
+            prompt: "work",
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+    const engine = createWorkflowEngine({
+      store: createMemoryWorkflowStore(),
+      runner: createFakeAgentRunner(),
+      gates: createFakeGateSink(),
+      integrations: [
+        {
+          id: "acme",
+          auth: {
+            grantSchema: z.object({ connection: z.string() }),
+            async mint(grant) {
+              grants.push(grant);
+              return { leaseId: "lease_1", env: {} };
+            },
+            async revoke() {},
+          },
+        },
+      ],
+      clock: createFakeClock(),
+      workflows: [workflow],
+    });
+
+    await engine.start({ workflowId: "extra-grant-field" });
+
+    expect(grants).toEqual([{ connection: "acme-main", duration: "1h" }]);
+  });
+});
+
 describe("memory store resumeStepAttempt", () => {
   async function createParkedAttempt() {
     const store = createMemoryWorkflowStore();
@@ -1413,6 +1479,7 @@ describe("memory store resumeStepAttempt", () => {
     expect(await store.listSuspendedWaits()).toEqual([]);
     expect(await store.findExpiredWaits(now)).toEqual([]);
     const run = await store.loadRun(runId);
+    expect(run?.status).toBe("running");
     expect(run?.attempts).toEqual([attempt]);
     expect(run?.loopCounts).toEqual({ work: 1 });
   });
@@ -1426,6 +1493,16 @@ describe("memory store resumeStepAttempt", () => {
     ]);
 
     expect(claims.filter((claim) => claim !== undefined)).toHaveLength(1);
+  });
+
+  it("changes nothing when the run is no longer waiting", async () => {
+    const { store, runId, attempt, now } = await createParkedAttempt();
+    await store.transitionRun({ runId, status: "cancelled", now });
+
+    expect(await store.resumeStepAttempt(attempt.id)).toBeUndefined();
+    const run = await store.loadRun(runId);
+    expect(run?.status).toBe("cancelled");
+    expect(run?.attempts[0]?.status).toBe("waiting");
   });
 
   it("refuses an attempt that is not waiting", async () => {

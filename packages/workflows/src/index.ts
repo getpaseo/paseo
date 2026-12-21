@@ -435,9 +435,10 @@ export interface WorkflowStore {
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
   suspendStepAttempt(attemptId: string, wait: StepWaitSpec): Promise<void>;
   /**
-   * Atomically moves a waiting attempt back to running and drops its wait, keeping its attempt
-   * number and execution id. Resolves to `undefined` when the attempt is not waiting, so only one
-   * caller can claim it.
+   * Claims a waiting attempt in one atomic write: the attempt and its run both move to `running`
+   * and the wait is dropped, keeping the attempt number and execution id. Resolves to
+   * `undefined`, changing nothing, unless the attempt is waiting and its run is waiting or
+   * running. So only one caller can claim it, and a cancelled or paused run stays that way.
    */
   resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined>;
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
