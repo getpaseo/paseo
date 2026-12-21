@@ -486,11 +486,31 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
     const report = await fetchUsage(inputSchema.parse(account?.input), env);
 
     expect(
-      requests.map((r) => ({ url: r.url, orgId: r.orgId, workspaceId: r.workspaceId })),
+      requests.map((r) => ({
+        url: r.url,
+        authorization: r.authorization,
+        orgId: r.orgId,
+        workspaceId: r.workspaceId,
+      })),
     ).toEqual([
-      { url: `${WORKSPACES_URL}?limit=100&offset=0`, orgId: null, workspaceId: null },
-      { url: `${WORKSPACES_URL}?limit=100&offset=100`, orgId: null, workspaceId: null },
-      { url: BUDGET_URL, orgId: "org-second", workspaceId: "ws-page-2" },
+      {
+        url: `${WORKSPACES_URL}?limit=100&offset=0`,
+        authorization: `Bearer ${bundle.idToken}`,
+        orgId: null,
+        workspaceId: null,
+      },
+      {
+        url: `${WORKSPACES_URL}?limit=100&offset=100`,
+        authorization: `Bearer ${bundle.idToken}`,
+        orgId: null,
+        workspaceId: null,
+      },
+      {
+        url: BUDGET_URL,
+        authorization: `Bearer ${bundle.idToken}`,
+        orgId: "org-second",
+        workspaceId: "ws-page-2",
+      },
     ]);
     expect(report).toMatchObject({
       status: "available",
@@ -866,7 +886,7 @@ describe("mistral vibe cross-platform OIDC store precedence", () => {
 describe("mistral vibe auth_mechanism.json and env precedence", () => {
   const stores = useCredentialStores();
 
-  it("explicit OIDC with ignore_shell_api_key=true ignores shell MISTRAL_API_KEY outside CI", async () => {
+  function seedPinnedOidcWithShellKey() {
     const bundle = makeOidcBundle();
     stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
     stores.writeAuthMechanism({
@@ -876,33 +896,22 @@ describe("mistral vibe auth_mechanism.json and env precedence", () => {
       ignore_shell_api_key: true,
     });
     stores.setEnvKey("shell-key");
+    return bundle;
+  }
+
+  it("explicit OIDC with ignore_shell_api_key=true ignores shell MISTRAL_API_KEY outside CI", async () => {
+    const bundle = seedPinnedOidcWithShellKey();
     expect(await discoveredBearer(stores, stores.environment())).toBe(bundle.idToken);
   });
 
   it("shell MISTRAL_API_KEY overrides explicit OIDC inside CI", async () => {
-    const bundle = makeOidcBundle();
-    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
-    stores.writeAuthMechanism({
-      version: 1,
-      mechanism: "oidc",
-      source: "explicit",
-      ignore_shell_api_key: true,
-    });
-    stores.setEnvKey("shell-key");
+    seedPinnedOidcWithShellKey();
     stores.setEnv("CI", "true");
     expect(await discoveredBearer(stores, stores.environment())).toBe("shell-key");
   });
 
   it("VIBE_AUTH_MECHANISM=api_key forces API-key mode over explicit OIDC", async () => {
-    const bundle = makeOidcBundle();
-    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
-    stores.writeAuthMechanism({
-      version: 1,
-      mechanism: "oidc",
-      source: "explicit",
-      ignore_shell_api_key: true,
-    });
-    stores.setEnvKey("shell-key");
+    seedPinnedOidcWithShellKey();
     stores.setEnv("VIBE_AUTH_MECHANISM", "api_key");
     expect(await discoveredBearer(stores, stores.environment())).toBe("shell-key");
   });

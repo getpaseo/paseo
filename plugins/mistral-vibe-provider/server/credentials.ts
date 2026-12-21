@@ -251,7 +251,7 @@ function configuredTokenStore(
   return "invalid";
 }
 
-export function isValidHttpsOrigin(value: string): boolean {
+function isValidHttpsOrigin(value: string): boolean {
   if (!value || /\s/.test(value)) return false;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -700,6 +700,9 @@ export async function reopenLogin(
   env: UsageEnvironment,
 ): Promise<ReopenedLogin | undefined> {
   if (input.store === "oidc") {
+    if (!isValidHttpsOrigin(input.audience)) {
+      throw new Error("Mistral Vibe OIDC configuration has an invalid audience URL");
+    }
     const tokens = await readOidcTokens(input, env);
     if (!tokens) return undefined;
     if (oidcSubjectKey(tokens) !== input.subjectKey) {

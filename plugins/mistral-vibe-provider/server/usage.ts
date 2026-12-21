@@ -13,7 +13,6 @@ import {
 import {
   ACCOUNT_SWITCHED_ERROR,
   discoverActiveLogin,
-  isValidHttpsOrigin,
   reopenLogin,
   systemEnvironment,
   type ReopenedLogin,
@@ -312,9 +311,6 @@ export async function fetchUsage(
   input: UsageInput,
   env: UsageEnvironment = systemEnvironment,
 ): Promise<UsageReport> {
-  if (input.store === "oidc" && !isValidHttpsOrigin(input.audience)) {
-    throw new Error("Mistral Vibe OIDC configuration has an invalid audience URL");
-  }
   const reopened = await reopenLogin(input, env);
   if (!reopened) throw new Error("Mistral Vibe login store no longer exists");
   if (reopened.kind === "oidc") {
