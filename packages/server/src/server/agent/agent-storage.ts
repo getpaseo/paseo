@@ -91,7 +91,7 @@ const STORED_AGENT_SLASH_COMMAND_SCHEMA: z.ZodType<AgentSlashCommand> = z.object
   name: z.string(),
   description: z.string(),
   argumentHint: z.string(),
-  kind: z.enum(["command", "skill"]).optional(),
+  kind: z.enum(["command", "skill"]).optional().catch("command"),
 });
 
 const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().optional();
@@ -126,9 +126,9 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   controls: z.array(AgentOptionControlSchema).optional(),
   // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Read-only; becomes controls.
   features: z.array(AgentFeatureSchema).optional(),
-  lastCapabilities: STORED_CAPABILITY_FLAGS_SCHEMA.optional(),
-  lastAvailableModes: z.array(STORED_AGENT_MODE_SCHEMA).optional(),
-  lastCommands: z.array(STORED_AGENT_SLASH_COMMAND_SCHEMA).nullable().optional(),
+  lastCapabilities: STORED_CAPABILITY_FLAGS_SCHEMA.optional().catch(undefined),
+  lastAvailableModes: z.array(STORED_AGENT_MODE_SCHEMA).optional().catch(undefined),
+  lastCommands: z.array(STORED_AGENT_SLASH_COMMAND_SCHEMA).nullable().optional().catch(undefined),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),

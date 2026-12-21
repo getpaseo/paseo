@@ -24,6 +24,7 @@ import {
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
+import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -22055,12 +22056,11 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
 
   test("guards async post-turn listCommands against concurrent closeAgent", async () => {
     const listCommandsCalls = { count: 0 };
-    const gate = deferred<AgentSlashCommand[]>();
     const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
       options: {
         modes: [{ id: "default", label: "Default" }],
         listCommandsCalls,
-        onListCommands: () => gate.promise,
+        onListCommands: async () => [{ name: "late", description: "Late", argumentHint: "" }],
       },
     }));
     const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-close-guard-", {
@@ -22075,14 +22075,13 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const closePromise = manager.closeAgent(created.id);
     activeSession.emit({ type: "turn_started", provider: "claude", turnId: "t-close" });
     activeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t-close" });
-    gate.resolve([{ name: "late", description: "Late", argumentHint: "" }]);
     await closePromise;
 
     expect(listCommandsCalls.count).toBe(0);
     expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
   });
 
-  test("discards in-flight post-turn listCommands result arriving after close or session replacement", async () => {
+  test("discards in-flight post-turn listCommands result arriving after close or reload replacement", async () => {
     const entered = deferred<void>();
     const gate = deferred<AgentSlashCommand[]>();
     let firstCall = true;
@@ -22106,18 +22105,54 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const firstSession = claudeClient.sessions[0]!;
-    firstSession.emit({ type: "turn_started", provider: "claude", turnId: "t-late" });
-    firstSession.emit({ type: "turn_completed", provider: "claude", turnId: "t-late" });
-    await entered.promise;
+    try {
+      const firstSession = claudeClient.sessions[0]!;
+      firstSession.emit({ type: "turn_started", provider: "claude", turnId: "t-late" });
+      firstSession.emit({ type: "turn_completed", provider: "claude", turnId: "t-late" });
+      await entered.promise;
 
-    // Close the first session while listCommands() is still in flight, then release the stale result.
-    await manager.closeAgent(created.id);
-    gate.resolve([{ name: "stale", description: "Stale", argumentHint: "" }]);
-    await manager.flush();
-    await storage.flush();
+      // Join the exact in-flight lookup before closing so we deterministically wait for it after release.
+      const joinedLookup = manager.queryLiveAgentCommands(created.id);
+      await manager.closeAgent(created.id);
+      gate.resolve([{ name: "stale", description: "Stale", argumentHint: "" }]);
+      expect(await joinedLookup).toEqual({ kind: "unavailable" });
+      await manager.flush();
+      expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
 
-    expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
+      // Also cover session replacement via reload while listCommands() is in flight.
+      const reloadEntered = deferred<void>();
+      const reloadGate = deferred<AgentSlashCommand[]>();
+      const reloadClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
+        options: {
+          modes: [{ id: "default", label: "Default" }],
+          onListCommands: () => {
+            reloadEntered.resolve();
+            return reloadGate.promise;
+          },
+        },
+      }));
+      const reloadFixture = createSessionTruthFixture("agent-truth-late-reload-", {
+        claude: reloadClient,
+      });
+      const reloadedAgent = await reloadFixture.manager.createAgent(
+        { provider: "claude", cwd: reloadFixture.workdir },
+        undefined,
+        { workspaceId: undefined },
+      );
+      try {
+        const joinedReloadLookup = reloadFixture.manager.queryLiveAgentCommands(reloadedAgent.id);
+        await reloadEntered.promise;
+        await reloadFixture.manager.reloadAgentSession(reloadedAgent.id);
+        reloadGate.resolve([{ name: "replaced-stale", description: "Stale", argumentHint: "" }]);
+        expect(await joinedReloadLookup).toEqual({ kind: "unavailable" });
+        await reloadFixture.manager.flush();
+        expect((await reloadFixture.storage.get(reloadedAgent.id))?.lastCommands).toBeUndefined();
+      } finally {
+        await reloadFixture.manager.closeAgent(reloadedAgent.id).catch(() => undefined);
+      }
+    } finally {
+      await manager.closeAgent(created.id).catch(() => undefined);
+    }
   });
 
   test("clears lastCapabilities, lastAvailableModes, and lastCommands on active provider switch and crash recovery", async () => {
@@ -22150,25 +22185,27 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const claudeSession = claudeClient.sessions[0]!;
-    claudeSession.emit({ type: "turn_started", provider: "claude", turnId: "t1" });
-    claudeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t1" });
-    await vi.waitFor(async () => {
+    try {
+      const claudeSession = claudeClient.sessions[0]!;
+      claudeSession.emit({ type: "turn_started", provider: "claude", turnId: "t1" });
+      claudeSession.emit({ type: "turn_completed", provider: "claude", turnId: "t1" });
+      await manager.flush();
       expect((await storage.get(created.id))?.lastCommands).toEqual(claudeCommands);
-    });
 
-    // Active provider switch: must clear Claude's lastAvailableModes and lastCommands even when Codex's modes fail.
-    await manager.switchAgentProvider(created.id, {
-      toProvider: "codex",
-      prompt: "Switch",
-      messageId: "msg-switch-truth",
-    });
-    const afterSwitch = await storage.get(created.id);
-    expect(afterSwitch?.provider).toBe("codex");
-    expect(afterSwitch?.lastCapabilities?.supportsRewindConversation).toBe(false);
-    expect(afterSwitch?.lastAvailableModes).toBeUndefined();
-    expect(afterSwitch?.lastCommands).toBeUndefined();
-    await manager.closeAgent(created.id);
+      // Active provider switch: must clear Claude's lastAvailableModes and lastCommands even when Codex's modes fail.
+      await manager.switchAgentProvider(created.id, {
+        toProvider: "codex",
+        prompt: "Switch",
+        messageId: "msg-switch-truth",
+      });
+      const afterSwitch = await storage.get(created.id);
+      expect(afterSwitch?.provider).toBe("codex");
+      expect(afterSwitch?.lastCapabilities?.supportsRewindConversation).toBe(false);
+      expect(afterSwitch?.lastAvailableModes).toBeUndefined();
+      expect(afterSwitch?.lastCommands).toBeUndefined();
+    } finally {
+      await manager.closeAgent(created.id).catch(() => undefined);
+    }
 
     // Crash recovery (reconcilePendingProviderSwitch): must clear all three last* fields.
     const crashAgentId = randomUUID();
@@ -22186,35 +22223,15 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       lastAvailableModes: claudeModes,
       lastCommands: claudeCommands,
     });
-    await timeline.create({ agentId: crashAgentId }, { timestamp: "2025-01-01T00:00:00.000Z" });
-    const intent = await timeline.beginProviderSwitch(
-      { agentId: crashAgentId },
-      {
-        messageId: "msg-crash-switch",
-        fromProvider: "claude",
-        fromPersistence: { provider: "claude", sessionId: "claude-old" },
-        fromModel: null,
-        toProvider: "codex",
-        toConfig: { modeId: "auto" },
-        targetPersistence: { provider: "codex", sessionId: "codex-new" },
-        context: "handoff",
-      },
-    );
-    await timeline.commitProviderSwitch({ agentId: crashAgentId }, intent.id, {
-      markerEntry: {
-        provider: "codex",
-        item: {
-          type: "provider_switch",
-          fromProvider: "claude",
-          toProvider: "codex",
-          fromModel: null,
-          toModel: null,
-          fromSessionId: "claude-old",
-          toSessionId: "codex-new",
-          context: "handoff",
-        },
-      },
-      targetPersistence: { provider: "codex", sessionId: "codex-new" },
+    await seedCommittedProviderSwitch({
+      timeline,
+      agentId: crashAgentId,
+      messageId: "msg-crash-switch",
+      fromProvider: "claude",
+      fromSessionId: "claude-old",
+      toProvider: "codex",
+      toSessionId: "codex-new",
+      toModeId: "auto",
     });
 
     await manager.reconcilePendingProviderSwitch(crashAgentId);
@@ -22225,50 +22242,96 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     expect(repaired?.lastCommands).toBeUndefined();
   });
 
-  test("populates lastCommands once on active turn_failed and updates via live listAgentCommands", async () => {
-    const commandsAfterFail: AgentSlashCommand[] = [
+  test("does not auto-populate commands on turn_failed and deduplicates live query results", async () => {
+    const duplicateCommands: AgentSlashCommand[] = [
       { name: "diag", description: "Diagnose", argumentHint: "" },
-    ];
-    const commandsAfterLive: AgentSlashCommand[] = [
-      { name: "diag", description: "Diagnose", argumentHint: "" },
+      { name: "diag", description: "Duplicate", argumentHint: "" },
       { name: "live", description: "Live refreshed", argumentHint: "" },
     ];
-    let currentCommands = commandsAfterFail;
+    const expectedDeduped: AgentSlashCommand[] = [duplicateCommands[0]!, duplicateCommands[2]!];
     const listCommandsCalls = { count: 0 };
     const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
       options: {
         modes: [{ id: "default", label: "Default" }],
         listCommandsCalls,
-        onListCommands: async () => currentCommands,
+        onListCommands: async () => duplicateCommands,
       },
     }));
-    const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-failed-live-", {
+    const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-failed-dedupe-", {
       claude: claudeClient,
     });
 
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const activeSession = claudeClient.sessions[0]!;
-    activeSession.emit({ type: "turn_started", provider: "claude", turnId: "tf1" });
-    activeSession.emit({
-      type: "turn_failed",
-      provider: "claude",
-      turnId: "tf1",
-      error: "boom",
-    });
-    await vi.waitFor(async () => {
-      expect((await storage.get(created.id))?.lastCommands).toEqual(commandsAfterFail);
-    });
-    expect(listCommandsCalls.count).toBe(1);
+    try {
+      const activeSession = claudeClient.sessions[0]!;
+      activeSession.emit({ type: "turn_started", provider: "claude", turnId: "tf1" });
+      activeSession.emit({
+        type: "turn_failed",
+        provider: "claude",
+        turnId: "tf1",
+        error: "boom",
+      });
+      await manager.flush();
+      expect(listCommandsCalls.count).toBe(0);
+      expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
 
-    // Explicit live listAgentCommands refreshes and persists updated commands.
-    currentCommands = commandsAfterLive;
-    const refreshed = await manager.listAgentCommands(created.id);
-    expect(refreshed).toEqual(commandsAfterLive);
-    expect((await storage.get(created.id))?.lastCommands).toEqual(commandsAfterLive);
+      const refreshed = await manager.queryLiveAgentCommands(created.id);
+      expect(refreshed).toEqual({ kind: "commands", commands: expectedDeduped });
+      expect((await storage.get(created.id))?.lastCommands).toEqual(expectedDeduped);
+    } finally {
+      await manager.closeAgent(created.id).catch(() => undefined);
+    }
+  });
 
-    await manager.closeAgent(created.id);
+  test("refreshes commands after a completed turn even when a pre-turn query returned [] or an earlier turn fetch failed", async () => {
+    const readyCommands: AgentSlashCommand[] = [
+      { name: "ready", description: "Ready after init", argumentHint: "" },
+    ];
+    let step = 0;
+    const claudeClient = new SessionTruthTestClient("claude", makeCaps(), () => ({
+      options: {
+        modes: [{ id: "default", label: "Default" }],
+        onListCommands: async () => {
+          step += 1;
+          if (step === 1) return [];
+          if (step === 2) throw new Error("transient listCommands error");
+          return readyCommands;
+        },
+      },
+    }));
+    const { workdir, storage, manager } = createSessionTruthFixture("agent-truth-retry-", {
+      claude: claudeClient,
+    });
+
+    const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      // Pre-turn call returns [] (e.g. ACP before available_commands_update).
+      expect(await manager.queryLiveAgentCommands(created.id)).toEqual({
+        kind: "commands",
+        commands: [],
+      });
+      expect((await storage.get(created.id))?.lastCommands).toEqual([]);
+
+      // Turn 1 fails transiently -> must not lock out future post-turn refreshes.
+      const activeSession = claudeClient.sessions[0]!;
+      activeSession.emit({ type: "turn_started", provider: "claude", turnId: "tr1" });
+      activeSession.emit({ type: "turn_completed", provider: "claude", turnId: "tr1" });
+      await manager.flush();
+      expect((await storage.get(created.id))?.lastCommands).toEqual([]);
+
+      // Turn 2 retries and persists the full command list.
+      activeSession.emit({ type: "turn_started", provider: "claude", turnId: "tr2" });
+      activeSession.emit({ type: "turn_completed", provider: "claude", turnId: "tr2" });
+      await manager.flush();
+      expect((await storage.get(created.id))?.lastCommands).toEqual(readyCommands);
+      expect(step).toBe(3);
+    } finally {
+      await manager.closeAgent(created.id).catch(() => undefined);
+    }
   });
 
   test("guards async post-turn listCommands during idle runtime cleanup", async () => {
@@ -22303,7 +22366,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     expect((await storage.get(created.id))?.lastCommands).toBeUndefined();
   });
 
-  test("keeps retained session eligible for listAgentCommands after a rejected reload close", async () => {
+  test("keeps retained session eligible for queryLiveAgentCommands after a rejected reload close", async () => {
     const commands: AgentSlashCommand[] = [
       { name: "still-here", description: "Retained", argumentHint: "" },
     ];
@@ -22327,14 +22390,20 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     const created = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    await expect(manager.reloadAgentSession(created.id)).rejects.toThrow("reload close failed");
+    try {
+      await expect(manager.reloadAgentSession(created.id)).rejects.toThrow("reload close failed");
 
-    // Because the rejected close was removed from reloadedSessionCloses, the retained session stays queryable.
-    await expect(manager.listAgentCommands(created.id)).resolves.toEqual(commands);
-    expect((await storage.get(created.id))?.lastCommands).toEqual(commands);
+      // Because the rejected close was removed from reloadedSessionCloses, the retained session stays queryable.
+      await expect(manager.queryLiveAgentCommands(created.id)).resolves.toEqual({
+        kind: "commands",
+        commands,
+      });
+      expect((await storage.get(created.id))?.lastCommands).toEqual(commands);
 
-    // Retry reload succeeds.
-    await manager.reloadAgentSession(created.id);
-    await manager.closeAgent(created.id);
+      // Retry reload succeeds.
+      await manager.reloadAgentSession(created.id);
+    } finally {
+      await manager.closeAgent(created.id).catch(() => undefined);
+    }
   });
 });

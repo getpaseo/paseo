@@ -1149,4 +1149,37 @@ describe("AgentStorage", () => {
     expect(switched?.lastAvailableModes).toBeUndefined();
     expect(switched?.lastCommands).toBeUndefined();
   });
+
+  test("degrades malformed or future-version session truth caches without hiding the chat record", async () => {
+    const dir = path.join(storagePath, "tmp-future");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "future-agent.json"),
+      JSON.stringify({
+        id: "future-agent",
+        provider: "claude",
+        cwd: "/tmp/future",
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        labels: {},
+        metadata: {},
+        lastCapabilities: { supportsStreaming: "yes" },
+        lastAvailableModes: [{ id: "auto", label: "Auto", permissionTier: "future-tier" }],
+        lastCommands: [
+          { name: "future", description: "Future cmd", argumentHint: "", kind: "workflow" },
+        ],
+      }),
+      "utf8",
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const record = await reloaded.get("future-agent");
+    expect(record).not.toBeNull();
+    expect(record?.id).toBe("future-agent");
+    expect(record?.lastCapabilities).toBeUndefined();
+    expect(record?.lastAvailableModes).toBeUndefined();
+    expect(record?.lastCommands).toEqual([
+      { name: "future", description: "Future cmd", argumentHint: "", kind: "command" },
+    ]);
+  });
 });

@@ -24,7 +24,6 @@ import {
 } from "../agent/create-agent-mode.js";
 
 import type { ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
-import { dedupeSlashCommands } from "../agent/agent-projections.js";
 import { createTestEnsureAgentInitialized } from "../agent/test-utils/agent-loading.js";
 import type { ProviderSnapshot } from "../agent/provider-snapshot-manager.js";
 import {
@@ -63,15 +62,16 @@ export function asAgentManager(stub: {
     getAgentLocalWaitingOn: () => 0,
     isHistorySession: () => false,
     reconcilePendingProviderSwitch: async () => undefined,
+    waitForAgentClose: async () => undefined,
     ensureInteractiveSession: async (agentId: string) => {
       const agent = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
       if (!agent) throw new Error(`Agent not found: ${agentId}`);
       return agent;
     },
-    listAgentCommands: async (agentId: string) => {
+    queryLiveAgentCommands: async (agentId: string) => {
       const agent = typeof stub.getAgent === "function" ? stub.getAgent(agentId) : null;
-      if (!agent?.session?.listCommands) return null;
-      return dedupeSlashCommands(await agent.session.listCommands());
+      if (!agent?.session?.listCommands) return { kind: "unsupported" as const };
+      return { kind: "commands" as const, commands: await agent.session.listCommands() };
     },
     ...stub,
   });

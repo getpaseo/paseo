@@ -1030,6 +1030,26 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     rmSync(cwd, { recursive: true, force: true });
   }, 60_000);
 
+  test("getAvailableModes and listCommands throw on SDK errors instead of returning empty or built-in lists", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCodeClient = new TestOpenCodeClient();
+    openCodeClient.appAgentsResponse = { error: new Error("agents endpoint down") };
+    openCodeClient.commandListResponse = { error: new Error("commands endpoint down") };
+    runtime.enqueueClient(openCodeClient);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const session = await client.createSession(buildConfig(cwd));
+
+    await expect(session.getAvailableModes()).rejects.toThrow("Failed to list OpenCode agents");
+    await expect(session.listCommands()).rejects.toThrow("Failed to list OpenCode commands");
+
+    await session.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }, 60_000);
+
   test("custom agents defined in opencode.json appear in available modes", async () => {
     const cwd = tmpCwd();
     const runtime = new TestOpenCodeHarness();

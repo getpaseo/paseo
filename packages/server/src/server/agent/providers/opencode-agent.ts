@@ -2137,12 +2137,15 @@ async function listOpenCodeCommandsFromSdk(
   directory: string,
 ): Promise<AgentSlashCommand[]> {
   const result = await client.command.list({ directory });
+  if (result.error) {
+    throw new Error(`Failed to list OpenCode commands: ${toDiagnosticErrorMessage(result.error)}`);
+  }
+  if (!result.data) {
+    throw new Error("Failed to list OpenCode commands: empty response");
+  }
   const commandsByName = new Map(
     OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.map((command) => [command.name, command]),
   );
-  if (result.error || !result.data) {
-    return Array.from(commandsByName.values());
-  }
 
   for (const cmd of result.data) {
     commandsByName.set(cmd.name, {
@@ -5053,7 +5056,15 @@ class OpenCodeAgentSession implements AgentSession {
         directory: this.config.cwd,
       }),
     );
-    const agents = response.error || !response.data ? [] : response.data;
+    if (response.error) {
+      throw new Error(
+        `Failed to list OpenCode agents: ${toDiagnosticErrorMessage(response.error)}`,
+      );
+    }
+    if (!response.data) {
+      throw new Error("Failed to list OpenCode agents: empty response");
+    }
+    const agents = response.data;
 
     const discoveredModes = agents.filter(isSelectableOpenCodeAgent).map(mapOpenCodeAgentToMode);
 

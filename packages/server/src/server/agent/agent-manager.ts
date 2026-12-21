@@ -920,6 +920,11 @@ type ManagedAgentClosed = ManagedAgentBase & {
   activeForegroundTurnId: null;
 };
 
+export type LiveAgentCommandsResult =
+  | { kind: "commands"; commands: AgentSlashCommand[] }
+  | { kind: "unsupported" }
+  | { kind: "unavailable" };
+
 export type ManagedAgent =
   | ManagedAgentInitializing
   | ManagedAgentIdle
@@ -1428,10 +1433,10 @@ export class AgentManager {
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly runtimeClosingSessions = new WeakSet<AgentSession>();
-  private readonly commandsPopulationAttempted = new WeakSet<AgentSession>();
+  private readonly commandsPopulatedAfterTurn = new WeakSet<AgentSession>();
   private readonly commandsFetchInFlight = new WeakMap<
     AgentSession,
-    Promise<AgentSlashCommand[] | null>
+    Promise<LiveAgentCommandsResult>
   >();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
@@ -2437,55 +2442,78 @@ export class AgentManager {
 
   /**
    * Fetches and persists slash commands for a live interactive session.
-   * Returns `null` when the provider does not implement `listCommands` (and persists `lastCommands: null`).
+   * Returns `unavailable` when the agent is absent or shutting down so callers can fall back to storage.
+   * Pre-turn calls do not mark the session populated after a turn (ACP providers may return `[]` before
+   * `available_commands_update`).
    */
-  async listAgentCommands(agentId: string): Promise<AgentSlashCommand[] | null> {
+  async queryLiveAgentCommands(agentId: string): Promise<LiveAgentCommandsResult> {
     const agent = this.agents.get(agentId);
     if (!agent || !this.canQuerySessionCommands(agent)) {
-      throw new Error(`Agent is not active: ${agentId}`);
+      return { kind: "unavailable" };
     }
-    this.commandsPopulationAttempted.add(agent.session);
-    return this.fetchAndPersistSessionCommands(agent);
+    return this.fetchAndPersistSessionCommands(agent, { fromTurn: false });
   }
 
   private populateSessionCommandsOnce(agent: ActiveManagedAgent): void {
-    if (agent.commands !== undefined) return;
-    if (this.commandsPopulationAttempted.has(agent.session)) return;
+    if (this.commandsPopulatedAfterTurn.has(agent.session)) return;
     if (!this.canQuerySessionCommands(agent)) return;
-    this.commandsPopulationAttempted.add(agent.session);
-    void this.fetchAndPersistSessionCommands(agent).catch((error) => {
-      this.logger.debug(
-        { err: error, agentId: agent.id, provider: agent.provider },
-        "Failed to populate session slash commands",
-      );
-    });
+    const task = this.fetchAndPersistSessionCommands(agent, { fromTurn: true }).then(
+      () => undefined,
+      (error) => {
+        this.logger.debug(
+          { err: error, agentId: agent.id, provider: agent.provider },
+          "Failed to populate session slash commands",
+        );
+      },
+    );
+    this.trackBackgroundTask(task);
   }
 
   private fetchAndPersistSessionCommands(
     agent: ActiveManagedAgent,
-  ): Promise<AgentSlashCommand[] | null> {
+    options: { fromTurn: boolean },
+  ): Promise<LiveAgentCommandsResult> {
     const session = agent.session;
     const existing = this.commandsFetchInFlight.get(session);
     if (existing) {
+      if (options.fromTurn) {
+        return existing.then((result) => {
+          if (
+            result.kind !== "unavailable" &&
+            this.canQuerySessionCommands(agent) &&
+            agent.session === session
+          ) {
+            this.commandsPopulatedAfterTurn.add(session);
+          }
+          return result;
+        });
+      }
       return existing;
     }
 
-    const pending = (async (): Promise<AgentSlashCommand[] | null> => {
+    const pending = (async (): Promise<LiveAgentCommandsResult> => {
       if (!this.canQuerySessionCommands(agent) || agent.session !== session) {
-        return null;
+        return { kind: "unavailable" };
       }
       if (!session.listCommands) {
         agent.commands = null;
+        if (options.fromTurn) {
+          this.commandsPopulatedAfterTurn.add(session);
+        }
         await this.persistSnapshot(agent);
-        return null;
+        return { kind: "unsupported" };
       }
       const raw = await session.listCommands();
       const commands = dedupeSlashCommands(raw);
-      if (this.canQuerySessionCommands(agent) && agent.session === session) {
-        agent.commands = commands;
-        await this.persistSnapshot(agent);
+      if (!this.canQuerySessionCommands(agent) || agent.session !== session) {
+        return { kind: "unavailable" };
       }
-      return commands;
+      agent.commands = commands;
+      if (options.fromTurn) {
+        this.commandsPopulatedAfterTurn.add(session);
+      }
+      await this.persistSnapshot(agent);
+      return { kind: "commands", commands };
     })().finally(() => {
       if (this.commandsFetchInFlight.get(session) === pending) {
         this.commandsFetchInFlight.delete(session);
@@ -8456,13 +8484,6 @@ export class AgentManager {
     }
 
     const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
-    const shouldPopulateCommands = this.shouldPopulateCommandsForStreamEvent({
-      agent,
-      event,
-      fromHistory: options?.fromHistory === true,
-      isForegroundEvent,
-      terminalDisposition,
-    });
 
     event = await this.recordStreamEvent({
       agent,
@@ -8483,7 +8504,6 @@ export class AgentManager {
       terminalDisposition,
       flags,
       streamCaller,
-      shouldPopulateCommands,
     });
 
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
@@ -8494,7 +8514,6 @@ export class AgentManager {
   private finishStreamEvent(
     params: StreamEventDispatch & {
       streamCaller: DaemonCaller | undefined;
-      shouldPopulateCommands: boolean;
     },
   ): void {
     const {
@@ -8506,7 +8525,6 @@ export class AgentManager {
       terminalDisposition,
       flags,
       streamCaller,
-      shouldPopulateCommands,
     } = params;
     let wakeQueuedFollowUp = false;
     if (isTurnTerminalEvent(event)) {
@@ -8519,7 +8537,11 @@ export class AgentManager {
         terminalDisposition,
       });
     }
-    if (shouldPopulateCommands) {
+    if (
+      event.type === "turn_completed" &&
+      !options?.fromHistory &&
+      terminalDisposition !== "stale"
+    ) {
       this.populateSessionCommandsOnce(agent);
     }
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
@@ -8635,25 +8657,6 @@ export class AgentManager {
         event,
       },
       "agent.manager.handle_stream_event.end",
-    );
-  }
-
-  private shouldPopulateCommandsForStreamEvent(params: {
-    agent: ActiveManagedAgent;
-    event: AgentStreamEvent;
-    fromHistory: boolean;
-    isForegroundEvent: boolean;
-    terminalDisposition: ActiveTurnTerminalDisposition;
-  }): boolean {
-    const { agent, event, fromHistory, isForegroundEvent, terminalDisposition } = params;
-    if (fromHistory || terminalDisposition === "stale") return false;
-    if (event.type === "turn_completed") return true;
-    if (event.type !== "turn_failed") return false;
-    return (
-      isForegroundEvent ||
-      agent.activeForegroundTurnId !== null ||
-      agent.lifecycle === "running" ||
-      agent.lifecycle === "idle"
     );
   }
 
