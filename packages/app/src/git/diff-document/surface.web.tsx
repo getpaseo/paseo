@@ -511,9 +511,8 @@ export function DiffSurface(props: DiffSurfaceProps) {
     [],
   );
   const scrollToFile = useCallback(
-    (focusPath: string) => {
-      const file = model.files.find((entry) => entry.path === focusPath);
-      if (!file || !scrollRef.current) return false;
+    (file: DiffFileSection) => {
+      if (!scrollRef.current) return false;
       pendingScrollRestoreRef.current = null;
       scrollRef.current.scrollTop = file.top;
       scrollTopRef.current = scrollRef.current.scrollTop;
@@ -522,7 +521,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       }
       return true;
     },
-    [externalScrollStateRef, model.files],
+    [externalScrollStateRef],
   );
   useDiffFocusRequest({
     mode: props.mode,

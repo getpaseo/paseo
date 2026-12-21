@@ -38,6 +38,10 @@ export type FocusFileResult =
   | { kind: "queued" }
   | { kind: "scroll"; update: ScrollStateUpdate };
 
+export type CommitResult =
+  | { kind: "scroll"; update: ScrollStateUpdate }
+  | { kind: "sticky"; sticky: StickyFileHeader | null };
+
 interface Measurements {
   width: number;
   heights: WeakMap<object, number>;
@@ -118,12 +122,12 @@ export class RowWindowModel {
     files: readonly WindowedFile[],
     geometry: RowWindowGeometry,
     scrollReady: boolean,
-  ): { scroll: ScrollStateUpdate | null; sticky: StickyFileHeader | null } {
+  ): CommitResult {
     const previous = this.onScreen;
     this.onScreen = { files, geometry };
     this.scrollReady = scrollReady;
     const restored = this.consumePending();
-    if (restored) return { scroll: restored, sticky: restored.sticky };
+    if (restored) return { kind: "scroll", update: restored };
     // Collapsing or replacing files is the reader's own change, which scrolling does not undo.
     if (previous && !this.pending && haveSameRows(previous.files, files)) {
       const anchor = rowAnchorAt(previous.geometry, this.offset);
@@ -131,12 +135,11 @@ export class RowWindowModel {
         const moved = rowAnchorOffset(geometry, anchor) - this.offset;
         if (Math.abs(moved) >= 1) {
           this.offset += moved;
-          const scroll = this.describeOffset(this.offset);
-          return { scroll, sticky: scroll.sticky };
+          return { kind: "scroll", update: this.describeOffset(this.offset) };
         }
       }
     }
-    return { scroll: null, sticky: this.stickyHeader() };
+    return { kind: "sticky", sticky: this.stickyHeader() };
   }
 
   /** Updates whether the scroll view is measured enough to apply a queued restore or focus. */

@@ -119,12 +119,13 @@ export function DiffSurface(props: DiffSurfaceProps) {
     scrollStateRef,
   });
   const sourceMenu = useSourceMenu(bodies);
+  const focusFile = useCallback((file: ParsedDiffFile) => scrollToFile(file.path), [scrollToFile]);
   useDiffFocusRequest({
     mode: props.mode,
     files,
     collapsedFilePaths,
     onToggleFile: props.onToggleFile,
-    scrollToFile,
+    scrollToFile: focusFile,
   });
 
   const horizontalOffsetsRef = useRef({ ...scrollStateRef?.current.horizontalOffsets });

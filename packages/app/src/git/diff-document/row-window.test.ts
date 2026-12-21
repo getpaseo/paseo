@@ -86,7 +86,7 @@ describe("resolveStickyFileHeader", () => {
         ],
       },
     ];
-    expect(model.commit(files, GEOMETRY, false)).toEqual({ scroll: null, sticky: null });
+    expect(model.commit(files, GEOMETRY, false)).toEqual({ kind: "sticky", sticky: null });
     expect(model.focusFile("c.ts")).toEqual({ kind: "queued" });
 
     // Measured geometry grows file 0 before scrollReady turns true; the single scroll command uses it.
@@ -95,12 +95,12 @@ describe("resolveStickyFileHeader", () => {
       files: [[140, 140], [], [150, 150]],
     };
     expect(model.commit(files, measuredGeometry, true)).toEqual({
-      scroll: {
+      kind: "scroll",
+      update: {
         offset: 341,
         position: { path: "c.ts", rowIndex: -1, into: 0 },
         sticky: null,
       },
-      sticky: null,
     });
     expect(model.setScrollReady(true)).toBeNull();
     expect(model.focusFile("a.ts")).toEqual({

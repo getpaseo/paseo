@@ -100,15 +100,11 @@ export function useRowWindow(input: {
     [viewportWidth, wraps],
   );
   useLayoutEffect(() => {
-    const { scroll, sticky } = model.commit(
-      files,
-      geometry,
-      isScrollReady(contentHeightRef.current),
-    );
-    if (scroll) {
-      applyScroll(scroll);
+    const result = model.commit(files, geometry, isScrollReady(contentHeightRef.current));
+    if (result.kind === "scroll") {
+      applyScroll(result.update);
     } else {
-      setStickyHeader(sticky);
+      setStickyHeader(result.sticky);
     }
   }, [applyScroll, files, geometry, isScrollReady, model, setStickyHeader]);
 

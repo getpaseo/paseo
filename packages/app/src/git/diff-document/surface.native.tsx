@@ -289,16 +289,14 @@ export function DiffSurface(props: DiffSurfaceProps) {
   }, [horizontalOffsets, props.files, syncHorizontalOffsets]);
 
   const scrollToFile = useCallback(
-    (focusPath: string) => {
-      const file = model.files.find((entry) => entry.path === focusPath);
-      if (!file) return false;
+    (file: DiffFileSection) => {
       pendingScrollRestoreRef.current = null;
       scrollTop.value = file.top;
       scrollRef.current?.scrollTo({ y: file.top, animated: false });
       syncScrollOffset(file.top);
       return true;
     },
-    [model.files, scrollTop, syncScrollOffset],
+    [scrollTop, syncScrollOffset],
   );
   useDiffFocusRequest({
     mode: props.mode,
