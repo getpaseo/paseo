@@ -22316,7 +22316,7 @@ describe("AgentManager.applyAgentConfig", () => {
     provider?: AgentProvider;
     controls?: AgentOptionControl[];
     omitApplyOptions?: boolean;
-    extraClients?: Partial<Record<AgentProvider, AgentClient>>;
+    extraProviders?: AgentProvider[];
   }) {
     const provider = options?.provider ?? "claude";
     const workdir = mkdtempSync(join(tmpdir(), "agent-apply-config-"));
@@ -22338,7 +22338,7 @@ describe("AgentManager.applyAgentConfig", () => {
     ];
 
     class ConfigTestSession implements AgentSession {
-      readonly provider: AgentProvider = provider;
+      readonly provider: AgentProvider;
       readonly capabilities: AgentCapabilityFlags = caps;
       readonly id: string;
       readonly controls: AgentOptionControl[] | undefined = options?.controls;
@@ -22352,9 +22352,11 @@ describe("AgentManager.applyAgentConfig", () => {
       private currentMode: string | null;
 
       constructor(
+        clientProvider: AgentProvider,
         config: AgentSessionConfig,
         private readonly sessionId: string,
       ) {
+        this.provider = clientProvider;
         this.id = sessionId;
         this.currentModel = config.model ?? null;
         this.currentThinkingOptionId = config.thinkingOptionId ?? null;
@@ -22451,11 +22453,16 @@ describe("AgentManager.applyAgentConfig", () => {
     }
 
     class ConfigTestClient extends TestAgentClient {
-      override readonly provider: AgentProvider = provider;
+      override readonly provider: AgentProvider;
       override readonly capabilities: AgentCapabilityFlags = caps;
 
+      constructor(clientProvider: AgentProvider) {
+        super(clientProvider);
+        this.provider = clientProvider;
+      }
+
       override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-        const session = new ConfigTestSession(config, `${provider}-session-1`);
+        const session = new ConfigTestSession(this.provider, config, `${this.provider}-session-1`);
         createdSessions.push(session);
         return session;
       }
@@ -22467,12 +22474,16 @@ describe("AgentManager.applyAgentConfig", () => {
         resumeOptions?: AgentResumeSessionOptions,
       ): Promise<AgentSession> {
         resumeCalls.push({ handle, config, resumeOptions });
-        const session = new ConfigTestSession(config, handle.sessionId);
+        const session = new ConfigTestSession(this.provider, config, handle.sessionId);
         createdSessions.push(session);
         return session;
       }
     }
-    const client: AgentClient = new ConfigTestClient();
+    const client: AgentClient = new ConfigTestClient(provider);
+    const clients: Partial<Record<AgentProvider, AgentClient>> = { [provider]: client };
+    for (const extraProvider of options?.extraProviders ?? []) {
+      clients[extraProvider] = new ConfigTestClient(extraProvider);
+    }
 
     const database = openTestTimelineDatabase();
     onTestFinished(() => database.close());
@@ -22486,7 +22497,7 @@ describe("AgentManager.applyAgentConfig", () => {
       },
     };
     const manager = new AgentManager({
-      clients: { ...options?.extraClients, [provider]: client },
+      clients,
       registry: storage,
       timeline,
       pluginLifecycle,
@@ -22885,7 +22896,7 @@ describe("AgentManager.applyAgentConfig", () => {
   test("guards reject missing agents, archived agents (unloaded and history-only), expectedProvider mismatch, and reconcile committed provider switch", async () => {
     const fixture = createConfigFixture({
       provider: "codex",
-      extraClients: { claude: new TestAgentClient("claude") },
+      extraProviders: ["claude"],
     });
     const missingId = randomUUID();
     await expect(fixture.manager.applyAgentConfig(missingId, { modeId: "plan" })).rejects.toThrow(
@@ -22910,6 +22921,7 @@ describe("AgentManager.applyAgentConfig", () => {
 
     // Pending committed cross-provider switch (claude -> codex) is reconciled BEFORE checking expectedProvider.
     const existingRecord = (await fixture.storage.get(created.id))!;
+    expect(existingRecord.persistence?.provider).toBe("claude");
     await seedCommittedProviderSwitch({
       timeline: fixture.timeline,
       agentId: created.id,

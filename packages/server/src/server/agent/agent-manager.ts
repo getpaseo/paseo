@@ -562,11 +562,10 @@ function applyConfigPatchToStoredRecord(input: {
     }
   }
 
-  const optionsPatch = patch.options;
-  if (optionsPatch && Object.keys(optionsPatch).length > 0) {
+  if (patch.options) {
     const mergedOptions = applyProviderOptionsPatch({
       options: existingOptions,
-      patch: optionsPatch,
+      patch: patch.options,
     });
     if (Object.keys(mergedOptions).length > 0) {
       nextConfig.providerOptions = mergedOptions;
@@ -4979,7 +4978,7 @@ export class AgentManager {
         const thinkingOptionId = patch.thinkingOptionId;
         await runStep((agent) => this.applyLiveThinkingStepUnlocked(agent, thinkingOptionId));
       }
-      if (patch.options && Object.keys(patch.options).length > 0) {
+      if (patch.options) {
         const optionsPatch = patch.options;
         await runStep((agent) => this.applyLiveOptionsStepUnlocked(agent, optionsPatch));
       }
@@ -5118,11 +5117,12 @@ export class AgentManager {
     const registry = this.requireRegistry();
     let record = target.record;
     const optionsPatch = patch.options;
-    const hasOptions = optionsPatch !== undefined && Object.keys(optionsPatch).length > 0;
     // Validate incoming options before evicting a resident history-only session.
-    const convertedOptions = hasOptions
+    const rawConverted = optionsPatch
       ? this.convertLegacyOptions(record.provider, optionsPatch)
       : undefined;
+    const convertedOptions =
+      rawConverted && Object.keys(rawConverted).length > 0 ? rawConverted : undefined;
     if (target.hasResidentHistorySession) {
       // Evict without persisting, emitting state, or firing `agent.close.after`.
       await this.shutdownAgentRuntimeUnlocked(agentId);
@@ -5135,7 +5135,7 @@ export class AgentManager {
       }
       record = refreshed;
     }
-    const existingOptions = hasOptions
+    const existingOptions = convertedOptions
       ? this.convertStoredOptions(record.provider, record.config?.providerOptions ?? undefined)
       : undefined;
     const nextRecord = applyConfigPatchToStoredRecord({
