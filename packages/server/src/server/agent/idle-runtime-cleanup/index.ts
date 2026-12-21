@@ -9,6 +9,8 @@ export interface RuntimeCleanupCandidate {
   readonly provider: string;
   readonly sessionId: string | null;
   readonly lastActivityAt: number;
+  /** When the runtime was last loaded or refreshed by a history read, if it carries a read mark. */
+  readonly lastHistoryReadAt?: number;
   isEligible(): boolean;
   canStopRuntime?(): Promise<boolean>;
   closeIfEligible(revalidate: () => boolean): Promise<boolean>;
@@ -31,6 +33,12 @@ interface CollectionResult {
   failures: Array<{ agentId: string; error: unknown }>;
 }
 const IDLE_PERIOD_MS = 60 * 60_000;
+/** A runtime a read loaded is released this long after the latest read (or later activity). */
+const HISTORY_READ_IDLE_PERIOD_MS = 2 * 60_000;
+
+function idlePeriodFor(runtime: RuntimeCleanupCandidate): number {
+  return runtime.lastHistoryReadAt === undefined ? IDLE_PERIOD_MS : HISTORY_READ_IDLE_PERIOD_MS;
+}
 
 /** Owns idle clocks, baseline eligibility, optional provider vetoes and the sweep lifetime. */
 export function createIdleRuntimeCleanup(options: Options) {
@@ -124,8 +132,9 @@ export function createIdleRuntimeCleanup(options: Options) {
         const idleSince = Math.max(
           runtime.lastActivityAt,
           protectedAt.get(runtime.identity)?.at ?? 0,
+          runtime.lastHistoryReadAt ?? 0,
         );
-        if (timestamp - idleSince < IDLE_PERIOD_MS) continue;
+        if (timestamp - idleSince < idlePeriodFor(runtime)) continue;
         const revalidate = () => {
           const currentFamily = familyOf(runtime, options.runtimes());
           return (

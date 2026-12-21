@@ -657,3 +657,82 @@ test.each(["mode", "thinking", "rewind"])(
   },
   30000,
 );
+
+test("a history read that imports through a resume marks the runtime for early release until foreground use", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-history-read-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const baseClient = createTestAgentClients().codex;
+  if (!baseClient) {
+    throw new Error("expected Codex test client");
+  }
+  const agentId = "00000000-0000-4000-8000-000000000603";
+  const managers: AgentManager[] = [];
+  function startDaemon(): AgentManager {
+    const manager = new AgentManager({ clients: { codex: baseClient }, registry: storage, logger });
+    managers.push(manager);
+    return manager;
+  }
+  const candidateOf = (manager: AgentManager) =>
+    manager.getRuntimeCleanupCandidates().find((candidate) => candidate.agentId === agentId);
+
+  try {
+    const first = startDaemon();
+    const agent = await first.createAgent({ provider: "codex", cwd: root }, agentId, {
+      workspaceId: "workspace-a",
+    });
+    await first.runAgent(agent.id, "hello");
+    await first.closeAgent(agent.id);
+    await first.flush();
+    await storage.flush();
+
+    // A restarted daemon holds no timeline in memory, so the read imports the
+    // transcript through a resume. The cwd still exists, so the resume resolves
+    // interactive; the read mark is what lets idle cleanup release the runtime
+    // again minutes later instead of after the full idle period.
+    const restarted = startDaemon();
+    const before = Date.now();
+    const loaded = await loadAgentHistory(agentId, {
+      agentManager: restarted,
+      agentStorage: storage,
+      logger,
+      purpose: "history",
+    });
+    expect(loaded).toMatchObject({ kind: "live", agent: { id: agentId } });
+    const marked = candidateOf(restarted)?.lastHistoryReadAt;
+    expect(marked).toBeGreaterThanOrEqual(before);
+    expect(marked).toBeLessThanOrEqual(Date.now());
+
+    // Another read of the resident runtime refreshes the mark.
+    await loadAgentHistory(agentId, {
+      agentManager: restarted,
+      agentStorage: storage,
+      logger,
+      purpose: "history",
+    });
+    expect(candidateOf(restarted)?.lastHistoryReadAt).toBeGreaterThanOrEqual(marked ?? 0);
+
+    // Foreground use clears the mark: the runtime is being used, not just read.
+    await restarted.runAgent(agentId, "continue");
+    expect(candidateOf(restarted)?.lastHistoryReadAt).toBeUndefined();
+
+    // An interactive load carries no mark, and reading that resident runtime
+    // does not create one.
+    await restarted.closeAgent(agentId);
+    await ensureAgentLoaded(agentId, {
+      agentManager: restarted,
+      agentStorage: storage,
+      logger,
+    });
+    expect(candidateOf(restarted)?.lastHistoryReadAt).toBeUndefined();
+    restarted.noteHistoryRead(agentId);
+    expect(candidateOf(restarted)?.lastHistoryReadAt).toBeUndefined();
+  } finally {
+    for (const manager of managers) {
+      await manager.closeAgent(agentId).catch(() => undefined);
+      await manager.flush().catch(() => undefined);
+    }
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
