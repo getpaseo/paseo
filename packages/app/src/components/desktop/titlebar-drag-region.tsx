@@ -1,3 +1,4 @@
+import { useIsMobilePanelActive } from "@/mobile-panels/settled-panel";
 import { getIsElectronRuntime } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 
@@ -57,8 +58,10 @@ const TOP_RESIZER_STYLE: React.CSSProperties = {
  * Static drag overlay and top-edge resizer. Returns null on non-Electron.
  * Place as FIRST child of any positioned container that should be draggable.
  */
-export function TitlebarDragRegion() {
-  if (isNative || !getIsElectronRuntime()) {
+export function TitlebarDragRegion({ inWorkspaceDrawer = false }: { inWorkspaceDrawer?: boolean }) {
+  // Electron hit-tests drag regions through overlays. Keep only the drawer's blank strip draggable.
+  const drawerOpen = useIsMobilePanelActive("agent-list");
+  if (isNative || !getIsElectronRuntime() || drawerOpen !== inWorkspaceDrawer) {
     return null;
   }
 

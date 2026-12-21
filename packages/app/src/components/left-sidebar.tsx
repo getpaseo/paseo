@@ -21,7 +21,10 @@ import {
 import { ScrollView, Text, View } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
+import {
+  TitlebarDragRegion,
+  WINDOW_NO_DRAG_DATASET,
+} from "@/components/desktop/titlebar-drag-region";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
@@ -539,7 +542,11 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   if (isCompact) {
-    return <WindowChromeSafeArea placement="below" />;
+    return (
+      <WindowChromeSafeArea placement="below">
+        <TitlebarDragRegion inWorkspaceDrawer />
+      </WindowChromeSafeArea>
+    );
   }
   return (
     <DesktopSidebarTopChrome
