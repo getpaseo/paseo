@@ -4,9 +4,13 @@ import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
+  AgentModeSchema,
+  AgentOptionControlSchema,
+  AgentRuntimeInfoSchema,
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
+  ProviderOptionsSchema,
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
@@ -267,6 +271,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   cwd: z.string(),
   workspaceId: z.string().optional(),
   model: z.string().nullable(),
+  options: ProviderOptionsSchema.optional(),
+  controls: z.array(AgentOptionControlSchema).optional(),
   thinkingOptionId: z.string().nullable().optional(),
   createdAt: IsoDateSchema,
   updatedAt: IsoDateSchema,
@@ -283,9 +289,10 @@ const StoredAgentSnapshotSchema = z.strictObject({
     .optional(),
   capabilities: AgentCapabilitiesSchema,
   currentModeId: z.string().nullable(),
-  availableModes: z.array(z.never()).max(0),
+  availableModes: z.array(AgentModeSchema),
   pendingPermissions: z.array(z.never()).max(0),
   persistence: z.null(),
+  runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
@@ -451,9 +458,11 @@ const DirectoryCheckpointSchema = z.strictObject({
 // directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
 // after an eviction, version 2 after another tab evicted the host. Version 3 was written before
 // the app received workspaces with no project: the daemon left them out of those responses but
-// still advanced the cursor past them, so catching up from it would never send them. Rejecting
-// them revalidates directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 4;
+// still advanced the cursor past them, so catching up from it would never send them. Version 4 was
+// written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
+// daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
+// once without evicting cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 5;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -787,6 +796,16 @@ function serializeAgentCapabilities(
   };
 }
 
+function serializeActiveTurn(turn: Agent["turn"]): Pick<StoredAgent["snapshot"], "activeTurn"> {
+  if (turn.phase !== "open" || !turn.turnId) return {};
+  return {
+    activeTurn: {
+      turnId: turn.turnId,
+      startedAt: turn.startedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -794,24 +813,20 @@ function serializeAgent(agent: Agent): StoredAgent {
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.model,
+    ...(agent.options !== undefined ? { options: agent.options } : {}),
+    ...(agent.controls !== undefined ? { controls: agent.controls } : {}),
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
-    ...(agent.turn.phase === "open" && agent.turn.turnId
-      ? {
-          activeTurn: {
-            turnId: agent.turn.turnId,
-            startedAt: agent.turn.startedAt?.toISOString() ?? null,
-          },
-        }
-      : {}),
+    ...serializeActiveTurn(agent.turn),
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
-    availableModes: [],
+    availableModes: agent.availableModes,
     pendingPermissions: [],
     persistence: null,
+    ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
     labels: agent.labels,
@@ -1028,6 +1043,12 @@ function parseStoredPayload<Value>(schema: z.ZodType<Value>, payload: string): V
   return parsed.data;
 }
 
+function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | null {
+  const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
+  if (stored.agentId !== agentId) return null;
+  return deserializeTimeline(stored);
+}
+
 interface DirectoryReadAccumulator {
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
@@ -1114,7 +1135,9 @@ export class ReplicaCache {
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
+  private inFlightWriteCount = 0;
   private preparePromise: Promise<void> | null = null;
+  private storePrepared = false;
   private storedIndexPromise: Promise<void> | null = null;
 
   constructor(
@@ -1205,13 +1228,44 @@ export class ReplicaCache {
     const row = rows[0];
     if (!row) return undefined;
     try {
-      const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
-      if (stored.agentId !== agentId) return undefined;
-      return deserializeTimeline(stored) ?? undefined;
+      return parseTimelineRow(row, agentId) ?? undefined;
     } catch {
       await this.deleteInvalidRow(row);
       return undefined;
     }
+  }
+
+  /**
+   * Reads a cached timeline synchronously without retaining payloads in memory. Returns `undefined`
+   * when the store is not open, does not support sync reads, has pending or in-flight writes, or
+   * the row is missing or unreadable, letting the caller fall back to `readTimeline()`.
+   */
+  readTimelineSync(serverId: string, agentId: string): CachedTimeline | undefined {
+    if (!this.canReadSync(serverId)) return undefined;
+    let rows: ReplicaRow[] | undefined;
+    try {
+      rows = this.rowStore.readSync?.(serverId, ["timeline"], [agentId]);
+    } catch {
+      return undefined;
+    }
+    const row = rows?.[0];
+    if (!row) return undefined;
+    try {
+      return parseTimelineRow(row, agentId) ?? undefined;
+    } catch {
+      // Leave invalid-row deletion to the async read path.
+      return undefined;
+    }
+  }
+
+  private canReadSync(serverId: string): boolean {
+    return (
+      this.storePrepared &&
+      this.activeServerIds.has(serverId) &&
+      typeof this.rowStore.readSync === "function" &&
+      !this.hasPendingChanges() &&
+      this.inFlightWriteCount === 0
+    );
   }
 
   private async readRows(
@@ -1447,44 +1501,36 @@ export class ReplicaCache {
       this.persistTimer = null;
     }
     if (!this.hasPendingChanges()) return true;
-    const write = this.writeQueue
-      .catch(() => undefined)
-      .then(async () => {
-        const pending = this.drainPendingChanges();
-        try {
-          await this.prepareStore();
-          await this.ensureStoredIndex();
-          const changes = this.materializePendingChanges(pending);
-          const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
-          const baselines = new Set(
-            [...pending.baselines].filter((serverId) => !evicted.has(serverId)),
-          );
-          if (
-            baselines.size > 0 ||
-            boundedChanges.upserts.length > 0 ||
-            boundedChanges.deletes.length > 0
-          ) {
-            const accepted = await this.rowStore.apply(boundedChanges, {
-              directoryBaselines: baselines,
-            });
-            this.applyStoredChanges(accepted ?? boundedChanges);
-          }
-          for (const serverId of baselines) {
-            this.invalidatedHosts.delete(serverId);
-          }
-        } catch {
-          this.restorePendingChanges(pending);
-          if (this.hasPendingChanges()) this.schedulePersist();
-          return false;
+    return this.enqueueWrite(async () => {
+      const pending = this.drainPendingChanges();
+      try {
+        await this.prepareStore();
+        await this.ensureStoredIndex();
+        const changes = this.materializePendingChanges(pending);
+        const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
+        const baselines = new Set(
+          [...pending.baselines].filter((serverId) => !evicted.has(serverId)),
+        );
+        if (
+          baselines.size > 0 ||
+          boundedChanges.upserts.length > 0 ||
+          boundedChanges.deletes.length > 0
+        ) {
+          const accepted = await this.rowStore.apply(boundedChanges, {
+            directoryBaselines: baselines,
+          });
+          this.applyStoredChanges(accepted ?? boundedChanges);
         }
-        return true;
-      });
-    // The queue only sequences writes; every consumer decides for itself what a failure means.
-    this.writeQueue = write.then(
-      () => undefined,
-      () => undefined,
-    );
-    return write;
+        for (const serverId of baselines) {
+          this.invalidatedHosts.delete(serverId);
+        }
+      } catch {
+        this.restorePendingChanges(pending);
+        if (this.hasPendingChanges()) this.schedulePersist();
+        return false;
+      }
+      return true;
+    });
   }
 
   private queueEntityDelete(serverId: string, kind: ReplicaRowKind, id: string): void {
@@ -1773,6 +1819,7 @@ export class ReplicaCache {
       await this.rowStore.open();
       // COMPAT(replica-blob-cache): remove after 2026-11
       await this.clearLegacyCache().catch(() => undefined);
+      this.storePrepared = true;
     })();
     return this.preparePromise;
   }
@@ -1800,16 +1847,27 @@ export class ReplicaCache {
     return this.storedIndexPromise;
   }
 
-  private queueOperation(operation: () => Promise<void>): Promise<void> {
-    this.writeQueue = this.writeQueue
+  private enqueueWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
+    this.inFlightWriteCount += 1;
+    const task = this.writeQueue
       .catch(() => undefined)
-      .then(async () => {
-        await this.prepareStore();
-        await operation();
-        return undefined;
-      })
-      .catch(() => undefined);
-    return this.writeQueue;
+      .then(operation)
+      .finally(() => {
+        this.inFlightWriteCount -= 1;
+      });
+    // The queue only sequences writes; every consumer decides for itself what a failure means.
+    this.writeQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private queueOperation(operation: () => Promise<void>): Promise<void> {
+    return this.enqueueWrite(async () => {
+      await this.prepareStore();
+      await operation();
+    }).catch(() => undefined);
   }
 
   private schedulePersist(): void {

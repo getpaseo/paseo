@@ -4664,6 +4664,7 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
     type: "todo",
     items: plan.entries.map((entry) => ({
       text: entry.content,
+      status: entry.status,
       completed: entry.status === "completed",
     })),
   };

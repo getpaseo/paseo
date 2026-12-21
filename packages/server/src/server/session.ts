@@ -212,7 +212,12 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import {
+  AgentProjector,
+  dedupeSlashCommands,
+  projectStoredAttention,
+  toAgentPayload,
+} from "./agent/agent-projections.js";
 import {
   assertPluginTimelineDataSize,
   assertPluginTimelineKind,
@@ -1086,6 +1091,7 @@ export class Session {
   >();
   private readonly terminalManager: TerminalManager | null;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
+  private readonly agentProjector: AgentProjector;
   private readonly tunnelManager: TunnelManager | null;
   private readonly scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   private readonly getDaemonTcpPort: (() => number | null) | null;
@@ -1729,6 +1735,10 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
+    this.agentProjector = new AgentProjector({
+      agentManager: this.agentManager,
+      providerSnapshotManager: this.providerSnapshotManager,
+    });
     this.tunnelManager = tunnelManager ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
     this.workspaceSetupObservation = workspaceSetupObservation ?? new WorkspaceSetupObservation();
@@ -2818,6 +2828,11 @@ export class Session {
           return;
         }
 
+        if (event.type === "stored_agent_updated") {
+          this.handleStoredAgentUpdated(event.record);
+          return;
+        }
+
         if (event.type === "agent_state") {
           this.sessionLogger.trace(
             {
@@ -2928,6 +2943,22 @@ export class Session {
     );
   }
 
+  private handleStoredAgentUpdated(record: StoredAgentRecord): void {
+    const attention = projectStoredAttention(record);
+    this.workspaceObservation.onAgentState({
+      id: record.id,
+      workspaceId: record.workspaceId,
+      cwd: record.cwd,
+      internal: record.internal,
+      background: record.background,
+      lifecycle: record.archivedAt ? "closed" : record.lastStatus,
+      pendingPermissionCount: 0,
+      requiresAttention: attention.requiresAttention,
+      attentionReason: attention.attentionReason,
+    });
+    void this.agentUpdates.forwardStoredAgent(record);
+  }
+
   private forwardProviderSubagent(event: ProviderSubagentManagerEvent): void {
     const parentAgentId =
       event.type === "upsert" ? event.subagent.parentAgentId : event.parentAgentId;
@@ -3022,10 +3053,7 @@ export class Session {
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
       payload.waitingOn = this.agentManager.getAgentWaitingOn(payload.id);
-      payload.localWaitingOn =
-        typeof this.agentManager.getAgentLocalWaitingOn === "function"
-          ? this.agentManager.getAgentLocalWaitingOn(payload.id)
-          : payload.waitingOn;
+      payload.localWaitingOn = this.agentManager.getAgentLocalWaitingOn(payload.id);
     }
     return payload;
   }
@@ -3066,20 +3094,8 @@ export class Session {
     return this.withAgentRecord({ payload: toAgentPayload(source.agent), storedRecord: null });
   }
 
-  private buildStoredAgentPayload(
-    record: StoredAgentRecord,
-    registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-  ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(
-      record,
-      registeredProviderIds,
-      (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
-      this.agentManager.getAgentBackgroundWorkSummary(record.id),
-      this.agentManager.getAgentWaitingOn(record.id),
-      typeof this.agentManager.getAgentLocalWaitingOn === "function"
-        ? this.agentManager.getAgentLocalWaitingOn(record.id)
-        : this.agentManager.getAgentWaitingOn(record.id),
-    );
+  private buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload {
+    return this.agentProjector.projectStored(record);
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -7154,38 +7170,34 @@ export class Session {
     );
 
     try {
-      const source = await loadAgentCommands(agentId, {
+      const result = await loadAgentCommands(agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,
       });
-      if (source?.kind === "draft") {
-        const commands = dedupeSlashCommands(
-          await this.agentManager.listDraftCommands(source.config),
-        );
+
+      if (result.kind === "commands") {
         this.emit({
           type: "list_commands_response",
-          payload: { agentId, commands, error: null, requestId },
+          payload: { agentId, commands: result.commands, error: null, requestId },
         });
         return;
       }
-      const agent = source?.agent ?? null;
 
-      if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
+      if (result.kind === "unsupported") {
         this.emit({
           type: "list_commands_response",
           payload: {
             agentId,
-            commands,
-            error: null,
+            commands: [],
+            error: "Agent does not support listing commands",
             requestId,
           },
         });
         return;
       }
 
-      if (!agent && draftConfig) {
+      if (draftConfig) {
         const sessionConfig: AgentSessionConfig = {
           provider: draftConfig.provider,
           cwd: expandTilde(draftConfig.cwd),
@@ -7216,7 +7228,7 @@ export class Session {
         payload: {
           agentId,
           commands: [],
-          error: agent ? `Agent does not support listing commands` : `Agent not found: ${agentId}`,
+          error: `Agent not found: ${agentId}`,
           requestId,
         },
       });
@@ -12970,15 +12982,4 @@ function assertNoExternalRequiredPluginMutation(
       );
     }
   }
-}
-
-function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[]): T[] {
-  const seen = new Set<string>();
-  const unique: T[] = [];
-  for (const command of commands) {
-    if (seen.has(command.name)) continue;
-    seen.add(command.name);
-    unique.push(command);
-  }
-  return unique;
 }
