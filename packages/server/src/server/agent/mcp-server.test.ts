@@ -264,7 +264,6 @@ function buildAgentManagerSpies() {
       permission: null,
       lastMessage: null,
     }),
-    assertSettingsMutationAllowedDuringSwitch: vi.fn(),
     applyAgentConfig: vi.fn().mockResolvedValue(null),
     setLabels: vi.fn().mockResolvedValue(undefined),
     setTitle: vi.fn().mockResolvedValue(undefined),
@@ -6789,34 +6788,6 @@ describe("update_agent MCP tool", () => {
     expect(response.structuredContent).toEqual({ success: true });
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
     expect(spies.agentManager.applyAgentConfig).not.toHaveBeenCalled();
-  });
-
-  it("rejects settings during a provider switch without loading the agent", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.applyAgentConfig.mockRejectedValue(
-      new Error("Cannot update settings while agent agent-1 is switching providers"),
-    );
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      logger,
-    });
-
-    await expect(
-      registeredTool(server, "update_agent").handler({
-        agentId: "agent-1",
-        settings: { modeId: "full-access" },
-      }),
-    ).rejects.toThrow("switching providers");
-    await expect(
-      registeredTool(server, "set_agent_mode").handler({
-        agentId: "agent-1",
-        modeId: "full-access",
-      }),
-    ).rejects.toThrow("switching providers");
-
-    expect(spies.agentManager.loadAgentFromRecord).not.toHaveBeenCalled();
   });
 
   it("does not update metadata when runtime settings fail", async () => {

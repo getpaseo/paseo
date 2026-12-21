@@ -675,37 +675,71 @@ test("asleep config RPCs save and clear settings without resuming the provider s
     expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
     resumeCalls = 0;
 
-    await client.setAgentMode(agent.id, "full-access");
-    await client.setAgentModel(agent.id, "gpt-5.4");
-    await client.setAgentThinkingOption(agent.id, "high");
-    await client.setAgentFeature(agent.id, "sandbox_mode", "read-only");
-    expect(resumeCalls).toBe(0);
-    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
-
-    const afterSet = await client.fetchAgent(agent.id);
-    expect(afterSet?.agent.currentModeId).toBe("full-access");
-    expect(afterSet?.agent.model).toBe("gpt-5.4");
-    expect(afterSet?.agent.runtimeInfo?.model).toBe("gpt-5.4");
-    expect(afterSet?.agent.runtimeInfo?.modeId).toBe("full-access");
-    expect(afterSet?.agent.runtimeInfo?.thinkingOptionId).toBe("high");
-    expect(afterSet?.agent.options).toMatchObject({ sandbox_mode: "read-only" });
-
-    // Bundle clear + update leaves zero wakes and removes explicitly cleared keys.
-    await client.applyAgentConfig(agent.id, {
-      modelId: null,
-      thinkingOptionId: null,
-      options: { sandbox_mode: null, web_search: true },
+    const pushedUpdates: Array<{
+      currentModeId: string | null;
+      model: string | null;
+      thinkingOptionId: string | null;
+      runtimeInfo?: {
+        model?: string | null;
+        modeId?: string | null;
+        thinkingOptionId?: string | null;
+      };
+      options?: Record<string, unknown>;
+    }> = [];
+    const unsubscribe = client.on("agent_update", (message) => {
+      if (
+        message.type === "agent_update" &&
+        message.payload.kind === "upsert" &&
+        message.payload.agent.id === agent.id
+      ) {
+        pushedUpdates.push(message.payload.agent);
+      }
     });
-    expect(resumeCalls).toBe(0);
-    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
 
-    const afterClear = await client.fetchAgent(agent.id);
-    expect(afterClear?.agent.model).toBeNull();
-    expect(afterClear?.agent.runtimeInfo?.model).toBeNull();
-    expect(afterClear?.agent.thinkingOptionId).toBeNull();
-    expect(afterClear?.agent.runtimeInfo?.thinkingOptionId).toBeNull();
-    expect(afterClear?.agent.options?.sandbox_mode).toBeUndefined();
-    expect(afterClear?.agent.options?.web_search).toBe(true);
+    try {
+      await client.setAgentMode(agent.id, "full-access");
+      await client.setAgentModel(agent.id, "gpt-5.4");
+      await client.setAgentThinkingOption(agent.id, "high");
+      await client.setAgentFeature(agent.id, "sandbox_mode", "read-only");
+      expect(resumeCalls).toBe(0);
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+      await vi.waitFor(() =>
+        expect(pushedUpdates.at(-1)).toMatchObject({
+          currentModeId: "full-access",
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          runtimeInfo: {
+            model: "gpt-5.4",
+            modeId: "full-access",
+            thinkingOptionId: "high",
+          },
+          options: { sandbox_mode: "read-only" },
+        }),
+      );
+
+      // Bundle clear + update leaves zero wakes and pushes reconciled clears via subscription.
+      await client.applyAgentConfig(agent.id, {
+        modelId: null,
+        thinkingOptionId: null,
+        options: { sandbox_mode: null, web_search: true },
+      });
+      expect(resumeCalls).toBe(0);
+      expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+      await vi.waitFor(() => {
+        const latest = pushedUpdates.at(-1);
+        expect(latest).toMatchObject({
+          model: null,
+          thinkingOptionId: null,
+          runtimeInfo: { model: null, thinkingOptionId: null },
+        });
+        expect(latest?.options?.sandbox_mode).toBeUndefined();
+        expect(latest?.options?.web_search).toBe(true);
+      });
+    } finally {
+      unsubscribe();
+    }
   } finally {
     await client.close();
     await daemon.close();

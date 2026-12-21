@@ -655,7 +655,9 @@ test.each(["mode", "thinking", "rewind"])(
       expect(manager.getAgent(agentId)?.currentModeId).toBe("full");
       const resumedSession = runtime
         .allSessions()
-        .find((session) => session.state.sessionFile === sessionFile)!;
+        .find((session) => session.state.sessionFile === sessionFile);
+      expect(resumedSession).toBeDefined();
+      if (!resumedSession) throw new Error("Expected resumed OMP session");
       // The run reads its timeline before the provider starts the turn.
       await vi.waitFor(() =>
         expect(resumedSession.prompts).toEqual([expect.objectContaining({ message: "continue" })]),

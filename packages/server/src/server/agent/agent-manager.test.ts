@@ -57,18 +57,14 @@ import {
   createMemoryAgentMessageQueueStore,
 } from "./agent-messages/index.js";
 import {
+  AgentModeUnavailableError,
   AgentTurnBusyError,
   sendPreparedPromptToAgent,
   startAgentRun,
   startCreatedAgentInitialPrompt,
 } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
-import {
-  AgentNotFoundError,
-  ensureAgentLoaded,
-  ensureUnarchivedAgentLoaded,
-  loadAgentHistory,
-} from "./agent-loading.js";
+import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentClient,
@@ -14455,7 +14451,7 @@ test("archiving a closed parent still cascades to its managed children", async (
   }
 });
 
-test("ensureUnarchivedAgentLoaded does not resume an archived agent", async () => {
+test("applyAgentConfig rejects an archived agent without resuming it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archived-load-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const manager = new AgentManager({
@@ -14471,13 +14467,9 @@ test("ensureUnarchivedAgentLoaded does not resume an archived agent", async () =
     await manager.closeAgent(agent.id);
     await manager.archiveSnapshot(agent.id, new Date().toISOString());
 
-    await expect(
-      ensureUnarchivedAgentLoaded(agent.id, {
-        agentManager: manager,
-        agentStorage: storage,
-        logger,
-      }),
-    ).rejects.toThrow(`Agent is archived: ${agent.id}`);
+    await expect(manager.applyAgentConfig(agent.id, { modeId: "plan" })).rejects.toThrow(
+      `Agent is archived: ${agent.id}`,
+    );
     expect(manager.getAgent(agent.id)).toBeNull();
   } finally {
     await storage.flush().catch(() => undefined);
@@ -14529,7 +14521,7 @@ test("a stored-only archive waits for an in-flight resume and then closes it", a
   }
 });
 
-test("a stored-only archive closes a shared resume before a later protected load returns", async () => {
+test("a stored-only archive closes a shared resume before applyAgentConfig rejects", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archived-shared-resume-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const resumeStarted = deferred<void>();
@@ -14559,17 +14551,14 @@ test("a stored-only archive closes a shared resume before a later protected load
       logger,
     });
     await resumeStarted.promise;
-    const protectedLoad = ensureUnarchivedAgentLoaded(agent.id, {
-      agentManager: manager,
-      agentStorage: storage,
-      logger,
-    });
     const archive = manager.archiveSnapshot(agent.id, new Date().toISOString());
     resumeAllowed.resolve();
     await archive;
 
     await sharedLoad;
-    await expect(protectedLoad).rejects.toThrow(`Agent is archived: ${agent.id}`);
+    await expect(manager.applyAgentConfig(agent.id, { modeId: "plan" })).rejects.toThrow(
+      `Agent is archived: ${agent.id}`,
+    );
     expect(manager.getAgent(agent.id)).toBeNull();
     expect((await storage.get(agent.id))?.archivedAt).toEqual(expect.any(String));
   } finally {
@@ -22359,6 +22348,7 @@ describe("AgentManager.applyAgentConfig", () => {
         super(config);
         this.capabilities = caps;
         this.controls = options?.controls;
+        this.currentMode = config.modeId ?? null;
         if (options?.omitApplyOptions) {
           Object.defineProperty(this, "applyOptions", { value: undefined });
         }
@@ -22370,6 +22360,10 @@ describe("AgentManager.applyAgentConfig", () => {
 
       override async getAvailableModes(): Promise<AgentMode[]> {
         return modes;
+      }
+
+      override async getCurrentMode(): Promise<string | null> {
+        return this.currentMode;
       }
 
       override async listCommands(): Promise<AgentSlashCommand[]> {
@@ -22385,6 +22379,9 @@ describe("AgentManager.applyAgentConfig", () => {
       override async setMode(modeId: string): Promise<AgentProviderNotice | null> {
         this.callLog.push("mode");
         if (this.failOnMode) throw this.failOnMode;
+        if (!modes.some((mode) => mode.id === modeId)) {
+          throw new Error(`Unsupported mode: ${modeId}`);
+        }
         this.currentMode = modeId;
         return this.modeNotice;
       }
@@ -22449,11 +22446,27 @@ describe("AgentManager.applyAgentConfig", () => {
     const database = openTestTimelineDatabase();
     onTestFinished(() => database.close());
     const timeline = createStoredAgentTimeline(database);
+    const emittedLifecycleHooks: string[] = [];
     const manager = new AgentManager({
       clients: { [provider]: client },
       registry: storage,
       timeline,
+      pluginLifecycle: {
+        before: async (_name: string, payload: unknown) => payload,
+        emit: (name: string) => {
+          emittedLifecycleHooks.push(name);
+        },
+        observe: () => undefined,
+      } as never,
       logger,
+    });
+    // Registered after rmSync above so Vitest LIFO teardown closes and flushes before deleting workdir.
+    onTestFinished(async () => {
+      for (const agent of manager.listAgents()) {
+        await manager.closeAgent(agent.id).catch(() => undefined);
+      }
+      await manager.flush().catch(() => undefined);
+      await storage.flush().catch(() => undefined);
     });
     const events: AgentManagerEvent[] = [];
     manager.subscribe((event) => events.push(event), { replayState: false });
@@ -22468,10 +22481,11 @@ describe("AgentManager.applyAgentConfig", () => {
       resumeCalls,
       createdSessions,
       events,
+      emittedLifecycleHooks,
     };
   }
 
-  test("asleep set and explicit null clear update config, lastModeId, runtimeInfo, clear runtimeModel/controls, emit stored_agent_updated, preserve last* truth, and wake zero sessions", async () => {
+  test("asleep set and explicit null clear update config, lastModeId, runtimeInfo, preserve extra, clear controls, emit stored_agent_updated, preserve last* truth, and wake zero sessions", async () => {
     const controls: AgentOptionControl[] = [
       {
         kind: "toggle",
@@ -22522,11 +22536,13 @@ describe("AgentManager.applyAgentConfig", () => {
         model: "claude-sonnet-4-5",
         modeId: "plan",
         thinkingOptionId: "low",
-        extra: { keepMe: "yes" },
+        extra: { runtimeModel: "claude-opus-4-5-resolved", keepMe: "yes" },
       },
     });
-    expect(afterSet?.runtimeInfo?.extra).toStrictEqual({ keepMe: "yes" });
-    expect("runtimeModel" in (afterSet?.runtimeInfo?.extra ?? {})).toBe(false);
+    expect(afterSet?.runtimeInfo?.extra).toStrictEqual({
+      runtimeModel: "claude-opus-4-5-resolved",
+      keepMe: "yes",
+    });
     expect(afterSet?.controls).toBeUndefined();
     expect(afterSet?.lastCapabilities?.supportsRewindConversation).toBe(true);
     expect(afterSet?.lastAvailableModes?.map((m) => m.id)).toEqual(["default", "plan"]);
@@ -22618,10 +22634,12 @@ describe("AgentManager.applyAgentConfig", () => {
       "newer_stored_ctrl",
     ]);
     const resumesBefore = fixture.resumeCalls.length;
+    fixture.emittedLifecycleHooks.length = 0;
 
     await fixture.manager.applyAgentConfig(created.id, { thinkingOptionId: "low" });
 
     expect(historySession.closeCalls).toBe(1);
+    expect(fixture.emittedLifecycleHooks).not.toContain("agent.close.after");
     expect(fixture.resumeCalls).toHaveLength(resumesBefore);
     expect(fixture.manager.getAgent(created.id)).toBeNull();
 
@@ -22629,6 +22647,88 @@ describe("AgentManager.applyAgentConfig", () => {
     expect(stored?.config?.thinkingOptionId).toBe("low");
     expect(stored?.runtimeInfo?.thinkingOptionId).toBe("low");
     expect(stored?.controls?.map((c) => c.key)).toEqual(["newer_stored_ctrl"]);
+  });
+
+  test("malformed legacy option rejects before evicting a resident history-only session", async () => {
+    const fixture = createConfigFixture({ provider: "codex" });
+    const agentCwd = join(fixture.workdir, "missing-later-legacy");
+    mkdirSync(agentCwd, { recursive: true });
+    const created = await fixture.manager.createAgent(
+      { provider: "codex", cwd: agentCwd, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+    rmSync(agentCwd, { recursive: true, force: true });
+
+    await fixture.manager.loadAgentFromRecord(created.id, "history");
+    const historySession = fixture.createdSessions.at(-1)!;
+    await expect(
+      fixture.manager.applyAgentConfig(created.id, { options: { fast_mode: "bogus" } }),
+    ).rejects.toThrow(/fast_mode/);
+    expect(historySession.closeCalls).toBe(0);
+    expect(fixture.manager.getAgent(created.id)).not.toBeNull();
+  });
+
+  test("empty or whitespace modeId rejects identically on awake and asleep sessions", async () => {
+    const fixture = createConfigFixture();
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: fixture.workdir, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "" })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "   " })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    expect(fixture.manager.getAgent(created.id)?.currentModeId).toBe("default");
+
+    await fixture.manager.closeAgent(created.id);
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "" })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    await expect(fixture.manager.applyAgentConfig(created.id, { modeId: "   " })).rejects.toThrow(
+      /Mode ID cannot be empty/,
+    );
+    expect((await fixture.storage.get(created.id))?.lastModeId).toBe("default");
+  });
+
+  test("sendPreparedPromptToAgent upgrades a resident history-only session before validating sessionMode", async () => {
+    const fixture = createConfigFixture();
+    const agentCwd = join(fixture.workdir, "missing-later-prompt");
+    mkdirSync(agentCwd, { recursive: true });
+    const created = await fixture.manager.createAgent(
+      { provider: "claude", cwd: agentCwd, modeId: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await fixture.manager.closeAgent(created.id);
+    rmSync(agentCwd, { recursive: true, force: true });
+
+    await fixture.manager.loadAgentFromRecord(created.id, "history");
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
+    const historyCloseCountBefore = fixture.createdSessions.at(-1)!.closeCalls;
+    // Recreate cwd so interactive upgrade succeeds.
+    mkdirSync(agentCwd, { recursive: true });
+
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager: fixture.manager,
+        agentStorage: fixture.storage,
+        agentId: created.id,
+        logger,
+        prompt: "hi",
+        sessionMode: "not-a-real-mode",
+      }),
+    ).rejects.toBeInstanceOf(AgentModeUnavailableError);
+    // Confirm the resident history session was upgraded before validation (not treated as asleep).
+    expect(fixture.createdSessions.at(-2)?.closeCalls).toBe(historyCloseCountBefore + 1);
+    expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).not.toBe("history");
+    // Stored record must not be poisoned by the rejected mode.
+    expect((await fixture.storage.get(created.id))?.lastModeId).toBe("default");
+    expect((await fixture.storage.get(created.id))?.config?.modeId).toBe("default");
   });
 
   test("clearing Codex service_tier while asleep removes legacy fast_mode while keeping sibling options", async () => {

@@ -55,7 +55,7 @@ interface RecentProviderSessionProjectionOptions {
   providerLabel: string;
 }
 
-function normalizeThinkingOptionId(value: string | null | undefined): string | null {
+export function normalizeThinkingOptionId(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const normalized = value.trim();
   return normalized.length > 0 ? normalized : null;
