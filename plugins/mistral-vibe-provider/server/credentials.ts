@@ -1,22 +1,27 @@
-import type { OidcUsageInput } from "../shared/input.js";
+import type { OidcUsageInput, UsageInput } from "../shared/input.js";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { execCommand } from "@getpaseo/plugin/server";
-import { hashAccountKey } from "@getpaseo/plugin/server/usage";
+import {
+  hashAccountKey,
+  isWrapperLaunch,
+  type UsageAccount,
+  type UsageScope,
+} from "@getpaseo/plugin/server/usage";
 
-export const API_KEY_ENV = "MISTRAL_API_KEY";
+const API_KEY_ENV = "MISTRAL_API_KEY";
 // Vibe stores its API key under this service (never read the legacy `vibe` service on macOS:
 // Python keyring pinned it to a Python binary ACL, so `/usr/bin/security -w` triggers a prompt).
-export const API_KEY_KEYRING_SERVICE = "ai.mistral.vibe";
-export const OIDC_KEYRING_SERVICE = "ai.mistral.vibe.oidc";
-export const OIDC_TOKEN_ENTRY = "cli-oidc:v1:tokens";
-export const OIDC_FALLBACK_ENTRY = "cli-oidc:v1:tokens:fallback";
-export const OIDC_OVERFLOW_ENTRY = "cli-oidc:v1:tokens:overflow";
+const API_KEY_KEYRING_SERVICE = "ai.mistral.vibe";
+const OIDC_KEYRING_SERVICE = "ai.mistral.vibe.oidc";
+const OIDC_TOKEN_ENTRY = "cli-oidc:v1:tokens";
+const OIDC_FALLBACK_ENTRY = "cli-oidc:v1:tokens:fallback";
+const OIDC_OVERFLOW_ENTRY = "cli-oidc:v1:tokens:overflow";
 
 const KEYRING_TIMEOUT_MS = 2_000;
-const MAX_CREDENTIAL_FILE_BYTES = 1_000_000;
+const MAX_OIDC_FILE_BYTES = 1_000_000;
 const MAX_MECHANISM_FILE_BYTES = 65_536;
 const DEFAULT_OIDC_ISSUER = "https://auth.mistral.ai";
 
@@ -62,7 +67,7 @@ const OidcTenantSchema = z.object({
   workspace_id: z.string().default(""),
 });
 
-export const OidcTokensSchema = z.object({
+const OidcTokensSchema = z.object({
   version: z.literal(1),
   issuer: z.string().min(1),
   client_id: z.string().min(1),
@@ -78,22 +83,6 @@ export const OidcTokensSchema = z.object({
 
 export type OidcTokens = z.infer<typeof OidcTokensSchema>;
 
-export interface OidcConfig {
-  issuer: string;
-  clientId: string;
-  audience: string;
-  organizationId?: string;
-  workspaceId?: string;
-}
-
-export interface PersistedAuthMechanism {
-  mechanism: "oidc" | "api_key";
-  source?: string;
-  ignoreShellApiKey: boolean;
-}
-
-export type EffectiveAuthMode = "oidc" | "api_key" | "auto";
-
 /** Everything the usage source takes from the machine, so tests can supply synthetic ones. */
 export interface UsageEnvironment {
   fetch: typeof fetch;
@@ -107,6 +96,28 @@ export interface UsageEnvironment {
   /** Read a secret stored under `(service, account)` in the OS keyring, if any. */
   readKeyring(service: string, account: string): Promise<string | undefined>;
 }
+
+export type ReopenedLogin =
+  | { kind: "api_key"; apiKey: string }
+  | { kind: "oidc"; tokens: OidcTokens; input: OidcUsageInput };
+
+interface OidcLookup {
+  vibeHome: string;
+  tokenStore?: "keyring" | "file";
+  issuer: string;
+  clientId: string;
+  audience: string;
+  organizationId?: string;
+  workspaceId?: string;
+}
+
+interface PersistedAuthMechanism {
+  mechanism: "oidc" | "api_key";
+  source?: string;
+  ignoreShellApiKey: boolean;
+}
+
+type ApiKeyInput = Exclude<UsageInput, { store: "oidc" }>;
 
 async function readSystemKeyring(
   service: string,
@@ -151,7 +162,7 @@ export const systemEnvironment: UsageEnvironment = {
   readKeyring: (service, account) => readSystemKeyring(service, account),
 };
 
-export function resolveVibeHome(
+function resolveVibeHome(
   variables: Readonly<Record<string, string | undefined>>,
   homeDir: string,
 ): string {
@@ -170,7 +181,7 @@ export function resolveVibeHome(
 const DOTENV_LINE =
   /^\s*(?:export\s+)?(?:'([^']+)'|([^=#\s]+))\s*=\s*(?:'((?:\\'|[^'])*)'|"((?:\\"|[^"])*)"|(.*))/;
 
-export function parseDotenvValue(content: string, name: string): string | undefined {
+function parseDotenvValue(content: string, name: string): string | undefined {
   let found: string | undefined;
   for (const line of content.split(/\r\n|\n|\r/)) {
     const match = DOTENV_LINE.exec(line);
@@ -187,27 +198,25 @@ export function parseDotenvValue(content: string, name: string): string | undefi
 
 async function readRegularFileText(
   path: string,
-  maxBytes: number,
-  { allowSymlink = false }: { allowSymlink?: boolean } = {},
+  { maxBytes, allowSymlink = false }: { maxBytes?: number; allowSymlink?: boolean } = {},
 ): Promise<string | undefined> {
   try {
     // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
     const stat = allowSymlink ? await fs.stat(path) : await fs.lstat(path);
-    if (!stat.isFile() || stat.size > maxBytes) return undefined;
+    if (!stat.isFile()) return undefined;
+    if (maxBytes !== undefined && stat.size > maxBytes) return undefined;
     return await fs.readFile(path, "utf8");
   } catch {
     return undefined;
   }
 }
 
-export async function readDotenvApiKey(path: string): Promise<string | undefined> {
-  const content = await readRegularFileText(path, MAX_CREDENTIAL_FILE_BYTES, {
-    allowSymlink: true,
-  });
+async function readDotenvApiKey(path: string): Promise<string | undefined> {
+  const content = await readRegularFileText(path, { allowSymlink: true });
   return content === undefined ? undefined : parseDotenvValue(content, API_KEY_ENV);
 }
 
-export async function readKeyringIfSupported(
+async function readKeyringIfSupported(
   env: UsageEnvironment,
   service: string,
   account: string,
@@ -218,19 +227,19 @@ export async function readKeyringIfSupported(
   return env.readKeyring(service, account);
 }
 
-export function isOidcEnabled(variables: Readonly<Record<string, string | undefined>>): boolean {
+function isOidcEnabled(variables: Readonly<Record<string, string | undefined>>): boolean {
   const value = variables["VIBE_CLI_OIDC_ENABLED"]?.trim().toLowerCase() ?? "";
   return !OIDC_DISABLED_VALUES.has(value);
 }
 
-export function isCiEnvironment(variables: Readonly<Record<string, string | undefined>>): boolean {
+function isCiEnvironment(variables: Readonly<Record<string, string | undefined>>): boolean {
   return CI_ENV_VARS.some((name) => {
     const value = variables[name];
     return value !== undefined && !FALSY_ENV_VALUES.has(value.trim().toLowerCase());
   });
 }
 
-export function configuredTokenStore(
+function configuredTokenStore(
   variables: Readonly<Record<string, string | undefined>>,
 ): "keyring" | "file" | "memory" | "invalid" | undefined {
   const raw = variables["VIBE_TOKEN_STORE"]?.trim().toLowerCase();
@@ -262,19 +271,32 @@ export function isValidHttpsOrigin(value: string): boolean {
   );
 }
 
-export function resolveOidcConfig(
+function trimmedVar(
   variables: Readonly<Record<string, string | undefined>>,
-): OidcConfig | undefined {
-  const issuer = variables["VIBE_CLI_OIDC_ISSUER"]?.trim() || DEFAULT_OIDC_ISSUER;
+  name: string,
+): string | undefined {
+  const value = variables[name]?.trim();
+  return value || undefined;
+}
+
+function resolveOidcLookup(
+  vibeHome: string,
+  variables: Readonly<Record<string, string | undefined>>,
+): OidcLookup | undefined {
+  const tokenStore = configuredTokenStore(variables);
+  if (tokenStore === "memory" || tokenStore === "invalid") return undefined;
+  const issuer = trimmedVar(variables, "VIBE_CLI_OIDC_ISSUER") ?? DEFAULT_OIDC_ISSUER;
   const registration = BUILTIN_OIDC_REGISTRATIONS[issuer];
-  const clientId = variables["VIBE_CLI_OIDC_CLIENT_ID"]?.trim() || registration?.clientId || "";
-  const audience = variables["VIBE_CLI_OIDC_AUDIENCE"]?.trim() || registration?.audience || "";
-  if (!isValidHttpsOrigin(issuer) || !clientId || !isValidHttpsOrigin(audience)) {
+  const clientId = trimmedVar(variables, "VIBE_CLI_OIDC_CLIENT_ID") ?? registration?.clientId;
+  const audience = trimmedVar(variables, "VIBE_CLI_OIDC_AUDIENCE") ?? registration?.audience;
+  if (!isValidHttpsOrigin(issuer) || !clientId || !audience || !isValidHttpsOrigin(audience)) {
     return undefined;
   }
-  const organizationId = variables["VIBE_CLI_OIDC_ORGANIZATION_ID"]?.trim() || undefined;
-  const workspaceId = variables["VIBE_CLI_OIDC_WORKSPACE_ID"]?.trim() || undefined;
+  const organizationId = trimmedVar(variables, "VIBE_CLI_OIDC_ORGANIZATION_ID");
+  const workspaceId = trimmedVar(variables, "VIBE_CLI_OIDC_WORKSPACE_ID");
   return {
+    vibeHome,
+    ...(tokenStore ? { tokenStore } : {}),
     issuer,
     clientId,
     audience,
@@ -283,13 +305,10 @@ export function resolveOidcConfig(
   };
 }
 
-export async function readAuthMechanism(
-  vibeHome: string,
-): Promise<PersistedAuthMechanism | undefined> {
-  const raw = await readRegularFileText(
-    join(vibeHome, "auth_mechanism.json"),
-    MAX_MECHANISM_FILE_BYTES,
-  );
+async function readAuthMechanism(vibeHome: string): Promise<PersistedAuthMechanism | undefined> {
+  const raw = await readRegularFileText(join(vibeHome, "auth_mechanism.json"), {
+    maxBytes: MAX_MECHANISM_FILE_BYTES,
+  });
   if (raw === undefined) return undefined;
   let parsedJson: unknown;
   try {
@@ -315,10 +334,10 @@ export async function readAuthMechanism(
  * 3. Otherwise a persisted `auth_mechanism.json` choice wins.
  * 4. Without a persisted choice, auto mode prefers OIDC when enabled, else API keys.
  */
-export async function resolveEffectiveAuthMode(
+async function resolveEffectiveAuthMode(
   variables: Readonly<Record<string, string | undefined>>,
   vibeHome: string,
-): Promise<EffectiveAuthMode> {
+): Promise<"oidc" | "api_key" | "auto"> {
   if (variables["VIBE_AUTH_MECHANISM"]?.trim().toLowerCase() === "api_key") {
     return "api_key";
   }
@@ -341,7 +360,7 @@ export async function resolveEffectiveAuthMode(
 }
 
 /** Decode macOS `/usr/bin/security -w` hex-encoded output for UTF-8/legacy Keychain items. */
-export function decodeStoredJson(raw: string): string {
+function decodeStoredJson(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.startsWith("{")) return trimmed;
   if (!/^(?:[0-9a-fA-F]{2})+$/.test(trimmed)) return trimmed;
@@ -353,7 +372,7 @@ export function decodeStoredJson(raw: string): string {
   }
 }
 
-export function parseOidcTokens(raw: string): OidcTokens | undefined {
+function parseOidcTokens(raw: string): OidcTokens | undefined {
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(decodeStoredJson(raw));
@@ -365,7 +384,7 @@ export function parseOidcTokens(raw: string): OidcTokens | undefined {
 }
 
 /** Decode JWT payload claims locally; never returns raw tokens. */
-export function jwtClaims(token: string): Record<string, unknown> | undefined {
+function jwtClaims(token: string): Record<string, unknown> | undefined {
   const parts = token.split(".");
   if (parts.length !== 3 || !parts[1]) return undefined;
   try {
@@ -383,22 +402,14 @@ function jwtNumericClaim(token: string, name: string): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-export function jwtIssuedAt(token: string): number | undefined {
-  return jwtNumericClaim(token, "iat");
-}
-
-export function jwtExpiresAt(token: string): number | undefined {
-  return jwtNumericClaim(token, "exp");
-}
-
-export function jwtEmail(token: string): string | undefined {
+function jwtEmail(token: string): string | undefined {
   const value = jwtClaims(token)?.["email"];
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 function tokensSupersede(candidate: OidcTokens, baseline: OidcTokens): boolean {
-  const candidateIat = jwtIssuedAt(candidate.id_token);
-  const baselineIat = jwtIssuedAt(baseline.id_token);
+  const candidateIat = jwtNumericClaim(candidate.id_token, "iat");
+  const baselineIat = jwtNumericClaim(baseline.id_token, "iat");
   if (candidateIat !== undefined && baselineIat !== undefined && candidateIat !== baselineIat) {
     return candidateIat > baselineIat;
   }
@@ -418,10 +429,9 @@ function pickFresher(
 }
 
 async function readOidcFileEntries(vibeHome: string): Promise<Record<string, string> | undefined> {
-  const raw = await readRegularFileText(
-    join(vibeHome, "oidc_tokens.json"),
-    MAX_CREDENTIAL_FILE_BYTES,
-  );
+  const raw = await readRegularFileText(join(vibeHome, "oidc_tokens.json"), {
+    maxBytes: MAX_OIDC_FILE_BYTES,
+  });
   if (raw === undefined) return undefined;
   let parsedJson: unknown;
   try {
@@ -433,44 +443,37 @@ async function readOidcFileEntries(vibeHome: string): Promise<Record<string, str
   return parsed.success ? parsed.data.entries : undefined;
 }
 
-function matchesLocator(tokens: OidcTokens, locator: OidcUsageInput): boolean {
-  return (
-    tokens.issuer === locator.issuer &&
-    tokens.client_id === locator.clientId &&
-    tokens.audience === locator.audience
-  );
-}
-
 function parseMatchingOidcTokens(
   raw: string | undefined,
-  locator: OidcUsageInput,
+  lookup: Pick<OidcLookup, "issuer" | "clientId" | "audience">,
 ): OidcTokens | undefined {
   if (!raw) return undefined;
   const parsed = parseOidcTokens(raw);
-  return parsed && matchesLocator(parsed, locator) ? parsed : undefined;
+  if (!parsed) return undefined;
+  return parsed.issuer === lookup.issuer &&
+    parsed.client_id === lookup.clientId &&
+    parsed.audience === lookup.audience
+    ? parsed
+    : undefined;
 }
 
-/**
- * Reads Vibe's active OIDC token bundle for `locator`, matching Vibe 3.2.7's per-OS storage
- * rules (`ai.mistral.vibe.oidc` keyring slot and `$VIBE_HOME/oidc_tokens.json` fallbacks).
- */
-export async function readOidcTokens(
-  locator: OidcUsageInput,
+async function readOidcTokens(
+  lookup: OidcLookup,
   env: UsageEnvironment,
   variables: Readonly<Record<string, string | undefined>> = env.variables,
 ): Promise<OidcTokens | undefined> {
-  if (locator.tokenStore === "file") {
-    const entries = await readOidcFileEntries(locator.vibeHome);
-    return parseMatchingOidcTokens(entries?.[OIDC_TOKEN_ENTRY], locator);
+  if (lookup.tokenStore === "file") {
+    const entries = await readOidcFileEntries(lookup.vibeHome);
+    return parseMatchingOidcTokens(entries?.[OIDC_TOKEN_ENTRY], lookup);
   }
-  if (locator.tokenStore === "keyring") {
+  if (lookup.tokenStore === "keyring") {
     const raw = await readKeyringIfSupported(
       env,
       OIDC_KEYRING_SERVICE,
       OIDC_TOKEN_ENTRY,
       variables,
     );
-    return parseMatchingOidcTokens(raw, locator);
+    return parseMatchingOidcTokens(raw, lookup);
   }
 
   // Auto mode: consult the platform keyring (macOS Keychain / Linux Secret Service) and
@@ -481,11 +484,11 @@ export async function readOidcTokens(
     OIDC_TOKEN_ENTRY,
     variables,
   );
-  const keyringTokens = parseMatchingOidcTokens(rawKeyring, locator);
-  const entries = await readOidcFileEntries(locator.vibeHome);
-  const fallbackTokens = parseMatchingOidcTokens(entries?.[OIDC_FALLBACK_ENTRY], locator);
-  const plainTokens = parseMatchingOidcTokens(entries?.[OIDC_TOKEN_ENTRY], locator);
-  const overflowTokens = parseMatchingOidcTokens(entries?.[OIDC_OVERFLOW_ENTRY], locator);
+  const keyringTokens = parseMatchingOidcTokens(rawKeyring, lookup);
+  const entries = await readOidcFileEntries(lookup.vibeHome);
+  const fallbackTokens = parseMatchingOidcTokens(entries?.[OIDC_FALLBACK_ENTRY], lookup);
+  const plainTokens = parseMatchingOidcTokens(entries?.[OIDC_TOKEN_ENTRY], lookup);
+  const overflowTokens = parseMatchingOidcTokens(entries?.[OIDC_OVERFLOW_ENTRY], lookup);
 
   if (env.platform === "darwin") {
     return pickFresher(keyringTokens, fallbackTokens) ?? plainTokens;
@@ -500,12 +503,28 @@ export async function readOidcTokens(
   return pickFresher(overflowTokens, plainTokens) ?? fallbackTokens;
 }
 
-export function matchingStoredTenant(
+/**
+ * Single organization/workspace selection rule shared by account identity, expected-org
+ * pinning, and OIDC request headers.
+ */
+export function selectKnownOidcTenant(
   tokens: Pick<OidcTokens, "tenant">,
-  workspaceId?: string,
-): NonNullable<OidcTokens["tenant"]> | undefined {
-  const selection = workspaceId ?? "";
-  return tokens.tenant && tokens.tenant.selection === selection ? tokens.tenant : undefined;
+  overrides: Pick<OidcLookup, "organizationId" | "workspaceId">,
+): { organizationId: string; workspaceId?: string } | undefined {
+  if (overrides.organizationId) {
+    return {
+      organizationId: overrides.organizationId,
+      ...(overrides.workspaceId ? { workspaceId: overrides.workspaceId } : {}),
+    };
+  }
+  const selection = overrides.workspaceId ?? "";
+  if (tokens.tenant && tokens.tenant.selection === selection) {
+    return {
+      organizationId: tokens.tenant.organization_id,
+      ...(tokens.tenant.workspace_id ? { workspaceId: tokens.tenant.workspace_id } : {}),
+    };
+  }
+  return undefined;
 }
 
 export function oidcSubjectKey(
@@ -516,16 +535,13 @@ export function oidcSubjectKey(
   );
 }
 
-export function oidcAccountKey(
+function oidcAccountKey(
   tokens: Pick<OidcTokens, "issuer" | "client_id" | "audience" | "subject" | "tenant">,
-  organizationIdOverride?: string,
-  workspaceIdOverride?: string,
+  overrides: Pick<OidcLookup, "organizationId" | "workspaceId">,
 ): string {
-  const organizationId =
-    organizationIdOverride ||
-    matchingStoredTenant(tokens, workspaceIdOverride)?.organization_id ||
-    "";
-  const workspaceScope = organizationId ? "" : (workspaceIdOverride ?? "");
+  const knownTenant = selectKnownOidcTenant(tokens, overrides);
+  const organizationId = knownTenant?.organizationId ?? "";
+  const workspaceScope = organizationId ? "" : (overrides.workspaceId ?? "");
   return hashAccountKey(
     `mistral-vibe:oidc:${JSON.stringify([tokens.issuer, tokens.client_id, tokens.audience, tokens.subject, organizationId, workspaceScope])}`,
   );
@@ -534,6 +550,156 @@ export function oidcAccountKey(
 /** Expiration timestamp of the OIDC ID token in epoch milliseconds. */
 export function oidcIdTokenExpiresAtMs(tokens: OidcTokens): number {
   const expSeconds =
-    tokens.id_token_expires_at ?? jwtExpiresAt(tokens.id_token) ?? tokens.expires_at;
+    tokens.id_token_expires_at ?? jwtNumericClaim(tokens.id_token, "exp") ?? tokens.expires_at;
   return expSeconds * 1000;
+}
+
+async function readApiKey(
+  input: ApiKeyInput,
+  env: UsageEnvironment,
+  variables: Readonly<Record<string, string | undefined>> = env.variables,
+): Promise<string | undefined> {
+  if (input.store === "env") return env.variables[API_KEY_ENV] || undefined;
+  if (input.store === "keychain") {
+    return readKeyringIfSupported(env, API_KEY_KEYRING_SERVICE, API_KEY_ENV, variables);
+  }
+  return readDotenvApiKey(input.path);
+}
+
+function apiKeyLocator(input: ApiKeyInput): string {
+  if (input.store === "env") return API_KEY_ENV;
+  if (input.store === "keychain") return API_KEY_KEYRING_SERVICE;
+  return input.path;
+}
+
+function apiKeyAccount(input: ApiKeyInput): UsageAccount {
+  return {
+    key: hashAccountKey(`mistral-vibe:${input.store}:${apiKeyLocator(input)}`),
+    harness: "Vibe",
+    provider: "mistral-vibe",
+    input,
+  };
+}
+
+async function discoverOidcAccount(
+  vibeHome: string,
+  variables: Readonly<Record<string, string | undefined>>,
+  env: UsageEnvironment,
+): Promise<UsageAccount | undefined> {
+  const lookup = resolveOidcLookup(vibeHome, variables);
+  if (!lookup) return undefined;
+  const tokens = await readOidcTokens(lookup, env, variables);
+  if (!tokens) return undefined;
+  const knownTenant = selectKnownOidcTenant(tokens, lookup);
+  const key = oidcAccountKey(tokens, lookup);
+  const label = jwtEmail(tokens.id_token);
+  const input: OidcUsageInput = {
+    store: "oidc",
+    ...lookup,
+    subjectKey: oidcSubjectKey(tokens),
+    ...(knownTenant ? { expectedOrgId: knownTenant.organizationId } : {}),
+  };
+  return {
+    key,
+    ...(label ? { label } : {}),
+    harness: "Vibe",
+    provider: "mistral-vibe",
+    input,
+  };
+}
+
+async function discoverApiKeyAccount(
+  vibeHome: string,
+  variables: Readonly<Record<string, string | undefined>>,
+  env: UsageEnvironment,
+): Promise<UsageAccount | undefined> {
+  const effectiveEnvKey = variables[API_KEY_ENV] || undefined;
+  if (effectiveEnvKey) {
+    // Only reference `{ store: "env" }` when the daemon environment holds this same key.
+    // A launch- or session-only `MISTRAL_API_KEY` cannot be placed in `input`, and falling
+    // through to local files or Keychain would report the wrong account.
+    if (env.variables[API_KEY_ENV] === effectiveEnvKey) {
+      return apiKeyAccount({ store: "env" });
+    }
+    return undefined;
+  }
+
+  const candidates: ApiKeyInput[] = [
+    { store: "dotenv", path: join(vibeHome, ".env") },
+    { store: "keychain" },
+  ];
+  for (const input of candidates) {
+    if (await readApiKey(input, env, variables)) {
+      return apiKeyAccount(input);
+    }
+  }
+  return undefined;
+}
+
+function scopedVariables(
+  scope: UsageScope,
+  env: UsageEnvironment,
+): { variables: Readonly<Record<string, string | undefined>>; homeDir: string } {
+  if (scope.kind === "session") {
+    const variables = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+    const homeDir = variables["HOME"] || variables["USERPROFILE"] || env.homeDir;
+    return { variables, homeDir };
+  }
+  const variables = scope.launch ? { ...env.variables, ...scope.launch.env } : env.variables;
+  const homeDir = scope.launch
+    ? variables["HOME"] || variables["USERPROFILE"] || env.homeDir
+    : env.homeDir;
+  return { variables, homeDir };
+}
+
+/**
+ * Selects the active Mistral Vibe login (OIDC auth account or API key) for `scope`,
+ * owning Vibe 3.2.7's auth-mechanism precedence and cross-platform storage layout.
+ */
+export async function discoverActiveLogin(
+  scope: UsageScope,
+  env: UsageEnvironment,
+): Promise<UsageAccount | undefined> {
+  if (scope.kind === "session" && scope.provider !== "mistral-vibe") return undefined;
+  if (isWrapperLaunch({ launch: scope.launch, expectedBinary: "vibe-acp" })) return undefined;
+
+  const { variables, homeDir } = scopedVariables(scope, env);
+  const vibeHome = resolveVibeHome(variables, homeDir);
+  const mode = await resolveEffectiveAuthMode(variables, vibeHome);
+
+  if (mode === "oidc") {
+    return discoverOidcAccount(vibeHome, variables, env);
+  }
+  if (mode === "api_key") {
+    return discoverApiKeyAccount(vibeHome, variables, env);
+  }
+
+  // Auto mode (no persisted auth_mechanism.json and no env MISTRAL_API_KEY):
+  // when OIDC is enabled (default in Vibe 3.2.7), a stored OIDC session wins over
+  // legacy API keys; when disabled, durable API keys win and an existing OIDC session
+  // still resolves as a rollback safeguard.
+  if (isOidcEnabled(variables)) {
+    return (
+      (await discoverOidcAccount(vibeHome, variables, env)) ??
+      (await discoverApiKeyAccount(vibeHome, variables, env))
+    );
+  }
+
+  return (
+    (await discoverApiKeyAccount(vibeHome, variables, env)) ??
+    (await discoverOidcAccount(vibeHome, variables, env))
+  );
+}
+
+/** Reopens a previously discovered login locator using the same credential readers. */
+export async function reopenLogin(
+  input: UsageInput,
+  env: UsageEnvironment,
+): Promise<ReopenedLogin | undefined> {
+  if (input.store === "oidc") {
+    const tokens = await readOidcTokens(input, env);
+    return tokens ? { kind: "oidc", tokens, input } : undefined;
+  }
+  const apiKey = await readApiKey(input, env);
+  return apiKey ? { kind: "api_key", apiKey } : undefined;
 }

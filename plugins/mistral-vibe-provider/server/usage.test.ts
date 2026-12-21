@@ -1,18 +1,18 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { inputSchema, type UsageInput } from "../shared/input.js";
-import {
-  API_KEY_KEYRING_SERVICE,
-  OIDC_FALLBACK_ENTRY,
-  OIDC_KEYRING_SERVICE,
-  OIDC_OVERFLOW_ENTRY,
-  OIDC_TOKEN_ENTRY,
-} from "./credentials.js";
 import { discover, fetchUsage, type UsageEnvironment } from "./usage.js";
+
+// Independent literals from Mistral Vibe 3.2.7's storage contract (never imported from production).
+const VIBE_API_KEY_SERVICE = "ai.mistral.vibe";
+const VIBE_OIDC_SERVICE = "ai.mistral.vibe.oidc";
+const VIBE_OIDC_TOKENS_SLOT = "cli-oidc:v1:tokens";
+const VIBE_OIDC_FALLBACK_SLOT = "cli-oidc:v1:tokens:fallback";
+const VIBE_OIDC_OVERFLOW_SLOT = "cli-oidc:v1:tokens:overflow";
 
 const BUDGET_URL = "https://api.mistral.ai/v1/billing/budget";
 const WORKSPACES_URL = "https://api.mistral.ai/v1/users/me/workspaces";
@@ -43,6 +43,7 @@ interface OidcBundleOverrides {
   access_token?: string;
   refresh_token?: string | null;
   id_token?: string;
+  nonce?: string;
   iat?: number;
   exp?: number;
   expires_at?: number;
@@ -56,6 +57,20 @@ function makeJwt(claims: Record<string, unknown>): string {
   return `${header}.${payload}.synthetic-sig`;
 }
 
+function resolveBundleTenant(
+  tenant: OidcBundleOverrides["tenant"],
+): { selection: string; organization_id: string; workspace_id: string } | null {
+  if (tenant === undefined) {
+    return { selection: "", organization_id: "org-1", workspace_id: "ws-1" };
+  }
+  if (tenant === null) return null;
+  return {
+    selection: tenant.selection ?? "",
+    organization_id: tenant.organization_id,
+    workspace_id: tenant.workspace_id ?? "",
+  };
+}
+
 function makeOidcBundle(overrides: OidcBundleOverrides = {}): {
   json: string;
   idToken: string;
@@ -63,22 +78,15 @@ function makeOidcBundle(overrides: OidcBundleOverrides = {}): {
   const subject = overrides.subject ?? "sub-alice";
   const exp = overrides.exp ?? FIXED_NOW_S + 3600;
   const iat = overrides.iat ?? FIXED_NOW_S - 60;
-  const claims: Record<string, unknown> = { sub: subject, iat, exp };
-  if (overrides.email !== undefined) claims.email = overrides.email;
-  else claims.email = "alice@example.com";
+  const claims: Record<string, unknown> = {
+    sub: subject,
+    email: overrides.email ?? "alice@example.com",
+    iat,
+    exp,
+    ...(overrides.nonce ? { nonce: overrides.nonce } : {}),
+  };
   const idToken = overrides.id_token ?? makeJwt(claims);
-  let tenant: { selection: string; organization_id: string; workspace_id: string } | null;
-  if (overrides.tenant === undefined) {
-    tenant = { selection: "", organization_id: "org-1", workspace_id: "ws-1" };
-  } else if (overrides.tenant === null) {
-    tenant = null;
-  } else {
-    tenant = {
-      selection: overrides.tenant.selection ?? "",
-      organization_id: overrides.tenant.organization_id,
-      workspace_id: overrides.tenant.workspace_id ?? "",
-    };
-  }
+  const tenant = resolveBundleTenant(overrides.tenant);
   const payload: Record<string, unknown> = {
     version: 1,
     issuer: overrides.issuer ?? DEFAULT_ISSUER,
@@ -102,11 +110,12 @@ interface CredentialStores {
   environment(overrides?: Partial<UsageEnvironment>): UsageEnvironment;
   vibeHome(): string;
   envFile(): string;
+  oidcFile(): string;
   setEnv(name: string, value: string | undefined): void;
   setEnvKey(key: string): void;
   writeEnvFile(content: string): void;
   writeAuthMechanism(data: Record<string, unknown>, dir?: string): void;
-  writeOidcFile(entries: Record<string, string>, dir?: string, version?: number): void;
+  writeOidcFile(entries: Record<string, string>, dir?: string, version?: number): string;
 }
 
 function recordRequest(input: RequestInfo | URL, init?: RequestInit): RecordedRequest {
@@ -167,6 +176,7 @@ function useCredentialStores(): CredentialStores {
     }),
     vibeHome: () => homeDir,
     envFile: () => join(homeDir, ".env"),
+    oidcFile: () => join(homeDir, "oidc_tokens.json"),
     setEnv(name, value) {
       if (value === undefined) delete variables[name];
       else variables[name] = value;
@@ -181,7 +191,9 @@ function useCredentialStores(): CredentialStores {
       writeFileSync(join(dir, "auth_mechanism.json"), JSON.stringify(data));
     },
     writeOidcFile(entries, dir = homeDir, version = 1) {
-      writeFileSync(join(dir, "oidc_tokens.json"), JSON.stringify({ version, entries }));
+      const content = JSON.stringify({ version, entries });
+      writeFileSync(join(dir, "oidc_tokens.json"), content);
+      return content;
     },
   };
 }
@@ -251,14 +263,14 @@ describe("mistral vibe API-key credential discovery", () => {
     expect(JSON.stringify([...fromDotenv, ...fromEnv])).not.toMatch(/dotenv-key|env-key/);
   });
 
-  it("falls back to the OS keyring on macOS and Linux after env and .env", async () => {
+  it("falls back to the OS keyring on macOS and Linux using Vibe's ai.mistral.vibe service", async () => {
     for (const platform of ["darwin", "linux"] as const) {
       const queries: Array<[string, string]> = [];
       const env = stores.environment({
         platform,
         readKeyring: async (service, account) => {
           queries.push([service, account]);
-          return service === API_KEY_KEYRING_SERVICE && account === "MISTRAL_API_KEY"
+          return service === VIBE_API_KEY_SERVICE && account === "MISTRAL_API_KEY"
             ? "keyring-key"
             : undefined;
         },
@@ -267,14 +279,13 @@ describe("mistral vibe API-key credential discovery", () => {
       const [account] = await discover(GLOBAL_SCOPE, env);
       expect(inputSchema.parse(account?.input)).toEqual({ store: "keychain" });
       expect(await discoveredBearer(stores, env)).toBe("keyring-key");
-      expect(queries).toContainEqual([API_KEY_KEYRING_SERVICE, "MISTRAL_API_KEY"]);
+      expect(queries).toContainEqual(["ai.mistral.vibe", "MISTRAL_API_KEY"]);
     }
 
     stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
     const mac = stores.environment({
       platform: "darwin",
-      readKeyring: async (service) =>
-        service === API_KEY_KEYRING_SERVICE ? "keychain-key" : undefined,
+      readKeyring: async (service) => (service === "ai.mistral.vibe" ? "keychain-key" : undefined),
     });
     expect(await discoveredBearer(stores, mac)).toBe("dotenv-key");
   });
@@ -366,7 +377,7 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
     const env = stores.environment({
       platform: "darwin",
       readKeyring: async (service, account) =>
-        service === OIDC_KEYRING_SERVICE && account === OIDC_TOKEN_ENTRY ? hexEncoded : undefined,
+        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT ? hexEncoded : undefined,
       fetch: async (input, init) => {
         requests.push(recordRequest(input, init));
         return new Response(
@@ -430,7 +441,7 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
 
   it("discovers tenant via /v1/users/me/workspaces with pagination when stored bundle has no tenant", async () => {
     const bundle = makeOidcBundle({ tenant: null });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
     stores.setEnv("VIBE_CLI_OIDC_WORKSPACE_ID", "ws-page-2");
 
     const requests: RecordedRequest[] = [];
@@ -480,7 +491,7 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
 
   it("uses VIBE_CLI_OIDC_ORGANIZATION_ID directly without calling /v1/users/me/workspaces", async () => {
     const bundle = makeOidcBundle({ tenant: null });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
     stores.setEnv("VIBE_CLI_OIDC_ORGANIZATION_ID", "org-override");
     stores.setEnv("VIBE_CLI_OIDC_WORKSPACE_ID", "ws-override");
 
@@ -498,7 +509,7 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
 
   it("reports workspace 401 as rejected and empty workspaces as no_quota", async () => {
     const bundle = makeOidcBundle({ tenant: null });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
 
     const [account] = await discover(GLOBAL_SCOPE, stores.environment());
     const parsedInput = inputSchema.parse(account?.input);
@@ -527,10 +538,10 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
     });
   });
 
-  it("discovers expired OIDC accounts and reports them expired without network calls or store writes", async () => {
+  it("discovers expired OIDC accounts and reports them expired without network calls or store modifications", async () => {
     const expiredAt = FIXED_NOW_S - 600;
     const bundle = makeOidcBundle({ exp: expiredAt, id_token_expires_at: expiredAt });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
+    const firstFileContent = stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
 
     const env = stores.environment({
       fetch: async () => {
@@ -549,10 +560,11 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
         refreshedBy: "vibe",
       },
     });
+    expect(readFileSync(stores.oidcFile(), "utf8")).toBe(firstFileContent);
 
-    // Also falls back to JWT `exp` claim when `id_token_expires_at` is omitted.
+    // Also falls back to JWT `exp` claim when `id_token_expires_at` is omitted, leaving disk untouched.
     const noFieldBundle = makeOidcBundle({ exp: expiredAt, id_token_expires_at: null });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: noFieldBundle.json });
+    const secondFileContent = stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: noFieldBundle.json });
     const reportFromJwt = await fetchUsage(inputSchema.parse(account?.input), env);
     expect(reportFromJwt).toEqual({
       status: "unavailable",
@@ -562,81 +574,64 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
         refreshedBy: "vibe",
       },
     });
+    expect(readFileSync(stores.oidcFile(), "utf8")).toBe(secondFileContent);
   });
 
-  it("detects when the OIDC login switches to a different user or organization", async () => {
+  it("detects when the OIDC login switches user or organization, including via workspace lookup", async () => {
     const alice = makeOidcBundle({
       subject: "sub-alice",
       tenant: { organization_id: "org-a", workspace_id: "ws-a" },
     });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: alice.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: alice.json });
     const [account] = await discover(GLOBAL_SCOPE, stores.environment());
     const input = inputSchema.parse(account?.input);
 
+    // 1. Different subject.
     const bob = makeOidcBundle({
       subject: "sub-bob",
       tenant: { organization_id: "org-a", workspace_id: "ws-a" },
     });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bob.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bob.json });
     await expect(fetchUsage(input, stores.environment())).rejects.toThrow(
       "This Mistral Vibe login now belongs to a different account. Refresh the usage list.",
     );
 
+    // 2. Same subject, cached tenant switched to another organization.
     const aliceOtherOrg = makeOidcBundle({
       subject: "sub-alice",
       tenant: { organization_id: "org-b", workspace_id: "ws-b" },
     });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: aliceOtherOrg.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: aliceOtherOrg.json });
     await expect(fetchUsage(input, stores.environment())).rejects.toThrow(
       "This Mistral Vibe login now belongs to a different account. Refresh the usage list.",
     );
-  });
 
-  it("picks the fresher OIDC bundle across keyring and fallback/plain entries on macOS, Linux, and Windows", async () => {
-    const older = makeOidcBundle({ iat: FIXED_NOW_S - 200, subject: "sub-user" });
-    const newer = makeOidcBundle({ iat: FIXED_NOW_S - 10, subject: "sub-user" });
-
-    // macOS SSH fallback supersedes stale Keychain bundle.
-    stores.writeOidcFile({ [OIDC_FALLBACK_ENTRY]: newer.json });
-    const macEnv = stores.environment({
-      platform: "darwin",
-      readKeyring: async (service, account) =>
-        service === OIDC_KEYRING_SERVICE && account === OIDC_TOKEN_ENTRY ? older.json : undefined,
-    });
-    expect(await discoveredBearer(stores, macEnv)).toBe(newer.idToken);
-
-    // Linux Secret Service wins over older fallback, while newer fallback supersedes keyring.
-    const linuxKeyringNewer = stores.environment({
-      platform: "linux",
-      readKeyring: async (service, account) =>
-        service === OIDC_KEYRING_SERVICE && account === OIDC_TOKEN_ENTRY ? newer.json : undefined,
-    });
-    stores.writeOidcFile({ [OIDC_FALLBACK_ENTRY]: older.json });
-    expect(await discoveredBearer(stores, linuxKeyringNewer)).toBe(newer.idToken);
-
-    // Linux without keyring: prefers newer between fallback and plain, and fallback on ties.
-    stores.writeOidcFile({
-      [OIDC_FALLBACK_ENTRY]: older.json,
-      [OIDC_TOKEN_ENTRY]: newer.json,
-    });
-    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
-      newer.idToken,
-    );
-
-    // Windows: reads Vibe 3.2.3 overflow and VIBE_TOKEN_STORE=file entries without touching keyring.
-    stores.writeOidcFile({ [OIDC_OVERFLOW_ENTRY]: newer.json });
-    const winEnv = stores.environment({
-      platform: "win32",
-      readKeyring: async () => {
-        throw new Error("Keyring must not be called on Windows");
+    // 3. Same subject re-signed in without cached tenant; workspace lookup returns another org
+    // and must fail before requesting billing under the original card.
+    const aliceNoTenant = makeOidcBundle({ subject: "sub-alice", tenant: null });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: aliceNoTenant.json });
+    const requests: string[] = [];
+    const lookupOtherOrgEnv = stores.environment({
+      fetch: async (url) => {
+        requests.push(String(url));
+        if (String(url).startsWith(WORKSPACES_URL)) {
+          return new Response(
+            JSON.stringify({ workspaces: [{ id: "ws-b", organization_id: "org-b" }] }),
+            { status: 200 },
+          );
+        }
+        throw new Error("billing must not be called for a mismatched organization");
       },
     });
-    expect(await discoveredBearer(stores, winEnv)).toBe(newer.idToken);
+    await expect(fetchUsage(input, lookupOtherOrgEnv)).rejects.toThrow(
+      "This Mistral Vibe login now belongs to a different account. Refresh the usage list.",
+    );
+    expect(requests).toEqual([`${WORKSPACES_URL}?limit=100&offset=0`]);
   });
 
   it("honors VIBE_TOKEN_STORE overrides (memory, file, keyring) and ignores mismatched registrations", async () => {
     const bundle = makeOidcBundle();
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
 
     stores.setEnv("VIBE_TOKEN_STORE", "memory");
     expect(await discover(GLOBAL_SCOPE, stores.environment())).toEqual([]);
@@ -650,57 +645,12 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
     // Mismatched issuer in stored bundle is ignored.
     stores.setEnv("VIBE_TOKEN_STORE", undefined);
     const otherIssuer = makeOidcBundle({ issuer: "https://auth.globalaegis.net" });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: otherIssuer.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: otherIssuer.json });
     expect(await discover(GLOBAL_SCOPE, stores.environment())).toEqual([]);
 
     // Corrupt or future-version oidc_tokens.json fails cleanly.
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json }, stores.vibeHome(), 2);
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json }, stores.vibeHome(), 2);
     expect(await discover(GLOBAL_SCOPE, stores.environment())).toEqual([]);
-  });
-
-  it("follows Vibe 3.2.7 auth_mechanism.json and env precedence rules", async () => {
-    const bundle = makeOidcBundle();
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
-    stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
-
-    // 1. Explicit OIDC with ignore_shell_api_key=true ignores shell MISTRAL_API_KEY outside CI.
-    stores.writeAuthMechanism({
-      version: 1,
-      mechanism: "oidc",
-      source: "explicit",
-      ignore_shell_api_key: true,
-    });
-    stores.setEnvKey("shell-key");
-    expect(await discoveredBearer(stores, stores.environment())).toBe(bundle.idToken);
-
-    // 2. Inside CI, shell MISTRAL_API_KEY overrides explicit OIDC.
-    stores.setEnv("CI", "true");
-    expect(await discoveredBearer(stores, stores.environment())).toBe("shell-key");
-    stores.setEnv("CI", undefined);
-
-    // 3. VIBE_AUTH_MECHANISM=api_key always forces API-key mode.
-    stores.setEnv("VIBE_AUTH_MECHANISM", "api_key");
-    expect(await discoveredBearer(stores, stores.environment())).toBe("shell-key");
-    stores.setEnv("VIBE_AUTH_MECHANISM", undefined);
-    stores.setEnv("MISTRAL_API_KEY", undefined);
-
-    // 4. Persisted auth_mechanism=api_key ignores dormant OIDC bundle and reads .env.
-    stores.writeAuthMechanism({ version: 1, mechanism: "api_key", source: "explicit" });
-    expect(await discoveredBearer(stores, stores.environment())).toBe("dotenv-key");
-
-    // 5. Persisted auth_mechanism=oidc with no OIDC tokens returns [] instead of stale .env key.
-    stores.writeAuthMechanism({ version: 1, mechanism: "oidc", source: "explicit" });
-    rmSync(join(stores.vibeHome(), "oidc_tokens.json"));
-    expect(await discover(GLOBAL_SCOPE, stores.environment())).toEqual([]);
-
-    // 6. Without auth_mechanism.json and VIBE_CLI_OIDC_ENABLED=0, API key wins; OIDC still
-    // works when no API key is present (rollback preservation).
-    rmSync(join(stores.vibeHome(), "auth_mechanism.json"));
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
-    stores.setEnv("VIBE_CLI_OIDC_ENABLED", "0");
-    expect(await discoveredBearer(stores, stores.environment())).toBe("dotenv-key");
-    rmSync(stores.envFile());
-    expect(await discoveredBearer(stores, stores.environment())).toBe(bundle.idToken);
   });
 
   it("supports session scope, multi-account VIBE_HOME profiles, deduplication, and wrapper suppression", async () => {
@@ -716,23 +666,31 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
       email: "work@example.com",
       tenant: { organization_id: "org-work", workspace_id: "ws-work" },
     });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: personal.json });
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: work.json }, workDir);
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: personal.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: work.json }, workDir);
 
     const env = stores.environment();
-    const [globalAccount] = await discover(GLOBAL_SCOPE, env);
-    const [sameSessionAccount] = await discover(
+    const globalAccounts = await discover(GLOBAL_SCOPE, env);
+    const sameSessionAccounts = await discover(
       { kind: "session", provider: "mistral-vibe", env: { VIBE_HOME: stores.vibeHome() } },
       env,
     );
-    const [workAccount] = await discover(
+    const workAccounts = await discover(
       { kind: "session", provider: "mistral-vibe", env: { VIBE_HOME: workDir } },
       env,
     );
 
-    expect(globalAccount?.key).toBe(sameSessionAccount?.key);
-    expect(workAccount?.key).not.toBe(globalAccount?.key);
-    expect(workAccount?.label).toBe("work@example.com");
+    expect(globalAccounts).toHaveLength(1);
+    expect(sameSessionAccounts).toHaveLength(1);
+    expect(workAccounts).toHaveLength(1);
+    const globalAccount = globalAccounts[0]!;
+    const sameSessionAccount = sameSessionAccounts[0]!;
+    const workAccount = workAccounts[0]!;
+
+    expect(globalAccount.label).toBe("personal@example.com");
+    expect(globalAccount.key).toBe(sameSessionAccount.key);
+    expect(workAccount.key).not.toBe(globalAccount.key);
+    expect(workAccount.label).toBe("work@example.com");
 
     // Ignores sessions for other providers.
     expect(await discover({ kind: "session", provider: "claude", env: {} }, env)).toEqual([]);
@@ -766,7 +724,7 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
 
   it("distinguishes 403 account permission denial and rejects non-HTTPS OIDC audience", async () => {
     const bundle = makeOidcBundle();
-    stores.writeOidcFile({ [OIDC_TOKEN_ENTRY]: bundle.json });
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
     const [account] = await discover(GLOBAL_SCOPE, stores.environment());
     const parsed = inputSchema.parse(account?.input);
 
@@ -787,10 +745,202 @@ describe("mistral vibe OIDC auth-account discovery and usage", () => {
           issuer: DEFAULT_ISSUER,
           clientId: DEFAULT_CLIENT_ID,
           audience: "http://api.mistral.ai",
+          subjectKey: "synthetic-subject-key",
         },
         stores.environment(),
       ),
     ).rejects.toThrow("Mistral Vibe OIDC configuration has an invalid audience URL");
+  });
+});
+
+describe("mistral vibe cross-platform OIDC store precedence", () => {
+  const stores = useCredentialStores();
+
+  it("macOS: prefers Keychain over an older SSH fallback entry", async () => {
+    const newerKeychain = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "mac-kc" });
+    const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "mac-fb" });
+    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json });
+    const env = stores.environment({
+      platform: "darwin",
+      readKeyring: async (service, account) =>
+        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
+          ? newerKeychain.json
+          : undefined,
+    });
+    expect(await discoveredBearer(stores, env)).toBe(newerKeychain.idToken);
+  });
+
+  it("macOS: prefers a newer SSH fallback entry over a stale Keychain entry", async () => {
+    const olderKeychain = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "mac-kc" });
+    const newerFallback = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "mac-fb" });
+    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: newerFallback.json });
+    const env = stores.environment({
+      platform: "darwin",
+      readKeyring: async (service, account) =>
+        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
+          ? olderKeychain.json
+          : undefined,
+    });
+    expect(await discoveredBearer(stores, env)).toBe(newerFallback.idToken);
+  });
+
+  it("Linux: prefers Secret Service over an older fallback entry", async () => {
+    const newerKeyring = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-kr" });
+    const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-fb" });
+    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json });
+    const env = stores.environment({
+      platform: "linux",
+      readKeyring: async (service, account) =>
+        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
+          ? newerKeyring.json
+          : undefined,
+    });
+    expect(await discoveredBearer(stores, env)).toBe(newerKeyring.idToken);
+  });
+
+  it("Linux: prefers a newer fallback entry over a stale Secret Service entry", async () => {
+    const olderKeyring = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-kr" });
+    const newerFallback = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-fb" });
+    stores.writeOidcFile({ [VIBE_OIDC_FALLBACK_SLOT]: newerFallback.json });
+    const env = stores.environment({
+      platform: "linux",
+      readKeyring: async (service, account) =>
+        service === VIBE_OIDC_SERVICE && account === VIBE_OIDC_TOKENS_SLOT
+          ? olderKeyring.json
+          : undefined,
+    });
+    expect(await discoveredBearer(stores, env)).toBe(newerFallback.idToken);
+  });
+
+  it("Linux without keyring: prefers a strictly newer plain entry over an older fallback entry", async () => {
+    const olderFallback = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "lin-fb" });
+    const newerPlain = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "lin-plain" });
+    stores.writeOidcFile({
+      [VIBE_OIDC_FALLBACK_SLOT]: olderFallback.json,
+      [VIBE_OIDC_TOKENS_SLOT]: newerPlain.json,
+    });
+    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
+      newerPlain.idToken,
+    );
+  });
+
+  it("Linux without keyring: breaks equal-recency ties in favor of the :fallback entry", async () => {
+    const tiedFallback = makeOidcBundle({
+      iat: FIXED_NOW_S - 60,
+      expires_at: FIXED_NOW_S + 3600,
+      nonce: "lin-fb-tie",
+    });
+    const tiedPlain = makeOidcBundle({
+      iat: FIXED_NOW_S - 60,
+      expires_at: FIXED_NOW_S + 3600,
+      nonce: "lin-plain-tie",
+    });
+    stores.writeOidcFile({
+      [VIBE_OIDC_FALLBACK_SLOT]: tiedFallback.json,
+      [VIBE_OIDC_TOKENS_SLOT]: tiedPlain.json,
+    });
+    expect(await discoveredBearer(stores, stores.environment({ platform: "linux" }))).toBe(
+      tiedFallback.idToken,
+    );
+  });
+
+  it("Windows: prefers the fresher entry between overflow and plain without calling keyring", async () => {
+    const newerOverflow = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "win-ov" });
+    const olderPlain = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "win-plain" });
+    const winEnv = stores.environment({
+      platform: "win32",
+      readKeyring: async () => {
+        throw new Error("Keyring must not be called on Windows");
+      },
+    });
+
+    stores.writeOidcFile({
+      [VIBE_OIDC_OVERFLOW_SLOT]: newerOverflow.json,
+      [VIBE_OIDC_TOKENS_SLOT]: olderPlain.json,
+    });
+    expect(await discoveredBearer(stores, winEnv)).toBe(newerOverflow.idToken);
+
+    const olderOverflow = makeOidcBundle({ iat: FIXED_NOW_S - 200, nonce: "win-ov-old" });
+    const newerPlain = makeOidcBundle({ iat: FIXED_NOW_S - 10, nonce: "win-plain-new" });
+    stores.writeOidcFile({
+      [VIBE_OIDC_OVERFLOW_SLOT]: olderOverflow.json,
+      [VIBE_OIDC_TOKENS_SLOT]: newerPlain.json,
+    });
+    expect(await discoveredBearer(stores, winEnv)).toBe(newerPlain.idToken);
+  });
+});
+
+describe("mistral vibe auth_mechanism.json and env precedence", () => {
+  const stores = useCredentialStores();
+
+  it("explicit OIDC with ignore_shell_api_key=true ignores shell MISTRAL_API_KEY outside CI", async () => {
+    const bundle = makeOidcBundle();
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
+    stores.writeAuthMechanism({
+      version: 1,
+      mechanism: "oidc",
+      source: "explicit",
+      ignore_shell_api_key: true,
+    });
+    stores.setEnvKey("shell-key");
+    expect(await discoveredBearer(stores, stores.environment())).toBe(bundle.idToken);
+  });
+
+  it("shell MISTRAL_API_KEY overrides explicit OIDC inside CI", async () => {
+    const bundle = makeOidcBundle();
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
+    stores.writeAuthMechanism({
+      version: 1,
+      mechanism: "oidc",
+      source: "explicit",
+      ignore_shell_api_key: true,
+    });
+    stores.setEnvKey("shell-key");
+    stores.setEnv("CI", "true");
+    expect(await discoveredBearer(stores, stores.environment())).toBe("shell-key");
+  });
+
+  it("VIBE_AUTH_MECHANISM=api_key forces API-key mode over explicit OIDC", async () => {
+    const bundle = makeOidcBundle();
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
+    stores.writeAuthMechanism({
+      version: 1,
+      mechanism: "oidc",
+      source: "explicit",
+      ignore_shell_api_key: true,
+    });
+    stores.setEnvKey("shell-key");
+    stores.setEnv("VIBE_AUTH_MECHANISM", "api_key");
+    expect(await discoveredBearer(stores, stores.environment())).toBe("shell-key");
+  });
+
+  it("persisted auth_mechanism=api_key ignores a dormant OIDC bundle and reads .env", async () => {
+    const bundle = makeOidcBundle();
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
+    stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
+    stores.writeAuthMechanism({ version: 1, mechanism: "api_key", source: "explicit" });
+    expect(await discoveredBearer(stores, stores.environment())).toBe("dotenv-key");
+  });
+
+  it("persisted auth_mechanism=oidc with no OIDC tokens returns [] instead of falling back to .env", async () => {
+    stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
+    stores.writeAuthMechanism({ version: 1, mechanism: "oidc", source: "explicit" });
+    expect(await discover(GLOBAL_SCOPE, stores.environment())).toEqual([]);
+  });
+
+  it("auto mode with VIBE_CLI_OIDC_ENABLED=0 prefers .env over OIDC", async () => {
+    const bundle = makeOidcBundle();
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
+    stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
+    stores.setEnv("VIBE_CLI_OIDC_ENABLED", "0");
+    expect(await discoveredBearer(stores, stores.environment())).toBe("dotenv-key");
+  });
+
+  it("auto mode with VIBE_CLI_OIDC_ENABLED=0 preserves OIDC when no API key exists", async () => {
+    const bundle = makeOidcBundle();
+    stores.writeOidcFile({ [VIBE_OIDC_TOKENS_SLOT]: bundle.json });
+    stores.setEnv("VIBE_CLI_OIDC_ENABLED", "0");
+    expect(await discoveredBearer(stores, stores.environment())).toBe(bundle.idToken);
   });
 });
 

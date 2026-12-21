@@ -15,7 +15,7 @@ export const inputSchema = z.discriminatedUnion("store", [
       audience: z.string().min(1),
       organizationId: z.string().min(1).optional(),
       workspaceId: z.string().min(1).optional(),
-      subjectKey: z.string().min(1).optional(),
+      subjectKey: z.string().min(1),
       expectedOrgId: z.string().min(1).optional(),
     })
     .strict(),
