@@ -38,7 +38,6 @@ const ExpoImageAdapter = forwardRef(function ExpoImageAdapter(
     accessibilityLabel,
     onLoad,
     onError,
-    onProgress,
     // Expo-image-only props stripped before forwarding to React Native Image.
     contentPosition: _contentPosition,
     placeholder: _placeholder,
@@ -94,18 +93,6 @@ const ExpoImageAdapter = forwardRef(function ExpoImageAdapter(
     [onError],
   );
 
-  const handleProgress = useCallback(
-    (event) => {
-      if (!onProgress) return;
-      const native = event?.nativeEvent;
-      onProgress({
-        loaded: native?.loaded ?? 0,
-        total: native?.total ?? 0,
-      });
-    },
-    [onProgress],
-  );
-
   return React.createElement(RNImage, {
     ...rest,
     ref,
@@ -114,7 +101,6 @@ const ExpoImageAdapter = forwardRef(function ExpoImageAdapter(
     accessibilityLabel: accessibilityLabel ?? alt,
     onLoad: onLoad ? handleLoad : undefined,
     onError: onError ? handleError : undefined,
-    onProgress: onProgress ? handleProgress : undefined,
   });
 });
 
@@ -138,19 +124,6 @@ ExpoImageAdapter.loadAsync = function loadAsync(source) {
       },
     );
   });
-};
-
-ExpoImageAdapter.prefetch = async function prefetch(urls) {
-  const list = (Array.isArray(urls) ? urls : [urls]).filter(
-    (entry) => typeof entry === "string" && entry.length > 0,
-  );
-  if (list.length === 0) return true;
-  try {
-    const results = await Promise.all(list.map((url) => RNImage.prefetch(url)));
-    return results.every(Boolean);
-  } catch {
-    return false;
-  }
 };
 
 export const Image = ExpoImageAdapter;

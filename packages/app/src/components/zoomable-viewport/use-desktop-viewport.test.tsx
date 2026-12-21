@@ -3,8 +3,11 @@ import React, { act } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DOUBLE_CLICK_DISTANCE_PX,
+  DOUBLE_CLICK_MS,
   ZOOM_IN_FACTOR,
   ZOOM_OUT_FACTOR,
+  isDoubleClick,
   useDesktopViewport,
   wheelZoomFactor,
 } from "./use-desktop-viewport";
@@ -72,5 +75,15 @@ describe("useDesktopViewport", () => {
     });
     expect(getApi().transform).toEqual({ scale: 1, x: 0, y: 0 });
     expect(getApi().canPan).toBe(false);
+  });
+
+  it("recognizes double-clicks only within the configured time and distance thresholds", () => {
+    const first = { time: 1000, x: 400, y: 300 };
+    expect(isDoubleClick(null, first)).toBe(false);
+    expect(isDoubleClick(first, { time: 1000 + DOUBLE_CLICK_MS, x: 403, y: 304 })).toBe(true);
+    expect(isDoubleClick(first, { time: 1000 + DOUBLE_CLICK_MS + 1, x: 400, y: 300 })).toBe(false);
+    expect(
+      isDoubleClick(first, { time: 1100, x: 400 + DOUBLE_CLICK_DISTANCE_PX + 1, y: 300 }),
+    ).toBe(false);
   });
 });

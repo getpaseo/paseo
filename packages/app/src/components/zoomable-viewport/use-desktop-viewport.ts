@@ -16,6 +16,25 @@ export const DEFAULT_MAX_SCALE = 8;
 export const DEFAULT_MIN_SCALE = 0.25;
 export const ZOOM_IN_FACTOR = 1.25;
 export const ZOOM_OUT_FACTOR = 0.8;
+export const DOUBLE_CLICK_MS = 300;
+export const DOUBLE_CLICK_DISTANCE_PX = 6;
+
+export interface TimedClick {
+  time: number;
+  x: number;
+  y: number;
+}
+
+/** True when two clicks land close enough in time and space to count as a double-click. */
+export function isDoubleClick(previous: TimedClick | null, current: TimedClick): boolean {
+  if (!previous) return false;
+  const elapsed = current.time - previous.time;
+  return (
+    elapsed >= 0 &&
+    elapsed <= DOUBLE_CLICK_MS &&
+    Math.hypot(current.x - previous.x, current.y - previous.y) <= DOUBLE_CLICK_DISTANCE_PX
+  );
+}
 
 /** Maps a vertical pixel scroll delta to a clamped multiplicative zoom factor. */
 export function wheelZoomFactor(pixelDeltaY: number): number {

@@ -3,7 +3,7 @@ import "./bootstrap";
 import "../src/styles/unistyles";
 import React, { useCallback, useMemo, useState } from "react";
 import { I18nextProvider } from "react-i18next";
-import { AppRegistry, Text, View } from "react-native";
+import { AppRegistry, Pressable, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
@@ -101,6 +101,10 @@ function ChatImagesRegression() {
     setLightboxSource({ type: "uri", uri });
   }, []);
 
+  const handleOpenBroken = useCallback(() => {
+    setLightboxSource({ type: "uri", uri: "file:///nonexistent-paseo-gpui-test.png" });
+  }, []);
+
   const handleClose = useCallback(() => {
     setLightboxSource(null);
   }, []);
@@ -118,8 +122,13 @@ function ChatImagesRegression() {
       <Text testID="pressed-image-url" style={styles.meta}>
         {pressedUrl}
       </Text>
-      <View testID="attachment-thumb" style={styles.thumbRow}>
-        <AttachmentLeadView lead={THUMB_LEAD} size={48} radius={12} />
+      <View style={styles.controlsRow}>
+        <View testID="attachment-thumb" style={styles.thumbRow}>
+          <AttachmentLeadView lead={THUMB_LEAD} size={48} radius={12} />
+        </View>
+        <Pressable testID="open-broken-image" onPress={handleOpenBroken} style={styles.brokenBtn}>
+          <Text style={styles.meta}>Open broken image</Text>
+        </Pressable>
       </View>
       <View testID="chat-image-column" style={styles.column}>
         <EnrichedMarkdownText
@@ -186,10 +195,21 @@ const styles = StyleSheet.create((theme) => ({
     width: 600,
     backgroundColor: theme.colors.surface0,
   },
+  controlsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
   thumbRow: {
     width: 48,
     height: 48,
     backgroundColor: theme.colors.surface0,
+  },
+  brokenBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: 6,
   },
 }));
 

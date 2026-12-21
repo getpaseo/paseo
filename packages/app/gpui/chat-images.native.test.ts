@@ -202,11 +202,10 @@ test.skipIf(!endpoint || !chatImagesScene)(
       .toBeGreaterThan(initialCenterX + 40);
     writeFileSync(path.join(screenshotDirectory, "04-lightbox-panned.png"), pannedWindow!.bytes);
 
-    // 6. Double-click inside the image to reset both zoom and pan back to the fitted view.
-    await driver.request("mouseDown", { ...dragStart, button: "left" });
-    await driver.request("mouseUp", { ...dragStart, button: "left" });
-    await driver.request("mouseDown", { ...dragStart, button: "left" });
-    await driver.request("mouseUp", { ...dragStart, button: "left" });
+    // 6. Reset via the toolbar Reset button (timing-independent on any runner) and verify
+    // both zoom height and landmark horizontal center return to the fitted view.
+    const resetButton = await queryById("zoomable-viewport-reset");
+    await driver.click(resetButton.tag);
 
     await expect
       .poll(
@@ -242,6 +241,18 @@ test.skipIf(!endpoint || !chatImagesScene)(
     };
     await driver.request("mouseDown", { ...outsidePoint, button: "left" });
     await driver.request("mouseUp", { ...outsidePoint, button: "left" });
+    await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("closed");
+
+    // 10. Opening an unreadable image URI rejects via expo-image.js loadAsync and shows the
+    // lightbox error fallback without crashing.
+    const brokenButton = await driver.nodeWithId("open-broken-image", true);
+    await driver.click(brokenButton.tag);
+    await expect
+      .poll(async () => (await driver.query("text", "Couldn't load image")).length, {
+        timeout: 10_000,
+      })
+      .toBeGreaterThan(0);
+    await driver.pressKey("escape");
     await expect.poll(async () => (await driver.nodeWithId("lightbox-status")).text).toBe("closed");
     expect((await driver.nodeWithId("scene-error")).text).toBe("none");
   },

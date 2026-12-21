@@ -11,11 +11,15 @@ import { StyleSheet } from "react-native-unistyles";
 import type { ViewportTransform } from "./geometry";
 import { ViewportToolbar } from "./toolbar";
 import type { ZoomableViewportProps } from "./types";
-import { DEFAULT_MAX_SCALE, DEFAULT_MIN_SCALE, useDesktopViewport } from "./use-desktop-viewport";
+import {
+  DEFAULT_MAX_SCALE,
+  DEFAULT_MIN_SCALE,
+  isDoubleClick,
+  useDesktopViewport,
+  type TimedClick,
+} from "./use-desktop-viewport";
 
 const DRAG_THRESHOLD_PX = 3;
-const DOUBLE_CLICK_MS = 300;
-const DOUBLE_CLICK_DISTANCE_PX = 6;
 const LINE_WHEEL_PX = 16;
 
 // Matches `DesktopWheelEventData` published by `@react-native-gpui/core/types.d.ts`.
@@ -36,12 +40,6 @@ interface ActiveDrag {
   startPageY: number;
   startTransform: ViewportTransform;
   moved: boolean;
-}
-
-interface LastClick {
-  time: number;
-  x: number;
-  y: number;
 }
 
 export function ZoomableViewport({
@@ -74,7 +72,7 @@ export function ZoomableViewport({
 
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef<ActiveDrag | null>(null);
-  const lastClickRef = useRef<LastClick | null>(null);
+  const lastClickRef = useRef<TimedClick | null>(null);
 
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -144,17 +142,12 @@ export function ZoomableViewport({
         return;
       }
 
-      const now = Date.now();
-      const previous = lastClickRef.current;
-      if (
-        previous &&
-        now - previous.time <= DOUBLE_CLICK_MS &&
-        Math.hypot(point.x - previous.x, point.y - previous.y) <= DOUBLE_CLICK_DISTANCE_PX
-      ) {
+      const current: TimedClick = { time: Date.now(), x: point.x, y: point.y };
+      if (isDoubleClick(lastClickRef.current, current)) {
         lastClickRef.current = null;
         reset();
       } else {
-        lastClickRef.current = { time: now, x: point.x, y: point.y };
+        lastClickRef.current = current;
       }
     },
     [isPointInsideContent, onPressOutsideContent, reset],
