@@ -4656,6 +4656,78 @@ const x = 1;
     );
   });
 
+  it("restores the checkout after a squash merge conflict in the same checkout", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    // Pin merge.ff locally: an ambient merge.ff=false makes every squash merge
+    // fail before it starts, which is not what this test exercises.
+    execFileSync("git", ["config", "merge.ff", "true"], { cwd: repoDir });
+    commitFile(repoDir, "conflict.txt", "base\n", "add conflict file");
+    git("checkout", "-b", "feature");
+    commitFile(repoDir, "conflict.txt", "feature\n", "feature change");
+    commitFile(repoDir, "added.txt", "added\n", "feature addition");
+    git("checkout", "main");
+    commitFile(repoDir, "conflict.txt", "main\n", "main change");
+    git("checkout", "feature");
+
+    await expect(mergeToBase(repoDir, { baseRef: "main", mode: "squash" })).rejects.toBeInstanceOf(
+      MergeConflictError,
+    );
+
+    expect(git("branch", "--show-current")).toBe("feature");
+    expect(git("status", "--porcelain")).toBe("");
+    expect(readFileSync(join(repoDir, "conflict.txt"), "utf8")).toBe("feature\n");
+    expect(existsSync(join(repoDir, git("rev-parse", "--git-path", "SQUASH_MSG")))).toBe(false);
+  });
+
+  it("restores the base worktree after a squash merge conflict from a linked worktree", async () => {
+    const gitMain = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    execFileSync("git", ["config", "merge.ff", "true"], { cwd: repoDir });
+    commitFile(repoDir, "conflict.txt", "base\n", "add conflict file");
+    const featureDir = join(tempDir, "feature-worktree");
+    execFileSync("git", ["worktree", "add", "-b", "feature", featureDir, "main"], {
+      cwd: repoDir,
+    });
+    commitFile(featureDir, "conflict.txt", "feature\n", "feature change");
+    commitFile(featureDir, "added.txt", "added\n", "feature addition");
+    commitFile(repoDir, "conflict.txt", "main\n", "main change");
+
+    await expect(
+      mergeToBase(featureDir, { baseRef: "main", mode: "squash" }),
+    ).rejects.toBeInstanceOf(MergeConflictError);
+
+    expect(gitMain("branch", "--show-current")).toBe("main");
+    expect(gitMain("status", "--porcelain")).toBe("");
+    expect(readFileSync(join(repoDir, "conflict.txt"), "utf8")).toBe("main\n");
+    expect(existsSync(join(repoDir, gitMain("rev-parse", "--git-path", "SQUASH_MSG")))).toBe(false);
+    const featureStatus = execFileSync("git", ["status", "--porcelain"], {
+      cwd: featureDir,
+      encoding: "utf8",
+    }).trim();
+    expect(featureStatus).toBe("");
+  });
+
+  it("restores the checkout when the squash merge commit fails", async () => {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    execFileSync("git", ["config", "merge.ff", "true"], { cwd: repoDir });
+    git("checkout", "-b", "feature");
+    commitFile(repoDir, "feature.txt", "feature\n", "feature commit");
+    execFileSync("git", ["config", "commit.gpgsign", "true"], { cwd: repoDir });
+    execFileSync("git", ["config", "gpg.format", "openpgp"], { cwd: repoDir });
+    execFileSync("git", ["config", "gpg.program", process.execPath], { cwd: repoDir });
+
+    await expect(mergeToBase(repoDir, { baseRef: "main", mode: "squash" })).rejects.toThrow(
+      "failed to sign the data",
+    );
+
+    expect(git("branch", "--show-current")).toBe("feature");
+    expect(git("status", "--porcelain")).toBe("");
+    expect(existsSync(join(repoDir, git("rev-parse", "--git-path", "SQUASH_MSG")))).toBe(false);
+    expect(() => git("show", "main:feature.txt")).toThrow();
+  });
+
   it("honors commit signing configuration for squash merges", async () => {
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     writeFileSync(join(repoDir, "feature.txt"), "feature\n");

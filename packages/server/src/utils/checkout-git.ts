@@ -5094,6 +5094,117 @@ async function detectAndThrowMergeToBaseConflict(
   }
 }
 
+interface MergeOperationState {
+  hasMergeHead: boolean;
+  hasSquashMessage: boolean;
+  hasUnmergedEntries: boolean;
+}
+
+async function gitStateFileExists(cwd: string, name: string): Promise<boolean> {
+  try {
+    const { stdout } = await runGitCommand(["rev-parse", "--git-path", name], { cwd });
+    const statePath = resolveGitRevParsePath(cwd, stdout);
+    if (!statePath) {
+      return false;
+    }
+    await access(statePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readMergeOperationState(cwd: string): Promise<MergeOperationState> {
+  const [hasMergeHead, hasSquashMessage, unmerged] = await Promise.all([
+    gitStateFileExists(cwd, "MERGE_HEAD"),
+    gitStateFileExists(cwd, "SQUASH_MSG"),
+    runGitCommand(["ls-files", "-u"], { cwd }).catch(() => ({ stdout: "" })),
+  ]);
+  return {
+    hasMergeHead,
+    hasSquashMessage,
+    hasUnmergedEntries: unmerged.stdout.trim().length > 0,
+  };
+}
+
+async function removeGitStateFile(cwd: string, name: string): Promise<void> {
+  try {
+    const { stdout } = await runGitCommand(["rev-parse", "--git-path", name], { cwd });
+    const statePath = resolveGitRevParsePath(cwd, stdout);
+    if (statePath) {
+      await rm(statePath, { force: true });
+    }
+  } catch {
+    // Restoration is best effort; ignore failures.
+  }
+}
+
+// A failed merge must leave the target checkout exactly as it was before the
+// attempt. `git merge --abort` cannot do this for squash merges (they never
+// write MERGE_HEAD), and failures without conflicts (for example the commit
+// step failing) never reach an abort at all, so restore explicitly: abort
+// when a merge is in progress, otherwise hard-reset the index and working
+// tree to HEAD and drop the state files the failed attempt created. Merge
+// state that already existed before the attempt belongs to the user and is
+// left untouched.
+async function restoreCheckoutAfterFailedMergeToBase(
+  operationCwd: string,
+  stateBefore: MergeOperationState,
+): Promise<void> {
+  try {
+    const stateNow = await readMergeOperationState(operationCwd);
+    const createdMergeHead = stateNow.hasMergeHead && !stateBefore.hasMergeHead;
+    const createdSquashMessage = stateNow.hasSquashMessage && !stateBefore.hasSquashMessage;
+    const createdUnmerged = stateNow.hasUnmergedEntries && !stateBefore.hasUnmergedEntries;
+    if (!createdMergeHead && !createdSquashMessage && !createdUnmerged) {
+      return;
+    }
+    if (stateNow.hasMergeHead) {
+      try {
+        await runGitCommand(["merge", "--abort"], { cwd: operationCwd, timeout: 120_000 });
+        return;
+      } catch {
+        // Fall through to the reset path.
+      }
+    }
+    await runGitCommand(["reset", "--hard", "HEAD"], { cwd: operationCwd, timeout: 120_000 });
+    if (createdSquashMessage) {
+      await removeGitStateFile(operationCwd, "SQUASH_MSG");
+    }
+    if (createdMergeHead) {
+      await removeGitStateFile(operationCwd, "MERGE_HEAD");
+      await removeGitStateFile(operationCwd, "MERGE_MSG");
+      await removeGitStateFile(operationCwd, "MERGE_MODE");
+    }
+  } catch {
+    // Restoration is best effort and must not mask the merge error.
+  }
+}
+
+async function resolveMergeToBaseFailure(input: {
+  operationCwd: string;
+  error: unknown;
+  baseRef: string;
+  currentBranch: string;
+  stateBefore: MergeOperationState | null;
+}): Promise<unknown> {
+  let failure = input.error;
+  try {
+    await detectAndThrowMergeToBaseConflict({
+      operationCwd: input.operationCwd,
+      error: input.error,
+      baseRef: input.baseRef,
+      currentBranch: input.currentBranch,
+    });
+  } catch (detected) {
+    failure = detected;
+  }
+  if (input.stateBefore) {
+    await restoreCheckoutAfterFailedMergeToBase(input.operationCwd, input.stateBefore);
+  }
+  return failure;
+}
+
 export async function mergeToBase(
   cwd: string,
   options: MergeToBaseOptions = {},
@@ -5125,11 +5236,13 @@ export async function mergeToBase(
   const originalBranch = await getCurrentBranch(operationCwd);
   const sourceRef = `refs/heads/${currentBranch}`;
   const mode = options.mode ?? "merge";
+  let mergeStateBefore: MergeOperationState | null = null;
   try {
     await runGitCommand(["checkout", normalizedBaseRef], {
       cwd: operationCwd,
       timeout: 120_000,
     });
+    mergeStateBefore = await readMergeOperationState(operationCwd);
     if (mode === "squash") {
       await runGitCommand(["merge", "--squash", sourceRef], {
         cwd: operationCwd,
@@ -5145,13 +5258,13 @@ export async function mergeToBase(
       await runGitCommand(["merge", sourceRef], { cwd: operationCwd, timeout: 120_000 });
     }
   } catch (error) {
-    await detectAndThrowMergeToBaseConflict({
+    throw await resolveMergeToBaseFailure({
       operationCwd,
       error,
       baseRef: normalizedBaseRef,
       currentBranch,
+      stateBefore: mergeStateBefore,
     });
-    throw error;
   } finally {
     if (isSameCheckout && originalBranch && originalBranch !== normalizedBaseRef) {
       try {
