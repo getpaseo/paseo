@@ -356,11 +356,10 @@ export class DaemonExecutions implements HubExecutionAgents {
   }
 
   private requireOwner(record: StoredAgentRecord): DaemonAgentOwner {
-    const owner = record.owner;
-    if (owner?.kind !== "daemon" || owner.daemonId !== this.daemonId) {
+    if (!this.isOwned(record)) {
       throw new Error(`Agent ${record.id} is not owned by daemon ${this.daemonId}`);
     }
-    return owner;
+    return record.owner;
   }
 }
 

@@ -1,7 +1,7 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { AgentSnapshotPayload } from "../../messages.js";
 import { AgentProjector } from "../agent-projections.js";
-import type { AgentCapabilityFlags, AgentMode, AgentProvider } from "../agent-sdk-types.js";
+import type { AgentProvider } from "../agent-sdk-types.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 
 export interface ProjectTestStoredAgentOptions {
@@ -10,11 +10,8 @@ export interface ProjectTestStoredAgentOptions {
     provider: AgentProvider,
     own: ProviderOptions | undefined,
   ) => ProviderOptions;
-  capabilities?: AgentCapabilityFlags | null;
-  availableModes?: AgentMode[];
   backgroundWork?: AgentSnapshotPayload["backgroundWork"];
   waitingOn?: number;
-  localWaitingOn?: number;
 }
 
 /** Projects a stored agent record through `AgentProjector` with configurable test provider state. */
@@ -25,15 +22,15 @@ export function projectTestStoredAgent(
   const projector = new AgentProjector({
     agentManager: {
       effectiveOptionsFor: options.effectiveOptionsFor ?? ((_provider, own) => own ?? {}),
-      resolveCapabilitiesFor: () => options.capabilities ?? null,
+      resolveCapabilitiesFor: () => null,
       getAgentBackgroundWorkSummary: () => options.backgroundWork,
       getAgentWaitingOn: () => options.waitingOn ?? 0,
-      getAgentLocalWaitingOn: () => options.localWaitingOn ?? 0,
+      getAgentLocalWaitingOn: () => 0,
     },
     providerSnapshotManager: {
       listRegisteredProviderIds: () =>
         options.validProviders ? Array.from(options.validProviders) : [record.provider],
-      peek: () => ({ modes: options.availableModes ?? [] }),
+      peek: () => ({ modes: [] }),
     },
   });
   return projector.projectStored(record);

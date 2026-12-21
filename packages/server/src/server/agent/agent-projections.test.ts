@@ -778,6 +778,7 @@ describe("AgentProjector", () => {
         config: { provider: "claude", cwd: "/tmp/project", providerOptions: { fast: true } },
       }),
     );
+    let registeredProviders = ["claude"];
     const projector = new AgentProjector({
       agentManager: {
         effectiveOptionsFor: (_provider, own) => ({ base: true, ...own }),
@@ -800,7 +801,7 @@ describe("AgentProjector", () => {
         getAgentLocalWaitingOn: () => 1,
       },
       providerSnapshotManager: {
-        listRegisteredProviderIds: () => ["claude"],
+        listRegisteredProviderIds: () => registeredProviders,
         peek: (cwd, provider) =>
           cwd === "/tmp/project" && provider === "claude"
             ? { modes: [{ id: "plan", label: "Plan" }] }
@@ -817,7 +818,10 @@ describe("AgentProjector", () => {
     expect(available.backgroundWork).toEqual({ count: 1 });
     expect(available.providerUnavailable).toBeUndefined();
 
-    const unavailable = projector.projectStored({ ...record, provider: "removed" });
+    // Keep the same Claude record and positive resolver/peek responses so this fails
+    // if projectStored stops gating capabilities and modes on provider availability.
+    registeredProviders = [];
+    const unavailable = projector.projectStored(record);
     expect(unavailable.providerUnavailable).toBe(true);
     expect(unavailable.capabilities.supportsRewindConversation).toBe(false);
     expect(unavailable.availableModes).toEqual([]);
