@@ -4,10 +4,14 @@ import type {
   NavigationContainerRefWithCurrent,
 } from "expo-router/react-navigation";
 import { router, type Href } from "expo-router";
-import { deriveRouteLocationFromRootState, type RouteLocation } from "@/navigation/route-location";
+import {
+  deriveRouteLocationFromRootState,
+  getFocusedRouteFromNavigationState,
+  isNavigationStateLike,
+  type RouteLocation,
+} from "@/navigation/route-location";
 import {
   decodeHostRouteSegment,
-  decodeWorkspaceIdFromPathSegment,
   encodeWorkspaceIdForPathSegment,
   getHostWorkspaceOpenParamFromPathname,
   parseHostWorkspaceRouteFromPathname,
@@ -61,66 +65,12 @@ export function getCurrentRouteLocation(): RouteLocation {
  * finishes after the screen that started it is gone.
  */
 export function getFocusedWorkspaceSelection(): { serverId: string; workspaceId: string } | null {
-  // Typed routes narrow the container's route to `never`; this only reads name and params.
-  const route = rootNavigationRef?.current?.getCurrentRoute() as
-    | { name: string; params?: { serverId?: unknown; workspaceId?: unknown } }
-    | undefined;
-  if (route?.name !== HOST_WORKSPACE_ROUTE_NAME) {
-    return null;
-  }
-  const params = route.params;
-  if (typeof params?.serverId !== "string" || typeof params.workspaceId !== "string") {
-    return null;
-  }
-  const serverId = decodeHostRouteSegment(params.serverId).trim();
-  const workspaceId = decodeWorkspaceIdFromPathSegment(params.workspaceId);
-  return serverId && workspaceId ? { serverId, workspaceId } : null;
+  return getCurrentRouteLocation().activeWorkspace;
 }
 
 interface MountedRouteStack {
   key: string;
   focusedRouteName: string | null;
-}
-
-interface NavigationStateCandidate {
-  index?: unknown;
-  key?: unknown;
-  routes?: unknown;
-}
-
-interface NavigationRouteCandidate {
-  key?: unknown;
-  name?: unknown;
-  params?: unknown;
-  state?: unknown;
-}
-
-function getFocusedRouteInState(state: unknown): {
-  stackKey: string | null;
-  route: NavigationRouteCandidate;
-} | null {
-  if (!state || typeof state !== "object") {
-    return null;
-  }
-  const candidate = state as NavigationStateCandidate;
-  if (!Array.isArray(candidate.routes) || candidate.routes.length === 0) {
-    return null;
-  }
-  const focusedIndex =
-    typeof candidate.index === "number" &&
-    Number.isInteger(candidate.index) &&
-    candidate.index >= 0 &&
-    candidate.index < candidate.routes.length
-      ? candidate.index
-      : candidate.routes.length - 1;
-  const route = candidate.routes[focusedIndex];
-  if (!route || typeof route !== "object") {
-    return null;
-  }
-  return {
-    stackKey: typeof candidate.key === "string" ? candidate.key : null,
-    route: route as NavigationRouteCandidate,
-  };
 }
 
 function getStringParam(params: unknown, key: string): string | null {
@@ -138,24 +88,22 @@ interface FocusedHostStack {
 function findFocusedHostStack(rootState: unknown): FocusedHostStack | null {
   let current: unknown = rootState;
   while (current) {
-    const focused = getFocusedRouteInState(current);
-    if (!focused) return null;
-    if (focused.route.name === ROOT_HOST_ROUTE_NAME) {
-      const rawServerId = getStringParam(focused.route.params, "serverId");
+    const focusedRoute = getFocusedRouteFromNavigationState(current);
+    if (!focusedRoute) return null;
+    if (focusedRoute.name === ROOT_HOST_ROUTE_NAME) {
+      const rawServerId = getStringParam(focusedRoute.params, "serverId");
       const serverId = rawServerId ? decodeHostRouteSegment(rawServerId).trim() : null;
-      const hostState = focused.route.state;
+      const hostState = focusedRoute.state;
       const hostStackKey =
-        hostState &&
-        typeof hostState === "object" &&
-        typeof (hostState as NavigationStateCandidate).key === "string"
-          ? ((hostState as NavigationStateCandidate).key as string)
+        isNavigationStateLike(hostState) && typeof hostState.key === "string"
+          ? hostState.key
           : null;
       if (!serverId || !hostStackKey) {
         return null;
       }
       return { serverId, hostStackKey, hostState };
     }
-    current = focused.route.state;
+    current = focusedRoute.state;
   }
   return null;
 }
@@ -171,19 +119,19 @@ interface FocusedHostWorkspaceRoute {
 function findFocusedHostWorkspaceRoute(rootState: unknown): FocusedHostWorkspaceRoute | null {
   const focusedHost = findFocusedHostStack(rootState);
   if (!focusedHost) return null;
-  const focusedLeaf = getFocusedRouteInState(focusedHost.hostState);
-  if (!focusedLeaf || focusedLeaf.route.name !== HOST_WORKSPACE_ROUTE_NAME) {
+  const focusedLeaf = getFocusedRouteFromNavigationState(focusedHost.hostState);
+  if (!focusedLeaf || focusedLeaf.name !== HOST_WORKSPACE_ROUTE_NAME) {
     return null;
   }
-  if (typeof focusedLeaf.route.key !== "string") {
+  if (typeof focusedLeaf.key !== "string") {
     return null;
   }
-  const rawWorkspaceId = getStringParam(focusedLeaf.route.params, "workspaceId");
-  const open = getStringParam(focusedLeaf.route.params, "open") ?? undefined;
+  const rawWorkspaceId = getStringParam(focusedLeaf.params, "workspaceId");
+  const open = getStringParam(focusedLeaf.params, "open") ?? undefined;
   return {
     hostServerId: focusedHost.serverId,
     hostStackKey: focusedHost.hostStackKey,
-    routeKey: focusedLeaf.route.key,
+    routeKey: focusedLeaf.key,
     encodedWorkspaceId: rawWorkspaceId,
     open,
   };
@@ -193,33 +141,28 @@ function findStackWithMountedRouteName(
   state: unknown,
   routeName: string,
 ): MountedRouteStack | null {
-  if (!state || typeof state !== "object") {
+  if (!isNavigationStateLike(state)) {
     return null;
   }
-
-  const candidate = state as NavigationStateCandidate;
-
-  if (!Array.isArray(candidate.routes)) {
-    return null;
-  }
+  const routes = state.routes as readonly unknown[];
 
   if (
-    typeof candidate.key === "string" &&
-    candidate.routes.some(
+    typeof state.key === "string" &&
+    routes.some(
       (route) =>
         !!route && typeof route === "object" && (route as { name?: unknown }).name === routeName,
     )
   ) {
-    const focused = getFocusedRouteInState(candidate);
+    const focusedRoute = getFocusedRouteFromNavigationState(state);
     const focusedRouteName =
-      focused && typeof focused.route.name === "string" ? focused.route.name : null;
+      focusedRoute && typeof focusedRoute.name === "string" ? focusedRoute.name : null;
     return {
-      key: candidate.key,
+      key: state.key,
       focusedRouteName,
     };
   }
 
-  for (const route of candidate.routes) {
+  for (const route of routes) {
     if (!route || typeof route !== "object") {
       continue;
     }

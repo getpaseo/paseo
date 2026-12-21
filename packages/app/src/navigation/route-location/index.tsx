@@ -18,6 +18,10 @@ import {
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
+  getFocusedRouteFromNavigationState,
+  isNavigationStateLike,
+  type NavigationRouteLike,
+  type NavigationStateLike,
   type RouteLocation,
 } from "./internal/derive-route-location";
 import {
@@ -34,8 +38,16 @@ export {
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
+  getFocusedRouteFromNavigationState,
+  isNavigationStateLike,
 };
-export type { MemoryRouteLocationStore, RouteLocation, RouteLocationStore };
+export type {
+  MemoryRouteLocationStore,
+  NavigationRouteLike,
+  NavigationStateLike,
+  RouteLocation,
+  RouteLocationStore,
+};
 
 const RouteLocationContext = createContext<RouteLocationStore>(EMPTY_ROUTE_LOCATION_STORE);
 

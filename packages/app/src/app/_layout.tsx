@@ -110,7 +110,10 @@ import {
   useIsWorkspaceRoute,
 } from "@/navigation/route-location";
 import { recordCommittedWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSettingsRouteEntry } from "@/navigation/settings-presentation";
+import {
+  resolveSettingsSidebarGesturesEnabled,
+  useSettingsRouteEntry,
+} from "@/navigation/settings-presentation";
 import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
@@ -598,8 +601,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     </View>
   );
 
-  const sidebarGesturesEnabled =
-    sidebarPresentation === "overlay" && (!isSettingsRoute || isSettingsRootRoute);
+  const sidebarGesturesEnabled = resolveSettingsSidebarGesturesEnabled({
+    presentation: sidebarPresentation,
+    isSettingsRoute,
+    isSettingsRoot: isSettingsRootRoute,
+  });
 
   return (
     <AppContainerLifetime sidebarGesturesEnabled={sidebarGesturesEnabled}>

@@ -4,7 +4,6 @@ import React, {
   useContext,
   useEffect,
   useLayoutEffect,
-  useMemo,
   type ComponentType,
   type ReactNode,
 } from "react";
@@ -29,6 +28,7 @@ import {
   type StackRouterOptions,
 } from "expo-router/react-navigation";
 import { HostRouteProvider, useHostRouteServerId } from "@/navigation/host-route-context";
+import { resolveStartupRoute } from "@/navigation/host-runtime-bootstrap";
 import {
   createMemoryRouteLocationStore,
   RouteLocationProvider,
@@ -46,20 +46,19 @@ import {
   navigateToHostWorkspaceRoute,
   registerWorkspaceRouteNavigationRef,
 } from "@/navigation/workspace-route-navigation";
+import { useHostWorkspaceRoute } from "@/screens/workspace/use-host-workspace-route";
 import {
   getLastWorkspaceSelection,
   navigateToWorkspace,
   recordCommittedWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
-  decodeWorkspaceIdFromPathSegment,
   encodeWorkspaceIdForPathSegment,
-  parseWorkspaceOpenIntent,
-  resolveKnownHostRoute,
 } from "@/utils/host-routes";
-import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { workspaceMruStore } from "@/workspace-switcher/mru";
 
 const EMPTY_LOCAL_PARAMS: Record<string, string | string[]> = Object.freeze({});
@@ -119,12 +118,6 @@ interface WorkspaceLeafObservation {
   readonly rawWorkspaceId: string;
 }
 
-interface OpenedTabRecord {
-  readonly serverId: string;
-  readonly workspaceId: string;
-  readonly open: string;
-}
-
 interface TestRouterHarnessRuntime {
   readonly knownHosts: readonly { serverId: string }[];
   readonly navigationRef: NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>;
@@ -133,7 +126,6 @@ interface TestRouterHarnessRuntime {
   getPreventSettingsRemove(): boolean;
   onPreventRemoveTriggered?: () => void;
   onWorkspaceLeafRender?: (obs: WorkspaceLeafObservation) => void;
-  onConsumeOpenIntent?: (record: OpenedTabRecord) => void;
 }
 
 const TestRouterHarnessContext = createContext<TestRouterHarnessRuntime | null>(null);
@@ -144,44 +136,18 @@ function EmptyScreen() {
 
 function WorkspaceLeafScreen() {
   const harness = useContext(TestRouterHarnessContext)!;
-  const navigation = useNavigation();
   const routeServerId = useHostRouteServerId();
   const isRouteFocused = useIsFocused();
-  const params = useLocalSearchParams<{
-    workspaceId?: string | string[];
-    open?: string | string[];
-  }>();
+  const params = useLocalSearchParams<{ workspaceId?: string | string[] }>();
+  // Exercise the exact production matched-route hook (decoding, focus gating, and ?open= handoff).
+  const activeWorkspace = useHostWorkspaceRoute();
 
-  const rawWorkspaceId = getParamValue(params.workspaceId);
-  const routeWorkspace = useMemo(() => {
-    const decoded = rawWorkspaceId ? decodeWorkspaceIdFromPathSegment(rawWorkspaceId) : null;
-    if (!routeServerId || !decoded) return null;
-    return parseWorkspaceRef({ serverId: routeServerId, workspaceId: decoded });
-  }, [routeServerId, rawWorkspaceId]);
-
-  const activeWorkspace = isRouteFocused ? routeWorkspace : null;
   harness.onWorkspaceLeafRender?.({
     activeSelection: activeWorkspace,
     isFocused: isRouteFocused,
     routeServerId,
-    rawWorkspaceId,
+    rawWorkspaceId: getParamValue(params.workspaceId),
   });
-
-  const openValue = getParamValue(params.open);
-  useLayoutEffect(() => {
-    if (!openValue || !routeWorkspace || !isRouteFocused) return;
-    const intent = parseWorkspaceOpenIntent(openValue);
-    if (intent) {
-      harness.onConsumeOpenIntent?.({
-        serverId: routeWorkspace.serverId,
-        workspaceId: routeWorkspace.workspaceId,
-        open: openValue,
-      });
-    }
-    (navigation as unknown as { setParams: (next: { open?: string }) => void }).setParams({
-      open: undefined,
-    });
-  }, [harness, isRouteFocused, navigation, openValue, routeWorkspace]);
 
   return null;
 }
@@ -192,15 +158,23 @@ function HostLayoutScreen() {
   const route = useRoute();
   const params = (route.params ?? EMPTY_LOCAL_PARAMS) as { serverId?: unknown };
   const routeServerId = typeof params.serverId === "string" ? params.serverId : null;
-  const resolution = resolveKnownHostRoute({ routeServerId, hosts: harness.knownHosts });
+  const startupRoute = resolveStartupRoute({
+    route: { kind: "host", serverId: routeServerId },
+    startupBlocker: { kind: "none" },
+    hostRegistryStatus: "ready",
+    hosts: harness.knownHosts,
+  });
 
   useLayoutEffect(() => {
-    if (resolution.kind === "redirect") {
-      (navigation as unknown as { navigate: (name: string) => void }).navigate("new");
+    if (startupRoute.kind === "redirect") {
+      const hrefPath =
+        typeof startupRoute.href === "string" ? startupRoute.href : startupRoute.href.pathname;
+      const targetScreen = hrefPath.startsWith("/welcome") ? "welcome" : "new";
+      (navigation as unknown as { navigate: (name: string) => void }).navigate(targetScreen);
     }
-  }, [navigation, resolution.kind]);
+  }, [navigation, startupRoute]);
 
-  if (resolution.kind === "redirect" || !routeServerId) {
+  if (startupRoute.kind === "redirect" || !routeServerId) {
     return null;
   }
 
@@ -265,7 +239,6 @@ interface TestRouterAppOptions {
   preventSettingsRemove?: boolean;
   onPreventRemoveTriggered?: () => void;
   onWorkspaceLeafRender?: (obs: WorkspaceLeafObservation) => void;
-  onConsumeOpenIntent?: (record: OpenedTabRecord) => void;
   onCommitActiveWorkspace?: (selection: { serverId: string; workspaceId: string }) => void;
   shellChildren?: ReactNode;
   registerGlobalRef?: boolean;
@@ -279,7 +252,6 @@ function createTestRouterHarnessRuntime(input: {
   getPreventSettingsRemove: () => boolean;
   onPreventRemoveTriggered?: () => void;
   onWorkspaceLeafRender?: (obs: WorkspaceLeafObservation) => void;
-  onConsumeOpenIntent?: (record: OpenedTabRecord) => void;
 }): TestRouterHarnessRuntime {
   return input;
 }
@@ -306,7 +278,6 @@ function mountRealPaseoRouter(options: TestRouterAppOptions = {}) {
     getPreventSettingsRemove: () => preventSettingsRemoveRef,
     onPreventRemoveTriggered: options.onPreventRemoveTriggered,
     onWorkspaceLeafRender: options.onWorkspaceLeafRender,
-    onConsumeOpenIntent: options.onConsumeOpenIntent,
   });
 
   const initialState = createInitialHostWorkspaceState(initialServerId, initialWorkspaceId);
@@ -363,6 +334,7 @@ function MemProbe({ bucket }: { bucket: { value: string | null } }) {
 describe("RouteLocationProvider + real StackRouter integration", () => {
   afterEach(() => {
     cleanup();
+    useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
   });
 
   it("causes 0 renders on narrow shell/chrome predicates during same-host REPLACE_PARAMS WS1 -> WS2", () => {
@@ -503,18 +475,23 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
   });
 
   it("P0 #3: /h/srv-1/workspace/ws-2?open=agent:a2 from ws-1 opens a2 strictly in ws-2 and clears open in Commit 1", () => {
-    const consumed: OpenedTabRecord[] = [];
+    useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
     const app = mountRealPaseoRouter({
       initialServerId: "srv-1",
       initialWorkspaceId: "ws-1",
-      onConsumeOpenIntent: (record) => consumed.push(record),
     });
 
     act(() => {
       navigateToHostWorkspaceRoute(buildHostWorkspaceOpenRoute("srv-1", "ws-2", "agent:a2"));
     });
 
-    expect(consumed).toEqual([{ serverId: "srv-1", workspaceId: "ws-2", open: "agent:a2" }]);
+    const pending = useWorkspaceLayoutStore.getState().pendingOpenByWorkspace;
+    expect(pending["srv-1:ws-1"]).toBeUndefined();
+    expect(pending["srv-1:ws-2"]).toMatchObject({
+      workspaceKey: "srv-1:ws-2",
+      target: { kind: "agent", agentId: "a2" },
+      pin: true,
+    });
     expect(getCurrentRouteLocation().focusedParams.open).toBeUndefined();
 
     app.unmount();

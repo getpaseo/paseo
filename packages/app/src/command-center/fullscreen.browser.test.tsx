@@ -8,9 +8,7 @@ import { I18nextProvider } from "react-i18next";
 import { Dimensions, View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { router } from "expo-router";
-import type { NavigationContainerRefWithCurrent } from "expo-router/react-navigation";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -18,7 +16,7 @@ import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
-import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
+import { bindMemoryWorkspaceRouteNavigation } from "@/navigation/route-location/testing";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
@@ -243,31 +241,6 @@ function FullscreenProviders({ children }: { children: React.ReactNode }) {
 
 const routeStore = createMemoryRouteLocationStore("/");
 
-function bindFullscreenTestRouterNavigation(): () => void {
-  const nav = {
-    isReady: () => true,
-    getRootState: () => ({}),
-    getState: () => ({}),
-    getCurrentRoute: () => undefined,
-    dispatch: () => {},
-    addListener: () => () => {},
-  };
-  const unregister = registerWorkspaceRouteNavigationRef({
-    ...nav,
-    current: nav,
-  } as unknown as NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>);
-  const dismissSpy = vi.spyOn(router, "dismissTo").mockImplementation((href) => {
-    const pathname = typeof href === "string" ? href : href.pathname;
-    act(() => {
-      routeStore.setPathname(pathname);
-    });
-  });
-  return () => {
-    dismissSpy.mockRestore();
-    unregister();
-  };
-}
-
 async function mountFullscreenCommandCenter() {
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
@@ -303,7 +276,7 @@ describe("CommandCenterFullscreen inverted search", () => {
 
   beforeEach(async () => {
     routeStore.setPathname("/");
-    unbindRouter = bindFullscreenTestRouterNavigation();
+    unbindRouter = bindMemoryWorkspaceRouteNavigation(routeStore);
     requests = [];
     syncTestHosts([SERVER_ID]);
     await waitFor(() =>

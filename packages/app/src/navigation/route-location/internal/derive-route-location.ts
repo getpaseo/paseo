@@ -1,5 +1,6 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import {
+  isSettingsPathname,
   parseHostWorkspaceRouteFromPathname,
   parseServerIdFromPathname,
 } from "@/utils/host-routes";
@@ -44,7 +45,7 @@ export const EMPTY_ROUTE_LOCATION: RouteLocation = Object.freeze({
   atStartupIndex: true,
 });
 
-interface NavigationRouteLike {
+export interface NavigationRouteLike {
   readonly key?: unknown;
   readonly name?: unknown;
   readonly path?: unknown;
@@ -52,7 +53,8 @@ interface NavigationRouteLike {
   readonly state?: unknown;
 }
 
-interface NavigationStateLike {
+export interface NavigationStateLike {
+  readonly key?: unknown;
   readonly index?: unknown;
   readonly routes?: unknown;
 }
@@ -71,11 +73,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isNavigationStateLike(value: unknown): value is NavigationStateLike {
+export function isNavigationStateLike(value: unknown): value is NavigationStateLike {
   return isRecord(value) && Array.isArray(value.routes) && value.routes.length > 0;
 }
 
-function getFocusedRouteFromState(state: NavigationStateLike): NavigationRouteLike | null {
+/**
+ * Resolves the focused route at one level of a React Navigation state tree using React
+ * Navigation's canonical index rule (`index ?? 0`, matching `findFocusedRoute` and Expo Router's
+ * `getRouteInfoFromState`). Shared across route-location projection and imperative dispatch.
+ */
+export function getFocusedRouteFromNavigationState(state: unknown): NavigationRouteLike | null {
+  if (!isNavigationStateLike(state)) {
+    return null;
+  }
   const routes = state.routes as readonly unknown[];
   const rawIndex = state.index;
   const index =
@@ -178,7 +188,7 @@ export function deriveRouteLocationFromPathname(
   const routeServerId = parseServerIdFromPathname(pathname);
   const activeWorkspace = parseHostWorkspaceRouteFromPathname(pathname);
   const activeWorkspaceRef = activeWorkspace ? parseWorkspaceRef(activeWorkspace) : null;
-  const isSettingsRoute = pathname === "/settings" || pathname.startsWith("/settings/");
+  const isSettingsRoute = isSettingsPathname(pathname);
   const isSettingsRoot = pathname === "/settings";
   const isNewWorkspaceRoute = pathname === "/new";
   const isSchedulesRoute = pathname === "/schedules";
@@ -274,7 +284,7 @@ export function deriveRouteLocationFromRootState(rootState: unknown): RouteLocat
     return cached;
   }
 
-  const topRoute = getFocusedRouteFromState(rootState);
+  const topRoute = getFocusedRouteFromNavigationState(rootState);
   if (!topRoute) {
     return EMPTY_ROUTE_LOCATION;
   }
@@ -300,7 +310,7 @@ export function deriveRouteLocationFromRootState(rootState: unknown): RouteLocat
   }
 
   while (currentState) {
-    const route = getFocusedRouteFromState(currentState);
+    const route = getFocusedRouteFromNavigationState(currentState);
     if (!route) break;
     lastRoute = route;
     if (!hasCapturedStackRootKey && typeof route.key === "string") {

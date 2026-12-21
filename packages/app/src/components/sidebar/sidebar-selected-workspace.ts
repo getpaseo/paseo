@@ -2,7 +2,6 @@ import { useIsWorkspaceRoute } from "@/navigation/route-location";
 import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation/sidebar-workspace";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 
 /**
  * Resolves the sidebar's selected workspace: the route's active workspace wins, and when the route
@@ -24,20 +23,20 @@ export function useSidebarSelectedWorkspace(): ActiveWorkspaceSelection | null {
 
 /**
  * Resolves whether project-mode sidebar rows should highlight the selected workspace while keeping
- * cold root mounts (`/` with route params) unhighlighted until a workspace route is active.
+ * cold root mounts unhighlighted until a workspace route or compact Settings origin is active.
  */
 export function resolveSidebarWorkspaceHighlightEnabled(input: {
-  pathname: string | null | undefined;
+  isWorkspaceRoute: boolean;
   settingsSidebarWorkspace: ActiveWorkspaceSelection | null;
 }): boolean {
-  const isWorkspaceRoute = Boolean(
-    input.pathname && parseHostWorkspaceRouteFromPathname(input.pathname),
-  );
-  return isWorkspaceRoute || input.settingsSidebarWorkspace !== null;
+  return input.isWorkspaceRoute || input.settingsSidebarWorkspace !== null;
 }
 
 export function useSidebarWorkspaceHighlightEnabled(): boolean {
   const isWorkspaceRoute = useIsWorkspaceRoute();
   const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  return isWorkspaceRoute || settingsSidebarWorkspace !== null;
+  return resolveSidebarWorkspaceHighlightEnabled({
+    isWorkspaceRoute,
+    settingsSidebarWorkspace,
+  });
 }

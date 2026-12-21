@@ -139,12 +139,7 @@ function PluginSidebarItemTargetHost({
 }) {
   const { plugin, item } = target;
   const currentScreen = useRouteLocationSelector(
-    (location) =>
-      currentPluginScreen(
-        plugin,
-        location.pathname,
-        location.focusedParams as Readonly<Record<string, string | string[] | undefined>>,
-      ),
+    (location) => currentPluginScreen(plugin, location.pathname, location.focusedParams),
     arePluginScreenLocationsEqual,
   );
   const toast = useToast();

@@ -75,10 +75,7 @@ export function useSettingsRouteEntry(): void {
   useLayoutEffect(() => {
     if (!isWorkspaceHydrated || !hasRootRoute) return;
     if (!isCompact) selection.clearSidebarVisit();
-    selection.enterRoute(
-      settingsEntry ?? { key: "non-settings", pathname: "/" },
-      workspaceServerId,
-    );
+    selection.enterRoute(settingsEntry, workspaceServerId);
   }, [settingsEntry, hasRootRoute, workspaceServerId, isWorkspaceHydrated, isCompact]);
 }
 

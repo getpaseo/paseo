@@ -429,14 +429,32 @@ describe("navigateToHostWorkspaceRoute", () => {
 });
 
 describe("getFocusedWorkspaceSelection", () => {
-  function focus(currentRoute?: { name: string; params?: object }) {
-    registerWorkspaceRouteNavigationRef(createNavigationRef({}, { currentRoute }).navigationRef);
+  function focusRootState(rootState: unknown) {
+    registerWorkspaceRouteNavigationRef(createNavigationRef(rootState).navigationRef);
   }
 
-  it("returns the workspace on screen", () => {
-    focus({
-      name: "workspace/[workspaceId]/index",
-      params: { serverId: "server-1", workspaceId: "workspace-a" },
+  it("returns the workspace on screen from rootState", () => {
+    focusRootState({
+      key: "root-stack",
+      index: 0,
+      routes: [
+        {
+          key: "host-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+            ],
+          },
+        },
+      ],
     });
 
     expect(getFocusedWorkspaceSelection()).toEqual({
@@ -445,8 +463,79 @@ describe("getFocusedWorkspaceSelection", () => {
     });
   });
 
+  it("agrees with deriveRouteLocationFromRootState when index is omitted on multi-route state", () => {
+    const rootState = {
+      key: "root-stack",
+      routes: [
+        {
+          key: "host-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            routes: [
+              {
+                key: "ws-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-first" },
+              },
+              {
+                key: "ws-2",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-second" },
+              },
+            ],
+          },
+        },
+        { key: "settings-general", name: "settings/[section]", params: { section: "general" } },
+      ],
+    };
+    const { navigationRef, dispatch } = createNavigationRef(rootState);
+    registerWorkspaceRouteNavigationRef(navigationRef);
+
+    expect(getFocusedWorkspaceSelection()).toEqual({
+      serverId: "server-1",
+      workspaceId: "workspace-first",
+    });
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-next");
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "REPLACE_PARAMS",
+      target: "host-stack-1",
+      source: "ws-1",
+      payload: {
+        params: {
+          serverId: "server-1",
+          workspaceId: "workspace-next",
+        },
+      },
+    });
+  });
+
   it("returns null when a non-workspace screen is focused", () => {
-    focus({ name: "settings/[section]", params: { section: "general" } });
+    focusRootState({
+      key: "root-stack",
+      index: 1,
+      routes: [
+        {
+          key: "host-1",
+          name: "h/[serverId]",
+          params: { serverId: "server-1" },
+          state: {
+            key: "host-stack-1",
+            index: 0,
+            routes: [
+              {
+                key: "ws-1",
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: "server-1", workspaceId: "workspace-a" },
+              },
+            ],
+          },
+        },
+        { key: "settings-general", name: "settings/[section]", params: { section: "general" } },
+      ],
+    });
 
     expect(getFocusedWorkspaceSelection()).toBeNull();
   });

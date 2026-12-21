@@ -72,29 +72,37 @@ describe("settings sidebar presentation", () => {
     expect(
       resolveSettingsSidebarGesturesEnabled({
         presentation: "overlay",
-        pathname: "/h/host/workspace/ws",
+        isSettingsRoute: false,
+        isSettingsRoot: false,
       }),
-    ).toBe(true);
-    expect(
-      resolveSettingsSidebarGesturesEnabled({ presentation: "overlay", pathname: "/settings" }),
     ).toBe(true);
     expect(
       resolveSettingsSidebarGesturesEnabled({
         presentation: "overlay",
-        pathname: "/settings/appearance",
+        isSettingsRoute: true,
+        isSettingsRoot: true,
+      }),
+    ).toBe(true);
+    expect(
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "overlay",
+        isSettingsRoute: true,
+        isSettingsRoot: false,
       }),
     ).toBe(false);
     expect(
       resolveSettingsSidebarGesturesEnabled({
-        presentation: "overlay",
-        pathname: "/settings/hosts/host-a/daemon",
+        presentation: "hidden",
+        isSettingsRoute: true,
+        isSettingsRoot: true,
       }),
     ).toBe(false);
     expect(
-      resolveSettingsSidebarGesturesEnabled({ presentation: "hidden", pathname: "/settings" }),
-    ).toBe(false);
-    expect(
-      resolveSettingsSidebarGesturesEnabled({ presentation: "dock", pathname: "/settings" }),
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "dock",
+        isSettingsRoute: true,
+        isSettingsRoot: true,
+      }),
     ).toBe(false);
   });
 });

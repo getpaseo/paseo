@@ -5,14 +5,12 @@ import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { Dimensions, View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { page, userEvent } from "vitest/browser";
 
-import { router } from "expo-router";
-import type { NavigationContainerRefWithCurrent } from "expo-router/react-navigation";
 import { showAllArchivedAgents } from "@/archived-agents";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { queryClient } from "@/data/query-client";
@@ -20,7 +18,7 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
-import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
+import { bindMemoryWorkspaceRouteNavigation } from "@/navigation/route-location/testing";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import {
   getHostRuntimeStore,
@@ -301,28 +299,7 @@ const routerState = {
 };
 
 function bindTestRouterNavigation(): () => void {
-  const nav = {
-    isReady: () => true,
-    getRootState: () => ({}),
-    getState: () => ({}),
-    getCurrentRoute: () => undefined,
-    dispatch: () => {},
-    addListener: () => () => {},
-  };
-  const unregister = registerWorkspaceRouteNavigationRef({
-    ...nav,
-    current: nav,
-  } as unknown as NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>);
-  const dismissSpy = vi.spyOn(router, "dismissTo").mockImplementation((href) => {
-    const pathname = typeof href === "string" ? href : href.pathname;
-    act(() => {
-      routeStore.setPathname(pathname);
-    });
-  });
-  return () => {
-    dismissSpy.mockRestore();
-    unregister();
-  };
+  return bindMemoryWorkspaceRouteNavigation(routeStore);
 }
 
 // The archive search reads the app's query cache, as the app provides it.
