@@ -5,12 +5,14 @@ import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 // A 410dp phone column: 49 characters a line.
 const PHONE_WIDTH = 410;
 
+const TIMESTAMP = new Date(0);
+
 function assistant(text: string): StreamItem {
-  return { kind: "assistant_message", id: "a", text } as StreamItem;
+  return { kind: "assistant_message", id: "a", text, timestamp: TIMESTAMP };
 }
 
 function user(text: string): StreamItem {
-  return { kind: "user_message", id: "u", text } as StreamItem;
+  return { kind: "user_message", id: "u", text, timestamp: TIMESTAMP };
 }
 
 function estimate(item: StreamItem, width = PHONE_WIDTH) {

@@ -1,3 +1,73 @@
+# LegendList 3.7.1 for the native chat timeline (docs/agent-stream-disclosure.md).
+# Upstream: https://github.com/LegendApp/legend-list/issues/593 covers changes 1–12 below.
+# react-native.js and react-native.mjs carry the same hunks; each has a "Paseo patch" comment.
+#
+# 1. getEstimatedItemSize (react-native.d.ts, getItemSize, LegendListInner props): a per-item
+#    estimate for an unmeasured row wins over the running average for its type.
+# 2. MVCP anchor lock on native (canRestoreAnchorLock, resolveAnchorLock, updateAnchorLock,
+#    prepareMVCP): upstream enables it on web only. On native the lock ends when its row leaves
+#    the view or shouldRestorePosition rejects it, instead of after 300 ms.
+# 3. Preserved initial end only with maintainScrollAtEnd (finishScrollTo,
+#    finishBootstrapInitialScrollWithoutScroll): otherwise every data change re-arms the initial
+#    scroll to the end.
+# 4. Silent initial scroll retry in one task (checkFinishedScrollFallback): the nudge and the return
+#    to the target go out together, so Android does not reveal 1 dp short of the end.
+# 5. Layout noise against the floored known size (isNativeLayoutNoise, updateOneItemSize): a
+#    one-pixel snap change is not a resize.
+# 6. Content height from React state on the New Architecture (useContentSize, ContainersLayer):
+#    the Animated height mounts the estimated layout for a frame.
+# 7. Header and footer revealed with the rows (RevealedLayoutView, ListComponent).
+# 8. Top-padding shrink hold on iOS only (setPaddingTop): Android paints the held height as blank
+#    space at the end.
+# 9. Rows cut off at the top count as in view, and so does the row just past the end of the
+#    viewport (getIdsInVisibleRange): they follow the fully visible rows in idsInView, so a
+#    disclosure hold on a row whose top is above the viewport still anchors on that row instead
+#    of the row below it, and a hold on the row below a bottom-edge trigger anchors even when
+#    that row starts below the viewport.
+# 10. A size change keeps only a row shouldRestorePosition accepts in place (prepareMVCP), as a
+#    data change already does, so a disclosure that only grows (a todo card) holds the cut-off
+#    row instead of the first row in view.
+# 11. A 0 x 0 measurement is not a size (updateItemSizesBatch): rows of a hidden retained tab
+#    (display: none) still render and measure 0 x 0. Recording it collapsed the row, and a row
+#    whose frame was unchanged when the tab showed again got no layout event to correct it.
+# 12. No Android clamp prediction for a size change (prepareMVCP): upstream measures the adjustment
+#    of a shrink past the end from the new end, assuming the scroll view clamped first. The app's
+#    scroll view clamps after the adjustment on both platforms (modules/paseo-scroll), so a
+#    bottom-edge disclosure collapsing near the end landed at the end instead of in place.
+# 13. Recalculate the rendered range when drawDistance changes (LegendListInner). Chat uses
+#     a small window for initial placement and schedules expansion after initial reveal.
+# 14. Check first layout readiness even with a cached range (calculateItemsInView). A settled
+#     range with no rows needs no measurements, such as when a tall footer fills the viewport.
+#
+# 15. Empty data completes initial layout (calculateItemsInView), so empty chats reveal
+#     their header/footer and keep footers mounted in one slot across 0->1 rows.
+#
+# 16. projectWindowToEnd (react-native.d.ts, calculateItemsInView, LegendListInner props):
+#     when an external native end-pin owns scrolling (EndPinnedScrollView), project the
+#     virtual window to the new content end on data/size changes in the same commit without
+#     issuing competing JS scrollToEnd() calls.
+#
+# 17. Seed Fabric initial mount from estimatedListSize (LegendListInner, doInitialAllocateContainers,
+#     initializeInitialScrollOnMount): when width > 0 and height > 0 are supplied up front, start
+#     canRender=true, seed otherAxisSize/scrollSize, allocate containers in useInit, and run
+#     calculateItemsInView synchronously on mount instead of waiting on an async ref.measure().
+#
+# 18. Immediate native initial-scroll settlement (evaluateBootstrapInitialScroll, checkFinishedScroll):
+#     on native initialScrollAtEnd without pending footer layout, skip the redundant second
+#     confirmation rAF once visible/buffered rows are measured and the offset is stable, allow
+#     Android to finish without a redundant scroll when native onScroll already observed the target,
+#     and finish aligned non-animated native initial scrolls immediately instead of waiting a rAF.
+#
+# 19. Clamped native initial scroll sent again on content size change
+#     (reissueClampedNativeInitialScroll, onContentSizeChangeInternal): native clamps a scroll sent
+#     before the content that can hold it mounts, and the fallback timer runs behind the mount.
+# 20. Silent initial scroll finishes on iOS as on Android (checkFinishedScrollFallback): after the
+#     one-task nudge of change 4, once native has reported content that can hold the target.
+# 21. The end target stops waiting for the footer once it reports
+#     (handleBootstrapInitialScrollFooterLayout), so change 18 applies to the passes after it.
+#
+# Upgrading: drop each hunk whose fix the new version ships, regenerate with
+# `npx patch-package @legendapp/list`, and copy this header back on top.
 diff --git a/node_modules/@legendapp/list/react-native.d.ts b/node_modules/@legendapp/list/react-native.d.ts
 index 983e937..d211d0a 100644
 --- a/node_modules/@legendapp/list/react-native.d.ts
@@ -27,7 +97,7 @@ index 983e937..d211d0a 100644
       * Maintains visibility of content.
       * - size (default: true) stabilizes during size/layout changes while scrolling.
 diff --git a/node_modules/@legendapp/list/react-native.js b/node_modules/@legendapp/list/react-native.js
-index eeb3fb0..a25bf1b 100644
+index eeb3fb0..7a4dd80 100644
 --- a/node_modules/@legendapp/list/react-native.js
 +++ b/node_modules/@legendapp/list/react-native.js
 @@ -1497,7 +1497,15 @@ function getItemSize(ctx, key, index, data, useAverageSize, preferCachedSize, no
@@ -149,7 +219,7 @@ index eeb3fb0..a25bf1b 100644
 +  return contentLength - state.scrollLength >= offset - 1;
 +}
 +function reissueClampedNativeInitialScroll(ctx) {
-+  var _a3, _b;
++  var _a3;
 +  const state = ctx.state;
 +  const target = state.scrollingTo;
 +  if (Platform.OS === "web" || !(target == null ? void 0 : target.isInitialScroll) || target.animated || ((_a3 = ctx.scrollRequestTracker) == null ? void 0 : _a3.isWaitingToRun())) {
@@ -157,7 +227,7 @@ index eeb3fb0..a25bf1b 100644
 +  }
 +  const watchdog = initialScrollWatchdog.get(state);
 +  if (watchdog && initialScrollCompletion.didDispatchNativeScroll(state) && canNativeContentHoldOffset(state, watchdog.targetOffset)) {
-+    (_b = state.refScroller.current) == null ? void 0 : _b.scrollTo({ animated: false, ...getNativeScrollPoint(ctx, watchdog.targetOffset) });
++    scrollToFallbackOffset(ctx, watchdog.targetOffset);
 +  }
 +}
  function doMaintainScrollAtEnd(ctx, options) {
@@ -644,7 +714,7 @@ index eeb3fb0..a25bf1b 100644
      }
    });
 diff --git a/node_modules/@legendapp/list/react-native.mjs b/node_modules/@legendapp/list/react-native.mjs
-index fe5f415..0af81ba 100644
+index fe5f415..5b4b7df 100644
 --- a/node_modules/@legendapp/list/react-native.mjs
 +++ b/node_modules/@legendapp/list/react-native.mjs
 @@ -1476,7 +1476,15 @@ function getItemSize(ctx, key, index, data, useAverageSize, preferCachedSize, no
@@ -766,7 +836,7 @@ index fe5f415..0af81ba 100644
 +  return contentLength - state.scrollLength >= offset - 1;
 +}
 +function reissueClampedNativeInitialScroll(ctx) {
-+  var _a3, _b;
++  var _a3;
 +  const state = ctx.state;
 +  const target = state.scrollingTo;
 +  if (Platform.OS === "web" || !(target == null ? void 0 : target.isInitialScroll) || target.animated || ((_a3 = ctx.scrollRequestTracker) == null ? void 0 : _a3.isWaitingToRun())) {
@@ -774,7 +844,7 @@ index fe5f415..0af81ba 100644
 +  }
 +  const watchdog = initialScrollWatchdog.get(state);
 +  if (watchdog && initialScrollCompletion.didDispatchNativeScroll(state) && canNativeContentHoldOffset(state, watchdog.targetOffset)) {
-+    (_b = state.refScroller.current) == null ? void 0 : _b.scrollTo({ animated: false, ...getNativeScrollPoint(ctx, watchdog.targetOffset) });
++    scrollToFallbackOffset(ctx, watchdog.targetOffset);
 +  }
 +}
  function doMaintainScrollAtEnd(ctx, options) {
