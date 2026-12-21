@@ -216,6 +216,7 @@ import {
   AgentProjector,
   dedupeSlashCommands,
   projectStoredAttention,
+  resolveAgentTitle,
   toAgentPayload,
 } from "./agent/agent-projections.js";
 import {
@@ -12092,7 +12093,10 @@ export class Session {
                   agentId: msg.sourceAgentId,
                   serverId: msg.sourceAgentServerId,
                   title: !msg.sourceAgentServerId
-                    ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
+                    ? resolveAgentTitle(
+                        await this.agentStorage.get(msg.sourceAgentId),
+                        this.agentManager.getAgent(msg.sourceAgentId),
+                      )
                     : undefined,
                 },
               }

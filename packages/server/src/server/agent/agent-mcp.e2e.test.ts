@@ -1783,6 +1783,54 @@ describe("queued send_agent_prompt closure notifications", () => {
     };
   }
 
+  test("queued messages identify the renamed sender", async () => {
+    const env = await openQueuedDaemon({});
+    try {
+      const cwd = env.workDir;
+      const { workspace } = await env.wsClient.createWorkspace({
+        source: { kind: "directory", path: cwd },
+      });
+      const workspaceId = workspace!.id;
+      const sender = await env.daemon.agentManager.createAgent(
+        { provider: "codex", cwd, title: "Original sender" },
+        undefined,
+        { workspaceId },
+      );
+      const mcp = await env.connectAgentMcp(sender.id);
+      const renamed = await mcp.callTool({
+        name: "update_agent",
+        args: { agentId: sender.id, name: "Renamed sender" },
+      });
+      expect(renamed.isError).not.toBe(true);
+      const child = await mcp.callTool({
+        name: "create_agent",
+        args: {
+          title: "Child",
+          provider: "codex/gpt-5.4-mini",
+          workspaceId,
+          initialPrompt: "First task",
+        },
+      });
+      expect(child.isError).not.toBe(true);
+      const id = String(getStructuredContent(child)?.agentId);
+      const received = (text: string) => env.prompts.find((prompt) => prompt.includes(text));
+      await expect
+        .poll(() => received("First task"), { timeout: 10000 })
+        .toContain("Renamed sender");
+      await waitForAgentFinish({ client: mcp, agentId: id });
+      await env.queuePrompt(mcp, id, "Second task");
+      await expect.poll(() => received("Second task"), { timeout: 10000 }).toBeDefined();
+      expect.soft(received("Second task")).toContain("Renamed sender");
+      await env.wsClient.sendAgentMessage(id, "Third task", {
+        sourceAgentId: sender.id,
+      });
+      await expect.poll(() => received("Third task"), { timeout: 10000 }).toBeDefined();
+      expect(received("Third task")).toContain("Renamed sender");
+    } finally {
+      await env.stop();
+    }
+  });
+
   test("live MCP archive/delete notifies subscribed queued callers (including active+queued) and preserves reopen and silence controls", async () => {
     const env = await openQueuedDaemon({
       holdPromptPredicate: (text) => text.includes("HOLD_TURN"),

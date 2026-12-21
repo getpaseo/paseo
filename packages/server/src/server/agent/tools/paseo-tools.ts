@@ -51,7 +51,7 @@ import {
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
-import { AgentProjector, toAgentPayload } from "../agent-projections.js";
+import { AgentProjector, resolveAgentTitle, toAgentPayload } from "../agent-projections.js";
 import {
   AgentDiscoveryItemSchema,
   toAgentMcpListItem,
@@ -2582,7 +2582,10 @@ function createToolCatalog(
             ? {
                 kind: "agent-message",
                 agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
+                title: resolveAgentTitle(
+                  await agentStorage.get(callerAgentId),
+                  resolveCallerAgent(),
+                ),
               }
             : undefined,
           sessionMode,
