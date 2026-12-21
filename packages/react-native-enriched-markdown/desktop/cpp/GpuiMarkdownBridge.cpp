@@ -600,9 +600,10 @@ using SharedSnapshot = std::shared_ptr<const EncodedSnapshot>;
 constexpr size_t kCachedSnapshots = 64;
 constexpr size_t kCachedSnapshotBytes = 4 * 1024 * 1024;
 
-/// Live props objects whose snapshot is kept. Destroyed ones are dropped as new
-/// ones arrive, so this is only a backstop. It has to exceed the views a chat
-/// mounts, or a resize encodes every one of them again on every step.
+/// Props objects whose snapshot is kept, least recently used first out.
+/// Unmounted ones stay alive until JavaScript collects them, so this is what
+/// bounds the snapshots they pin. It has to exceed the views a chat mounts, or a
+/// resize encodes every one of them again on every step.
 constexpr size_t kCachedPropsObjects = 256;
 
 /// A 128-bit digest of everything a snapshot is built from. The cache keeps the

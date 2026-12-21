@@ -482,13 +482,17 @@ mod tests {
 
     /// A message `paragraphs` paragraphs tall, so its height says which message it is.
     fn bridge_json_with_paragraphs(content_hash: u64, paragraphs: usize) -> String {
+        bridge_json_styled(content_hash, paragraphs, 15.399999618530273)
+    }
+
+    fn bridge_json_styled(content_hash: u64, paragraphs: usize, font_size: f64) -> String {
         let paragraph = format!(
             r#"{{"type":"Paragraph","children":[{{"type":"Text","content":"{}"}}]}}"#,
             "word ".repeat(40)
         );
         let children = vec![paragraph; paragraphs].join(",");
         format!(
-            r#"{{"style":{{"paragraph":{{"lineHeight":21.0,"fontSize":15.399999618530273}}}},"selectable":true,"contentHash":{content_hash},"ast":{{"type":"Document","children":[{children}]}}}}"#
+            r#"{{"style":{{"paragraph":{{"lineHeight":21.0,"fontSize":{font_size}}}}},"selectable":true,"contentHash":{content_hash},"ast":{{"type":"Document","children":[{children}]}}}}"#
         )
     }
 
@@ -674,6 +678,51 @@ mod tests {
     }
 
     #[test]
+    fn unshown_messages_are_reused_and_the_least_recently_used_goes_first() {
+        let renderer = renderer();
+        let measure_hash = |hash| measure(&renderer, hash, &bridge_json(hash), 400.0);
+        // As many messages as are kept, none of them shown.
+        for hash in 8000..8064 {
+            measure_hash(hash);
+        }
+        SNAPSHOT_PARSES.set(0);
+        measure_hash(8000);
+        assert_eq!(SNAPSHOT_PARSES.get(), 0, "the oldest is still kept");
+
+        // One more than are kept pushes out the one used longest ago.
+        measure_hash(8064);
+        SNAPSHOT_PARSES.set(0);
+        measure_hash(8000);
+        assert_eq!(SNAPSHOT_PARSES.get(), 0, "used again, so kept");
+        measure_hash(8001);
+        assert_eq!(SNAPSHOT_PARSES.get(), 1, "untouched, so gone");
+    }
+
+    #[test]
+    fn large_unshown_messages_are_reused_within_the_byte_budget() {
+        let renderer = renderer();
+        let measure_hash =
+            |hash| measure(&renderer, hash, &bridge_json_of_size(hash, 1 << 20), 400.0);
+        // Three of these fit the budget and four do not.
+        for hash in 9000..9003 {
+            measure_hash(hash);
+        }
+        SNAPSHOT_PARSES.set(0);
+        for hash in [9000, 9001, 9002] {
+            measure_hash(hash);
+        }
+        assert_eq!(SNAPSHOT_PARSES.get(), 0, "all three are kept");
+
+        measure_hash(9003);
+        SNAPSHOT_PARSES.set(0);
+        measure_hash(9001);
+        measure_hash(9002);
+        assert_eq!(SNAPSHOT_PARSES.get(), 0, "the newer ones are kept");
+        measure_hash(9000);
+        assert_eq!(SNAPSHOT_PARSES.get(), 1, "the oldest made room");
+    }
+
+    #[test]
     fn keeps_the_last_two_widths_of_a_message() {
         let renderer = renderer();
         let json = bridge_json(6000);
@@ -694,7 +743,7 @@ mod tests {
     fn a_restyled_message_never_shows_the_old_style() {
         let renderer = renderer();
         let plain = bridge_json(7000);
-        let large = bridge_json(7001).replace("15.399999618530273", "30.0");
+        let large = bridge_json_styled(7001, 1, 30.0);
         let plain_heights = [
             measure(&renderer, 7000, &plain, 400.0).1,
             measure(&renderer, 7000, &plain, 300.0).1,

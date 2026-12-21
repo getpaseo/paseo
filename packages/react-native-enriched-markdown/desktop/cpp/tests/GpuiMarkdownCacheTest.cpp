@@ -2,10 +2,12 @@
 // with GpuiMarkdownCache.test.mjs.
 
 #include "../GpuiMarkdownCache.h"
+#include "CountingAllocator.h"
 
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -20,38 +22,6 @@ void check(bool passed, const char* behaviour) {
     gFailures++;
   }
 }
-
-/// An allocator that reports how many of its allocations are still alive.
-template <typename T>
-struct CountingAllocator {
-  using value_type = T;
-  int* blocks;
-
-  explicit CountingAllocator(int* blocks) : blocks(blocks) {}
-
-  template <typename U>
-  CountingAllocator(const CountingAllocator<U>& other) : blocks(other.blocks) {}
-
-  T* allocate(size_t count) {
-    (*blocks)++;
-    return std::allocator<T>().allocate(count);
-  }
-
-  void deallocate(T* pointer, size_t count) {
-    (*blocks)--;
-    std::allocator<T>().deallocate(pointer, count);
-  }
-
-  template <typename U>
-  bool operator==(const CountingAllocator<U>& other) const {
-    return blocks == other.blocks;
-  }
-
-  template <typename U>
-  bool operator!=(const CountingAllocator<U>& other) const {
-    return blocks != other.blocks;
-  }
-};
 
 void dropsTheLeastRecentlyUsedEntryOverTheEntryLimit() {
   LruCache<int, std::string> cache(2, 100);
@@ -96,7 +66,7 @@ void answersOnlyForTheObjectItStored() {
 
 void releasesDestroyedObjects() {
   // Declared before the cache, which gives its last block back when destroyed.
-  int blocks = 0;
+  std::atomic<int> blocks{0};
   ObjectCache<std::string> cache(256);
   for (int i = 0; i < 100; i++) {
     cache.put(std::allocate_shared<int>(CountingAllocator<int>(&blocks), i), "unmounted");
@@ -104,6 +74,21 @@ void releasesDestroyedObjects() {
 
   check(blocks <= 1, "a destroyed object's allocation is freed by the next put");
   check(cache.size() <= 1, "a destroyed object's value is dropped");
+}
+
+void keepsWhatIsReadOverLiveObjectsNothingReads() {
+  ObjectCache<std::string> cache(4);
+  auto mounted = std::make_shared<const int>(0);
+  cache.put(mounted, "mounted");
+  // Unmounted objects stay alive until JavaScript collects them.
+  std::vector<std::shared_ptr<const int>> uncollected;
+  for (int i = 1; i <= 100; i++) {
+    cache.get(mounted);
+    uncollected.push_back(std::make_shared<const int>(i));
+    cache.put(uncollected.back(), "unmounted");
+  }
+
+  check(cache.get(mounted) == "mounted", "the object still being measured is kept");
 }
 
 void keepsEveryLiveObjectWhileOthersAreDestroyed() {
@@ -124,6 +109,7 @@ int main() {
   dropsEntriesOverTheByteBudget();
   answersOnlyForTheObjectItStored();
   releasesDestroyedObjects();
+  keepsWhatIsReadOverLiveObjectsNothingReads();
   keepsEveryLiveObjectWhileOthersAreDestroyed();
   return gFailures == 0 ? 0 : 1;
 }

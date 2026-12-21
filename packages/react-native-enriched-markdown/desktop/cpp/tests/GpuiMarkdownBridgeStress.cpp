@@ -11,6 +11,10 @@
 #include <react/renderer/core/ComponentDescriptor.h>
 #include <react/renderer/core/ShadowNodeFamily.h>
 #include <react/utils/ContextContainer.h>
+#include <folly/dynamic.h>
+#include <folly/json.h>
+
+#include "CountingAllocator.h"
 
 // Only AddressSanitizer and ThreadSanitizer count the heap.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -99,30 +103,13 @@ void measureFn(
   *outHeight = 20;
 }
 
-// Counts the blocks it handed out and has not had back. allocate_shared puts the props and their
-// control block in one, as make_shared does, so it comes back only once no weak_ptr is left.
-template <typename T>
-struct CountingAllocator {
-  using value_type = T;
-  std::atomic<int>* blocks;
+double paragraphFontSize(const std::string& snapshotJson) {
+  return folly::parseJson(snapshotJson)["style"]["paragraph"]["fontSize"].asDouble();
+}
 
-  explicit CountingAllocator(std::atomic<int>* counter) : blocks(counter) {}
-  template <typename U>
-  CountingAllocator(const CountingAllocator<U>& other) : blocks(other.blocks) {}
-
-  T* allocate(size_t count) {
-    blocks->fetch_add(1);
-    return std::allocator<T>{}.allocate(count);
-  }
-  void deallocate(T* pointer, size_t count) {
-    blocks->fetch_sub(1);
-    std::allocator<T>{}.deallocate(pointer, count);
-  }
-  template <typename U>
-  bool operator==(const CountingAllocator<U>& other) const {
-    return blocks == other.blocks;
-  }
-};
+bool isSelectable(const std::string& snapshotJson) {
+  return folly::parseJson(snapshotJson)["selectable"].asBool();
+}
 
 // Builds a message's snapshot the way mounting it does, then unmounts it.
 std::string mountAndUnmount(const std::string& markdown, float fontSize, bool selectable = true) {
@@ -171,8 +158,8 @@ bool everyChangeIsAnotherSnapshot() {
       mountAndUnmount(markdown, 30.0f) == restyled &&
       snapshotContentHash(restyled.c_str()) != snapshotContentHash(original.c_str()) &&
       snapshotContentHash(unselectable.c_str()) != snapshotContentHash(original.c_str()) &&
-      restyled.find("\"fontSize\":30") != std::string::npos &&
-      unselectable.find("\"selectable\":false") != std::string::npos;
+      paragraphFontSize(original) == 15 && paragraphFontSize(restyled) == 30 &&
+      isSelectable(original) && !isSelectable(unselectable);
 }
 
 struct Fixture {
