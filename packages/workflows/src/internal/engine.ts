@@ -46,6 +46,9 @@ import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition } from "./machine.js";
 
+/** Retry delay for a target `canStart` rejects. Hosts can `advance()` sooner. */
+const UNAVAILABLE_TARGET_RETRY_MS = 60_000;
+
 const NOOP_LOGGER: IntegrationLogger = {
   debug() {},
   info() {},
@@ -220,26 +223,37 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   const mintStepAuth = async (
     attemptId: string,
     authSpec: Readonly<Record<string, AuthGrantIR>> | undefined,
-  ): Promise<{ readonly env: Record<string, string>; readonly leases: ActiveAuthLease[] }> => {
+  ): Promise<{ readonly secrets: Record<string, string>; readonly leases: ActiveAuthLease[] }> => {
     if (authSpec === undefined) {
-      return { env: {}, leases: [] };
+      return { secrets: {}, leases: [] };
     }
-    const env: Record<string, string> = {};
+    // Check every grant before minting any, so a bad one costs no credentials.
+    const requests = Object.entries(authSpec).map(([integrationId, grant]) => {
+      const slot = registry.get(integrationId)?.auth;
+      if (slot === undefined) {
+        throw new Error(`integration "${integrationId}" does not provide an auth slot`);
+      }
+      if (slot.grantSchema !== undefined) {
+        const check = validateAgainstSchema(slot.grantSchema, grant, `auth.${integrationId}`);
+        if (!check.ok) {
+          throw new Error(`auth grant validation failed: ${check.errors.join("; ")}`);
+        }
+      }
+      return { integrationId, grant, slot };
+    });
+
+    const secrets: Record<string, string> = {};
     const minted: ActiveAuthLease[] = [];
     try {
-      for (const [integrationId, grant] of Object.entries(authSpec)) {
-        const integration = registry.get(integrationId);
-        if (integration?.auth === undefined) {
-          throw new Error(`integration "${integrationId}" does not provide an auth slot`);
-        }
-        const lease = await integration.auth.mint(grant, makeIntegrationContext(integrationId));
+      for (const { integrationId, grant, slot } of requests) {
+        const lease = await slot.mint(grant, makeIntegrationContext(integrationId));
         minted.push({ integrationId, leaseId: lease.leaseId });
-        Object.assign(env, lease.env);
+        Object.assign(secrets, lease.env);
       }
       if (minted.length > 0) {
         await store.setAttemptLeases(attemptId, minted);
       }
-      return { env, leases: minted };
+      return { secrets, leases: minted };
     } catch (error) {
       await revokeLeases(attemptId, minted);
       throw error;
@@ -386,6 +400,24 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     });
   };
 
+  const parkAgentStep = async (
+    runId: string,
+    attemptId: string,
+    reason: string,
+    retryAfterMs: number | undefined,
+  ): Promise<void> => {
+    // The run can be cancelled or paused while we await the runner. Leave it that way.
+    const run = await store.loadRun(runId);
+    const attempt = run?.attempts.find((item) => item.id === attemptId);
+    if (run?.status !== "running" || attempt?.status !== "running") {
+      return;
+    }
+    const now = clock.now();
+    const wakeAt = retryAfterMs === undefined ? undefined : new Date(now.getTime() + retryAfterMs);
+    await store.suspendStepAttempt(attemptId, { kind: "pending", reason, wakeAt });
+    await store.transitionRun({ runId, status: "waiting", now });
+  };
+
   const executeAgentStep = async (
     workflow: WorkflowIR,
     run: WorkflowRunSnapshot,
@@ -399,9 +431,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     let mintedLeases: ActiveAuthLease[] = [];
     try {
+      if (runner.canStart !== undefined && !(await runner.canStart(step.target))) {
+        await parkAgentStep(run.id, attempt.id, "target_unavailable", UNAVAILABLE_TARGET_RETRY_MS);
+        return { done: false };
+      }
+
       const authResult = await mintStepAuth(attempt.id, step.auth);
       mintedLeases = authResult.leases;
-      const mergedEnv = { ...stepEnv, ...authResult.env };
 
       const startResult = await runner.start({
         runId: run.id,
@@ -414,7 +450,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         target: step.target,
         agent: step.agent,
         continuation: step.continuation,
-        env: mergedEnv,
+        env: stepEnv,
+        secrets: authResult.secrets,
         outputSchema: step.outputSchema,
         tools: step.tools,
         allowOutputs: step.allowOutputs,
@@ -435,9 +472,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         return { done: false };
       }
 
-      // Synchronous completion or failure: ALWAYS revoke auth leases before transitioning.
+      // The agent is not running: ALWAYS revoke auth leases before transitioning.
       await revokeLeases(attempt.id, mintedLeases);
       mintedLeases = [];
+
+      if (startResult.status === "pending") {
+        await parkAgentStep(run.id, attempt.id, startResult.reason, startResult.retryAfterMs);
+        return { done: false };
+      }
 
       if (startResult.status === "failed") {
         await store.completeStepAttempt({
@@ -789,6 +831,21 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     }
   };
 
+  // Same attempt, so a retry consumes neither a loop nor an attempt number.
+  const retryParkedAttempt = async (
+    workflow: WorkflowIR,
+    runId: string,
+    step: StepIR,
+    attemptId: string,
+  ): Promise<{ readonly done: boolean }> => {
+    const attempt = await store.resumeStepAttempt(attemptId);
+    if (attempt === undefined) {
+      return { done: false };
+    }
+    const run = await store.transitionRun({ runId, status: "running", now: clock.now() });
+    return dispatchStepExecution(workflow, run, step, attempt);
+  };
+
   const advanceRun = async (runId: string): Promise<WorkflowRunSnapshot> => {
     if (advancingRuns.has(runId)) {
       const existing = await store.loadRun(runId);
@@ -804,7 +861,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         if (run === undefined) {
           throw new Error(`run "${runId}" not found`);
         }
-        if (run.status !== "running") {
+        const parked = findParkedAttempt(run);
+        if (run.status !== "running" && parked === undefined) {
           return run;
         }
         const workflow = getWorkflowOrThrow(run.workflowId);
@@ -816,6 +874,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
             "failed",
             `unknown state "${run.currentState}"`,
           );
+        }
+
+        if (parked !== undefined) {
+          const retried = await retryParkedAttempt(workflow, run.id, step, parked.id);
+          if (retried.done) {
+            continue;
+          }
+          return (await store.loadRun(run.id)) ?? run;
         }
 
         const activeAttempt = run.attempts.find(
@@ -1070,7 +1136,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     await store.cancelRunGates(cancelledRun.id);
   };
 
-  const resumePendingWait = async (
+  const resumeWaitAfterPause = async (
     workflow: WorkflowIR,
     run: WorkflowRunSnapshot,
   ): Promise<WorkflowRunSnapshot | undefined> => {
@@ -1098,6 +1164,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         lastAttempt.stepId,
         lastAttempt.outcome ?? "ok",
       );
+      return advanceRun(run.id);
+    }
+    if (lastAttempt.status === "waiting" && lastAttempt.wait?.kind === "pending") {
+      // A wake sent while paused was ignored, so retry now instead of waiting for another.
+      await store.transitionRun({ runId: run.id, status: "waiting", now: clock.now() });
       return advanceRun(run.id);
     }
     if (lastAttempt.status === "waiting" && lastAttempt.wait?.kind === "wait_workflow") {
@@ -1176,10 +1247,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     async advance(runId: string): Promise<WorkflowRunSnapshot | undefined> {
       const run = await store.loadRun(runId);
-      if (run === undefined || run.status !== "running") {
-        return run;
-      }
-      return advanceRun(runId);
+      return run === undefined ? undefined : advanceRun(runId);
     },
 
     async ingest(event: NormalizedIntegrationEvent): Promise<IngestResult> {
@@ -1437,7 +1505,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const restoreStatus = run.pausedFromStatus ?? "running";
 
       if (restoreStatus === "waiting") {
-        const resumedFromWait = await resumePendingWait(workflow, run);
+        const resumedFromWait = await resumeWaitAfterPause(workflow, run);
         if (resumedFromWait !== undefined) {
           return resumedFromWait;
         }
@@ -1470,6 +1538,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       for (const entry of expired) {
         const run = await store.loadRun(entry.runId);
         if (run === undefined || run.status !== "waiting") {
+          continue;
+        }
+        if (entry.wait.kind === "pending") {
+          wokenRuns.push(await advanceRun(run.id));
           continue;
         }
         const workflow = getWorkflowOrThrow(run.workflowId);
@@ -1521,6 +1593,19 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   };
 
   return engine;
+}
+
+/** The current step's attempt, when its agent has yet to start and can be retried. */
+function findParkedAttempt(run: WorkflowRunSnapshot): StepAttemptRecord | undefined {
+  if (run.status !== "running" && run.status !== "waiting") {
+    return undefined;
+  }
+  return run.attempts.find(
+    (attempt) =>
+      attempt.stepId === run.currentState &&
+      attempt.status === "waiting" &&
+      attempt.wait?.kind === "pending",
+  );
 }
 
 function extractPublishedOutcome(payload: JsonObject): string {

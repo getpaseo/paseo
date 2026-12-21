@@ -3,7 +3,9 @@ import { z } from "zod";
 import { defineTrigger, defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
 import {
   createWorkflowEngine,
+  type AgentRunner,
   type EventActor,
+  type IntegrationAuthSlot,
   type JsonObject,
   type NormalizedIntegrationEvent,
   type WorkflowIntegration,
@@ -203,7 +205,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     const clock = createFakeClock();
     const runner = createFakeAgentRunner((req) => {
       // Auth token MUST be active while the agent step runs.
-      expect(req.env["ACME_TOKEN"]).toMatch(/^secret_acme_lease_/);
+      expect(req.secrets["ACME_TOKEN"]).toMatch(/^secret_acme_lease_/);
       expect(acme.activeLeases.size).toBe(1);
       return { status: "completed", outcome: "ok", output: { handled: true } };
     });
@@ -1086,5 +1088,288 @@ describe("fake acme integration end-to-end engine contract", () => {
     const doneRun = await engine.getRun(runId);
     expect(doneRun?.status).toBe("done");
     expect(doneRun?.terminalReason).toBe("both_stages");
+  });
+});
+
+function makeAuthedAgentWorkflow(options: { readonly maxLoops?: number } = {}): WorkflowIR {
+  return roundTripIR(
+    defineWorkflow({
+      id: "acme-authed-agent",
+      on: { "manual.run": {} },
+      initial: "work",
+      steps: {
+        work: step.agent({
+          maxLoops: options.maxLoops,
+          env: { REPO: "acme/widget" },
+          auth: { acme: { connection: "acme-main" } },
+          prompt: "work",
+          on: {
+            ok: terminal.done(),
+            max_loops_exceeded: terminal.failed("too_many_loops"),
+          },
+        }),
+      },
+    }),
+  );
+}
+
+/** An agent runner whose target can be taken offline, plus the engine wired around it. */
+function createUnreachableTargetHarness(workflow: WorkflowIR = makeAuthedAgentWorkflow()) {
+  const acme = createAcmeIntegration();
+  const clock = createFakeClock();
+  const fake = createFakeAgentRunner(() => ({ status: "running" }));
+  const target = { online: true };
+  const runner: AgentRunner = {
+    start: (request) => fake.start(request),
+    cancel: (executionId, reason) => fake.cancel(executionId, reason),
+    canStart: async () => target.online,
+  };
+  const store = createMemoryWorkflowStore();
+  const engine = createWorkflowEngine({
+    store,
+    runner,
+    gates: createFakeGateSink(),
+    integrations: [acme.integration],
+    clock,
+    workflows: [workflow],
+  });
+  const start = () => engine.start({ workflowId: workflow.id });
+  return { acme, clock, fake, target, store, engine, start };
+}
+
+describe("agent step auth and temporarily unavailable targets", () => {
+  it("passes authored env as env and minted credentials only as secrets", async () => {
+    const { fake, start } = createUnreachableTargetHarness();
+
+    await start();
+
+    expect(fake.requests[0]?.env).toEqual({ REPO: "acme/widget" });
+    expect(fake.requests[0]?.secrets).toEqual({ ACME_TOKEN: "secret_acme_lease_1" });
+  });
+
+  it("passes empty secrets to a step without auth", async () => {
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "acme-no-auth",
+        on: { "manual.run": {} },
+        initial: "work",
+        steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done() } }) },
+      }),
+    );
+    const { fake, start } = createUnreachableTargetHarness(workflow);
+
+    await start();
+
+    expect(fake.requests[0]?.secrets).toEqual({});
+  });
+
+  it("parks without minting when the runner cannot start on the target", async () => {
+    const { acme, clock, fake, target, start } = createUnreachableTargetHarness();
+    target.online = false;
+
+    const run = await start();
+
+    expect(run.status).toBe("waiting");
+    expect(run.attempts[0]?.status).toBe("waiting");
+    expect(run.attempts[0]?.wait).toEqual({
+      kind: "pending",
+      reason: "target_unavailable",
+      wakeAt: new Date(clock.now().getTime() + 60_000),
+    });
+    expect(acme.mintedLeases).toHaveLength(0);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("revokes immediately on a pending start and retries without consuming a loop", async () => {
+    const { acme, clock, fake, engine, start } = createUnreachableTargetHarness(
+      makeAuthedAgentWorkflow({ maxLoops: 1 }),
+    );
+    fake.setHandler(() => ({ status: "pending", reason: "handoff_failed", retryAfterMs: 5_000 }));
+
+    const parked = await start();
+
+    expect(parked.status).toBe("waiting");
+    expect(parked.attempts[0]?.wait).toEqual({
+      kind: "pending",
+      reason: "handoff_failed",
+      wakeAt: new Date(clock.now().getTime() + 5_000),
+    });
+    expect(parked.attempts[0]?.activeLeases).toEqual([]);
+    expect(acme.revokedLeases).toEqual(["acme_lease_1"]);
+    expect(acme.activeLeases.size).toBe(0);
+
+    clock.advance(4_999);
+    expect((await engine.tick()).wokenRuns).toHaveLength(0);
+
+    clock.advance(1);
+    const stillPending = (await engine.tick()).wokenRuns[0];
+    expect(stillPending?.status).toBe("waiting");
+    expect(acme.revokedLeases).toEqual(["acme_lease_1", "acme_lease_2"]);
+
+    fake.setHandler(() => ({ status: "running" }));
+    clock.advance(5_000);
+    const running = (await engine.tick()).wokenRuns[0];
+
+    expect(running?.status).toBe("running");
+    expect(running?.loopCounts).toEqual({ work: 1 });
+    expect(running?.attempts.map((a) => [a.attempt, a.status])).toEqual([[1, "running"]]);
+    expect(fake.requests[2]?.secrets).toEqual({ ACME_TOKEN: "secret_acme_lease_3" });
+    expect([...acme.activeLeases]).toEqual(["acme_lease_3"]);
+
+    const done = await engine.completeAgentStep({
+      runId: parked.id,
+      executionId: fake.requests[2]!.executionId,
+    });
+    expect(done.status).toBe("done");
+    expect(acme.activeLeases.size).toBe(0);
+  });
+
+  it("revokes every minted lease when a multi-integration start is pending", async () => {
+    const acme = createAcmeIntegration();
+    const beta = createAcmeIntegration();
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "two-auths",
+        on: { "manual.run": {} },
+        initial: "work",
+        steps: {
+          work: step.agent({
+            auth: { acme: {}, beta: {} },
+            prompt: "work",
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+    const engine = createWorkflowEngine({
+      store: createMemoryWorkflowStore(),
+      runner: createFakeAgentRunner(() => ({ status: "pending", reason: "busy" })),
+      gates: createFakeGateSink(),
+      integrations: [acme.integration, { ...beta.integration, id: "beta" }],
+      clock: createFakeClock(),
+      workflows: [workflow],
+    });
+
+    const run = await engine.start({ workflowId: "two-auths" });
+
+    expect(run.status).toBe("waiting");
+    expect(acme.revokedLeases).toEqual(acme.mintedLeases);
+    expect(beta.revokedLeases).toEqual(beta.mintedLeases);
+    expect(acme.activeLeases.size + beta.activeLeases.size).toBe(0);
+  });
+
+  it("waits for the host to advance a pending run that has no retry delay", async () => {
+    const { acme, clock, fake, store, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(() => ({ status: "pending", reason: "daemon_offline" }));
+    const parked = await start();
+
+    clock.advance(86_400_000);
+    expect((await engine.tick()).wokenRuns).toHaveLength(0);
+    expect((await store.listSuspendedWaits("pending")).map((w) => w.runId)).toEqual([parked.id]);
+
+    fake.setHandler(() => ({ status: "completed" }));
+    const advanced = await engine.advance(parked.id);
+
+    expect(advanced?.status).toBe("done");
+    expect(acme.mintedLeases).toHaveLength(2);
+    expect(acme.revokedLeases).toEqual(acme.mintedLeases);
+  });
+
+  it("launches once when a target comes back and the host advances twice", async () => {
+    const { acme, fake, target, engine, start } = createUnreachableTargetHarness();
+    target.online = false;
+    const parked = await start();
+
+    target.online = true;
+    await Promise.all([engine.advance(parked.id), engine.advance(parked.id)]);
+
+    expect(fake.requests).toHaveLength(1);
+    expect(acme.mintedLeases).toHaveLength(1);
+  });
+
+  it("cancels a parked run without leaking leases or cancelling a never-started agent", async () => {
+    const { acme, fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(() => ({ status: "pending", reason: "daemon_offline" }));
+    const parked = await start();
+
+    const cancelled = await engine.cancel(parked.id, "user_stop");
+
+    expect(cancelled.status).toBe("cancelled");
+    expect(cancelled.attempts[0]?.status).toBe("cancelled");
+    expect(acme.activeLeases.size).toBe(0);
+    expect(fake.cancelled).toHaveLength(0);
+    expect((await engine.advance(parked.id))?.status).toBe("cancelled");
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("keeps a run cancelled when it is cancelled while its start is still pending", async () => {
+    const { acme, fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(async (request) => {
+      await engine.cancel(request.runId, "user_stop");
+      return { status: "pending", reason: "daemon_offline" };
+    });
+
+    const run = await start();
+
+    expect(run.status).toBe("cancelled");
+    expect(run.attempts[0]?.status).toBe("cancelled");
+    expect(acme.activeLeases.size).toBe(0);
+  });
+
+  it("retries a parked run when it is resumed from pause", async () => {
+    const { acme, fake, engine, start } = createUnreachableTargetHarness();
+    fake.setHandler(() => ({ status: "pending", reason: "daemon_offline" }));
+    const parked = await start();
+    await engine.pause(parked.id);
+    expect((await engine.advance(parked.id))?.status).toBe("paused");
+
+    fake.setHandler(() => ({ status: "running" }));
+    const resumed = await engine.resume(parked.id);
+
+    expect(resumed.status).toBe("running");
+    expect(resumed.attempts).toHaveLength(1);
+    expect([...acme.activeLeases]).toEqual(["acme_lease_2"]);
+  });
+});
+
+describe("integration auth grantSchema", () => {
+  it("fails the step before minting any lease when one grant does not match", async () => {
+    const acme = createAcmeIntegration();
+    const beta = createAcmeIntegration();
+    const betaAuth: IntegrationAuthSlot = {
+      ...beta.integration.auth!,
+      grantSchema: z.object({ repo: z.string() }),
+    };
+    const workflow = roundTripIR(
+      defineWorkflow({
+        id: "bad-grant",
+        on: { "manual.run": {} },
+        initial: "work",
+        steps: {
+          work: step.agent({
+            auth: { acme: {}, beta: { repo: 7 } },
+            prompt: "work",
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+    const runner = createFakeAgentRunner();
+    const engine = createWorkflowEngine({
+      store: createMemoryWorkflowStore(),
+      runner,
+      gates: createFakeGateSink(),
+      integrations: [acme.integration, { id: "beta", auth: betaAuth }],
+      clock: createFakeClock(),
+      workflows: [workflow],
+    });
+
+    const run = await engine.start({ workflowId: "bad-grant" });
+
+    expect(run.status).toBe("failed");
+    expect(run.terminalReason).toMatch(/auth\.beta\.repo/);
+    expect(acme.mintedLeases).toEqual([]);
+    expect(beta.mintedLeases).toEqual([]);
+    expect(runner.requests).toHaveLength(0);
   });
 });

@@ -148,6 +148,11 @@ export interface IntegrationAuthLease {
 }
 
 export interface IntegrationAuthSlot {
+  /**
+   * Shape of `step.auth.<integrationId>`. Hosts validate against it at deploy time; the engine
+   * validates again before minting. It only validates: `mint` receives the authored grant.
+   */
+  readonly grantSchema?: z.ZodType;
   mint(scope: AuthGrantIR, ctx: IntegrationContext): Promise<IntegrationAuthLease>;
   revoke(leaseId: string, ctx: IntegrationContext): Promise<void>;
 }
@@ -248,6 +253,13 @@ export type StepWaitSpec =
   | {
       readonly kind: "sleep";
       readonly wakeAt: Date;
+    }
+  | {
+      /** An agent step that has not started. It holds no leases. */
+      readonly kind: "pending";
+      readonly reason: string;
+      /** When `tick()` retries. Absent means only `advance()` or `resume()` retries. */
+      readonly wakeAt?: Date;
     };
 
 export interface StepAttemptRecord {
@@ -422,6 +434,12 @@ export interface WorkflowStore {
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
   suspendStepAttempt(attemptId: string, wait: StepWaitSpec): Promise<void>;
+  /**
+   * Atomically moves a waiting attempt back to running and drops its wait, keeping its attempt
+   * number and execution id. Resolves to `undefined` when the attempt is not waiting, so only one
+   * caller can claim it.
+   */
+  resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined>;
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
   transitionRun(input: TransitionRunInput): Promise<WorkflowRunSnapshot>;
 
@@ -456,7 +474,13 @@ export interface AgentStepRequest {
   readonly target?: AgentTargetIR;
   readonly agent?: AgentSpecIR;
   readonly continuation?: { readonly mode: string };
+  /** The step's authored `env`. Safe to persist. */
   readonly env: Readonly<Record<string, string>>;
+  /**
+   * Credentials minted from the step's `auth`, as environment variables. Merge them over `env`
+   * when launching the agent. Keep them in memory: runners must never persist them.
+   */
+  readonly secrets: Readonly<Record<string, string>>;
   readonly outputSchema?: JsonSchema;
   readonly tools?: Readonly<Record<string, JsonValue>>;
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
@@ -470,9 +494,16 @@ export interface AgentStepRequest {
 export type AgentStepStartResult =
   | { readonly status: "completed"; readonly outcome?: string; readonly output?: JsonObject }
   | { readonly status: "running"; readonly executionId?: string }
-  | { readonly status: "failed"; readonly error: string };
+  | { readonly status: "failed"; readonly error: string }
+  /**
+   * The agent did not start and can be retried. The engine revokes the step's credentials and
+   * calls `start` again later with fresh ones, for the same attempt and execution id.
+   */
+  | { readonly status: "pending"; readonly reason: string; readonly retryAfterMs?: number };
 
 export interface AgentRunner {
+  /** Checked before credentials are minted. `false` parks the step without calling `start`. */
+  canStart?(target: AgentTargetIR | undefined): Promise<boolean>;
   start(request: AgentStepRequest): Promise<AgentStepStartResult>;
   cancel(executionId: string, reason: string): Promise<void>;
   inspect?(executionId: string): Promise<AgentStepStartResult>;
@@ -541,9 +572,10 @@ export interface WorkflowEngine {
   start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot>;
   /**
    * Continues a run that was accepted durably but not yet executed (for example by an ingress
-   * that hands execution to a worker). Safe to call on any run: a terminal, waiting, paused or
-   * queued run, or one with a step already in flight, is returned unchanged. Resolves to
-   * `undefined` when the run does not exist.
+   * that hands execution to a worker), or retries one waiting on a `pending` agent start (for
+   * example when its target reconnects). Safe to call on any run: a terminal, paused or queued
+   * run, one waiting on anything else, or one with a step already in flight, is returned
+   * unchanged. Resolves to `undefined` when the run does not exist.
    *
    * Hosts must not advance the same run from two workers at once: the in-flight guard is local
    * to one engine, so concurrent advancers over a shared store can both start the current step.

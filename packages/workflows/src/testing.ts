@@ -490,6 +490,16 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.wait = structuredClone(wait);
     },
 
+    async resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined> {
+      const attempt = attemptsById.get(attemptId);
+      if (attempt === undefined || attempt.status !== "waiting") {
+        return undefined;
+      }
+      attempt.status = "running";
+      attempt.wait = undefined;
+      return cloneAttempt(attempt);
+    },
+
     async completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot> {
       const run = runs.get(input.runId);
       if (run === undefined) {
