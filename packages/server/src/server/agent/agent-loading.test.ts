@@ -629,7 +629,7 @@ test.each(["mode", "thinking", "rewind"])(
       }
       if (setting === "thinking") {
         // Editing config on a history-only session evicts it and saves desired config without waking.
-        await manager.setAgentThinkingOption(agentId, "high");
+        await manager.applyAgentConfig(agentId, { thinkingOptionId: "high" });
         expect(
           runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
         ).toHaveLength(0);
@@ -667,7 +667,9 @@ test.each(["mode", "thinking", "rewind"])(
       await manager.closeAgent(agentId);
       await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
       const launchesBeforeModeChange = runtime.recordedLaunches.length;
-      await expect(manager.setAgentMode(agentId, "full")).rejects.toThrow("Agent is archived");
+      await expect(manager.applyAgentConfig(agentId, { modeId: "full" })).rejects.toThrow(
+        "Agent is archived",
+      );
       expect(runtime.recordedLaunches).toHaveLength(launchesBeforeModeChange);
     } finally {
       await manager.closeAgent(agentId).catch(() => undefined);

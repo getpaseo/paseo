@@ -764,7 +764,7 @@ test("a completed OpenCode model switch does not depend on another session read"
     metadata: { cwd: workdir },
   });
   try {
-    await manager.setAgentModel(agent.id, "provider/target");
+    await manager.applyAgentConfig(agent.id, { modelId: "provider/target" });
     await manager.flush();
     expect(harness.info.model?.id).toBe("target");
     expect(manager.getAgent(agent.id)?.config.model).toBe("provider/target");
@@ -3633,7 +3633,7 @@ test("setAgentMode persists the selected mode across session reload", async () =
     { workspaceId: undefined },
   );
 
-  await manager.setAgentMode(snapshot.id, "full-access");
+  await manager.applyAgentConfig(snapshot.id, { modeId: "full-access" });
 
   const beforeReload = manager.getAgent(snapshot.id);
   expect(beforeReload?.config.modeId).toBe("full-access");
@@ -7527,9 +7527,9 @@ test("persists live mode, model, and thinking changes without an external snapsh
     { workspaceId: undefined },
   );
 
-  await manager.setAgentMode(snapshot.id, "build");
-  await manager.setAgentModel(snapshot.id, "gpt-5.4");
-  await manager.setAgentThinkingOption(snapshot.id, "high");
+  await manager.applyAgentConfig(snapshot.id, { modeId: "build" });
+  await manager.applyAgentConfig(snapshot.id, { modelId: "gpt-5.4" });
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "high" });
   await manager.flush();
 
   const persisted = await storage.get(snapshot.id);
@@ -7577,7 +7577,7 @@ test("model changes persist the resolved thinking and fresh provider handle befo
       undefined,
       { workspaceId: undefined },
     );
-    await manager.setAgentModel(agent.id, "target");
+    await manager.applyAgentConfig(agent.id, { modelId: "target" });
     await manager.flush();
     const stored = await storage.get(agent.id);
     expect(stored?.config?.model).toBe("target");
@@ -7631,8 +7631,8 @@ test("later explicit config mutations win over events emitted by earlier mutatio
     { workspaceId: undefined },
   );
 
-  await manager.setAgentModel(snapshot.id, "gpt-5.4");
-  await manager.setAgentThinkingOption(snapshot.id, "high");
+  await manager.applyAgentConfig(snapshot.id, { modelId: "gpt-5.4" });
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "high" });
   await manager.flush();
 
   expect(manager.getAgent(snapshot.id)?.config.thinkingOptionId).toBe("high");
@@ -7667,8 +7667,8 @@ test("a running agent's model and thinking option changes reach the session unch
     { workspaceId: undefined },
   );
 
-  await manager.setAgentModel(snapshot.id, "not-in-any-catalog");
-  await manager.setAgentThinkingOption(snapshot.id, "not-a-level");
+  await manager.applyAgentConfig(snapshot.id, { modelId: "not-in-any-catalog" });
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "not-a-level" });
 
   expect(received).toEqual([
     ["model", "not-in-any-catalog"],
@@ -7714,7 +7714,7 @@ test.each([
         undefined,
         { workspaceId: undefined },
       );
-      await manager.setAgentModel(snapshot.id, requested);
+      await manager.applyAgentConfig(snapshot.id, { modelId: requested });
       await manager.flush();
 
       expect(manager.getAgent(snapshot.id)?.config.model).toBe(effective ?? undefined);
@@ -7723,7 +7723,7 @@ test.each([
       expect(persisted?.config?.model).toBe(effective ?? undefined);
       expect(persisted?.runtimeInfo?.model).toBe(effective);
 
-      await manager.setAgentModel(snapshot.id, "target");
+      await manager.applyAgentConfig(snapshot.id, { modelId: "target" });
       expect(manager.getAgent(snapshot.id)?.config.model).toBe("target");
       expect(manager.getAgent(snapshot.id)?.runtimeInfo?.model).toBe("target");
     } finally {
@@ -7769,7 +7769,7 @@ test("setAgentThinkingOption adopts the session's effective clamped level", asyn
     { workspaceId: undefined },
   );
 
-  await manager.setAgentThinkingOption(snapshot.id, "medium");
+  await manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "medium" });
   await manager.flush();
 
   const agent = manager.getAgent(snapshot.id);
@@ -7811,9 +7811,9 @@ test("setAgentThinkingOption surfaces a failed state read and keeps the previous
     { workspaceId: undefined },
   );
 
-  await expect(manager.setAgentThinkingOption(snapshot.id, "medium")).rejects.toThrow(
-    "state unavailable",
-  );
+  await expect(
+    manager.applyAgentConfig(snapshot.id, { thinkingOptionId: "medium" }),
+  ).rejects.toThrow("state unavailable");
   await manager.flush();
 
   expect(manager.getAgent(snapshot.id)?.config.thinkingOptionId).toBe("low");
@@ -17969,7 +17969,7 @@ describe("agent options", () => {
   test("setAgentOptions hands the provider only the keys the patch sets", async () => {
     const { manager, client, storage, agentId } = await createOptionsAgent({ web_search: true });
 
-    await manager.setAgentOptions(agentId, { service_tier: "fast" });
+    await manager.applyAgentConfig(agentId, { options: { service_tier: "fast" } });
 
     expect(client.session?.applied).toEqual([{ service_tier: "fast" }]);
     const agent = manager.getAgent(agentId);
@@ -17990,7 +17990,7 @@ describe("agent options", () => {
     );
     client.session!.movesModelTo = "second-connection-model";
 
-    await manager.setAgentOptions(agentId, { web_search: true });
+    await manager.applyAgentConfig(agentId, { options: { web_search: true } });
 
     expect(manager.getAgent(agentId)?.config.model).toBe("second-connection-model");
     await manager.flush();
@@ -18004,7 +18004,7 @@ describe("agent options", () => {
       { model: "alias", runtimeModel: "canonical" },
     );
 
-    await manager.setAgentOptions(agentId, { web_search: true });
+    await manager.applyAgentConfig(agentId, { options: { web_search: true } });
 
     expect(manager.getAgent(agentId)?.config.model).toBe("alias");
   });
@@ -18023,8 +18023,10 @@ describe("agent options", () => {
       workspaceId: undefined,
     });
 
-    await manager.setAgentOptions(agent.id, {
-      sandbox: { network: { allowedDomains: ["a.test"] } },
+    await manager.applyAgentConfig(agent.id, {
+      options: {
+        sandbox: { network: { allowedDomains: ["a.test"] } },
+      },
     });
 
     expect(client.session?.applied).toEqual([
@@ -18053,7 +18055,7 @@ describe("agent options", () => {
   test("setAgentOptions sends a removal to the provider like any change, as the default it falls back to", async () => {
     const { manager, client, agentId } = await createOptionsAgent({ service_tier: "fast" });
 
-    await manager.setAgentOptions(agentId, { service_tier: null });
+    await manager.applyAgentConfig(agentId, { options: { service_tier: null } });
 
     expect(client.session?.applied).toEqual([{ service_tier: "default" }]);
     const agent = manager.getAgent(agentId);
@@ -18064,7 +18066,7 @@ describe("agent options", () => {
   test("a removal with no default is sent as null", async () => {
     const { manager, client, agentId } = await createOptionsAgent({ web_search: true });
 
-    await manager.setAgentOptions(agentId, { web_search: null });
+    await manager.applyAgentConfig(agentId, { options: { web_search: null } });
 
     expect(client.session?.applied).toEqual([{ web_search: null }]);
     expect(manager.getAgent(agentId)?.config.providerOptions).toBeUndefined();
@@ -18074,7 +18076,7 @@ describe("agent options", () => {
     const { manager, client, agentId } = await createOptionsAgent({ web_search: true });
     client.session!.ended = { web_search: true };
 
-    await manager.setAgentOptions(agentId, { web_search: null });
+    await manager.applyAgentConfig(agentId, { options: { web_search: null } });
 
     const agent = manager.getAgent(agentId);
     expect(agent?.config.providerOptions).toEqual({ web_search: true });
@@ -18085,7 +18087,7 @@ describe("agent options", () => {
     const { manager, client, agentId } = await createOptionsAgent();
     client.session!.ended = { service_tier: "slow" };
 
-    await manager.setAgentOptions(agentId, { service_tier: "fast", plan_mode: true });
+    await manager.applyAgentConfig(agentId, { options: { service_tier: "fast", plan_mode: true } });
 
     expect(manager.getAgent(agentId)?.config.providerOptions).toEqual({
       service_tier: "slow",
@@ -18155,7 +18157,7 @@ describe("agent options", () => {
   test("an option without a control is settable through the patch and readable in the snapshot", async () => {
     const { manager, client, storage, agentId } = await createOptionsAgent();
 
-    await manager.setAgentOptions(agentId, { sandbox_mode: "read-only" });
+    await manager.applyAgentConfig(agentId, { options: { sandbox_mode: "read-only" } });
 
     expect(client.session?.applied).toEqual([{ sandbox_mode: "read-only" }]);
     const agent = manager.getAgent(agentId);
@@ -18177,8 +18179,8 @@ describe("agent options", () => {
       release = resolve;
     });
 
-    const slow = manager.setAgentOptions(agentId, { sandbox_mode: "read-only" });
-    const next = manager.setAgentOptions(agentId, { web_search: true });
+    const slow = manager.applyAgentConfig(agentId, { options: { sandbox_mode: "read-only" } });
+    const next = manager.applyAgentConfig(agentId, { options: { web_search: true } });
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
     // The second patch waits for the first to be answered: the provider never sees two at once.
     expect(client.session?.applied).toEqual([]);
@@ -18239,9 +18241,9 @@ describe("agent options", () => {
     const { manager, client, agentId } = await createOptionsAgent({ web_search: false });
     client.session!.rejectWith = new Error("fast mode unavailable");
 
-    await expect(manager.setAgentOptions(agentId, { web_search: true })).rejects.toThrow(
-      "fast mode unavailable",
-    );
+    await expect(
+      manager.applyAgentConfig(agentId, { options: { web_search: true } }),
+    ).rejects.toThrow("fast mode unavailable");
 
     expect(manager.getAgent(agentId)?.config.providerOptions).toEqual({ web_search: false });
   });
@@ -18271,9 +18273,9 @@ describe("agent options", () => {
       { workspaceId: undefined },
     );
 
-    await expect(manager.setAgentOptions(agent.id, { web_search: true })).rejects.toThrow(
-      /web_search.*cannot change on a running session/,
-    );
+    await expect(
+      manager.applyAgentConfig(agent.id, { options: { web_search: true } }),
+    ).rejects.toThrow(/web_search.*cannot change on a running session/);
 
     expect(manager.getAgent(agent.id)?.config.providerOptions).toEqual({ web_search: false });
   });
@@ -19228,7 +19230,7 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
-  await manager.setAgentMode(agent.id, "plan");
+  await manager.applyAgentConfig(agent.id, { modeId: "plan" });
   session.applied.length = 0;
   const providerStarted = new Promise<void>((resolve) => {
     const unsubscribe = session.subscribe((event) => {
@@ -22311,16 +22313,7 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
 describe("AgentManager.applyAgentConfig", () => {
   function createConfigFixture(options?: {
     provider?: AgentProvider;
-    applyOptions?: (patch: Record<string, unknown>) => Promise<Record<string, unknown> | void>;
-    onResume?: (
-      handle: AgentPersistenceHandle,
-      config: AgentSessionConfig,
-      resumeOptions?: AgentResumeSessionOptions,
-    ) => void;
     controls?: AgentOptionControl[];
-    capabilities?: AgentCapabilityFlags;
-    modes?: AgentMode[];
-    commands?: AgentSlashCommand[];
     omitApplyOptions?: boolean;
   }) {
     const provider = options?.provider ?? "claude";
@@ -22333,7 +22326,7 @@ describe("AgentManager.applyAgentConfig", () => {
       resumeOptions?: AgentResumeSessionOptions;
     }> = [];
     const createdSessions: ConfigTestSession[] = [];
-    const caps: AgentCapabilityFlags = options?.capabilities ?? {
+    const caps: AgentCapabilityFlags = {
       supportsStreaming: true,
       supportsSessionPersistence: true,
       supportsDynamicModes: true,
@@ -22344,11 +22337,11 @@ describe("AgentManager.applyAgentConfig", () => {
       supportsRewindFiles: false,
       supportsRewindBoth: false,
     };
-    const modes: AgentMode[] = options?.modes ?? [
+    const modes: AgentMode[] = [
       { id: "default", label: "Default" },
       { id: "plan", label: "Plan" },
     ];
-    const commands: AgentSlashCommand[] = options?.commands ?? [
+    const commands: AgentSlashCommand[] = [
       { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
     ];
 
@@ -22356,7 +22349,7 @@ describe("AgentManager.applyAgentConfig", () => {
       callLog: string[] = [];
       modeNotice: AgentProviderNotice | null = null;
       thinkingNotice: AgentProviderNotice | null = null;
-      failOnStep: { step: "model" | "mode" | "thinking" | "options"; error: Error } | null = null;
+      failOnMode: Error | null = null;
       closeCalls = 0;
 
       constructor(
@@ -22385,14 +22378,13 @@ describe("AgentManager.applyAgentConfig", () => {
 
       override async setModel(modelId: string | null): Promise<{ model: string | null } | void> {
         this.callLog.push("model");
-        if (this.failOnStep?.step === "model") throw this.failOnStep.error;
         this.config = { ...this.config, model: modelId ?? undefined };
         return { model: modelId };
       }
 
       override async setMode(modeId: string): Promise<AgentProviderNotice | null> {
         this.callLog.push("mode");
-        if (this.failOnStep?.step === "mode") throw this.failOnStep.error;
+        if (this.failOnMode) throw this.failOnMode;
         this.currentMode = modeId;
         return this.modeNotice;
       }
@@ -22401,17 +22393,12 @@ describe("AgentManager.applyAgentConfig", () => {
         thinkingOptionId: string | null,
       ): Promise<AgentProviderNotice | null> {
         this.callLog.push("thinking");
-        if (this.failOnStep?.step === "thinking") throw this.failOnStep.error;
         this.config = { ...this.config, thinkingOptionId: thinkingOptionId ?? undefined };
         return this.thinkingNotice;
       }
 
-      override async applyOptions(patch: Record<string, unknown>) {
+      override async applyOptions(_patch: Record<string, unknown>) {
         this.callLog.push("options");
-        if (this.failOnStep?.step === "options") throw this.failOnStep.error;
-        if (options?.applyOptions) {
-          return await options.applyOptions(patch);
-        }
         return undefined;
       }
 
@@ -22452,7 +22439,6 @@ describe("AgentManager.applyAgentConfig", () => {
         resumeOptions?: AgentResumeSessionOptions,
       ): Promise<AgentSession> {
         resumeCalls.push({ handle, config, resumeOptions });
-        options?.onResume?.(handle, config, resumeOptions);
         const session = new ConfigTestSession(config, handle.sessionId);
         createdSessions.push(session);
         return session;
@@ -22617,15 +22603,19 @@ describe("AgentManager.applyAgentConfig", () => {
     await fixture.manager.loadAgentFromRecord(created.id, "history");
     expect(fixture.resumeCalls.at(-1)?.resumeOptions?.purpose).toBe("history");
     const historySession = fixture.createdSessions.at(-1)!;
-    // Establish distinct controls on the resident managed agent vs stored record
-    // so a persisted close would fail this test by overwriting keep_ctrl.
-    const resident = fixture.manager.getAgent(created.id)!;
-    resident.controls = [
-      { kind: "toggle", key: "stale_history_ctrl", label: "Stale", defaultValue: false },
-    ];
-    expect(resident.controls.map((c) => c.key)).toEqual(["stale_history_ctrl"]);
-    expect((await fixture.storage.get(created.id))?.controls?.map((c) => c.key)).toEqual([
+    // Update the stored record after loading history so the resident managed agent
+    // (keep_ctrl) and disk (newer_stored_ctrl) genuinely diverge. A persisted close
+    // would overwrite newer_stored_ctrl back to keep_ctrl and fail this test.
+    const existingStored = (await fixture.storage.get(created.id))!;
+    await fixture.storage.upsert({
+      ...existingStored,
+      controls: [{ kind: "toggle", key: "newer_stored_ctrl", label: "Newer", defaultValue: false }],
+    });
+    expect(fixture.manager.getAgent(created.id)?.controls?.map((c) => c.key)).toEqual([
       "keep_ctrl",
+    ]);
+    expect((await fixture.storage.get(created.id))?.controls?.map((c) => c.key)).toEqual([
+      "newer_stored_ctrl",
     ]);
     const resumesBefore = fixture.resumeCalls.length;
 
@@ -22638,7 +22628,7 @@ describe("AgentManager.applyAgentConfig", () => {
     const stored = await fixture.storage.get(created.id);
     expect(stored?.config?.thinkingOptionId).toBe("low");
     expect(stored?.runtimeInfo?.thinkingOptionId).toBe("low");
-    expect(stored?.controls?.map((c) => c.key)).toEqual(["keep_ctrl"]);
+    expect(stored?.controls?.map((c) => c.key)).toEqual(["newer_stored_ctrl"]);
   });
 
   test("clearing Codex service_tier while asleep removes legacy fast_mode while keeping sibling options", async () => {
@@ -22742,7 +22732,7 @@ describe("AgentManager.applyAgentConfig", () => {
 
     // Mid-bundle rejection keeps earlier steps applied and persisted.
     liveSession.callLog = [];
-    liveSession.failOnStep = { step: "mode", error: new Error("mode denied") };
+    liveSession.failOnMode = new Error("mode denied");
     await expect(
       fixture.manager.applyAgentConfig(created.id, {
         modelId: "m3",

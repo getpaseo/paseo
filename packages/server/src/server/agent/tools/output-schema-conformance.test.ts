@@ -399,7 +399,7 @@ function createConformanceDeps(options?: {
     resolveCapabilitiesFor: () => null,
     assertSettingsMutationAllowedDuringSwitch: () => {},
     createAgent: async () => targetAgent,
-    setAgentMode: async () => null,
+    applyAgentConfig: async () => null,
     updateAgentMetadata: async () => {},
     getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
@@ -429,7 +429,7 @@ function createConformanceDeps(options?: {
     | "resolveCapabilitiesFor"
     | "assertSettingsMutationAllowedDuringSwitch"
     | "createAgent"
-    | "setAgentMode"
+    | "applyAgentConfig"
     | "updateAgentMetadata"
     | "getActiveCaller"
     | "archiveAgentForClient"

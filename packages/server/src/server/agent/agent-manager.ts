@@ -512,23 +512,21 @@ function setOrDeleteConfigKey<K extends "model" | "modeId" | "thinkingOptionId">
 
 function applyConfigModelField(input: {
   nextConfig: NonNullable<StoredAgentRecord["config"]>;
-  nextRuntimeInfo: AgentRuntimeInfo | undefined;
-  hadRuntimeInfo: boolean;
-  previousRuntimeModel: string | null | undefined;
+  runtimeInfo: AgentRuntimeInfo | undefined;
   modelId: string | null;
 }): { nextRuntimeInfo: AgentRuntimeInfo | undefined; modelChanged: boolean } {
-  const { nextConfig, hadRuntimeInfo, previousRuntimeModel, modelId } = input;
+  const { nextConfig, runtimeInfo, modelId } = input;
   const normalizedModelId = normalizeConfigId(modelId);
-  const previousModel = normalizeConfigId(nextConfig.model ?? previousRuntimeModel);
-  const normalizedPreviousRuntime = normalizeConfigId(previousRuntimeModel);
+  const previousModel = normalizeConfigId(nextConfig.model ?? runtimeInfo?.model);
+  const previousRuntimeModel = normalizeConfigId(runtimeInfo?.model);
   const modelChanged =
     previousModel !== normalizedModelId ||
-    (hadRuntimeInfo && normalizedPreviousRuntime !== normalizedModelId);
+    (runtimeInfo !== undefined && previousRuntimeModel !== normalizedModelId);
   setOrDeleteConfigKey(nextConfig, "model", normalizedModelId);
-  if (!input.nextRuntimeInfo) {
+  if (!runtimeInfo) {
     return { nextRuntimeInfo: undefined, modelChanged };
   }
-  const updated = { ...input.nextRuntimeInfo, model: normalizedModelId };
+  const updated = { ...runtimeInfo, model: normalizedModelId };
   return {
     nextRuntimeInfo: modelChanged ? clearRuntimeModelExtra(updated) : updated,
     modelChanged,
@@ -552,9 +550,7 @@ function applyConfigPatchToStoredRecord(input: {
   if (patch.modelId !== undefined) {
     const applied = applyConfigModelField({
       nextConfig,
-      nextRuntimeInfo,
-      hadRuntimeInfo: record.runtimeInfo !== undefined,
-      previousRuntimeModel: record.runtimeInfo?.model,
+      runtimeInfo: nextRuntimeInfo,
       modelId: patch.modelId,
     });
     nextRuntimeInfo = applied.nextRuntimeInfo;
@@ -5139,43 +5135,6 @@ export class AgentManager {
       this.dispatchStoredAgentUpdated(nextRecord);
     }
     return null;
-  }
-
-  async setAgentMode(
-    agentId: string,
-    modeId: string,
-    options?: ApplyAgentConfigOptions,
-  ): Promise<AgentProviderNotice | null> {
-    return this.applyAgentConfig(agentId, { modeId }, options);
-  }
-
-  async setAgentModel(
-    agentId: string,
-    modelId: string | null,
-    options?: ApplyAgentConfigOptions,
-  ): Promise<void> {
-    await this.applyAgentConfig(agentId, { modelId }, options);
-  }
-
-  async setAgentThinkingOption(
-    agentId: string,
-    thinkingOptionId: string | null,
-    options?: ApplyAgentConfigOptions,
-  ): Promise<AgentProviderNotice | null> {
-    return this.applyAgentConfig(agentId, { thinkingOptionId }, options);
-  }
-
-  /**
-   * Applies an options patch to an agent. When running, the provider gets each key the patch
-   * touches, resolved against the `config.json` defaults, with `null` where nothing is set;
-   * when asleep, the patch is stored directly and applies when the session next wakes.
-   */
-  async setAgentOptions(
-    agentId: string,
-    requested: ProviderOptionsPatch,
-    options?: ApplyAgentConfigOptions,
-  ): Promise<void> {
-    await this.applyAgentConfig(agentId, { options: requested }, options);
   }
 
   /** The config as the opened session left it: its own difference from the options it was given. */
