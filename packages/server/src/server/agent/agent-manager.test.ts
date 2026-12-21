@@ -123,6 +123,25 @@ async function drainAsyncGenerator<T>(generator: AsyncGenerator<T>): Promise<voi
   }
 }
 
+function makeCaps(overrides: Partial<AgentCapabilityFlags> = {}): AgentCapabilityFlags {
+  return {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+    supportsRewindConversation: false,
+    supportsRewindFiles: false,
+    supportsRewindBoth: false,
+    ...overrides,
+  };
+}
+
+function disableLiveOptions(session: TestAgentSession): void {
+  Object.defineProperty(session, "applyOptions", { value: undefined });
+}
+
 function waitForAgentLifecycle(
   manager: AgentManager,
   agentId: string,
@@ -18246,7 +18265,7 @@ describe("agent options", () => {
     class NoOptionsSession extends TestAgentSession {
       constructor(config: AgentSessionConfig) {
         super(config);
-        Object.defineProperty(this, "applyOptions", { value: undefined });
+        disableLiveOptions(this);
       }
     }
     class NoOptionsClient extends TestAgentClient {
@@ -21777,21 +21796,6 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
     return { client, sessions };
   }
 
-  function makeCaps(overrides: Partial<AgentCapabilityFlags> = {}): AgentCapabilityFlags {
-    return {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-      supportsRewindConversation: false,
-      supportsRewindFiles: false,
-      supportsRewindBoth: false,
-      ...overrides,
-    };
-  }
-
   function createSessionTruthFixture(
     prefix: string,
     clients: Partial<Record<AgentProvider, AgentClient>>,
@@ -22319,17 +22323,7 @@ describe("AgentManager.applyAgentConfig", () => {
       resumeOptions?: AgentResumeSessionOptions;
     }> = [];
     const createdSessions: ConfigTestSession[] = [];
-    const caps: AgentCapabilityFlags = {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-      supportsRewindConversation: true,
-      supportsRewindFiles: false,
-      supportsRewindBoth: false,
-    };
+    const caps = makeCaps({ supportsRewindConversation: true });
     const modes: AgentMode[] = [
       { id: "default", label: "Default" },
       { id: "plan", label: "Plan" },
@@ -22354,7 +22348,7 @@ describe("AgentManager.applyAgentConfig", () => {
         this.controls = options?.controls;
         this.currentMode = config.modeId ?? null;
         if (options?.omitApplyOptions) {
-          Object.defineProperty(this, "applyOptions", { value: undefined });
+          disableLiveOptions(this);
         }
       }
 
