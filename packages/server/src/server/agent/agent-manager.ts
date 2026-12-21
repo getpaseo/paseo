@@ -96,8 +96,9 @@ import type {
   UploadedImage,
   UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
-  cloneAvailableModes,
+  buildStoredAgentPayload,
   resolveStoredAvailableModes,
   toStoredAgentRecord,
   type FallbackModesResolver,
@@ -4499,7 +4500,7 @@ export class AgentManager {
         lifecycle: "closed",
         createdAt: new Date(record.createdAt),
         updatedAt,
-        availableModes: cloneAvailableModes(this.resolveStoredAvailableModes(record)),
+        availableModes: this.resolveStoredAvailableModes(record),
         controls: record.controls,
         effectiveOptions: this.effectiveOptionsFor(
           record.provider,
@@ -4798,11 +4799,36 @@ export class AgentManager {
 
   resolveStoredAvailableModes(
     record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
-  ): readonly AgentMode[] {
+  ): AgentMode[] {
     return resolveStoredAvailableModes(
       record,
       this.clients.has(record.provider),
       this.resolveFallbackModes,
+    );
+  }
+
+  /**
+   * Projects a stored agent record using this manager's provider policy (enabled clients,
+   * effective options, and resolved available modes) while keeping per-request activity inputs
+   * with the caller.
+   */
+  projectStoredAgent(
+    record: StoredAgentRecord,
+    options?: {
+      validProviders?: Iterable<AgentProvider>;
+      backgroundWork?: AgentSnapshotPayload["backgroundWork"];
+      waitingOn?: number;
+      localWaitingOn?: number;
+    },
+  ): AgentSnapshotPayload {
+    return buildStoredAgentPayload(
+      record,
+      options?.validProviders ?? this.getRegisteredProviderIds(),
+      (provider, own) => this.effectiveOptionsFor(provider, own),
+      options?.backgroundWork,
+      options?.waitingOn,
+      options?.localWaitingOn,
+      this.resolveStoredAvailableModes(record),
     );
   }
 

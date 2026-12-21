@@ -11,11 +11,11 @@ import {
   metroTest as isolatedHostTest,
 } from "../support/fixtures";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
   connectAppToIsolatedDaemon,
   modePickerButton,
   openDaemonOverview,
-  openIsolatedDaemonAgent,
   openModePickerAndSelect,
   restartDaemonInSettings,
   rewriteRecordAsLegacyOpenCode,
@@ -139,9 +139,10 @@ isolatedHostTest(
       await connectAppToIsolatedDaemon(page, restartedDaemon);
 
       await test.step("legacy idle OpenCode chat displays Plan and Build in the mode picker", async () => {
-        await openIsolatedDaemonAgent(page, restartedDaemon!, {
+        await openAgentRoute(page, {
           workspaceId: fixture.workspaceId,
           agentId: fixture.legacyOpenCodeAgentId,
+          serverId: restartedDaemon!.serverId,
         });
         await expect(modePickerButton(page, "Plan")).toBeVisible({ timeout: 20_000 });
         await modePickerButton(page, "Plan").click();

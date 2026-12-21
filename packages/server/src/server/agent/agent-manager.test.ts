@@ -38,7 +38,7 @@ import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
+import { toAgentPayload } from "./agent-projections.js";
 import { createChangeRequestWatches } from "./change-request-watches/index.js";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import type { ChangeRequestRouter } from "../../services/change-request-router.js";
@@ -17878,12 +17878,7 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-1" },
     });
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["codex"],
-      (provider, own) => manager.effectiveOptionsFor(provider, own),
-      (stored) => manager.resolveStoredAvailableModes(stored),
-    );
+    const payload = manager.projectStoredAgent(record, { validProviders: ["codex"] });
 
     expect(payload.options).toEqual({ service_tier: "fast" });
     expect(payload.features).toEqual([
@@ -17905,12 +17900,7 @@ describe("agent options", () => {
       persistence: { provider: "codex", sessionId: "thread-2" },
     });
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["codex"],
-      (provider, own) => manager.effectiveOptionsFor(provider, own),
-      (stored) => manager.resolveStoredAvailableModes(stored),
-    );
+    const payload = manager.projectStoredAgent(record, { validProviders: ["codex"] });
 
     expect(payload.options).toEqual({ service_tier: "default", fast_mode: "false" });
   });
@@ -18597,14 +18587,11 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     expect(manager.getAgent(created.id)).toBeNull();
     const stored = await storage.get(created.id);
     expect(stored).not.toBeNull();
-    const storedPayload = buildStoredAgentPayload(
-      stored!,
-      ["codex"],
-      (_provider, own) => own ?? {},
-      (record) => manager.resolveStoredAvailableModes(record),
-      manager.getAgentBackgroundWorkSummary(created.id),
-      manager.getAgentWaitingOn(created.id),
-    );
+    const storedPayload = manager.projectStoredAgent(stored!, {
+      validProviders: ["codex"],
+      backgroundWork: manager.getAgentBackgroundWorkSummary(created.id),
+      waitingOn: manager.getAgentWaitingOn(created.id),
+    });
     expect(storedPayload.waitingOn).toBe(1);
     expect(
       deriveAgentStateBucket({
@@ -21683,18 +21670,18 @@ test("activity reads drop a closed parent while a later batch is pending", async
   }
 });
 
-test("clearAttention on a stored unloaded agent dispatches availableModes instead of wiping them", async () => {
+test("projectStoredAgent and clearAgentAttention apply real precedence, negative availability probes, and disabled-provider policy", async () => {
   const tmpDir = mkdtempSync(join(tmpdir(), "paseo-stored-modes-"));
   try {
     const storage = new AgentStorage(join(tmpDir, "agents"), logger);
-    const customModes = [
+    const savedModes = [
       { id: "plan", label: "Plan" },
       { id: "build", label: "Build" },
       { id: "ops", label: "ops" },
     ];
     const fallbackModes = [
-      { id: "plan", label: "Plan" },
       { id: "build", label: "Build" },
+      { id: "plan", label: "Plan" },
     ];
     const persistedId = randomUUID();
     const legacyId = randomUUID();
@@ -21711,16 +21698,36 @@ test("clearAttention on a stored unloaded agent dispatches availableModes instea
       labels: {},
       metadata: {},
     };
-    await storage.upsert({ ...baseRecord, id: persistedId, availableModes: customModes });
-    await storage.upsert({ ...baseRecord, id: legacyId });
+    const persistedRecord = { ...baseRecord, id: persistedId, availableModes: savedModes };
+    const legacyRecord = { ...baseRecord, id: legacyId };
+    await storage.upsert(persistedRecord);
+    await storage.upsert(legacyRecord);
 
-    const client = new SessionRecordingAgentClient("opencode");
+    let probeResult: readonly AgentMode[] | null = fallbackModes;
     const manager = new AgentManager({
-      clients: { opencode: client },
+      clients: { opencode: new SessionRecordingAgentClient("opencode") },
       registry: storage,
-      resolveFallbackModes: (provider) => (provider === "opencode" ? fallbackModes : []),
+      resolveFallbackModes: (provider) => (provider === "opencode" ? probeResult : []),
       logger,
     });
+
+    // Saved modes win over distinct fallback catalog, and legacy records fall back.
+    const persistedProjection = manager.projectStoredAgent(persistedRecord, {
+      validProviders: ["opencode"],
+    });
+    const legacyProjection = manager.projectStoredAgent(legacyRecord, {
+      validProviders: ["opencode"],
+    });
+    expect(persistedProjection.availableModes).toEqual(savedModes);
+    expect(legacyProjection.availableModes).toEqual(fallbackModes);
+
+    // Mutating projected modes does not mutate the stored record or fallback catalog.
+    persistedProjection.availableModes[0]!.label = "Mutated";
+    legacyProjection.availableModes[0]!.label = "Mutated";
+    expect(savedModes[0]!.label).toBe("Plan");
+    expect(fallbackModes[0]!.label).toBe("Build");
+
+    // clearAgentAttention dispatches the same resolved modes rather than wiping them.
     const observed = new Map<string, AgentMode[]>();
     const unsubscribe = manager.subscribe((event) => {
       if (event.type === "agent_state") {
@@ -21730,11 +21737,33 @@ test("clearAttention on a stored unloaded agent dispatches availableModes instea
     try {
       await manager.clearAgentAttention(persistedId);
       await manager.clearAgentAttention(legacyId);
-      expect(observed.get(persistedId)).toEqual(customModes);
+      expect(observed.get(persistedId)).toEqual(savedModes);
       expect(observed.get(legacyId)).toEqual(fallbackModes);
+
+      // A negative availability probe (resolver returns null) hides both saved and legacy modes.
+      probeResult = null;
+      expect(
+        manager.projectStoredAgent(persistedRecord, { validProviders: ["opencode"] })
+          .availableModes,
+      ).toEqual([]);
+      expect(
+        manager.projectStoredAgent(legacyRecord, { validProviders: ["opencode"] }).availableModes,
+      ).toEqual([]);
     } finally {
       unsubscribe();
     }
+
+    // A disabled provider (omitted from clients) hides saved modes even when registered in validProviders.
+    const disabledManager = new AgentManager({
+      clients: {},
+      registry: storage,
+      resolveFallbackModes: () => fallbackModes,
+      logger,
+    });
+    expect(
+      disabledManager.projectStoredAgent(persistedRecord, { validProviders: ["opencode"] })
+        .availableModes,
+    ).toEqual([]);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

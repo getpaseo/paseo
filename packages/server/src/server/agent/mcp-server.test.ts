@@ -28,6 +28,7 @@ import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
+import { buildStoredAgentPayload } from "./agent-projections.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -288,6 +289,23 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     resolveStoredAvailableModes: (record: { availableModes?: readonly unknown[] }) =>
       record.availableModes ?? [],
+    projectStoredAgent: (
+      record: StoredAgentRecord,
+      options?: {
+        validProviders?: Iterable<string>;
+        backgroundWork?: Parameters<typeof buildStoredAgentPayload>[3];
+        waitingOn?: number;
+        localWaitingOn?: number;
+      },
+    ) =>
+      buildStoredAgentPayload(
+        record,
+        options?.validProviders ?? [record.provider],
+        (_provider, own) => own ?? {},
+        options?.backgroundWork,
+        options?.waitingOn,
+        options?.localWaitingOn,
+      ),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
@@ -8664,7 +8682,7 @@ describe("agent snapshot MCP serialization", () => {
     expect(spies.agentStorage.get).toHaveBeenCalledWith("archived-agent");
   });
 
-  it("returns resolved availableModes for legacy idle records and empty for disabled providers from get_agent_status", async () => {
+  it("forwards AgentManager.projectStoredAgent for unloaded idle records in get_agent_status", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const legacyRecord = createStoredRecord({
       id: "legacy-opencode",
@@ -8673,14 +8691,17 @@ describe("agent snapshot MCP serialization", () => {
       lastModeId: "plan",
       archivedAt: null,
     });
-    const fallbackModes = [
+    const projectedModes = [
       { id: "build", label: "Build" },
       { id: "plan", label: "Plan" },
     ];
     spies.agentManager.getAgent.mockReturnValue(null);
     spies.agentStorage.get.mockResolvedValue(legacyRecord);
-    const resolveStoredAvailableModes = vi.fn().mockReturnValue(fallbackModes);
-    Object.assign(agentManager, { resolveStoredAvailableModes });
+    const ownOptions = (_provider: string, own?: Record<string, unknown>) => own ?? {};
+    const projectStoredAgent = vi.fn((record: StoredAgentRecord) =>
+      buildStoredAgentPayload(record, ["opencode"], ownOptions, undefined, 0, 0, projectedModes),
+    );
+    Object.assign(agentManager, { projectStoredAgent });
 
     const providerSnapshotManager = createProviderSnapshotManagerStub();
     providerSnapshotManager.listRegisteredProviderIds.mockReturnValue(["opencode"]);
@@ -8694,22 +8715,15 @@ describe("agent snapshot MCP serialization", () => {
     const tool = registeredTool(server, "get_agent_status");
     const response = await tool.handler({ agentId: "legacy-opencode" });
 
-    expect(resolveStoredAvailableModes).toHaveBeenCalledWith(legacyRecord);
+    expect(projectStoredAgent).toHaveBeenCalledWith(
+      legacyRecord,
+      expect.objectContaining({ validProviders: new Set(["opencode"]) }),
+    );
     expect(response.structuredContent).toEqual({
       status: "idle",
       snapshot: expect.objectContaining({
         id: "legacy-opencode",
-        availableModes: fallbackModes,
-      }),
-    });
-
-    resolveStoredAvailableModes.mockReturnValueOnce([]);
-    const disabledResponse = await tool.handler({ agentId: "legacy-opencode" });
-    expect(disabledResponse.structuredContent).toEqual({
-      status: "idle",
-      snapshot: expect.objectContaining({
-        id: "legacy-opencode",
-        availableModes: [],
+        availableModes: projectedModes,
       }),
     });
   });

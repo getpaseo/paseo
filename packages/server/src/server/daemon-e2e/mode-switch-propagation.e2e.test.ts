@@ -1,6 +1,4 @@
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import {
   createDaemonTestContext,
@@ -8,6 +6,7 @@ import {
   type DaemonTestContext,
 } from "../test-utils/index.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { editStoredAgentRecord } from "../test-utils/stored-agent-record.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import type { SessionOutboundMessage } from "../messages.js";
 import type { AgentMode } from "../agent/agent-sdk-types.js";
@@ -182,20 +181,26 @@ describe("mode-switch update propagation", () => {
     unsub();
   });
 
-  test("idle agents keep availableModes across daemon restart, hide modes when disabled, stay lazy on listCommands, and apply mode switch before next prompt", async () => {
+  test("idle agents keep availableModes across daemon restart, hide modes when disabled or unavailable, stay lazy on listCommands, and apply mode switch before next prompt", async () => {
     const paseoHomeRoot = await createTempDir("paseo-idle-modes-restart-");
     const workDir = await createTempDir("paseo-idle-modes-work-");
-    const customOpenCodeModes: AgentMode[] = [
+    const initialOpenCodeModes: AgentMode[] = [
       { id: "plan", label: "Plan" },
       { id: "build", label: "Build" },
       { id: "ops", label: "ops" },
     ];
+    // Distinct catalog after restart (without `ops`) so the restarted assertion proves persisted
+    // `availableModes` win over the restarted provider catalog.
+    const restartedOpenCodeModes: AgentMode[] = [
+      { id: "build", label: "Build" },
+      { id: "plan", label: "Plan" },
+    ];
     const observedRunModes: string[] = [];
 
-    const makeClients = () => ({
+    const makeClients = (openCodeModes: readonly AgentMode[]) => ({
       ...createTestAgentClients(),
       opencode: createTestAgentClient("opencode", {
-        modes: customOpenCodeModes,
+        modes: openCodeModes,
         onStartTurn: (_prompt, config) => {
           if (config.modeId) observedRunModes.push(config.modeId);
         },
@@ -208,7 +213,7 @@ describe("mode-switch update propagation", () => {
         paseoHomeRoot,
         workDir,
         cleanup: false,
-        agentClients: makeClients(),
+        agentClients: makeClients(initialOpenCodeModes),
       });
       const client1 = new DaemonClient({ url: `ws://127.0.0.1:${daemon1.port}/ws` });
       let openCodeId = "";
@@ -252,24 +257,9 @@ describe("mode-switch update propagation", () => {
       }
 
       // Simulate a pre-fix legacy agent record on disk (no `availableModes` field).
-      const agentsDir = path.join(paseoHome, "agents");
-      let strippedLegacy = false;
-      for (const dir of readdirSync(agentsDir, { withFileTypes: true })) {
-        if (!dir.isDirectory()) continue;
-        const candidate = path.join(agentsDir, dir.name, `${legacyClaudeId}.json`);
-        let raw: string;
-        try {
-          raw = readFileSync(candidate, "utf8");
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        delete parsed.availableModes;
-        writeFileSync(candidate, JSON.stringify(parsed, null, 2));
-        strippedLegacy = true;
-      }
-      expect(strippedLegacy).toBe(true);
+      await editStoredAgentRecord(paseoHome, legacyClaudeId, (record) => {
+        delete record.availableModes;
+      });
 
       // Restart with OpenCode disabled: saved modes must not leak for a disabled provider.
       const daemonDisabled = await createTestPaseoDaemon({
@@ -295,23 +285,62 @@ describe("mode-switch update propagation", () => {
         await daemonDisabled.close();
       }
 
-      // Restart daemon with all providers enabled against the same PASEO_HOME so all agents start unloaded.
+      // Restart with OpenCode and Claude enabled but failing their availability probe:
+      // once probed unavailable, both saved and legacy records must hide modes.
+      const daemonUnavailable = await createTestPaseoDaemon({
+        paseoHomeRoot,
+        workDir,
+        cleanup: false,
+        agentClients: {
+          claude: createTestAgentClient("claude", { available: false }),
+          codex: createTestAgentClient("codex"),
+          opencode: createTestAgentClient("opencode", {
+            modes: restartedOpenCodeModes,
+            available: false,
+          }),
+          pi: createTestAgentClient("pi", { modes: [] }),
+        },
+      });
+      const clientUnavailable = new DaemonClient({
+        url: `ws://127.0.0.1:${daemonUnavailable.port}/ws`,
+      });
+      try {
+        await clientUnavailable.connect();
+        await clientUnavailable.refreshProvidersSnapshot({
+          cwd: workDir,
+          providers: ["opencode", "claude"],
+        });
+        expect((await clientUnavailable.fetchAgent(openCodeId))?.agent.availableModes).toEqual([]);
+        expect((await clientUnavailable.fetchAgent(legacyClaudeId))?.agent.availableModes).toEqual(
+          [],
+        );
+      } finally {
+        await clientUnavailable.close();
+        await daemonUnavailable.close();
+      }
+
+      // Restart daemon with all providers enabled and a distinct OpenCode catalog (no `ops`)
+      // against the same PASEO_HOME so all agents start unloaded.
       const daemon2 = await createTestPaseoDaemon({
         paseoHomeRoot,
         workDir,
         cleanup: false,
-        agentClients: makeClients(),
+        agentClients: makeClients(restartedOpenCodeModes),
       });
       const client2 = new DaemonClient({ url: `ws://127.0.0.1:${daemon2.port}/ws` });
       try {
         await client2.connect();
+        await client2.refreshProvidersSnapshot({
+          cwd: workDir,
+          providers: ["opencode"],
+        });
         const fetched = await client2.fetchAgents({ subscribe: {} });
         const openCodeEntry = fetched.entries.find((e) => e.agent.id === openCodeId);
         const legacyClaudeEntry = fetched.entries.find((e) => e.agent.id === legacyClaudeId);
         const piEntry = fetched.entries.find((e) => e.agent.id === piId);
 
-        // Persisted custom OpenCode modes and legacy Claude fallback modes are both restored;
-        // Pi stays empty (no mode picker).
+        // Persisted custom OpenCode modes (including `ops`) beat the restarted catalog;
+        // legacy Claude falls back; Pi stays empty (no mode picker).
         expect(openCodeEntry?.agent.availableModes.map((m) => m.id)).toEqual([
           "plan",
           "build",
@@ -331,11 +360,8 @@ describe("mode-switch update propagation", () => {
         await client2.setAgentMode(openCodeId, "build");
         const afterSwitch = await client2.fetchAgent(openCodeId);
         expect(afterSwitch?.agent.currentModeId).toBe("build");
-        expect(afterSwitch?.agent.availableModes.map((m) => m.id)).toEqual([
-          "plan",
-          "build",
-          "ops",
-        ]);
+        // Mode switch resumed the live session on daemon2, which reports daemon2's live modes.
+        expect(afterSwitch?.agent.availableModes.map((m) => m.id)).toEqual(["build", "plan"]);
 
         // Send the next turn and confirm it executes with the newly switched mode.
         observedRunModes.length = 0;

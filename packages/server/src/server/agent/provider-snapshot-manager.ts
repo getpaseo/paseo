@@ -1005,19 +1005,20 @@ export class ProviderSnapshotManager {
 
   /**
    * Synchronously resolves cached or static modes for a provider without starting a probe.
-   * Prefers a ready workspace snapshot, then a ready global snapshot, then static definition
-   * modes. Returns empty when the provider is unknown, disabled, or explicitly reports none.
+   * Returns `null` when the provider is unknown, disabled, or a probed snapshot confirmed it is
+   * unavailable. Otherwise prefers a ready workspace snapshot, then a ready global snapshot, then
+   * static definition modes.
    */
-  getCachedModes(provider: AgentProvider, cwd?: string | null): readonly AgentMode[] {
+  getCachedModes(provider: AgentProvider, cwd?: string | null): readonly AgentMode[] | null {
     const definition = this.generation.definitions[provider];
-    if (!definition?.enabled) return [];
+    if (!definition?.enabled) return null;
     const target = resolveProviderSnapshotTarget(cwd);
-    const workspaceModes = this.findReadySnapshotModes(target.snapshotCwd, provider);
+    const workspaceModes = this.findSnapshotModes(target.snapshotCwd, provider);
     if (workspaceModes !== undefined) {
       return workspaceModes;
     }
     if (target.snapshotCwd !== GLOBAL_PROVIDER_SNAPSHOT_KEY) {
-      const globalModes = this.findReadySnapshotModes(GLOBAL_PROVIDER_SNAPSHOT_KEY, provider);
+      const globalModes = this.findSnapshotModes(GLOBAL_PROVIDER_SNAPSHOT_KEY, provider);
       if (globalModes !== undefined) {
         return globalModes;
       }
@@ -1025,14 +1026,16 @@ export class ProviderSnapshotManager {
     return definition.modes;
   }
 
-  private findReadySnapshotModes(
+  private findSnapshotModes(
     snapshotCwd: string,
     provider: AgentProvider,
-  ): readonly AgentMode[] | undefined {
+  ): readonly AgentMode[] | null | undefined {
     const entry = this.targets
       .get(snapshotCwd)
       ?.snapshot.records.find((record) => record.entry.provider === provider)?.entry;
-    return entry?.status === "ready" ? entry.modes : undefined;
+    if (entry?.status === "unavailable") return null;
+    if (entry?.status === "ready") return entry.modes;
+    return undefined;
   }
 
   classifyMode(input: {

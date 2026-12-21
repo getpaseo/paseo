@@ -3,11 +3,7 @@ import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import type { Logger } from "pino";
 import type { AgentManager } from "../../agent-manager.js";
 import type { AgentStorage } from "../../agent-storage.js";
-import {
-  buildStoredAgentPayload,
-  resolveAgentTitle,
-  toAgentPayload,
-} from "../../agent-projections.js";
+import { resolveAgentTitle, toAgentPayload } from "../../agent-projections.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
 import type { SubscriptionMessages, SubscriptionObservation } from "../index.js";
@@ -62,12 +58,7 @@ export function createSubscriptionObservation(input: {
           return {
             status: stored?.lastStatus === "error" ? "error" : "idle",
             final: stored
-              ? buildStoredAgentPayload(
-                  stored,
-                  [stored.provider],
-                  (provider, own) => agentManager.effectiveOptionsFor(provider, own),
-                  (record) => agentManager.resolveStoredAvailableModes(record),
-                )
+              ? agentManager.projectStoredAgent(stored, { validProviders: [stored.provider] })
               : null,
             lastMessage: await agentManager.getLastAssistantMessage(agentId),
             error: stored?.lastError ?? null,
@@ -197,14 +188,11 @@ export function createSubscriptionObservation(input: {
     const waitingOn = agentManager.getAgentWaitingOn(agentId);
     const snapshot: AgentSnapshotPayload = live
       ? { ...toAgentPayload(live, { title: stored?.title }), waitingOn }
-      : buildStoredAgentPayload(
-          stored!,
-          [stored!.provider],
-          (provider, own) => agentManager.effectiveOptionsFor(provider, own),
-          (record) => agentManager.resolveStoredAvailableModes(record),
-          agentManager.getAgentBackgroundWorkSummary(agentId),
+      : agentManager.projectStoredAgent(stored!, {
+          validProviders: [stored!.provider],
+          backgroundWork: agentManager.getAgentBackgroundWorkSummary(agentId),
           waitingOn,
-        );
+        });
     const lastMessage = await agentManager.getLastAssistantMessage(agentId);
     if (live && live.pendingPermissions.size > 0) {
       return { kind: "permission", snapshot, lastMessage };

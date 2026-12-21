@@ -11,7 +11,6 @@ import type { McpServerConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { buildStoredAgentPayload } from "../agent/agent-projections.js";
 import { serializeAgentSnapshot, serializeAgentStreamEvent } from "../messages.js";
 import { daemonExecutionKey, type DaemonAgentOwner } from "../agent/agent-owner.js";
 import { preapprovedMcpTools } from "../agent/tool-policy.js";
@@ -291,12 +290,7 @@ export class DaemonExecutions implements HubExecutionAgents {
       agent: live
         ? serializeAgentSnapshot(live)
         : {
-            ...buildStoredAgentPayload(
-              record,
-              this.agentManager.getRegisteredProviderIds(),
-              (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
-              (stored) => this.agentManager.resolveStoredAvailableModes(stored),
-            ),
+            ...this.agentManager.projectStoredAgent(record),
             status: "closed",
           },
     };

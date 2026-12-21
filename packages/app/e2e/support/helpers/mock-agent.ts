@@ -89,9 +89,11 @@ export function buildAgentRoute(
 /** Boots the app directly at the agent's workspace route and waits for the open intent to settle. */
 export async function openAgentRoute(
   page: Page,
-  input: { workspaceId: string; agentId: string },
+  input: { workspaceId: string; agentId: string; serverId?: string },
 ): Promise<void> {
-  await page.goto(buildAgentRoute(input.workspaceId, input.agentId), { waitUntil: "commit" });
+  await page.goto(buildAgentRoute(input.workspaceId, input.agentId, input.serverId), {
+    waitUntil: "commit",
+  });
   await page.waitForURL(
     (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
     { timeout: 60_000, waitUntil: "commit" },

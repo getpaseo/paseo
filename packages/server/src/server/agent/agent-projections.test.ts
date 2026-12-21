@@ -12,7 +12,6 @@ import {
 } from "./agent-projections.js";
 import type { AgentSession } from "./agent-sdk-types.js";
 import type {
-  AgentMode,
   AgentOptionControl,
   ImportableProviderSession,
   AgentPermissionRequest,
@@ -22,8 +21,6 @@ import type {
 
 /** A provider with no defaults of its own: the effective options are the agent's own. */
 const ownOptionsOnly = (_provider: string, own: Record<string, unknown> | undefined) => own ?? {};
-const storedModesOnly = (record: { availableModes?: readonly AgentMode[] }) =>
-  record.availableModes ?? [];
 
 type ManagedAgentOverrides = Omit<Partial<ManagedAgent>, "config" | "pendingPermissions"> & {
   config?: Partial<AgentSessionConfig>;
@@ -405,7 +402,7 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly, storedModesOnly);
+    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
@@ -448,7 +445,7 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly, storedModesOnly);
+    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
 
     expect(payload.status).toBe("closed");
     expect(payload.controls).toEqual(controls);
@@ -481,12 +478,7 @@ describe("toAgentPayload", () => {
       ...own,
     });
 
-    const payload = buildStoredAgentPayload(
-      record,
-      ["claude"],
-      withConfigDefaults,
-      storedModesOnly,
-    );
+    const payload = buildStoredAgentPayload(record, ["claude"], withConfigDefaults);
 
     expect(payload.options).toEqual({ fast_mode: true });
     expect(payload.features).toEqual([
@@ -499,16 +491,9 @@ describe("toAgentPayload", () => {
       createManagedAgent({ provider: "codex", config: { provider: "codex" }, lastError: "boom" }),
     );
 
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).lastError).toBe("boom");
     expect(
-      buildStoredAgentPayload(record, ["codex"], ownOptionsOnly, storedModesOnly).lastError,
-    ).toBe("boom");
-    expect(
-      buildStoredAgentPayload(
-        { ...record, lastError: null },
-        ["codex"],
-        ownOptionsOnly,
-        storedModesOnly,
-      ),
+      buildStoredAgentPayload({ ...record, lastError: null }, ["codex"], ownOptionsOnly),
     ).not.toHaveProperty("lastError");
   });
 
@@ -527,9 +512,9 @@ describe("toAgentPayload", () => {
 
     expect(toAgentPayload(agent).sessionMetrics).toEqual(sessionMetrics);
     expect(record.sessionMetrics).toEqual(sessionMetrics);
-    expect(
-      buildStoredAgentPayload(record, ["codex"], ownOptionsOnly, storedModesOnly).sessionMetrics,
-    ).toEqual(sessionMetrics);
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).sessionMetrics).toEqual(
+      sessionMetrics,
+    );
   });
 
   it("omits session metrics for an agent whose provider reports none", () => {
@@ -538,9 +523,9 @@ describe("toAgentPayload", () => {
 
     expect(toAgentPayload(agent)).not.toHaveProperty("sessionMetrics");
     expect(record).not.toHaveProperty("sessionMetrics");
-    expect(
-      buildStoredAgentPayload(record, ["codex"], ownOptionsOnly, storedModesOnly),
-    ).not.toHaveProperty("sessionMetrics");
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly)).not.toHaveProperty(
+      "sessionMetrics",
+    );
     expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
   });
 
@@ -561,19 +546,26 @@ describe("toAgentPayload", () => {
     expect(record.availableModes).toEqual(modes);
 
     const fallback = vi.fn(() => [{ id: "build", label: "Build" }]);
-    const payload = buildStoredAgentPayload(record, ["opencode"], ownOptionsOnly, (stored) =>
-      resolveStoredAvailableModes(stored, true, fallback),
+    const resolved = resolveStoredAvailableModes(record, true, fallback);
+    const payload = buildStoredAgentPayload(
+      record,
+      ["opencode"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      undefined,
+      resolved,
     );
     expect(payload.availableModes).toEqual(modes);
     expect(payload.availableModes).not.toBe(record.availableModes);
-    expect(fallback).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledWith("opencode", record.cwd);
 
     // Mutating the projected payload does not mutate the stored record.
     payload.availableModes[0]!.label = "Mutated";
     expect(record.availableModes?.[0]?.label).toBe("Plan");
   });
 
-  it("falls back to provider modes for legacy stored records without availableModes, and returns empty when provider is unavailable, disabled, or has no modes", () => {
+  it("falls back to provider modes for legacy stored records without availableModes, and returns empty when provider is unavailable, disabled, negatively probed, or has no modes", () => {
     const legacyRecord = toStoredAgentRecord(
       createManagedAgent({
         provider: "opencode",
@@ -598,7 +590,10 @@ describe("toAgentPayload", () => {
       legacyRecord,
       ["opencode"],
       ownOptionsOnly,
-      (stored) => resolveStoredAvailableModes(stored, true, resolveFallbackModes),
+      undefined,
+      undefined,
+      undefined,
+      resolveStoredAvailableModes(legacyRecord, true, resolveFallbackModes),
     );
     expect(opencodePayload.availableModes).toEqual(fallbackModes);
     expect(resolveFallbackModes).toHaveBeenCalledWith("opencode", "/tmp/repo");
@@ -611,8 +606,14 @@ describe("toAgentPayload", () => {
         availableModes: [],
       }),
     );
-    const piPayload = buildStoredAgentPayload(piRecord, ["pi"], ownOptionsOnly, (stored) =>
-      resolveStoredAvailableModes(stored, true, resolveFallbackModes),
+    const piPayload = buildStoredAgentPayload(
+      piRecord,
+      ["pi"],
+      ownOptionsOnly,
+      undefined,
+      undefined,
+      undefined,
+      resolveStoredAvailableModes(piRecord, true, resolveFallbackModes),
     );
     expect(piPayload.availableModes).toEqual([]);
 
@@ -621,19 +622,37 @@ describe("toAgentPayload", () => {
       { ...legacyRecord, availableModes: fallbackModes },
       ["claude"],
       ownOptionsOnly,
-      (stored) => resolveStoredAvailableModes(stored, true, resolveFallbackModes),
+      undefined,
+      undefined,
+      undefined,
+      resolveStoredAvailableModes(
+        { ...legacyRecord, availableModes: fallbackModes },
+        true,
+        resolveFallbackModes,
+      ),
     );
     expect(unavailablePayload.providerUnavailable).toBe(true);
     expect(unavailablePayload.availableModes).toEqual([]);
 
-    // Disabled providers (registered in validProviders but not enabled in the resolver) also expose no modes.
-    const disabledPayload = buildStoredAgentPayload(
-      { ...legacyRecord, availableModes: fallbackModes },
-      ["opencode"],
-      ownOptionsOnly,
-      (stored) => resolveStoredAvailableModes(stored, false, resolveFallbackModes),
-    );
-    expect(disabledPayload.availableModes).toEqual([]);
+    // Disabled providers (providerAvailable=false) expose no modes.
+    expect(
+      resolveStoredAvailableModes(
+        { ...legacyRecord, availableModes: fallbackModes },
+        false,
+        resolveFallbackModes,
+      ),
+    ).toEqual([]);
+
+    // Confirmed unavailable probe (fallback resolver returns null) suppresses both saved and legacy modes.
+    const unavailableProbe = () => null;
+    expect(
+      resolveStoredAvailableModes(
+        { ...legacyRecord, availableModes: fallbackModes },
+        true,
+        unavailableProbe,
+      ),
+    ).toEqual([]);
+    expect(resolveStoredAvailableModes(legacyRecord, true, unavailableProbe)).toEqual([]);
   });
 
   it("omits lastUsage when not available", () => {

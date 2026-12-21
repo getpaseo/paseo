@@ -212,7 +212,7 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
-import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
+import { toAgentPayload } from "./agent/agent-projections.js";
 import {
   assertPluginTimelineDataSize,
   assertPluginTimelineKind,
@@ -3070,17 +3070,15 @@ export class Session {
     record: StoredAgentRecord,
     registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
   ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(
-      record,
-      registeredProviderIds,
-      (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
-      (stored) => this.agentManager.resolveStoredAvailableModes(stored),
-      this.agentManager.getAgentBackgroundWorkSummary(record.id),
-      this.agentManager.getAgentWaitingOn(record.id),
-      typeof this.agentManager.getAgentLocalWaitingOn === "function"
-        ? this.agentManager.getAgentLocalWaitingOn(record.id)
-        : this.agentManager.getAgentWaitingOn(record.id),
-    );
+    return this.agentManager.projectStoredAgent(record, {
+      validProviders: registeredProviderIds,
+      backgroundWork: this.agentManager.getAgentBackgroundWorkSummary(record.id),
+      waitingOn: this.agentManager.getAgentWaitingOn(record.id),
+      localWaitingOn:
+        typeof this.agentManager.getAgentLocalWaitingOn === "function"
+          ? this.agentManager.getAgentLocalWaitingOn(record.id)
+          : this.agentManager.getAgentWaitingOn(record.id),
+    });
   }
 
   private isProviderVisibleToClient(provider: string): boolean {

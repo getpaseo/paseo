@@ -121,6 +121,7 @@ interface FakeAgentSessionOptions {
   beforeSetMode?: (modeId: string) => Promise<void>;
   historyEvents?: readonly AgentStreamEvent[];
   modes?: readonly AgentMode[];
+  available?: boolean;
 }
 
 export interface TestAgentClientOptions {
@@ -143,6 +144,7 @@ export interface TestAgentClientOptions {
   }) => void;
   historyEvents?: readonly AgentStreamEvent[];
   modes?: readonly AgentMode[];
+  available?: boolean;
 }
 
 function createDeferred<T>(): Deferred<T> {
@@ -1441,7 +1443,7 @@ class FakeAgentClient implements AgentClient {
   }
 
   async isAvailable(): Promise<boolean> {
-    return true;
+    return this.options.available ?? true;
   }
 }
 

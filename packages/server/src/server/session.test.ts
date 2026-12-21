@@ -39,6 +39,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
+import { buildStoredAgentPayload } from "./agent/agent-projections.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
   createAgentMessageDelivery,
@@ -7281,8 +7282,8 @@ test("resumes a stored agent to list commands when its record carries a launch e
   expect(listDraftCommands).not.toHaveBeenCalled();
 });
 
-test("stored idle agent exposes availableModes (persisted and legacy fallback) while list_commands stays lazy", async () => {
-  const savedModes = [
+test("stored idle agent forwards manager-projected availableModes while list_commands stays lazy", async () => {
+  const persistedModes = [
     { id: "plan", label: "Plan" },
     { id: "build", label: "Build" },
     { id: "ops", label: "ops" },
@@ -7297,7 +7298,7 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
     provider: "opencode",
     lastStatus: "idle",
     lastModeId: "plan",
-    availableModes: savedModes,
+    availableModes: persistedModes,
     config: { model: "openai/gpt-5", modeId: "plan" },
     persistence: { provider: "opencode", sessionId: "oc-1" },
   });
@@ -7312,6 +7313,17 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
   });
   const resumeAgentFromPersistence = vi.fn();
   const listDraftCommands = vi.fn(async () => []);
+  const projectStoredAgent = vi.fn((stored: StoredAgentRecord) =>
+    buildStoredAgentPayload(
+      stored,
+      ["opencode", "pi"],
+      (_provider, own) => own ?? {},
+      undefined,
+      0,
+      0,
+      stored.id === persistedRecord.id ? persistedModes : fallbackModes,
+    ),
+  );
   const snapshotStub = createProviderSnapshotManagerStub();
   snapshotStub.listRegisteredProviderIds.mockReturnValue(["opencode", "pi"]);
 
@@ -7326,8 +7338,7 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
       reconcilePendingProviderSwitch: async () => undefined,
       resumeAgentFromPersistence,
       listDraftCommands,
-      resolveStoredAvailableModes: (stored: StoredAgentRecord) =>
-        stored.availableModes?.length ? stored.availableModes : fallbackModes,
+      projectStoredAgent,
       hasStoredHistory: async () => true,
       fetchTimeline: async () => ({
         rows: [],
@@ -7353,8 +7364,8 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
     },
   });
 
-  // Reading timeline and listing commands on both stored idle chats keeps them unloaded
-  // while delivering distinct persisted vs fallback availableModes.
+  // Reading timeline and listing commands on stored idle chats keeps them unloaded
+  // while forwarding each record's projected payload from AgentManager.
   await session.handleMessage({
     type: "fetch_agent_timeline_request",
     agentId: persistedRecord.id,
@@ -7375,10 +7386,18 @@ test("stored idle agent exposes availableModes (persisted and legacy fallback) w
     (m): m is Extract<SessionOutboundMessage, { type: "fetch_agent_timeline_response" }> =>
       m.type === "fetch_agent_timeline_response",
   );
+  expect(projectStoredAgent).toHaveBeenCalledWith(
+    persistedRecord,
+    expect.objectContaining({ validProviders: new Set(["opencode", "pi"]) }),
+  );
+  expect(projectStoredAgent).toHaveBeenCalledWith(
+    legacyRecord,
+    expect.objectContaining({ validProviders: new Set(["opencode", "pi"]) }),
+  );
   expect(
     timelineResponses.find((m) => m.payload.requestId === "req-tl-persisted")?.payload.agent
       ?.availableModes,
-  ).toEqual(savedModes);
+  ).toEqual(persistedModes);
   expect(
     timelineResponses.find((m) => m.payload.requestId === "req-tl-legacy")?.payload.agent
       ?.availableModes,

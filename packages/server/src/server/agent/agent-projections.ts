@@ -269,24 +269,29 @@ export type EffectiveOptionsResolver = (
   own: ProviderOptions | undefined,
 ) => ProviderOptions;
 
-/** Resolves cached or static provider modes for stored records without persisted `availableModes`. */
-export type FallbackModesResolver = (provider: AgentProvider, cwd: string) => readonly AgentMode[];
-
-/** Resolves the modes a stored agent offers right now, returning empty when the provider cannot run. */
-export type StoredAvailableModesResolver = (
-  record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
-) => readonly AgentMode[];
+/**
+ * Resolves cached or static provider modes for stored records.
+ * Returns `null` when the provider is disabled or confirmed unavailable.
+ */
+export type FallbackModesResolver = (
+  provider: AgentProvider,
+  cwd: string,
+) => readonly AgentMode[] | null;
 
 export function resolveStoredAvailableModes(
   record: Pick<StoredAgentRecord, "provider" | "cwd" | "availableModes">,
   providerAvailable: boolean,
   resolveFallbackModes?: FallbackModesResolver,
-): readonly AgentMode[] {
+): AgentMode[] {
   if (!providerAvailable) return [];
+  const fallbackModes = resolveFallbackModes
+    ? resolveFallbackModes(record.provider, record.cwd)
+    : undefined;
+  if (fallbackModes === null) return [];
   if (record.availableModes?.length) {
-    return record.availableModes;
+    return cloneAvailableModes(record.availableModes);
   }
-  return resolveFallbackModes ? resolveFallbackModes(record.provider, record.cwd) : [];
+  return fallbackModes ? cloneAvailableModes(fallbackModes) : [];
 }
 
 function buildStoredOptionControls(
@@ -319,14 +324,23 @@ function visibleStoredActivity(
   };
 }
 
+function selectStoredAvailableModes(
+  record: StoredAgentRecord,
+  providerAvailable: boolean,
+  availableModes?: AgentMode[],
+): AgentMode[] {
+  if (!providerAvailable) return [];
+  return availableModes ?? resolveStoredAvailableModes(record, providerAvailable);
+}
+
 export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,
-  availableModesFor: StoredAvailableModesResolver,
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
   localWaitingOn?: number,
+  availableModes?: AgentMode[],
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -370,7 +384,7 @@ export function buildStoredAgentPayload(
     ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
-    availableModes: providerAvailable ? cloneAvailableModes(availableModesFor(record)) : [],
+    availableModes: selectStoredAvailableModes(record, providerAvailable, availableModes),
     ...optionControls,
     pendingPermissions: [],
     persistence,

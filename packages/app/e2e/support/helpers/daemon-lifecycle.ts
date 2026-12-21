@@ -1,14 +1,14 @@
 import { execFile } from "node:child_process";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { editStoredAgentRecord } from "../../../../server/src/server/test-utils/stored-agent-record";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { gotoAppShell, openSettings } from "./app";
 import { submitMessageWithButton } from "./composer";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
-import { buildAgentRoute } from "./mock-agent";
 import { openHostSection, openSettingsHost, seedSavedSettingsHosts } from "./settings";
 import { waitForSidebarHydration } from "./workspace-ui";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
@@ -215,29 +215,14 @@ export async function rewriteRecordAsLegacyOpenCode(
   paseoHome: string,
   agentId: string,
 ): Promise<void> {
-  const agentsRoot = path.join(paseoHome, "agents");
-  const projectDirs = await readdir(agentsRoot, { withFileTypes: true });
-  let recordPath: string | null = null;
-  for (const dir of projectDirs) {
-    if (!dir.isDirectory()) continue;
-    const entries = await readdir(path.join(agentsRoot, dir.name));
-    if (entries.includes(`${agentId}.json`)) {
-      recordPath = path.join(agentsRoot, dir.name, `${agentId}.json`);
-      break;
-    }
-  }
-  if (!recordPath) {
-    throw new Error(`Persisted record not found for ${agentId}`);
-  }
-
-  const record = JSON.parse(await readFile(recordPath, "utf8")) as Record<string, unknown>;
-  delete record.availableModes;
-  record.provider = "opencode";
-  record.lastStatus = "idle";
-  record.lastModeId = "plan";
-  record.config = { modeId: "plan", model: "openai/gpt-5" };
-  record.persistence = { provider: "opencode", sessionId: "legacy-oc-session" };
-  await writeFile(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  await editStoredAgentRecord(paseoHome, agentId, (record) => {
+    delete record.availableModes;
+    record.provider = "opencode";
+    record.lastStatus = "idle";
+    record.lastModeId = "plan";
+    record.config = { modeId: "plan", model: "openai/gpt-5" };
+    record.persistence = { provider: "opencode", sessionId: "legacy-oc-session" };
+  });
 }
 
 export async function connectAppToIsolatedDaemon(page: Page, daemon: IsolatedHostDaemon) {
@@ -261,20 +246,6 @@ export async function connectAppToIsolatedDaemon(page: Page, daemon: IsolatedHos
   );
   await gotoAppShell(page);
   await waitForSidebarHydration(page);
-}
-
-export async function openIsolatedDaemonAgent(
-  page: Page,
-  daemon: IsolatedHostDaemon,
-  input: { workspaceId: string; agentId: string },
-) {
-  await page.goto(buildAgentRoute(input.workspaceId, input.agentId, daemon.serverId), {
-    waitUntil: "commit",
-  });
-  await page.waitForURL(
-    (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
-    { timeout: 60_000, waitUntil: "commit" },
-  );
 }
 
 export function modePickerButton(page: Page, modeLabel: string) {

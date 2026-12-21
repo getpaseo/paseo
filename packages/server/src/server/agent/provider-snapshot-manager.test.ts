@@ -5269,6 +5269,10 @@ test("getCachedModes returns ready workspace modes, global modes, definition fal
         isAvailable: async () => true,
         fetchCatalog: async () => ({ models: [], modes: [] }),
       }),
+      codex: createExtraClient("codex", {
+        isAvailable: async () => false,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+      }),
       pi: createExtraClient("pi", {
         isAvailable: async () => true,
         fetchCatalog: async () => ({ models: [], modes: [] }),
@@ -5277,22 +5281,23 @@ test("getCachedModes returns ready workspace modes, global modes, definition fal
   });
   try {
     // Before any snapshot probe finishes, falls back to static provider definitions.
-    expect(manager.getCachedModes("opencode", workspaceA).map((m) => m.id)).toEqual([
+    expect(manager.getCachedModes("opencode", workspaceA)?.map((m) => m.id)).toEqual([
       "build",
       "plan",
     ]);
-    expect(manager.getCachedModes("custom-opencode", workspaceA).map((m) => m.id)).toEqual([
+    expect(manager.getCachedModes("custom-opencode", workspaceA)?.map((m) => m.id)).toEqual([
       "build",
       "plan",
     ]);
-    expect(manager.getCachedModes("claude", workspaceA).length).toBeGreaterThan(0);
+    expect((manager.getCachedModes("claude", workspaceA) ?? []).length).toBeGreaterThan(0);
+    expect((manager.getCachedModes("codex", workspaceA) ?? []).length).toBeGreaterThan(0);
     expect(manager.getCachedModes("pi", workspaceA)).toEqual([]);
-    expect(manager.getCachedModes("copilot", workspaceA)).toEqual([]);
-    expect(manager.getCachedModes("unknown-provider", workspaceA)).toEqual([]);
+    expect(manager.getCachedModes("copilot", workspaceA)).toBeNull();
+    expect(manager.getCachedModes("unknown-provider", workspaceA)).toBeNull();
 
     // Once workspaceA's OpenCode catalog is ready, returns its discovered modes (including custom ops).
     await manager.getProvider({ provider: "opencode", cwd: workspaceA, wait: true });
-    expect(manager.getCachedModes("opencode", workspaceA).map((m) => m.id)).toEqual([
+    expect(manager.getCachedModes("opencode", workspaceA)?.map((m) => m.id)).toEqual([
       "plan",
       "build",
       "ops",
@@ -5300,7 +5305,7 @@ test("getCachedModes returns ready workspace modes, global modes, definition fal
 
     // Once global snapshot is ready, workspaceB (not yet probed) inherits global ready modes.
     await manager.getProvider({ provider: "opencode", wait: true });
-    expect(manager.getCachedModes("opencode", workspaceB).map((m) => m.id)).toEqual([
+    expect(manager.getCachedModes("opencode", workspaceB)?.map((m) => m.id)).toEqual([
       "plan",
       "build",
     ]);
@@ -5308,6 +5313,14 @@ test("getCachedModes returns ready workspace modes, global modes, definition fal
     // A ready catalog that explicitly reports empty modes overrides non-empty static definitions.
     await manager.getProvider({ provider: "claude", cwd: workspaceA, wait: true });
     expect(manager.getCachedModes("claude", workspaceA)).toEqual([]);
+
+    // A negative workspace probe returns null instead of falling through to global or static modes.
+    await manager.getProvider({ provider: "codex", cwd: workspaceA, wait: true });
+    expect(manager.getCachedModes("codex", workspaceA)).toBeNull();
+    // Unprobed workspaceB still sees static fallback until the global probe confirms unavailable.
+    expect((manager.getCachedModes("codex", workspaceB) ?? []).length).toBeGreaterThan(0);
+    await manager.getProvider({ provider: "codex", wait: true });
+    expect(manager.getCachedModes("codex", workspaceB)).toBeNull();
   } finally {
     await manager.shutdown();
     manager.destroy();

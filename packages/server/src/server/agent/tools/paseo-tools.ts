@@ -51,7 +51,7 @@ import {
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
-import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
+import { toAgentPayload } from "../agent-projections.js";
 import {
   AgentDiscoveryItemSchema,
   toAgentMcpListItem,
@@ -4465,15 +4465,13 @@ function projectStoredAgentSnapshot(
   deps: { agentManager: AgentManager; providerSnapshotManager: ProviderSnapshotManager },
   record: StoredAgentRecord,
 ) {
-  return buildStoredAgentPayload(
-    record,
-    new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
-    (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
-    (stored) => deps.agentManager.resolveStoredAvailableModes(stored),
-    deps.agentManager.getAgentBackgroundWorkSummary(record.id),
-    deps.agentManager.getAgentWaitingOn(record.id),
-    typeof deps.agentManager.getAgentLocalWaitingOn === "function"
-      ? deps.agentManager.getAgentLocalWaitingOn(record.id)
-      : deps.agentManager.getAgentWaitingOn(record.id),
-  );
+  return deps.agentManager.projectStoredAgent(record, {
+    validProviders: new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
+    backgroundWork: deps.agentManager.getAgentBackgroundWorkSummary(record.id),
+    waitingOn: deps.agentManager.getAgentWaitingOn(record.id),
+    localWaitingOn:
+      typeof deps.agentManager.getAgentLocalWaitingOn === "function"
+        ? deps.agentManager.getAgentLocalWaitingOn(record.id)
+        : deps.agentManager.getAgentWaitingOn(record.id),
+  });
 }
