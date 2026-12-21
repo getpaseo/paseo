@@ -11,12 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
-import { gotoAppShell } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
-import { startIsolatedHostDaemon, type IsolatedHostDaemon } from "./isolated-host-daemon";
+import {
+  connectIsolatedHostApp,
+  startIsolatedHostDaemon,
+  type IsolatedHostDaemon,
+} from "./isolated-host-daemon";
 import { createTempGitRepo } from "./workspace";
-import { waitForSidebarHydration } from "./workspace-ui";
 
 export interface SeededObservedWorkspace {
   workspaceId: string;
@@ -213,30 +214,15 @@ export async function openAppWithBranchAndDiffColumns(
   page: Page,
   input: { serverId: string; port: number },
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
-  await page.addInitScript(
-    ({ host, preferences, settings }) => {
-      localStorage.setItem("@paseo:e2e", "1");
-      localStorage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
-      localStorage.setItem("@paseo:settings", JSON.stringify(settings));
-      localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
+  await connectIsolatedHostApp(page, {
+    serverId: input.serverId,
+    port: input.port,
+    label: "observation daemon",
+    settings: {
+      sidebarRowItems: { branch: true },
+      sidebarWorkspaceTrailing: "diff",
     },
-    {
-      host: buildSeededHost({
-        serverId: input.serverId,
-        endpoint: `127.0.0.1:${input.port}`,
-        label: "observation daemon",
-        nowIso,
-      }),
-      preferences: buildCreateAgentPreferences(),
-      settings: {
-        sidebarRowItems: { branch: true },
-        sidebarWorkspaceTrailing: "diff",
-      },
-    },
-  );
-  await gotoAppShell(page);
-  await waitForSidebarHydration(page);
+  });
 }
 
 export function appendExternalGitEdit(cwd: string, lines: string[]): void {

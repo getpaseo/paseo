@@ -10,10 +10,12 @@ import {
   daemonTest as cleanupTest,
   metroTest as isolatedHostTest,
 } from "../support/fixtures";
-import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import {
+  connectIsolatedHostApp,
+  startIsolatedHostDaemon,
+} from "../support/helpers/isolated-host-daemon";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
-  connectAppToIsolatedDaemon,
   modePickerButton,
   openDaemonOverview,
   openModePickerAndSelect,
@@ -136,7 +138,11 @@ isolatedHostTest(
       restartedDaemon = await startIsolatedHostDaemon(serverId, {
         paseoHome: initialDaemon.paseoHome,
       });
-      await connectAppToIsolatedDaemon(page, restartedDaemon);
+      await connectIsolatedHostApp(page, {
+        serverId: restartedDaemon.serverId,
+        port: restartedDaemon.port,
+        label: "Lifecycle host",
+      });
 
       await test.step("legacy idle OpenCode chat displays Plan and Build in the mode picker", async () => {
         await openAgentRoute(page, {
@@ -151,7 +157,7 @@ isolatedHostTest(
         await page.keyboard.press("Escape");
       });
 
-      await test.step("persisted idle chat switches mode before the next prompt and runs with it", async () => {
+      await test.step("persisted idle chat switches mode before the next prompt and keeps it after the turn", async () => {
         await page.getByRole("button", { name: "Idle Mock Chat", exact: true }).click();
         await expect(modePickerButton(page, "Load test")).toBeVisible({ timeout: 20_000 });
         await openModePickerAndSelect(page, "Load test", "Approval test");

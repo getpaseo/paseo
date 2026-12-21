@@ -324,23 +324,14 @@ function visibleStoredActivity(
   };
 }
 
-function selectStoredAvailableModes(
-  record: StoredAgentRecord,
-  providerAvailable: boolean,
-  availableModes?: AgentMode[],
-): AgentMode[] {
-  if (!providerAvailable) return [];
-  return availableModes ?? resolveStoredAvailableModes(record, providerAvailable);
-}
-
 export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,
+  availableModes: AgentMode[],
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
   localWaitingOn?: number,
-  availableModes?: AgentMode[],
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -384,7 +375,7 @@ export function buildStoredAgentPayload(
     ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
-    availableModes: selectStoredAvailableModes(record, providerAvailable, availableModes),
+    availableModes: providerAvailable ? availableModes : [],
     ...optionControls,
     pendingPermissions: [],
     persistence,

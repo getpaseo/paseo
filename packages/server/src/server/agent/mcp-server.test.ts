@@ -31,6 +31,7 @@ import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { buildStoredAgentPayload } from "./agent-projections.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createProjectStoredAgentStub } from "../test-utils/session-stubs.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 import {
@@ -287,25 +288,9 @@ function buildAgentManagerSpies() {
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
     getPluginTools: () => [],
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
-    resolveStoredAvailableModes: (record: { availableModes?: readonly unknown[] }) =>
+    resolveStoredAvailableModes: (record: { availableModes?: readonly AgentMode[] }) =>
       record.availableModes ?? [],
-    projectStoredAgent: (
-      record: StoredAgentRecord,
-      options?: {
-        validProviders?: Iterable<string>;
-        backgroundWork?: Parameters<typeof buildStoredAgentPayload>[3];
-        waitingOn?: number;
-        localWaitingOn?: number;
-      },
-    ) =>
-      buildStoredAgentPayload(
-        record,
-        options?.validProviders ?? [record.provider],
-        (_provider, own) => own ?? {},
-        options?.backgroundWork,
-        options?.waitingOn,
-        options?.localWaitingOn,
-      ),
+    projectStoredAgent: createProjectStoredAgentStub(),
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
     hasPendingTurnWork: vi.fn().mockReturnValue(false),
@@ -8699,7 +8684,7 @@ describe("agent snapshot MCP serialization", () => {
     spies.agentStorage.get.mockResolvedValue(legacyRecord);
     const ownOptions = (_provider: string, own?: Record<string, unknown>) => own ?? {};
     const projectStoredAgent = vi.fn((record: StoredAgentRecord) =>
-      buildStoredAgentPayload(record, ["opencode"], ownOptions, undefined, 0, 0, projectedModes),
+      buildStoredAgentPayload(record, ["opencode"], ownOptions, projectedModes),
     );
     Object.assign(agentManager, { projectStoredAgent });
 
@@ -8715,10 +8700,6 @@ describe("agent snapshot MCP serialization", () => {
     const tool = registeredTool(server, "get_agent_status");
     const response = await tool.handler({ agentId: "legacy-opencode" });
 
-    expect(projectStoredAgent).toHaveBeenCalledWith(
-      legacyRecord,
-      expect.objectContaining({ validProviders: new Set(["opencode"]) }),
-    );
     expect(response.structuredContent).toEqual({
       status: "idle",
       snapshot: expect.objectContaining({

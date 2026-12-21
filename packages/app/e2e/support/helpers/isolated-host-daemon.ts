@@ -16,10 +16,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "@playwright/test";
+import { test, type Page } from "@playwright/test";
 import { WebSocket } from "ws";
+import { gotoAppShell } from "./app";
+import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
+import { waitForSidebarHydration } from "./workspace-ui";
 
 const execFileAsync = promisify(execFile);
 
@@ -334,4 +337,44 @@ export async function startIsolatedHostDaemon(
       closed = true;
     },
   };
+}
+
+/**
+ * Seeds the app's daemon registry for an isolated host daemon, clears or applies optional
+ * `@paseo:settings`, navigates to the app shell, and waits for the sidebar to hydrate.
+ */
+export async function connectIsolatedHostApp(
+  page: Page,
+  input: {
+    serverId: string;
+    port: number;
+    label?: string;
+    settings?: Record<string, unknown>;
+  },
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await page.addInitScript(
+    ({ host, preferences, settings }) => {
+      localStorage.setItem("@paseo:e2e", "1");
+      localStorage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
+      if (settings) {
+        localStorage.setItem("@paseo:settings", JSON.stringify(settings));
+      } else {
+        localStorage.removeItem("@paseo:settings");
+      }
+      localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
+    },
+    {
+      host: buildSeededHost({
+        serverId: input.serverId,
+        endpoint: `127.0.0.1:${input.port}`,
+        label: input.label ?? "Isolated host",
+        nowIso,
+      }),
+      preferences: buildCreateAgentPreferences(),
+      settings: input.settings ?? null,
+    },
+  );
+  await gotoAppShell(page);
+  await waitForSidebarHydration(page);
 }

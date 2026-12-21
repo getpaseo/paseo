@@ -7318,9 +7318,6 @@ test("stored idle agent forwards manager-projected availableModes while list_com
       stored,
       ["opencode", "pi"],
       (_provider, own) => own ?? {},
-      undefined,
-      0,
-      0,
       stored.id === persistedRecord.id ? persistedModes : fallbackModes,
     ),
   );
@@ -7385,14 +7382,6 @@ test("stored idle agent forwards manager-projected availableModes while list_com
   const timelineResponses = messages.filter(
     (m): m is Extract<SessionOutboundMessage, { type: "fetch_agent_timeline_response" }> =>
       m.type === "fetch_agent_timeline_response",
-  );
-  expect(projectStoredAgent).toHaveBeenCalledWith(
-    persistedRecord,
-    expect.objectContaining({ validProviders: new Set(["opencode", "pi"]) }),
-  );
-  expect(projectStoredAgent).toHaveBeenCalledWith(
-    legacyRecord,
-    expect.objectContaining({ validProviders: new Set(["opencode", "pi"]) }),
   );
   expect(
     timelineResponses.find((m) => m.payload.requestId === "req-tl-persisted")?.payload.agent

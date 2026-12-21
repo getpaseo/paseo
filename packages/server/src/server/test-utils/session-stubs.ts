@@ -25,10 +25,12 @@ import {
 
 import {
   buildStoredAgentPayload,
+  cloneAvailableModes,
   type EffectiveOptionsResolver,
 } from "../agent/agent-projections.js";
+import type { ProjectStoredAgentOptions } from "../agent/agent-manager.js";
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
-import type { AgentProvider, ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
+import type { AgentMode, ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
 import type { ProviderSnapshot } from "../agent/provider-snapshot-manager.js";
 import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
@@ -50,39 +52,47 @@ export function asSessionLogger(stub: {
   return createStub<SessionOptions["logger"]>(stub);
 }
 
+/**
+ * Builds a default `AgentManager.projectStoredAgent` stub that dispatches through the host
+ * manager stub's `effectiveOptionsFor` and `resolveStoredAvailableModes` methods so transport
+ * test harnesses share one stored projection translation and respect per-test overrides.
+ */
+export function createProjectStoredAgentStub() {
+  return function projectStoredAgent(
+    this: {
+      effectiveOptionsFor: EffectiveOptionsResolver;
+      resolveStoredAvailableModes: (record: StoredAgentRecord) => readonly AgentMode[];
+    },
+    record: StoredAgentRecord,
+    options?: ProjectStoredAgentOptions,
+  ) {
+    return buildStoredAgentPayload(
+      record,
+      options?.validProviders ?? [record.provider],
+      (provider, own) => this.effectiveOptionsFor(provider, own),
+      cloneAvailableModes(this.resolveStoredAvailableModes(record)),
+      options?.backgroundWork,
+      options?.waitingOn,
+      options?.localWaitingOn,
+    );
+  };
+}
+
 export function asAgentManager(stub: {
   [K in keyof SessionOptions["agentManager"]]?: unknown;
 }): SessionOptions["agentManager"] {
-  const manager = createStub<SessionOptions["agentManager"]>({
+  return createStub<SessionOptions["agentManager"]>({
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
-    resolveStoredAvailableModes: (record: { availableModes?: readonly unknown[] }) =>
+    resolveStoredAvailableModes: (record: { availableModes?: readonly AgentMode[] }) =>
       record.availableModes ?? [],
-    projectStoredAgent: (
-      record: StoredAgentRecord,
-      options?: {
-        validProviders?: Iterable<AgentProvider>;
-        backgroundWork?: Parameters<typeof buildStoredAgentPayload>[3];
-        waitingOn?: number;
-        localWaitingOn?: number;
-      },
-    ) =>
-      buildStoredAgentPayload(
-        record,
-        options?.validProviders ?? [record.provider],
-        ((provider, own) => manager.effectiveOptionsFor(provider, own)) as EffectiveOptionsResolver,
-        options?.backgroundWork,
-        options?.waitingOn,
-        options?.localWaitingOn,
-        manager.resolveStoredAvailableModes(record),
-      ),
+    projectStoredAgent: createProjectStoredAgentStub(),
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
     getAgentLocalWaitingOn: () => 0,
     ...stub,
   });
-  return manager;
 }
 
 export function asAgentStorage(stub: {

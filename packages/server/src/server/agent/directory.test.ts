@@ -56,7 +56,7 @@ beforeEach(async () => {
       throw new Error("No live agents in this suite");
     },
     projectStored: (record) =>
-      buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}, []),
     isProviderVisible: () => true,
     isStoredProviderAvailable: () => true,
   });
@@ -260,7 +260,7 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
         throw new Error("No live agents");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex", "claude"], (_provider, own) => own ?? {}),
+        buildStoredAgentPayload(record, ["codex", "claude"], (_provider, own) => own ?? {}, []),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });
@@ -421,7 +421,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
         throw new Error("No live agents");
       },
       projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}, []),
       isProviderVisible: () => true,
       isStoredProviderAvailable: () => true,
     });

@@ -670,6 +670,13 @@ interface CreateAgentRegistrationOptions {
   publishWhenReady?: boolean;
 }
 
+export interface ProjectStoredAgentOptions {
+  validProviders?: Iterable<AgentProvider>;
+  backgroundWork?: AgentSnapshotPayload["backgroundWork"];
+  waitingOn?: number;
+  localWaitingOn?: number;
+}
+
 export interface AgentManagerOptions {
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
@@ -4814,21 +4821,16 @@ export class AgentManager {
    */
   projectStoredAgent(
     record: StoredAgentRecord,
-    options?: {
-      validProviders?: Iterable<AgentProvider>;
-      backgroundWork?: AgentSnapshotPayload["backgroundWork"];
-      waitingOn?: number;
-      localWaitingOn?: number;
-    },
+    options?: ProjectStoredAgentOptions,
   ): AgentSnapshotPayload {
     return buildStoredAgentPayload(
       record,
       options?.validProviders ?? this.getRegisteredProviderIds(),
       (provider, own) => this.effectiveOptionsFor(provider, own),
+      this.resolveStoredAvailableModes(record),
       options?.backgroundWork,
       options?.waitingOn,
       options?.localWaitingOn,
-      this.resolveStoredAvailableModes(record),
     );
   }
 

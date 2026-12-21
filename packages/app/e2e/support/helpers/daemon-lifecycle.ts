@@ -6,11 +6,9 @@ import { expect, type Page } from "@playwright/test";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { editStoredAgentRecord } from "../../../../server/src/server/test-utils/stored-agent-record";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { gotoAppShell, openSettings } from "./app";
+import { openSettings } from "./app";
 import { submitMessageWithButton } from "./composer";
-import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { openHostSection, openSettingsHost, seedSavedSettingsHosts } from "./settings";
-import { waitForSidebarHydration } from "./workspace-ui";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 
 export async function openDaemonOverview(page: Page, daemon: IsolatedHostDaemon) {
@@ -223,29 +221,6 @@ export async function rewriteRecordAsLegacyOpenCode(
     record.config = { modeId: "plan", model: "openai/gpt-5" };
     record.persistence = { provider: "opencode", sessionId: "legacy-oc-session" };
   });
-}
-
-export async function connectAppToIsolatedDaemon(page: Page, daemon: IsolatedHostDaemon) {
-  const nowIso = new Date().toISOString();
-  await page.addInitScript(
-    ({ host, preferences }) => {
-      localStorage.setItem("@paseo:e2e", "1");
-      localStorage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
-      localStorage.removeItem("@paseo:settings");
-      localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
-    },
-    {
-      host: buildSeededHost({
-        serverId: daemon.serverId,
-        endpoint: `127.0.0.1:${daemon.port}`,
-        label: "Lifecycle host",
-        nowIso,
-      }),
-      preferences: buildCreateAgentPreferences(),
-    },
-  );
-  await gotoAppShell(page);
-  await waitForSidebarHydration(page);
 }
 
 export function modePickerButton(page: Page, modeLabel: string) {
